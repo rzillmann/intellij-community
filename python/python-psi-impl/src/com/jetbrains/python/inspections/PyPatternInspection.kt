@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -32,12 +33,16 @@ import com.jetbrains.python.psi.types.TypeEvalContext
 
 class PyPatternInspection : PyInspection() {
   override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean, session: LocalInspectionToolSession): PsiElementVisitor {
-    return PyPatternInspectionVisitor(holder, PyInspectionVisitor.getContext(session))
+    val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
+    return PyPatternInspectionVisitor(holder, context)
   }
 }
 
 private class PyPatternInspectionVisitor(holder: ProblemsHolder, context: TypeEvalContext) : PyInspectionVisitor(holder, context) {
-  override fun getHolder(): ProblemsHolder = super.getHolder()!!
+  override val holder = super.holder!!
 
   /**
    * Simplify `int() as name` to `int(name)`. Only for [PyClassPattern.SPECIAL_BUILTINS].
@@ -64,10 +69,11 @@ private class PyPatternInspectionVisitor(holder: ProblemsHolder, context: TypeEv
     if (types.isNotEmpty() && types.none { PyTypeChecker.isUnknown(it, myTypeEvalContext) }) {
       val invalidTypes = types.filter { it !is PyClassType || !it.isDefinition }
       if (invalidTypes.isNotEmpty()) {
-        val invalidTypesUnion = PyUnionType.union(invalidTypes)
+        val invalidTypesUnion = PyUnionType.unionOrUnknown(invalidTypes)
         val invalidTypeName = PythonDocumentationProvider.getTypeName(invalidTypesUnion, myTypeEvalContext)
         holder.problem(node.classNameReference,
-                       PyPsiBundle.message("INSP.patterns.not.a.class", node.classNameReference.text, invalidTypeName)).register()
+                       PyPsiBundle.message("INSP.patterns.not.a.class", node.classNameReference.text, invalidTypeName))
+          .register()
         return
       }
     }
@@ -127,10 +133,11 @@ private class PyPatternInspectionVisitor(holder: ProblemsHolder, context: TypeEv
     val goodTuple = PyTupleType.createHomogeneous(matchArgs, strType) ?: return
     if (PyTypeChecker.match(goodTuple, matchArgsType, myTypeEvalContext)) return
     // __match_args__ must be a tuple[str, ...]
-    holder.problem(matchArgs, PyPsiBundle.message(
-      "INSP.type.checker.expected.type.got.type.instead",
-      PythonDocumentationProvider.getTypeName(goodTuple, myTypeEvalContext),
-      PythonDocumentationProvider.getTypeName(matchArgsType, myTypeEvalContext))).register()
+    registerProblem(matchArgs,
+                    PyPsiBundle.problemMessage(
+                      "INSP.type.checker.expected.type.got.type.instead",
+                      PythonDocumentationProvider.getTypeName(goodTuple, myTypeEvalContext),
+                      PythonDocumentationProvider.getTypeName(matchArgsType, myTypeEvalContext)))
   }
 }
 

@@ -44,6 +44,13 @@ detect_platform() {
         *) die "Unsupported macOS architecture: $arch" ;;
       esac
       ;;
+    MINGW*|MSYS*|CYGWIN*)
+      case "$arch" in
+        x86_64) echo "WINDOWS_X64" ;;
+        aarch64|arm64) echo "WINDOWS_ARM64" ;;
+        *) die "Unsupported Windows architecture: $arch" ;;
+      esac
+      ;;
     *)
       die "Unsupported OS: $os"
       ;;
@@ -58,6 +65,16 @@ get_cache_dir() {
       ;;
     Darwin)
       echo "${HOME}/Library/Caches/JetBrains/monorepo-tools"
+      ;;
+    MINGW*|MSYS*|CYGWIN*)
+      local localappdata="${LOCALAPPDATA:-}"
+      if [ -z "$localappdata" ]; then
+        die "LOCALAPPDATA not set; required to locate Windows cache directory"
+      fi
+      if command -v cygpath >/dev/null 2>&1; then
+        localappdata=$(cygpath -u "$localappdata")
+      fi
+      echo "${localappdata}/JetBrains/monorepo-tools"
       ;;
     *)
       die "Unsupported OS for cache directory"
@@ -119,32 +136,60 @@ acquire_lock() {
   local flag_file="$2"
   local lock_file="$lock_dir/.tool-wrapper-lock.pid"
   local tmp_lock_file="$lock_dir/.tmp.$$.pid"
+  local retry_count=0
 
   mkdir -p "$lock_dir"
   echo $$ > "$tmp_lock_file"
 
-  while ! ln "$tmp_lock_file" "$lock_file" 2>/dev/null; do
-    local lock_owner
-    lock_owner=$(cat "$lock_file" 2>/dev/null || true)
+  while true; do
+    local link_error
+    if link_error=$(ln "$tmp_lock_file" "$lock_file" 2>&1); then
+      break
+    fi
 
-    # Wait if lock owner is still running
-    while [ -n "$lock_owner" ] && ps -p "$lock_owner" >/dev/null 2>&1; do
+    if [ ! -f "$tmp_lock_file" ]; then
+      die "Temporary lock file disappeared while acquiring $lock_file: $link_error"
+    fi
+
+    local lock_owner
+    if ! lock_owner=$(cat "$lock_file" 2>/dev/null); then
+      retry_count=$((retry_count + 1))
+      if [ "$retry_count" -ge 3 ]; then
+        rm -f "$tmp_lock_file"
+        if [ -e "$lock_file" ]; then
+          die "Cannot read existing lock $lock_file after $retry_count attempts"
+        fi
+        die "Failed to acquire $lock_file after $retry_count attempts: $link_error"
+      fi
+      sleep 1
+      continue
+    fi
+
+    case "$lock_owner" in
+      ''|*[!0-9]*)
+        rm -f "$tmp_lock_file" "$lock_file"
+        die "Invalid lock owner in $lock_file (removed; retry the command)"
+        ;;
+    esac
+    retry_count=0
+
+    if ps -p "$lock_owner" >/dev/null 2>&1; then
       info "Waiting for process $lock_owner to finish downloading $TOOL_NAME..."
       sleep 1
-      lock_owner=$(cat "$lock_file" 2>/dev/null || true)
 
-      # Check if another process completed the download
       if [ -f "$flag_file" ]; then
         rm -f "$tmp_lock_file"
         return 1  # Signal: already downloaded by another process
       fi
-    done
+      continue
+    fi
 
-    # Stale lock - remove it
-    if [ -n "$lock_owner" ]; then
+    # Recheck the owner before removing a stale lock another waiter may have replaced.
+    if grep -qx "$lock_owner" "$lock_file" 2>/dev/null; then
       info "Removing stale lock from process $lock_owner"
       rm -f "$lock_file"
     fi
+    sleep 1
   done
 
   rm -f "$tmp_lock_file"
@@ -314,9 +359,11 @@ Actual:   $actual_checksum"
   extract_archive "$temp_archive" "$target_dir" "$download_url" "$structure"
 
   # Validate binary exists
-  local binary_path="$target_dir/$TOOL_BINARY_UNIX"
+  local platform_binary
+  platform_binary=$(get_binary_for_platform "$platform")
+  local binary_path="$target_dir/$platform_binary"
   if [ ! -f "$binary_path" ]; then
-    die "Binary not found after extraction: $TOOL_BINARY_UNIX"
+    die "Binary not found after extraction: $platform_binary"
   fi
   chmod +x "$binary_path"
 
@@ -444,7 +491,9 @@ is_cached() {
   # Check flag file contains correct checksum
   if [ -f "$flag_file" ] && grep -qx "$expected_checksum" "$flag_file" 2>/dev/null; then
     # Verify binary exists
-    local binary_path="$target_dir/$TOOL_BINARY_UNIX"
+    local platform_binary
+    platform_binary=$(get_binary_for_platform "$platform")
+    local binary_path="$target_dir/$platform_binary"
     if [ -x "$binary_path" ]; then
       return 0
     fi
@@ -488,7 +537,9 @@ main() {
   fi
 
   # Get binary path and execute
-  binary_path="$cache_dir/$TOOL_NAME/$TOOL_VERSION/$TOOL_BINARY_UNIX"
+  local platform_binary
+  platform_binary=$(get_binary_for_platform "$platform")
+  binary_path="$cache_dir/$TOOL_NAME/$TOOL_VERSION/$platform_binary"
 
   if [ ! -x "$binary_path" ]; then
     die "Binary not found or not executable: $binary_path"

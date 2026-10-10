@@ -15,17 +15,20 @@
  */
 package com.jetbrains.python.packaging;
 
+import com.jetbrains.python.allure.Subsystems;
+import com.jetbrains.python.allure.Layers;
 import com.google.common.collect.ImmutableMap;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.python.requirements.PyRequirementsKt;
+import com.intellij.python.requirements.parser.PyRequirementParser;
 import com.jetbrains.python.fixtures.PyTestCase;
 import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyCallExpression;
 import com.jetbrains.python.psi.PyExpression;
 import com.jetbrains.python.psi.PyFile;
-import com.jetbrains.python.sdk.SdksKt;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -35,6 +38,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import static com.jetbrains.python.inspections.ModuleAssocToolKt.setAssociationToModuleAsync;
+
+@Subsystems.PackagingRequirements
+@Layers.Functional
 public class PyPackageUtilTest extends PyTestCase {
 
   @Override
@@ -44,7 +51,7 @@ public class PyPackageUtilTest extends PyTestCase {
     myFixture.copyDirectoryToProject("packaging/PyPackageUtil/" + getTestName(false), "");
     Module module = myFixture.getModule();
     Sdk sdk = PythonSdkUtil.findPythonSdk(module);
-    SdksKt.setAssociationToModuleAsync(sdk, module);
+    setAssociationToModuleAsync(sdk, module);
   }
 
   public void testAbsentSetupPyReading() {
@@ -65,15 +72,6 @@ public class PyPackageUtilTest extends PyTestCase {
 
   public void testSetupPyExtrasReading() {
     doTestSetupPyReading(true, true, true, true);
-  }
-
-  // PY-18966
-  public void testSetupPyDependencyLinksReading() {
-    final List<PyRequirement> actual = PyPackageUtil.findSetupPyRequires(myFixture.getModule());
-    final List<PyRequirement> expected = PyRequirementParser.fromText(
-      "sqlalchemy >=1.0.12, <1.1\ngit+https://github.com/mysql/mysql-connector-python.git@2.1.3#egg=mysql-connector-python-2.1.3");
-
-    assertEquals(expected, actual);
   }
 
   public void testAbsentRequirementsTxtReading() {

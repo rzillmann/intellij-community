@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.diff.merge
 
 import com.intellij.openapi.Disposable
@@ -13,7 +13,7 @@ interface MergeTool {
   /**
    * Creates viewer for the given request. Clients should call [.canShow] first.
    */
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun createComponent(context: MergeContext, request: MergeRequest): MergeViewer
 
   fun canShow(context: MergeContext, request: MergeRequest): Boolean
@@ -46,16 +46,19 @@ interface MergeTool {
     /**
      * Should be called after adding [.getComponent] to the components hierarchy.
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun init(): ToolbarComponents
 
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     override fun dispose()
   }
 
   class ToolbarComponents {
     @JvmField
     var toolbarActions: List<AnAction>? = null
+
+    @JvmField
+    var rightToolbarActions: List<AnAction>? = null
     @JvmField
     var statusPanel: JComponent? = null
 

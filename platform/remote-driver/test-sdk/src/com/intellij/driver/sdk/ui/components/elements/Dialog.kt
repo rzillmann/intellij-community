@@ -12,10 +12,10 @@ import org.intellij.lang.annotations.Language
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-fun Finder.dialog(@Language("xpath") xpath: String? = null, title: String? = null, action: DialogUiComponent.() -> Unit = {}): DialogUiComponent {
+fun Finder.dialog(@Language("xpath") xpath: String? = null, title: String? = null, titleContains: Boolean = false, action: DialogUiComponent.() -> Unit = {}): DialogUiComponent {
   val dialogXpath = when {
     xpath != null -> xpath
-    title != null -> "//div[@title='$title']"
+    title != null -> if(titleContains) "//div[contains(@title,'$title')]" else "//div[@title='$title']"
     else -> "//div[@class='MyDialog']"
   }
   return x(dialogXpath, DialogUiComponent::class.java).apply(action)
@@ -56,14 +56,15 @@ open class DialogUiComponent(data: ComponentData) : WindowUiComponent(data) {
   protected open val cancelButtonText: String = "Cancel"
 
   val okButton: UiComponent
-    get() = x { byAccessibleName(primaryButtonText) }
+    get() = x("'$primaryButtonText' button") { byAccessibleName(primaryButtonText) }
   val cancelButton: UiComponent
-    get() = x { byAccessibleName(cancelButtonText) }
+    get() = x("'$cancelButtonText' button") { byAccessibleName(cancelButtonText) }
 
-  fun pressButton(text: String) = x("//div[@class='JButton' and @visible_text='$text']").click()
+  fun pressButton(text: String) {
+    x("//div[@class='JButton' and @visible_text='$text']", readableName = "'$text' button").click()
+  }
 
   fun closeDialog() {
     super.dispose()
   }
 }
-

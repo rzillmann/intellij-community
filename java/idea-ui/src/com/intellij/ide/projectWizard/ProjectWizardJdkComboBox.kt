@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.projectWizard
 
+import com.intellij.execution.target.sdkMatchesEel
 import com.intellij.icons.AllIcons
 import com.intellij.ide.JavaUiBundle
 import com.intellij.ide.projectWizard.ProjectWizardJdkIntent.AddJdkFromJdkListDownloader
@@ -50,7 +51,6 @@ import com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkListDownloader
 import com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkPredicate
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.roots.ui.configuration.ProjectStructureConfigurable
-import com.intellij.openapi.roots.ui.configuration.projectRoot.ProjectSdksModel
 import com.intellij.openapi.roots.ui.configuration.projectRoot.SdkDownload
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.ValidationInfo
@@ -62,6 +62,7 @@ import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.LocalEelMachine
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.getResolvedEelMachine
+import com.intellij.platform.eel.provider.ownsPath
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.eel.provider.utils.EelPathUtils
 import com.intellij.platform.util.coroutines.childScope
@@ -85,14 +86,12 @@ import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.lang.JavaVersion
 import com.intellij.util.system.CpuArch
 import com.intellij.util.ui.EmptyIcon
-import com.intellij.workspaceModel.ide.impl.GlobalWorkspaceModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.annotations.VisibleForTesting
 import java.awt.BorderLayout
 import java.awt.Component
 import java.io.IOException
@@ -243,13 +242,10 @@ class ProjectWizardJdkComboBox(
     get() = model.items.filterIsInstance<DetectedJdk>()
   var isLoadingDownloadItem: Boolean = false
   var isLoadingDetectedJdks: Boolean = false
-  var isLoadingWorkspaceModel: Boolean = false
   val progressIcon: JBLabel = JBLabel(AnimatedIcon.Default.INSTANCE)
   val coroutineScope: CoroutineScope = application.service<ProjectWizardJdkComboBoxService>().childScope("ProjectWizardJdkComboBox")
   private var downloadOpenJdkJob: Job? = null
   private var addDetectedJdkJob: Job? = null
-  @VisibleForTesting
-  var loadWorkspaceModelJob: Job? = null
 
   var currentEelDescriptor: EelDescriptor = LocalEelDescriptor
 
@@ -257,7 +253,6 @@ class ProjectWizardJdkComboBox(
     disposable.whenDisposed { coroutineScope.cancel() }
 
     reloadJdks(currentEelDescriptor)
-    ensureWorkspaceModelLoaded(currentEelDescriptor)
 
     isSwingPopup = false
     ClientProperty.put(this, ANIMATION_IN_RENDERER_ALLOWED, true)
@@ -329,7 +324,7 @@ class ProjectWizardJdkComboBox(
         cellHasFocus: Boolean,
       ): Component {
         val component = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-        if (index == -1 && (isLoadingDetectedJdks || isLoadingDownloadItem || isLoadingWorkspaceModel) && selectedItem !is DownloadJdk) {
+        if (index == -1 && (isLoadingDetectedJdks || isLoadingDownloadItem) && selectedItem !is DownloadJdk) {
           val panel = object : CellRendererPanel(BorderLayout()) {
             override fun getAccessibleContext(): AccessibleContext = component.accessibleContext
           }
@@ -347,21 +342,9 @@ class ProjectWizardJdkComboBox(
 
   fun refreshJdks(descriptor: EelDescriptor) {
     ThreadingAssertions.assertEventDispatchThread()
-    currentEelDescriptor = descriptor
-    ensureWorkspaceModelLoaded(descriptor)
-  }
-
-  private fun ensureWorkspaceModelLoaded(descriptor: EelDescriptor) {
-    ThreadingAssertions.assertEventDispatchThread()
-    val eelMachine = descriptor.getResolvedEelMachine() ?: LocalEelMachine
-    loadWorkspaceModelJob?.cancel()
-    isLoadingWorkspaceModel = true
-    loadWorkspaceModelJob = coroutineScope.launch {
-      GlobalWorkspaceModel.getInstanceAsync(eelMachine)
-      withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-        isLoadingWorkspaceModel = false
-        reloadJdks(currentEelDescriptor)
-      }
+    if (currentEelDescriptor != descriptor) {
+      currentEelDescriptor = descriptor
+      reloadJdks(descriptor)
     }
   }
 
@@ -545,7 +528,7 @@ private fun computeRegisteredSdks(key: EelDescriptor?): List<ExistingJdk> {
     .filter { jdk ->
       jdk.sdkType is JavaSdkType &&
       jdk.sdkType !is DependentSdkType &&
-      (key == null || ProjectSdksModel.sdkMatchesEel(key.getResolvedEelMachine() ?: LocalEelMachine, jdk))
+      (key == null || sdkMatchesEel(key.getResolvedEelMachine() ?: LocalEelMachine, jdk))
     }
     .map { ExistingJdk(it) }
 }

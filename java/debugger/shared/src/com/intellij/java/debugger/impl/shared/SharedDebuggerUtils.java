@@ -13,7 +13,7 @@ import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.ui.content.Content;
 import com.intellij.ui.viewModel.extraction.ToolWindowContentExtractor;
-import com.intellij.unscramble.MergeableDumpItem;
+import com.intellij.unscramble.DumpItem;
 import com.intellij.unscramble.ThreadDumpPanel;
 import com.intellij.util.text.DateFormatUtil;
 import org.jetbrains.annotations.ApiStatus;
@@ -42,9 +42,18 @@ public final class SharedDebuggerUtils {
 
   @ApiStatus.Internal
   public static ThreadDumpPanel createThreadDumpPanel(Project project,
-                                                      List<MergeableDumpItem> dumpItems,
+                                                      List<DumpItem> dumpItems,
                                                       RunnerLayoutUi ui,
                                                       List<Filter> filters) {
+    return createThreadDumpPanel(project, dumpItems, ui, filters, false);
+  }
+
+  @ApiStatus.Internal
+  public static ThreadDumpPanel createThreadDumpPanel(Project project,
+                                                      List<DumpItem> dumpItems,
+                                                      RunnerLayoutUi ui,
+                                                      List<Filter> filters,
+                                                      boolean platformThreadsOnly) {
     final TextConsoleBuilder consoleBuilder = TextConsoleBuilderFactory.getInstance().createBuilder(project);
     consoleBuilder.filters(filters);
     final ConsoleView consoleView = consoleBuilder.getConsole();
@@ -52,7 +61,8 @@ public final class SharedDebuggerUtils {
     consoleView.allowHeavyFilters();
     final ThreadDumpPanel panel = ThreadDumpPanel.createFromDumpItems(project, consoleView, toolbarActions, dumpItems);
 
-    String id = JavaDebuggerSharedBundle.message("thread.dump.name", DateFormatUtil.formatTimeWithSeconds(System.currentTimeMillis()));
+    String time = DateFormatUtil.formatTimeWithSeconds(System.currentTimeMillis());
+    String id = JavaDebuggerSharedBundle.message(platformThreadsOnly ? "thread.dump.platform.name" : "thread.dump.name", time);
     final Content content = ui.createContent(id + " " + myThreadDumpsCount, panel, id, null, null);
     content.putUserData(RunnerContentUi.LIGHTWEIGHT_CONTENT_MARKER, Boolean.TRUE);
     content.setCloseable(true);

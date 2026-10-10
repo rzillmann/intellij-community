@@ -6,6 +6,7 @@ import com.intellij.ide.impl.ProjectUtil;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.module.Module;
@@ -36,6 +37,7 @@ import com.intellij.openapi.vfs.VirtualFileWithId;
 import com.intellij.openapi.vfs.ex.temp.TempFileSystem;
 import com.intellij.openapi.vfs.impl.jar.JarFileSystemImpl;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.ChildInfoImpl;
 import com.intellij.openapi.vfs.newvfs.FileAttribute;
 import com.intellij.openapi.vfs.newvfs.ManagingFS;
 import com.intellij.openapi.vfs.newvfs.NewVirtualFile;
@@ -86,6 +88,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -95,7 +98,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 
@@ -678,6 +683,209 @@ public class PersistentFsTest extends BareTestFixtureTestCase {
   }
 
   @Test
+  public void testCreateNewDirectoryCanLoadOnlySomeChildren() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+    Path loaded = Files.writeString(target.resolve("loaded.txt"), "loaded");
+    Files.writeString(target.resolve("skipped.txt"), "skipped");
+
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    ChildInfo loadedInfo = new ChildInfoImpl(pfs.peer().getNameId("loaded.txt"), fileAttributes(loaded), null, null, false);
+    processEvent(new VFileCreateEvent(this, vTemp, "target", true, fileAttributes(target), null, new ChildInfo[]{loadedInfo}, false));
+
+    VirtualDirectoryImpl vTarget = (VirtualDirectoryImpl)vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertFalse(vTarget.allChildrenLoaded());
+    assertFalse(pfs.areChildrenLoaded(vTarget));
+    VirtualFile vLoaded = assertOneElement(vTarget.getCachedChildren());
+    assertEquals("loaded.txt", vLoaded.getName());
+  }
+
+  @Test
+  public void testPartialEmptyChildrenDoNotMarkDirectoryLoaded() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    processEvent(new VFileCreateEvent(this, vTemp, "target", true, fileAttributes(target), null, ChildInfo.EMPTY_ARRAY, false));
+
+    VirtualDirectoryImpl vTarget = (VirtualDirectoryImpl)vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertFalse(vTarget.allChildrenLoaded());
+    assertFalse(pfs.areChildrenLoaded(vTarget));
+    assertEmpty(vTarget.getCachedChildren());
+  }
+
+  @Test
+  public void testCompleteEmptyChildrenMarkDirectoryLoaded() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+    processEvent(new VFileCreateEvent(this, vTemp, "target", true, fileAttributes(target), null, ChildInfo.EMPTY_ARRAY));
+
+    VirtualFile vTarget = vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertChildrenAreLoaded(vTarget);
+    assertEmpty(((VirtualDirectoryImpl)vTarget).getCachedChildren());
+  }
+
+  @Test
+  public void testCopyFileUsesRefreshSessionAndLoadsCopiedChildren() throws Exception {
+    Files.createDirectories(tempDirectory.getRootPath().resolve(".idea"));
+    Path sourcePath = Files.createDirectories(tempDirectory.getRootPath().resolve("source/nested"));
+    Files.writeString(sourcePath.resolve("file.txt"), "content");
+    Files.createDirectory(tempDirectory.getRootPath().resolve("destination"));
+
+    Project project = ProjectUtil.openOrImport(tempDirectory.getRoot().toPath());
+    Disposer.register(getTestRootDisposable(), () -> ProjectManager.getInstance().closeAndDispose(project));
+
+    VirtualFile root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(root);
+    VirtualFile source = root.findChild("source");
+    assertNotNull(source);
+    source.getChildren();
+    VirtualFile destinationParent = root.findChild("destination");
+    assertNotNull(destinationParent);
+    assertNull(destinationParent.findChild("renamed"));
+
+    AtomicReference<VFileCopyEvent> copyEvent = new AtomicReference<>();
+    MessageBusConnection connection = ApplicationManager.getApplication().getMessageBus().connect(getTestRootDisposable());
+    connection.subscribe(VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+      @Override
+      public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
+        for (VFileEvent event : events) {
+          if (event instanceof VFileCopyEvent) copyEvent.set((VFileCopyEvent)event);
+        }
+      }
+    });
+
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    VirtualFile copied = WriteAction.computeAndWait(() -> pfs.copyFile(this, source, destinationParent, "renamed"));
+
+    assertSame(copied, destinationParent.findChild("renamed"));
+    assertSame(this, copyEvent.get().getRequestor());
+    assertSame(source, copyEvent.get().getFile());
+    assertEquals("renamed", copyEvent.get().getNewChildName());
+    FileAttributes copyAttributes = copyEvent.get().getAttributes();
+    assertNotNull(copyAttributes);
+    assertTrue(copyAttributes.isDirectory());
+    assertNotNull(copyEvent.get().getChildren());
+    assertTrue(copyEvent.get().isAllChildren());
+
+    VirtualDirectoryImpl copiedDir = (VirtualDirectoryImpl)copied;
+    assertChildrenAreLoaded(copiedDir);
+    VirtualDirectoryImpl nested = (VirtualDirectoryImpl)copiedDir.findChildIfCached("nested");
+    assertNotNull(nested);
+    assertChildrenAreLoaded(nested);
+    assertNotNull(nested.findChildIfCached("file.txt"));
+  }
+
+  @Test
+  public void testCopyFilePreservesSymlinkTarget() throws Exception {
+    IoTestUtil.assumeSymLinkCreationIsSupported();
+    Path targetPath = Files.writeString(tempDirectory.getRootPath().resolve("target.txt"), "target");
+    Path sourcePath = tempDirectory.getRootPath().resolve("source");
+    IoTestUtil.createSymLink(targetPath.toString(), sourcePath.toString());
+    Path destinationPath = Files.createDirectory(tempDirectory.getRootPath().resolve("destination"));
+
+    VirtualFile source = refreshAndFind(sourcePath.toFile());
+    assertNotNull(source);
+    VirtualFile destinationParent = refreshAndFind(destinationPath.toFile());
+    assertNotNull(destinationParent);
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    assertTrue(pfs.isSymLink(source));
+
+    VirtualFile copied = WriteAction.computeAndWait(() -> pfs.copyFile(this, source, destinationParent, "copied"));
+
+    assertTrue(pfs.isSymLink(copied));
+    assertEquals(targetPath.toRealPath().toString(), pfs.resolveSymLink(copied));
+  }
+
+  @Test
+  public void testCopyEventRecursivelyLoadsCompleteScannedChildren() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path sourcePath = Files.createDirectory(tempDirectory.getRootPath().resolve("source"));
+    VirtualFile source = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sourcePath.toFile());
+    assertNotNull(source);
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+    Path child = Files.createDirectory(target.resolve("child"));
+    Path nested = Files.writeString(child.resolve("nested.txt"), "nested");
+
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    ChildInfo nestedInfo = new ChildInfoImpl(pfs.peer().getNameId("nested.txt"), fileAttributes(nested), null, null, false);
+    ChildInfo childInfo = new ChildInfoImpl(
+      pfs.peer().getNameId("child"), fileAttributes(child), new ChildInfo[]{nestedInfo}, null, true
+    );
+    FileAttributes attributes = new FileAttributes(true, false, false, false, 0, 123456789L, true);
+    VFileCopyEvent event = new VFileCopyEvent(this, source, vTemp, "target", attributes, null, new ChildInfo[]{childInfo}, true);
+    assertSame(attributes, event.getAttributes());
+    processEvent(event);
+
+    VirtualDirectoryImpl vTarget = (VirtualDirectoryImpl)vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertEquals(attributes.lastModified, vTarget.getTimeStamp());
+    assertChildrenAreLoaded(vTarget);
+    VirtualDirectoryImpl vChild = (VirtualDirectoryImpl)vTarget.findChild("child");
+    assertNotNull(vChild);
+    assertChildrenAreLoaded(vChild);
+    assertNotNull(vChild.findChildIfCached("nested.txt"));
+  }
+
+  @Test
+  public void testCopyEventWithPartialChildrenDoesNotMarkDirectoryLoaded() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path sourcePath = Files.createDirectory(tempDirectory.getRootPath().resolve("source"));
+    VirtualFile source = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sourcePath.toFile());
+    assertNotNull(source);
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+    Path loaded = Files.writeString(target.resolve("loaded.txt"), "loaded");
+    Files.writeString(target.resolve("skipped.txt"), "skipped");
+
+    PersistentFSImpl pfs = (PersistentFSImpl)PersistentFS.getInstance();
+    ChildInfo loadedInfo = new ChildInfoImpl(pfs.peer().getNameId("loaded.txt"), fileAttributes(loaded), null, null, false);
+    processEvent(new VFileCopyEvent(this, source, vTemp, "target", fileAttributes(target), null, new ChildInfo[]{loadedInfo}, false));
+
+    VirtualDirectoryImpl vTarget = (VirtualDirectoryImpl)vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertFalse(vTarget.allChildrenLoaded());
+    assertFalse(pfs.areChildrenLoaded(vTarget));
+    assertNotNull(vTarget.findChildIfCached("loaded.txt"));
+    assertNull(vTarget.findChildIfCached("skipped.txt"));
+  }
+
+  @Test
+  public void testCompleteEmptyCopyEventMarksDirectoryLoaded() throws Exception {
+    VirtualFile vTemp = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tempDirectory.getRoot());
+    assertNotNull(vTemp);
+    assertEmpty(vTemp.getChildren());
+
+    Path sourcePath = Files.createDirectory(tempDirectory.getRootPath().resolve("source"));
+    VirtualFile source = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sourcePath.toFile());
+    assertNotNull(source);
+    Path target = Files.createDirectory(tempDirectory.getRootPath().resolve("target"));
+
+    processEvent(new VFileCopyEvent(this, source, vTemp, "target", fileAttributes(target), null, ChildInfo.EMPTY_ARRAY, true));
+
+    VirtualFile vTarget = vTemp.findChild("target");
+    assertNotNull(vTarget);
+    assertChildrenAreLoaded(vTarget);
+    assertEmpty(((VirtualDirectoryImpl)vTarget).getCachedChildren());
+  }
+
+  @Test
   public void testRenameInBackgroundDoesntLeadToDuplicateFilesError() throws IOException {
     assumeFalse("Case-insensitive OS expected, can't run on " + SystemInfo.OS_NAME, SystemInfo.isFileSystemCaseSensitive);
 
@@ -881,6 +1089,46 @@ public class PersistentFsTest extends BareTestFixtureTestCase {
         // just close
       }
       assertEquals(attributeCallCount, fs.getAttributeCallCount());
+    }
+    finally {
+      runInEdtAndWait(() -> Disposer.dispose(disposable));
+    }
+  }
+
+  /** Ensures that the EOF probe in {@code close()} cannot hide a cancellation from the caller's read operation. */
+  @Test
+  public void testClosingCancelledInputStreamDoesNotSuppressSameCancellation() throws IOException {
+    String text = "<virtualFileSystem implementationClass=\"" +
+                  CancellationOnReadJarFileSystemTestWrapper.class.getName() +
+                  "\" key=\"cancellation-on-read-wrapper\" physical=\"true\"/>";
+    Disposable disposable = runInEdtAndGet(() -> DynamicPluginTestUtilsKt.loadExtensionWithText(text, "com.intellij"));
+
+    try {
+      File generationDir = tempDirectory.newDirectory("gen");
+      File testDir = tempDirectory.newDirectory("test");
+      String entryName = "Some.java";
+      File zipFile = zipWithEntry("test.jar", generationDir, testDir, entryName, "class Some {}");
+      String url = "cancellation-on-read-wrapper://" + FileUtil.toSystemIndependentName(zipFile.getPath()) + "!/" + entryName;
+      VirtualFile file = VirtualFileManager.getInstance().findFileByUrl(url);
+      file.refresh(false, false);
+
+      CancellationOnReadJarFileSystemTestWrapper fs = (CancellationOnReadJarFileSystemTestWrapper)file.getFileSystem();
+      ReadAction.CannotReadException cancellation = new ReadAction.CannotReadException();
+      fs.cancellation = cancellation;
+
+      try {
+        try (InputStream stream = file.getInputStream()) {
+          int value = stream.read();
+          fail("The read operation must propagate its cancellation, but returned: " + value);
+        }
+      }
+      catch (ReadAction.CannotReadException actual) {
+        assertSame("The close operation must not replace the read cancellation", cancellation, actual);
+      }
+
+      assertTrue("The close operation must close the source stream after its EOF probe is cancelled", fs.streamClosed.get());
+      int fileId = ((VirtualFileWithId)file).getId();
+      assertNull("A cancelled read operation must not cache partial content", FSRecords.getInstance().readContent(fileId));
     }
     finally {
       runInEdtAndWait(() -> Disposer.dispose(disposable));
@@ -1203,6 +1451,14 @@ public class PersistentFsTest extends BareTestFixtureTestCase {
     assertEquals(expectedEvents, log.toString());
   }
 
+  private static void processEvent(VFileEvent event) {
+    WriteCommandAction.runWriteCommandAction(null, () -> RefreshQueue.getInstance().processEvents(false, List.of(event)));
+  }
+
+  private static FileAttributes fileAttributes(Path file) throws IOException {
+    return FileAttributes.fromNio(file, Files.readAttributes(file, BasicFileAttributes.class));
+  }
+
   private static void assertChildrenAreLoaded(VirtualFile file) {
     assertTrue("children not loaded: " + file, ((VirtualDirectoryImpl)file).allChildrenLoaded());
     assertTrue("children not loaded: " + file, PersistentFS.getInstance().areChildrenLoaded(file));
@@ -1224,6 +1480,35 @@ public class PersistentFsTest extends BareTestFixtureTestCase {
     @Override
     public @NotNull String getProtocol() {
       return "jar-wrapper";
+    }
+  }
+
+  /** Provides one cancellation instance to reproduce self-suppression during stream closing */
+  private static class CancellationOnReadJarFileSystemTestWrapper extends JarFileSystemImpl {
+    private final AtomicBoolean streamClosed = new AtomicBoolean();
+    private ReadAction.CannotReadException cancellation;
+
+    @Override
+    public @NotNull InputStream getInputStream(@NotNull VirtualFile file) throws IOException {
+      if (cancellation == null) {
+        return super.getInputStream(file);
+      }
+      return new InputStream() {
+        @Override
+        public int read() {
+          throw cancellation;
+        }
+
+        @Override
+        public void close() {
+          streamClosed.set(true);
+        }
+      };
+    }
+
+    @Override
+    public @NotNull String getProtocol() {
+      return "cancellation-on-read-wrapper";
     }
   }
 

@@ -29,10 +29,12 @@ import com.intellij.openapi.command.undo.UndoManager
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.impl.EditorFactoryImpl
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.project.impl.P3SupportInstaller
 import com.intellij.openapi.util.Disposer
@@ -70,12 +72,13 @@ import com.intellij.util.PlatformUtils
 import com.intellij.util.SystemProperties
 import com.intellij.util.WalkingState
 import com.intellij.util.concurrency.AppScheduledExecutorService
+import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.indexing.FileBasedIndex
 import com.intellij.util.indexing.FileBasedIndexImpl
 import com.intellij.util.ref.IgnoredTraverseEntry
 import com.intellij.util.ui.EDT
 import com.intellij.util.ui.EdtInvocationManager
-import com.intellij.util.ui.UIUtil
 import com.jetbrains.JBR
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -201,7 +204,7 @@ private fun loadAppInUnitTestMode(isHeadless: Boolean) {
       // 40 seconds - tests maybe executed on cloud agents where I/O is very slow
       val timeout = System.getProperty("intellij.testFramework.modules.timeout.seconds", "40").toLong()
       val pluginSet = loadedModuleFuture.asCompletableFuture().get(timeout, TimeUnit.SECONDS)
-      app.registerComponents(modules = pluginSet.getEnabledModules(), app = app)
+      app.registerComponents(descriptors = pluginSet.sequenceResolvedSortedDescriptorsForRegistration(), app = app)
 
       val task = suspend {
         initConfigurationStore(app, emptyList())
@@ -278,12 +281,12 @@ fun Application.cleanApplicationState() {
   runCatching {
     runInEdtAndWait {
       NonBlockingReadActionImpl.waitForAsyncTaskCompletion()
+      waitForAppLeakingThreads(application = this, timeout = 10, timeUnit = TimeUnit.SECONDS)
     }
-    waitForAppLeakingThreads(application = this, timeout = 10, timeUnit = TimeUnit.SECONDS)
   }.onFailure(::addError)
 
   cleanApplicationStateCatching()?.let(::addError)
-  runCatching(::checkEditorsReleased).onFailure(::addError)
+  runCatching(Application::checkUnownedEditorsReleased).onFailure(::addError)
   runCatching(Application::cleanupApplicationCaches).onFailure(::addError)
   error?.let { throw it }
 }
@@ -323,14 +326,48 @@ fun Application.clearEncodingManagerDocumentQueue() {
 @Internal
 fun Application.checkEditorsReleased() {
   val editorFactory = serviceIfCreated<EditorFactory>() ?: return
+  reportAndReleaseEditors(editorFactory, editorFactory.allEditors.asList())
+}
+
+/**
+ * Checks only the editors of [project], after the project is closed.
+ *
+ * Other projects are not checked: sibling project fixtures close concurrently, so another project may still be releasing its editors,
+ * and a class-level project stays open across tests.
+ */
+@TestOnly
+@Internal
+fun Application.checkEditorsReleased(project: Project) {
+  val editorFactory = serviceIfCreated<EditorFactory>() ?: return
+  reportAndReleaseEditors(editorFactory, editorFactory.allEditors.filter { it.project === project })
+}
+
+/**
+ * Checks the editors that no open project owns: without a project, of the default project, or of a disposed project.
+ * The editors of an open project are checked when that project is closed, see [checkEditorsReleased].
+ */
+@TestOnly
+@Internal
+fun Application.checkUnownedEditorsReleased() {
+  val editorFactory = serviceIfCreated<EditorFactory>() ?: return
+  reportAndReleaseEditors(editorFactory, editorFactory.allEditors.filter { editor ->
+    val project = editor.project
+    project == null || project.isDefault || project.isDisposed
+  })
+}
+
+private fun reportAndReleaseEditors(editorFactory: EditorFactory, editors: List<Editor>) {
   val actions = mutableListOf<() -> Unit>()
-  for (editor in editorFactory.allEditors) {
+  for (editor in editors) {
     actions.add {
       EditorFactoryImpl.throwNotReleasedError(editor)
     }
     actions.add {
       ApplicationManager.getApplication().invokeAndWait {
-        editorFactory.releaseEditor(editor)
+        // the owner may have released it after the leak was reported
+        if (!editor.isDisposed) {
+          editorFactory.releaseEditor(editor)
+        }
       }
     }
   }
@@ -386,32 +423,38 @@ fun assertNonDefaultProjectsAreNotLeaked(ignoredTraverseEntries : List<IgnoredTr
 }
 
 @TestOnly
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun waitForAppLeakingThreads(application: Application, timeout: Long, timeUnit: TimeUnit) {
   require(!application.isDisposed)
-
+  ThreadingAssertions.assertEventDispatchThread()
   val index = application.serviceIfCreated<FileBasedIndex>() as? FileBasedIndexImpl
   index?.changedFilesCollector?.waitForVfsEventsExecuted(timeout, timeUnit) {
     dispatchAllEventsInIdeEventQueue()
   }
 
-  val commitThread = application.serviceIfCreated<DocumentCommitProcessor>() as? DocumentCommitThread
-  TestOnlyThreading.releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack {
-    commitThread?.waitForAllCommits(timeout, timeUnit)
-  }
+  waitForAllDocumentsCommitted(timeout, timeUnit)
 
   val stubIndex = application.serviceIfCreated<StubIndex>() as? StubIndexImpl
   stubIndex?.waitUntilStubIndexedInitialized()
 
   while (RefreshQueue.getInstance() != null && (RefreshQueueImpl.isRefreshInProgress || RefreshQueueImpl.isEventProcessingInProgress)) {
-    if (EDT.isCurrentThreadEdt()) {
-      TestOnlyThreading.releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack {
-        EDT.dispatchAllInvocationEvents()
-      }
-    }
-    else {
-      UIUtil.pump()
+    TestOnlyThreading.releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack {
+      EDT.dispatchAllInvocationEvents()
     }
   }
+}
+
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@TestOnly
+fun waitForAllDocumentsCommitted(timeout: Long, timeUnit: TimeUnit) {
+  val documentCommitThread = serviceIfCreated<DocumentCommitProcessor>() as? DocumentCommitThread
+  if (documentCommitThread != null) {
+    TestOnlyThreading.releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack {
+      documentCommitThread.waitForAllCommits(timeout, timeUnit)
+    }
+  }
+  // some callbacks on document commit might require EDT. So we forcibly dispatch pending events to run these callbacks
+  EDT.dispatchAllInvocationEvents()
 }
 
 @TestOnly

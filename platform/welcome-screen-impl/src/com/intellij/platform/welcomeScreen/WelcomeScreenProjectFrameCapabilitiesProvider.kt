@@ -6,25 +6,32 @@ import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesProvider
 import com.intellij.openapi.wm.ex.ProjectFrameCapability
 import com.intellij.openapi.wm.ex.ProjectFrameUiPolicy
 import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
-import java.util.EnumSet
 
 internal class WelcomeScreenProjectFrameCapabilitiesProvider : ProjectFrameCapabilitiesProvider {
   /**
    * Maps welcome-screen project classification to generic frame capabilities.
    *
+   * A welcome-screen project suppresses indexing and background activities, so the projectless
+   * state has no startup loading (IJPL-253309).
+   *
    * Startup UI policy is intentionally not provided here; it is contributed by module-specific
    * providers that consume [ProjectFrameCapability.WELCOME_EXPERIENCE].
    */
   override fun getCapabilities(project: Project): Set<ProjectFrameCapability> {
-    if (!WelcomeScreenProjectProvider.Companion.isWelcomeScreenProject(project)) {
+    if (!WelcomeScreenProjectProvider.isWelcomeScreenProject(project)) {
       return emptySet()
     }
 
-    if (WelcomeScreenProjectProvider.Companion.isForceDisabledFileColors()) {
-      return WELCOME_CAPABILITIES_WITH_DISABLED_FILE_COLORS
-    }
-    else {
-      return WELCOME_CAPABILITIES
+    return buildSet {
+      add(ProjectFrameCapability.WELCOME_EXPERIENCE)
+      add(ProjectFrameCapability.SUPPRESS_BACKGROUND_ACTIVITIES)
+      add(ProjectFrameCapability.SUPPRESS_INDEXING_ACTIVITIES)
+
+      add(ProjectFrameCapability.SUPPRESS_VCS_UI)
+
+      if (WelcomeScreenProjectProvider.isForceDisabledFileColors()) {
+        add(ProjectFrameCapability.FORCE_DISABLE_FILE_COLORS)
+      }
     }
   }
 
@@ -32,14 +39,3 @@ internal class WelcomeScreenProjectFrameCapabilitiesProvider : ProjectFrameCapab
     return null
   }
 }
-
-private val WELCOME_CAPABILITIES: EnumSet<ProjectFrameCapability> =
-  EnumSet.of(
-    ProjectFrameCapability.WELCOME_EXPERIENCE,
-    ProjectFrameCapability.SUPPRESS_VCS_UI,
-  )
-
-private val WELCOME_CAPABILITIES_WITH_DISABLED_FILE_COLORS: EnumSet<ProjectFrameCapability> =
-  EnumSet.copyOf(WELCOME_CAPABILITIES).apply {
-    add(ProjectFrameCapability.FORCE_DISABLE_FILE_COLORS)
-  }

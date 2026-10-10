@@ -1,17 +1,21 @@
 // Copyright 2000-2017 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.jetbrains.python.inspections;
 
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
+
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.testFramework.LightProjectDescriptor;
 import com.jetbrains.python.fixtures.PyInspectionTestCase;
-import com.jetbrains.python.packaging.PyPIPackageCache;
+import com.jetbrains.python.fixtures.PyModuleLightProjectDescriptor;
+import com.jetbrains.python.fixtures.PyProjectStructureTestUtilKt;
 import com.jetbrains.python.packaging.PyRequirement;
 import com.jetbrains.python.packaging.common.PythonPackage;
 import com.jetbrains.python.packaging.management.RequirementsProviderType;
 import com.jetbrains.python.packaging.management.TestPythonPackageManager;
 import com.jetbrains.python.psi.LanguageLevel;
-import com.jetbrains.python.sdk.SdksKt;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import com.jetbrains.python.sdk.pipenv.PipEnvParser;
 import org.jetbrains.annotations.NotNull;
@@ -19,10 +23,20 @@ import org.jetbrains.annotations.NotNull;
 import java.util.Collections;
 import java.util.List;
 
+import static com.jetbrains.python.inspections.ModuleAssocToolKt.setAssociationToModuleAsync;
+import static com.jetbrains.python.packaging.management.TestPythonPackageManagerService.replacePyPiPackageCacheService;
 import static com.jetbrains.python.packaging.management.TestPythonPackageManagerService.replacePythonPackageManagerServiceWithTestInstance;
 
 
+@Subsystems.Inspections
+@Layers.Functional
 public class PyPackageRequirementsInspectionTest extends PyInspectionTestCase {
+  private static final LightProjectDescriptor PYTHON_MODULE_DESCRIPTOR = new PyModuleLightProjectDescriptor(LanguageLevel.getLatest());
+
+  @Override
+  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
+    return PYTHON_MODULE_DESCRIPTOR;
+  }
   @NotNull
   @Override
   protected Class<? extends PyInspection> getInspectionClass() {
@@ -34,11 +48,14 @@ public class PyPackageRequirementsInspectionTest extends PyInspectionTestCase {
   public void setUp() throws Exception {
     super.setUp();
     final Sdk sdk = PythonSdkUtil.findPythonSdk(myFixture.getModule());
-    SdksKt.setAssociationToModuleAsync(sdk, myFixture.getModule());
     assertNotNull(sdk);
+    setAssociationToModuleAsync(sdk, myFixture.getModule());
 
-    PyPIPackageCache.reload(List.of("opster", "clevercss", "django", "test3", "pyzmq", "markdown", "pytest", "django-simple-captcha"));
+    var cachedPackages = List.of("opster", "clevercss", "django", "test3", "pyzmq", "markdown", "pytest", "django-simple-captcha");
+
+    replacePyPiPackageCacheService(myFixture.getProject(), cachedPackages);
     replacePythonPackageManagerServiceWithTestInstance(myFixture.getProject(), List.of());
+    PyProjectStructureTestUtilKt.awaitPythonInterpreters(myFixture.getProject());
   }
 
   public void testPartiallySatisfiedRequirementsTxt() {
@@ -151,7 +168,7 @@ public class PyPackageRequirementsInspectionTest extends PyInspectionTestCase {
     myFixture.configureByText("requirements.txt", "pkg[extras]");
 
     final PyPackageRequirementsInspection inspection = new PyPackageRequirementsInspection();
-    inspection.getIgnoredPackages().add("pkg");
+    inspection.ignoredPackages.add("pkg");
 
     myFixture.enableInspections(inspection);
     myFixture.checkHighlighting(isWarning(), isInfo(), isWeakWarning());

@@ -2,6 +2,7 @@
 package com.intellij.terminal.frontend.action
 
 import com.intellij.ide.IdeEventQueue
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPromoter
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -10,10 +11,10 @@ import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
+import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.util.Key
-import com.intellij.terminal.frontend.view.impl.TerminalEventsHandler
-import com.intellij.terminal.frontend.view.impl.TimedKeyEvent
+import com.intellij.terminal.frontend.view.impl.TerminalKeyEventsHandler
 import com.intellij.terminal.frontend.view.impl.handleKeyEvent
 import org.jetbrains.plugins.terminal.TerminalBundle
 import java.awt.event.KeyEvent
@@ -22,7 +23,7 @@ import javax.swing.JComponent
 /**
  * Processes shortcuts of disabled terminal actions.
  *
- * If [com.intellij.terminal.frontend.TerminalEventDispatcher] lets the action system to process a key event,
+ * If [com.intellij.terminal.frontend.view.impl.TerminalEventDispatcher] lets the action system to process a key event,
  * it's possible that all terminal actions associated with the corresponding shortcut are disabled.
  * However, it's possible that there are some other platform (non-terminal) actions that have the same shortcut.
  * Yet, if the action isn't on the terminal's "allowed list," we must not allow it to be performed,
@@ -32,28 +33,29 @@ import javax.swing.JComponent
  * It is also promoted, so it's considered before other platform actions.
  */
 internal class SendShortcutToTerminalAction(
-  private val handler: TerminalEventsHandler,
+  private val handler: TerminalKeyEventsHandler,
 ) : DumbAwareAction() {
 
-  private var actions: List<AnAction> = emptyList()
+  private var actionIds: List<String> = emptyList()
 
   init {
     templatePresentation.putClientProperty(KEY, Unit)
   }
 
-  internal fun register(component: JComponent, actions: List<AnAction>) {
+  internal fun register(component: JComponent, actionIds: List<String>) {
+    val keymap = KeymapManager.getInstance().activeKeymap
     val terminalShortcuts = CustomShortcutSet(
-      *actions
-        .flatMap { it.shortcutSet.shortcuts.toList() }
+      *actionIds
+        .flatMap { keymap.getShortcuts(it).toList() }
         .toTypedArray()
     )
     registerCustomShortcutSet(terminalShortcuts, component)
-    this.actions = actions
+    this.actionIds = actionIds
   }
 
   internal fun unregister(component: JComponent) {
     unregisterCustomShortcutSet(component)
-    this.actions = emptyList()
+    this.actionIds = emptyList()
   }
 
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -72,8 +74,10 @@ internal class SendShortcutToTerminalAction(
       e.presentation.isEnabledAndVisible = false
       return
     }
-    for (action in actions) {
-      if (action.shortcutSet.shortcuts.contains(shortcut)) {
+    val keymap = KeymapManager.getInstance().activeKeymap
+    for (actionId in actionIds) {
+      if (keymap.getShortcuts(actionId).contains(shortcut)) {
+        val action = ActionManager.getInstance().getAction(actionId) ?: continue
         if (e.updateSession.presentation(action).isEnabled) {
           e.presentation.isEnabledAndVisible = false
           return
@@ -87,7 +91,7 @@ internal class SendShortcutToTerminalAction(
   override fun actionPerformed(e: AnActionEvent) {
     val event = e.inputEvent as? KeyEvent ?: return
     LOG.trace { "All actions bound to this shortcut are disabled, sending key event to terminal: $event" }
-    handler.handleKeyEvent(TimedKeyEvent(event))
+    handler.handleKeyEvent(event)
   }
 
   companion object {

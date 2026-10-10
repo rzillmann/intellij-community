@@ -57,6 +57,16 @@ interface RecentProjectsManager {
 
   fun hasPath(path: @SystemIndependent String?): Boolean = false
 
+  /**
+   * Returns the product-managed project identity path used for recent-project persistence and reopen.
+   *
+   * This path can differ from the project base directory; product implementations may return a
+   * project file such as a Rider `.sln` or Bazel project-view file. The default implementation
+   * returns `null` for implementations that do not expose such identity.
+   */
+  @ApiStatus.Internal
+  fun getProjectPath(project: Project): Path? = null
+
   suspend fun willReopenProjectOnStart(): Boolean = false
 
   @ApiStatus.Internal
@@ -69,7 +79,7 @@ interface RecentProjectsManager {
 
   // Change of recent projects
   interface RecentProjectsChange {
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun change()
   }
 
@@ -82,7 +92,7 @@ interface RecentProjectsManager {
     /**
      * Called after reopening the last projects
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun lastProjectsReopened(activeProject: Project)
   }
 }

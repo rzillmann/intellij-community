@@ -1,6 +1,4 @@
-// Copyright 2000-2017 JetBrains s.r.o.
-// Use of this source code is governed by the Apache 2.0 license that can be
-// found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.dataflow.scope.impl;
 
 import com.intellij.codeInsight.controlflow.Instruction;
@@ -36,14 +34,15 @@ import com.jetbrains.python.psi.PyReferenceExpression;
 import com.jetbrains.python.psi.PyTargetExpression;
 import com.jetbrains.python.psi.impl.PyAugAssignmentStatementNavigator;
 import com.jetbrains.python.psi.impl.PyCodeFragmentWithHiddenImports;
-import com.jetbrains.python.psi.impl.PyPsiUtils;
 import com.jetbrains.python.psi.impl.PyTypeCheckedElementVisitor;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -178,18 +177,19 @@ public class ScopeImpl implements Scope {
   }
 
   @Override
-  public @NotNull Collection<PsiNamedElement> getNamedElements(String name, boolean includeNestedGlobals) {
+  public @NotNull @Unmodifiable Collection<PsiNamedElement> getNamedElements(String name, boolean includeNestedGlobals) {
     if (myNamedElements == null || myNestedScopes == null) {
       collectDeclarations();
     }
-    final Collection<PsiNamedElement> elements = new ArrayList<>(myNamedElements.getOrDefault(name, List.of()));
-    if (includeNestedGlobals) {
-      for (Scope scope : myNestedScopes) {
-        ((ScopeImpl)scope).collectGlobals(name, elements);
-      }
+    final Collection<PsiNamedElement> elements = myNamedElements.getOrDefault(name, List.of());
+    if (!includeNestedGlobals) {
+      return Collections.unmodifiableCollection(elements);
     }
-    elements.forEach(PyPsiUtils::assertValid);
-    return elements;
+    final Collection<PsiNamedElement> allElements = new ArrayList<>(elements);
+    for (Scope scope : myNestedScopes) {
+      ((ScopeImpl)scope).collectGlobals(name, allElements);
+    }
+    return Collections.unmodifiableCollection(allElements);
   }
 
   private void collectGlobals(String name, @NotNull Collection<PsiNamedElement> results) {
@@ -352,7 +352,7 @@ public class ScopeImpl implements Scope {
       }
 
       private void processNamedElement(@NotNull PsiNamedElement element) {
-        namedElements.computeIfAbsent(element.getName(), __ -> new LinkedHashSet<>()).add(element);
+        namedElements.computeIfAbsent(element.getName(), _ -> new LinkedHashSet<>()).add(element);
       }
     });
 

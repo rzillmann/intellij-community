@@ -31,5 +31,7 @@ synchronized
 throws
 trait
 transient
+val
+var
 void
 volatile

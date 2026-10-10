@@ -11,6 +11,7 @@ import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.ErrorReportSubmitter
 import com.intellij.openapi.diagnostic.IdeaLoggingEvent
@@ -23,73 +24,30 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.util.Consumer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Component
+import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal val NOTIFY_SUCCESS_EACH_REPORT = AtomicBoolean(true) // dirty hack, reporter API does not support any optional args
+internal val SHOW_NEW_BUILD_DIALOG = AtomicBoolean(true) // ensures the "New Build Available" dialog is shown at most once per user action
 
-/**
- * This is an internal implementation of [ErrorReportSubmitter] which is used to report exceptions in IntelliJ platform
- * and plugins developed by JetBrains to processing at JetBrains.
- *
- * **It's not supposed to be used by third-party plugins.**
- * Third-party plugins need to provide their own implementations of [ErrorReportSubmitter].
- */
-@InternalIgnoreDependencyViolation
-open class ITNReporter internal constructor(private val postUrl: String?) : ErrorReportSubmitter() {
-  @ApiStatus.Internal
-  constructor() : this(postUrl = null)
+private val LOG = Logger.getInstance(ITNReporter::class.java)
 
-  override fun getReportActionText(): String = DiagnosticBundle.message("error.report.to.jetbrains.action")
-
-  override fun getPrivacyNoticeText(): String =
-    DiagnosticBundle.message("error.dialog.notice.anonymous")
-
-  @ApiStatus.OverrideOnly
-  override fun submit(
-    events: Array<IdeaLoggingEvent>,
-    additionalInfo: String?,
-    parentComponent: Component,
-    consumer: Consumer<in SubmittedReportInfo>
-  ): Boolean {
-    val errorBean = createReportBean(events[0], additionalInfo, autoReported = false)
-    val project = CommonDataKeys.PROJECT.getData(DataManager.getInstance().getDataContext(parentComponent))
-    return submit(project, errorBean, parentComponent, consumer::consume)
-  }
-
-  @ApiStatus.Internal
-  suspend fun submitAutomated(event: IdeaLoggingEvent): SubmittedReportInfo {
-    val errorBean = createReportBean(event, comment = "Automatically reported exception", autoReported = true)
-    return try {
-      val reportId = ITNProxy.sendError(errorBean, postUrl)
-      SubmittedReportInfo(ITNProxy.getBrowseUrl(reportId), reportId.toString(), SubmittedReportInfo.SubmissionStatus.NEW_ISSUE)
-    }
-    catch (_: Exception) {
-      SubmittedReportInfo(SubmittedReportInfo.SubmissionStatus.FAILED)
-    }
-  }
-
-  /**
-   * Used to enable error reporting even in release versions.
-   */
-  open fun showErrorInRelease(event: IdeaLoggingEvent): Boolean = false
-
-  private fun createReportBean(event: IdeaLoggingEvent, comment: String?, autoReported: Boolean) = ErrorBean(
-    event, comment, event.problematicPluginInfo?.pluginId?.idString, event.problematicPluginInfo?.name, event.problematicPluginInfo?.version,
-    IdeaLogger.ourLastActionId, autoReported
-  )
-
-  private fun submit(
+@Service
+internal class ITNReporterSubmitService(val coroutineScope: CoroutineScope) {
+  fun submit(
+    postUrl: URI?,
     project: Project?,
     errorBean: ErrorBean,
     parentComponent: Component,
     callback: (SubmittedReportInfo) -> Unit,
   ): Boolean {
-    service<ITNProxyCoroutineScopeHolder>().coroutineScope.launch {
+    coroutineScope.launch(DiagnosticDispatchers.Default) {
       try {
         val reportId = if (project != null) {
           withBackgroundProgress(project, DiagnosticBundle.message("title.submitting.error.report")) {
@@ -102,7 +60,7 @@ open class ITNReporter internal constructor(private val postUrl: String?) : Erro
         onSuccess(project, reportId, callback)
       }
       catch (e: Exception) {
-        onError(project, e, errorBean, parentComponent, callback)
+        onError(postUrl, project, e, errorBean, parentComponent, callback)
       }
     }
     return true
@@ -124,22 +82,24 @@ open class ITNReporter internal constructor(private val postUrl: String?) : Erro
   }
 
   private suspend fun onError(
+    postUrl: URI?,
     project: Project?,
     e: Exception,
     errorBean: ErrorBean,
     parentComponent: Component,
     callback: (SubmittedReportInfo) -> Unit
   ) {
-    val logger = Logger.getInstance(ITNReporter::class.java)
-    logger.info("reporting failed: ${e}")
-    logger.debug(e)
+    LOG.info("reporting failed: ${e}")
+    LOG.debug(e)
     withContext(Dispatchers.EDT) {
       if (e is UpdateAvailableException) {
-        val message = DiagnosticBundle.message("error.report.new.build.message", e.message)
-        val title = DiagnosticBundle.message("error.report.new.build.title")
-        val icon = Messages.getWarningIcon()
-        if (parentComponent.isShowing) Messages.showMessageDialog(parentComponent, message, title, icon)
-        else Messages.showMessageDialog(project, message, title, icon)
+        if (SHOW_NEW_BUILD_DIALOG.compareAndSet(true, false)) {
+          val message = DiagnosticBundle.message("error.report.new.build.message", e.message)
+          val title = DiagnosticBundle.message("error.report.new.build.title")
+          val icon = Messages.getWarningIcon()
+          if (parentComponent.isShowing) Messages.showMessageDialog(parentComponent, message, title, icon)
+          else Messages.showMessageDialog(project, message, title, icon)
+        }
         callback(SubmittedReportInfo(SubmittedReportInfo.SubmissionStatus.FAILED))
       }
       else if (e is CancellationException) {
@@ -149,10 +109,80 @@ open class ITNReporter internal constructor(private val postUrl: String?) : Erro
         val message = DiagnosticBundle.message("error.report.failed.message", e.message ?: e.javaClass.name)
         val title = DiagnosticBundle.message("error.report.failed.title")
         val result = MessageDialogBuilder.yesNo(title, message).ask(project)
-        if (!result || !submit(project, errorBean, parentComponent, callback)) {
+        if (!result || !submit(postUrl, project, errorBean, parentComponent, callback)) {
           callback(SubmittedReportInfo(SubmittedReportInfo.SubmissionStatus.FAILED))
         }
       }
     }
+  }
+}
+
+/**
+ * This is an internal implementation of [ErrorReportSubmitter] which is used to report exceptions in IntelliJ platform
+ * and plugins developed by JetBrains to processing at JetBrains.
+ *
+ * **The class is not supposed to be used by third-party plugins.**
+ * They need to provide their own implementations of [ErrorReportSubmitter].
+ */
+@InternalIgnoreDependencyViolation
+open class ITNReporter internal constructor(private val postUrl: URI?) : ErrorReportSubmitter() {
+  @ApiStatus.Internal
+  constructor() : this(postUrl = null)
+
+  override fun getReportActionText(): String = DiagnosticBundle.message("error.report.to.jetbrains.action")
+
+  override fun getPrivacyNoticeText(): String = DiagnosticBundle.message("error.dialog.notice.anonymous")
+
+  @ApiStatus.OverrideOnly
+  override fun submit(
+    events: Array<IdeaLoggingEvent>,
+    additionalInfo: String?,
+    parentComponent: Component,
+    consumer: Consumer<in SubmittedReportInfo>
+  ): Boolean {
+    val errorBean = createReportBean(events[0], additionalInfo, autoReported = false)
+    val project = CommonDataKeys.PROJECT.getData(DataManager.getInstance().getDataContext(parentComponent))
+    return submit(project, errorBean, parentComponent, consumer::consume)
+  }
+
+  @ApiStatus.Internal
+  suspend fun submitAutomated(event: IdeaLoggingEvent): SubmittedReportInfo {
+    val errorBean = createReportBean(event, comment = "Automatically reported exception", autoReported = true)
+    return try {
+      val reportId = ITNProxy.sendError(errorBean, postUrl)
+      SubmittedReportInfo(ITNProxy.getBrowseUrl(reportId), reportId.toString(), SubmittedReportInfo.SubmissionStatus.NEW_ISSUE)
+    }
+    catch (e: Exception) {
+      LOG.warn("Failed to submit exception automatically", e)
+      SubmittedReportInfo(SubmittedReportInfo.SubmissionStatus.FAILED)
+    }
+  }
+
+  /**
+   * Used to enable error reporting even in release versions.
+   */
+  open fun showErrorInRelease(event: IdeaLoggingEvent): Boolean = false
+
+  private fun createReportBean(event: IdeaLoggingEvent, comment: String?, autoReported: Boolean) = ErrorBean(
+    event, comment, event.problematicPluginInfo?.pluginId?.idString, event.problematicPluginInfo?.name, event.problematicPluginInfo?.version,
+    getLastActionId(event), autoReported
+  )
+
+  private fun getLastActionId(event: IdeaLoggingEvent): String? {
+    val throwable = event.throwable
+    if (throwable is Freeze) {
+      return throwable.lastActionId // we must record last action ID before the freeze finished
+    }
+
+    return IdeaLogger.ourLastActionId
+  }
+
+  private fun submit(
+    project: Project?,
+    errorBean: ErrorBean,
+    parentComponent: Component,
+    callback: (SubmittedReportInfo) -> Unit,
+  ): Boolean {
+    return service<ITNReporterSubmitService>().submit(postUrl, project, errorBean, parentComponent, callback)
   }
 }

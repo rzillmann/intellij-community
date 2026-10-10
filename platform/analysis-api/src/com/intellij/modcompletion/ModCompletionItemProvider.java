@@ -2,6 +2,9 @@
 package com.intellij.modcompletion;
 
 import com.intellij.codeInsight.completion.BaseCompletionParameters;
+import com.intellij.codeInsight.completion.CompletionContributor;
+import com.intellij.codeInsight.completion.CompletionParameters;
+import com.intellij.codeInsight.completion.CompletionProcess;
 import com.intellij.codeInsight.completion.CompletionSorter;
 import com.intellij.codeInsight.completion.CompletionType;
 import com.intellij.codeInsight.completion.PrefixMatcher;
@@ -16,6 +19,7 @@ import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.List;
 
@@ -52,10 +56,22 @@ public interface ModCompletionItemProvider extends PossiblyDumbAware {
   }
 
   /**
+   * @return the completion contributor class to attach this provider to;
+   * the completion items from this provider will be contributed right before the supplied contributor.
+   * This may help to retain the order in complex cases with different sorters when migration to {@link ModCompletionItemProvider} 
+   * is in progress and this provider was extracted from the specified anchor contributor, but the contributor still exists.
+   * Returns null if no anchor contributor is specified; in this case the provider will be executed before any classic contributors.
+   */
+  @ApiStatus.Internal
+  default @Nullable Class<? extends CompletionContributor> getAnchorContributor() {
+    return null;
+  }
+
+  /**
    * @param language language to get providers for
    * @return language-specific completion providers
    */
-  static List<ModCompletionItemProvider> forLanguage(Language language) {
+  static @Unmodifiable List<ModCompletionItemProvider> forLanguage(Language language) {
     return EP_NAME.forKey(language);
   }
 
@@ -78,13 +94,15 @@ public interface ModCompletionItemProvider extends PossiblyDumbAware {
    * @param type completion type
    */
   record CompletionContext(
+    CompletionProcess process,
     PsiFile originalFile,
     int offset,
     @Nullable PsiElement original,
     PsiElement element,
     PrefixMatcher matcher,
     int invocationCount,
-    CompletionType type
+    CompletionType type,
+    @Nullable CompletionParameters oldParameters
   )
     implements BaseCompletionParameters {
     /**
@@ -138,8 +156,19 @@ public interface ModCompletionItemProvider extends PossiblyDumbAware {
     }
 
     @Override
+    public CompletionProcess getProcess() {
+      return process;
+    }
+
+    @Override
     public int getInvocationCount() {
       return invocationCount();
+    }
+
+    @Override
+    public CompletionParameters asCompletionParameters() {
+      if (oldParameters != null) return oldParameters;
+      throw new UnsupportedOperationException("No CompletionParameters object available. Try to use BaseCompletionParameters instead.");
     }
   }
 }

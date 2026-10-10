@@ -23,7 +23,7 @@ import com.intellij.openapi.roots.libraries.PersistentLibraryKind
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.PsiFile
@@ -34,7 +34,6 @@ import com.intellij.util.ThrowableRunnable
 import org.jetbrains.kotlin.config.CompilerSettings
 import org.jetbrains.kotlin.config.IKotlinFacetSettings
 import org.jetbrains.kotlin.config.KotlinFacetSettingsProvider
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
 import org.jetbrains.kotlin.idea.core.util.toPsiFile
 import org.jetbrains.kotlin.idea.facet.getOrCreateFacet
 import org.jetbrains.kotlin.idea.facet.initializeIfNeeded
@@ -52,8 +51,7 @@ import kotlin.io.path.createDirectory
 import kotlin.io.path.div
 import kotlin.io.path.writeText
 
-abstract class AbstractMultiModuleTest : DaemonAnalyzerTestCase(),
-                                         ExpectedPluginModeProvider {
+abstract class AbstractMultiModuleTest : DaemonAnalyzerTestCase() {
 
     private var vfsDisposable: Ref<Disposable>? = null
 
@@ -64,14 +62,11 @@ abstract class AbstractMultiModuleTest : DaemonAnalyzerTestCase(),
     }
 
     override fun setUp() {
-        setUpWithKotlinPlugin { super.setUp() }
+        super.setUp()
         enableKotlinOfficialCodeStyle(project)
 
         vfsDisposable = allowProjectRootAccess(this)
     }
-
-    override val pluginMode: KotlinPluginMode
-        get() = KotlinPluginMode.K1
 
     // [TargetSupportException] can be thrown by the multiplatform test setup when a test artifact doesn't exist for the host platform.
     // The test should be ignored in such cases, but since JUnit3 doesn't provide such an option, we make them pass instead.
@@ -116,7 +111,7 @@ abstract class AbstractMultiModuleTest : DaemonAnalyzerTestCase(),
     }
 
     protected fun Module.addContentRoot(rootPath: Path): SourceFolder {
-        val root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(rootPath.toFile())!!
+        val root = StandardFileSystems.local().refreshAndFindFileByPath(rootPath.toFile().absolutePath)!!
         WriteCommandAction.writeCommandAction(module.project).run<RuntimeException> {
             root.refresh(false, true)
         }
@@ -165,7 +160,7 @@ abstract class AbstractMultiModuleTest : DaemonAnalyzerTestCase(),
             tmpRootDir.listFiles().forEach(transformContainedFiles)
         }
 
-        val virtualTempDir = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tmpRootDir)!!
+        val virtualTempDir = StandardFileSystems.local().refreshAndFindFileByPath(tmpRootDir.absolutePath)!!
         virtualTempDir.putUserData(sourceIOFile, sourceDirInTestData)
         virtualTempDir.refresh(false, isTestRoot)
         PsiTestUtil.addSourceRoot(module, virtualTempDir, isTestRoot)

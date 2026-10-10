@@ -1,26 +1,28 @@
 // Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.packaging.common
 
+import com.intellij.openapi.util.NlsSafe
 import com.jetbrains.python.packaging.PyPackage
 import com.jetbrains.python.packaging.PyPackageName
 import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.management.findPackageSpecification
-import com.jetbrains.python.packaging.pyRequirement
-import com.jetbrains.python.packaging.pyRequirementVersionSpec
+import com.intellij.python.requirements.pyRequirement
+import com.intellij.python.requirements.pyRequirementVersionSpec
 import com.jetbrains.python.packaging.repository.PyPackageRepository
+import com.jetbrains.python.packaging.repository.PyPiPackageRepository
 import com.jetbrains.python.packaging.requirement.PyRequirementRelation
-import com.jetbrains.python.packaging.requirement.PyRequirementVersionSpec
 import org.jetbrains.annotations.ApiStatus
-import org.jetbrains.annotations.Nls
-import javax.swing.Icon
+import java.net.URI
 import kotlin.collections.emptyList
 
-@ApiStatus.Internal
+@ApiStatus.Experimental
 @JvmInline
 value class PyDependencyGroupName(val name: String)
 
-@ApiStatus.Internal
+@ApiStatus.Experimental
 open class PythonPackage @JvmOverloads constructor(name: String, val version: String, val isEditableMode: Boolean, val dependencyGroup: PyDependencyGroupName? = null) {
+  @ApiStatus.Internal
+  var editableLocation: URI? = null
   companion object {
     private const val HASH_MULTIPLIER = 31
   }
@@ -31,8 +33,14 @@ open class PythonPackage @JvmOverloads constructor(name: String, val version: St
   val name: String = normalizedName.name
   val presentableName: String = name
 
-  @ApiStatus.Internal
-  open val sourceRepoIcon: Icon? = null
+  /**
+   * Repository the shared displayable-packages pipeline uses when the manager has no explicit
+   * specification for this package. Default is [PyPiPackageRepository]; a subclass whose
+   * repository is not PyPI (e.g. a conda-installed package) overrides.
+   */
+  @get:ApiStatus.Internal
+  open val defaultRepository: PyPackageRepository
+    get() = PyPiPackageRepository
 
   override fun toString(): String {
     return "PythonPackage(name='${this@PythonPackage.name}', version='$version')"
@@ -127,7 +135,7 @@ interface PythonPackageDetails {
   val availableVersions: List<String>
   val repository: PyPackageRepository
   val summary: String?
-  val description: String?
+  val description: @NlsSafe String?
   val descriptionContentType: String?
   val documentationUrl: String?
   fun toPackageSpecification(version: String? = null): PythonRepositoryPackageSpecification? =
@@ -140,7 +148,7 @@ data class PythonSimplePackageDetails(
   override val availableVersions: List<String> = emptyList(),
   override val repository: PyPackageRepository,
   override val summary: String? = null,
-  override val description: @Nls String? = null,
+  override val description: @NlsSafe String? = null,
   override val descriptionContentType: String? = null,
   override val documentationUrl: String? = null,
   val author: String? = null,
@@ -158,7 +166,7 @@ data class PythonSimplePackageDetails(
  * 2) [PyPackageRepository.findPackageSpecification]
  *    Use this method if you already have a specific repository instance and want to look up within it only.
  *    The following well-known public repositories are also available for direct access:
- *   - PyPI (https://pypi.org):  [com.jetbrains.python.packaging.repository.PyPIPackageRepository.findPackageSpecification]
+ *   - PyPI (https://pypi.org):  [com.jetbrains.python.packaging.repository.PyPiPackageRepository.findPackageSpecification]
  *   - Conda: [com.jetbrains.python.packaging.conda.CondaPackageRepository.findPackageSpecification]
  */
 @ApiStatus.Internal
@@ -167,17 +175,13 @@ data class PythonRepositoryPackageSpecification(
   val requirement: PyRequirement,
 ) {
   val name: String = requirement.name
-  val versionSpec: PyRequirementVersionSpec? = requirement.versionSpecs.firstOrNull()
 
-  val nameWithVersionSpec: String
-    get() = "$name${versionSpec?.presentableText ?: ""}"
-
-  val nameWithVersionsSpec: String
-    get() {
-      val versionSpecsString = requirement.versionSpecs.joinToString(",") { it.presentableText }
-      return "$name${versionSpecsString}"
-    }
-
+  /**
+   * The package name followed by its full PEP-440 specifier set, e.g. `pytest>=7.0,<8.0`.
+   * Every version spec is rendered: rendering only the first one silently drops the upper bound (PY-91457).
+   */
+  val nameWithVersionSpecs: String
+    get() = "$name${requirement.versionSpecs.joinToString(",") { it.presentableText }}"
 
   constructor(
     repository: PyPackageRepository,
@@ -189,16 +193,3 @@ data class PythonRepositoryPackageSpecification(
   )
 }
 
-@Deprecated(
-  "Use RepositoryPythonPackageSpecification instead",
-  replaceWith = ReplaceWith("RepositoryPythonPackageSpecification"),
-  level = DeprecationLevel.ERROR
-)
-interface PythonPackageSpecification
-
-@Deprecated(
-  "Use RepositoryPythonPackageSpecification instead",
-  replaceWith = ReplaceWith("RepositoryPythonPackageSpecification"),
-  level = DeprecationLevel.ERROR
-)
-interface PythonSimplePackageSpecification

@@ -1,11 +1,9 @@
 #  Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-import sys
-import re
-import typing
-from collections import OrderedDict
-
 import numpy as np
 import pandas as pd
+import typing
+import sys
+import re
 if sys.version_info < (3, 0):
     from collections import Iterable
 else:
@@ -194,11 +192,14 @@ def get_inspection_none_count(table):
         """Calculate missing values per column"""
         results_per_column = []
         for col, missing_count in cur_table.isna().sum().items():
-            if missing_count > 0:
-                results_per_column.append({
-                    "columnName": str(col),
-                    "value": str(missing_count)
-                })
+            try:
+                if missing_count > 0:
+                    results_per_column.append({
+                        "columnName": str(col),
+                        "value": str(missing_count)
+                    })
+            except:
+                pass
 
         is_triggered = len(results_per_column) > 0
         details = __create_per_column_details(results_per_column) if is_triggered else None
@@ -220,25 +221,29 @@ def get_inspection_duplicate_rows(table):
 def get_inspection_outliers(table):
     def _calculate_outliers(cur_table):
         results_per_column = []
-        for col in cur_table.columns:
-            if pd.api.types.is_numeric_dtype(cur_table[col]):
-                q1 = cur_table[col].quantile(0.25)
-                q3 = cur_table[col].quantile(0.75)
-                iqr = q3 - q1
-                lower_bound = q1 - 1.5 * iqr
-                upper_bound = q3 + 1.5 * iqr
+        for column_index, column_name in enumerate(cur_table.columns):
+            try:
+                column = cur_table.iloc[:, column_index]
+                if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+                    q1 = column.quantile(0.25)
+                    q3 = column.quantile(0.75)
+                    iqr = q3 - q1
+                    lower_bound = q1 - 1.5 * iqr
+                    upper_bound = q3 + 1.5 * iqr
 
-                # Boolean mask for outliers
-                mask = (cur_table[col] < lower_bound) | (cur_table[col] > upper_bound)
-                outliers_count = cur_table[col][mask].count()
+                    # Boolean mask for outliers
+                    mask = (column < lower_bound) | (column > upper_bound)
+                    outliers_count = column[mask].count()
 
-                if outliers_count > 0:
-                    results_per_column.append({
-                        "columnName": str(col),
-                        "value": str(outliers_count),
-                        "detailFirst": str(lower_bound),
-                        "detailSecond": str(upper_bound)
-                    })
+                    if outliers_count > 0:
+                        results_per_column.append({
+                            "columnName": str(column_name),
+                            "value": str(outliers_count),
+                            "detailFirst": str(lower_bound),
+                            "detailSecond": str(upper_bound)
+                        })
+            except:
+                pass
 
         is_triggered = len(results_per_column) > 0
         details = __create_per_column_details(results_per_column) if is_triggered else None
@@ -250,12 +255,16 @@ def get_inspection_outliers(table):
 def get_inspection_constant_columns(table):
     def _calculate_constant_columns(cur_table):
         results_per_column = []
-        for col in cur_table.columns:
-            if cur_table[col].nunique(dropna=False) == 1:
-                results_per_column.append({
-                    "columnName": str(col),
-                    "value": str(cur_table[col].iloc[0])
-                })
+        for column_index, column_name in enumerate(cur_table.columns):
+            try:
+                column = cur_table.iloc[:, column_index]
+                if column.nunique(dropna=False) == 1:
+                    results_per_column.append({
+                        "columnName": str(column_name),
+                        "value": str(column.iloc[0])
+                    })
+            except:
+                pass
 
         is_triggered = len(results_per_column) > 0
         details = __create_per_column_details(results_per_column) if is_triggered else None
@@ -277,7 +286,7 @@ def get_inspection_duplicate_column_names(table):
             if len(columns_indexes) > 1:
                 results_per_column_name.append({
                     "columnName": str(col),
-                    "value": "Indexes: %s" % (", ".join(columns_indexes))
+                    "value": "Columns: %s" % (", ".join(columns_indexes))
                 })
 
         is_triggered = len(results_per_column_name) > 0
@@ -330,9 +339,18 @@ def __define_format_function(format):
         return None
 
     if type(format) == str and format.startswith("%"):
-        return lambda x: format % x
+        if __is_valid_format_string(format):
+            return lambda x: format % x
 
     return None
+
+
+def __is_valid_format_string(str_with_format):
+    try:
+        format_re = re.compile(r'^%(\(\w+\))?[#0\- +]*\d*(?:\.\d+)?[hlL]?[diouxXeEfFgGcrs%]$')
+        return bool(format_re.match(str_with_format))
+    except:
+        return False
 
 
 def __analyze_column(column):
@@ -400,10 +418,16 @@ def __analyze_numeric_column(column):
             else:
                 return round(x, 3)
 
-        counts, bin_edges = np.histogram(column.dropna(), bins=ColumnVisualisationUtils.NUM_BINS)
+        counts, bin_edges, bins = [0], [0, 0], ColumnVisualisationUtils.NUM_BINS
+        try:
+            counts, bin_edges = np.histogram(column.dropna(), bins=bins)
+        except ValueError as e:
+            if "Too many bins for data range." in str(e):
+                bins = 1
+                counts, bin_edges = np.histogram(column.dropna(), bins=bins)
 
         # so the long dash will be correctly viewed both on Mac and Windows
-        bin_labels = ['{} {} {}'.format(format_function(bin_edges[i]), DASH_SYMBOL, format_function(bin_edges[i+1])) for i in range(ColumnVisualisationUtils.NUM_BINS)]
+        bin_labels = ['{} {} {}'.format(format_function(bin_edges[i]), DASH_SYMBOL, format_function(bin_edges[i+1])) for i in range(bins)]
         res = zip(bin_labels, counts)
     return __add_custom_key_value_separator(res)
 

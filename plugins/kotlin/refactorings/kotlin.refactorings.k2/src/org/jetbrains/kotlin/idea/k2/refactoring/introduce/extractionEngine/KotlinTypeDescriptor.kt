@@ -4,23 +4,30 @@ package org.jetbrains.kotlin.idea.k2.refactoring.introduce.extractionEngine
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.parentOfType
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
-import org.jetbrains.kotlin.analysis.api.components.allSupertypes
-import org.jetbrains.kotlin.analysis.api.components.createUseSiteVisibilityChecker
+import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.impl.KaDeclarationRendererForSource
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaAnonymousObjectSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.findClass
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
-import org.jetbrains.kotlin.analysis.api.symbols.typeParameters
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.analysis.api.types.allSupertypes
+import org.jetbrains.kotlin.analysis.api.types.builtinTypes
+import org.jetbrains.kotlin.analysis.api.types.commonSupertype
+import org.jetbrains.kotlin.analysis.api.types.isFunctionType
+import org.jetbrains.kotlin.analysis.api.types.isSuspendFunctionType
+import org.jetbrains.kotlin.analysis.api.types.semanticallyEquals
+import org.jetbrains.kotlin.analysis.api.types.typeCreation.typeCreator
+import org.jetbrains.kotlin.analysis.api.visibility.createUseSiteVisibilityChecker
 import org.jetbrains.kotlin.idea.k2.refactoring.extractFunction.Parameter
 import org.jetbrains.kotlin.idea.refactoring.introduce.extractionEngine.IExtractionData
 import org.jetbrains.kotlin.idea.refactoring.introduce.extractionEngine.IParameter
@@ -56,14 +63,14 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
 
     override fun createListType(argTypes: List<KaType>): KaType {
         return analyze(data.commonParent) {
-            buildClassType(StandardClassIds.List) {
-                val commonSupertype = if (argTypes.isNotEmpty()) argTypes.commonSupertype else builtinTypes.nullableAny
-                argument(commonSupertype)
+            typeCreator.classType(StandardClassIds.List) {
+                invariantTypeArgument {
+                    if (argTypes.isNotEmpty()) argTypes.commonSupertype else builtinTypes.nullableAny
+                }
             }
         }
     }
 
-    @OptIn(KaExperimentalApi::class)
     override fun createTuple(outputValues: List<OutputValue<KaType>>): KaType {
         analyze(data.commonParent) {
             val boxingClass = when (outputValues.size) {
@@ -72,9 +79,10 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
                 3 -> findClass(ClassId(StandardClassIds.BASE_KOTLIN_PACKAGE, Name.identifier("Triple")))!!
                 else -> return builtinTypes.unit
             }
-            return buildClassType(boxingClass) {
-                boxingClass.typeParameters.forEachIndexed { idx, s ->
-                    argument(outputValues[idx].valueType)
+            return typeCreator.classType(boxingClass) {
+                // All excessive type arguments are ignored, so it's safe to directly pass all elements of [outputValues]
+                outputValues.forEach { value ->
+                    invariantTypeArgument(value.valueType)
                 }
             }
         }
@@ -83,7 +91,6 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
     override fun returnType(ktNamedDeclaration: KtNamedDeclaration): KaType =
         analyze(data.commonParent) { (ktNamedDeclaration as KtDeclarationWithReturnType).returnType }
 
-    @OptIn(KaExperimentalApi::class)
     override fun renderForMessage(ktNamedDeclaration: KtNamedDeclaration): String {
         return analyze(data.commonParent) {
             ktNamedDeclaration.symbol.render(KaDeclarationRendererForSource.WITH_SHORT_NAMES)
@@ -98,7 +105,6 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
 
     }
 
-    @OptIn(KaExperimentalApi::class)
     override fun renderTypeWithoutApproximation(kotlinType: KaType): String {
         return analyze(data.commonParent) {
             kotlinType.render(position = Variance.INVARIANT)
@@ -111,7 +117,6 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
         }
     }
 
-    @OptIn(KaExperimentalApi::class)
     override fun renderType(
         type: KaType, isReceiver: Boolean, variance: Variance
     ): String = analyze(data.commonParent) {
@@ -136,7 +141,6 @@ class KotlinTypeDescriptor(private val data: IExtractionData) : TypeDescriptor<K
  * @return true if [typeToCheck] doesn't contain unresolved components in the scope of [scope] and is "denotable"
  */
 context(_: KaSession)
-@OptIn(KaExperimentalApi::class)
 fun isResolvableInScope(
     typeToCheck: KaType,
     scope: PsiElement,
@@ -146,7 +150,6 @@ fun isResolvableInScope(
 }
 
 context(_: KaSession)
-@OptIn(KaExperimentalApi::class)
 fun getUnResolvableInScope(
     typeToCheck: KaType,
     scope: PsiElement,

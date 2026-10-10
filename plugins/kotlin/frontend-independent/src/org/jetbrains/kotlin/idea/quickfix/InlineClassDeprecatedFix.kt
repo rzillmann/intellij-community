@@ -5,9 +5,11 @@ import com.intellij.codeInspection.util.IntentionName
 import com.intellij.modcommand.ActionContext
 import com.intellij.modcommand.ModPsiUpdater
 import com.intellij.modcommand.Presentation
-import com.intellij.modcommand.PsiUpdateModCommandAction
 import org.jetbrains.kotlin.idea.base.facet.platform.platform
+import org.jetbrains.kotlin.idea.base.psi.addModifierKeyword
+import org.jetbrains.kotlin.idea.base.psi.removeModifierKeyword
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
+import org.jetbrains.kotlin.idea.codeinsight.api.applicable.intentions.KotlinPsiUpdateModCommandAction
 import org.jetbrains.kotlin.idea.codeinsight.utils.StandardKotlinNames
 import org.jetbrains.kotlin.idea.util.addAnnotation
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -19,7 +21,7 @@ import org.jetbrains.kotlin.psi.KtModifierListOwner
 
 class InlineClassDeprecatedFix(
     element: KtModifierListOwner,
-) : PsiUpdateModCommandAction<KtModifierListOwner>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtModifierListOwner>(element) {
 
     @IntentionName
     private val text = KotlinBundle.message(
@@ -27,17 +29,17 @@ class InlineClassDeprecatedFix(
         (if (element.containingKtFile.hasJvmTarget()) "@JvmInline " else "") + "value"
     )
 
-    override fun getPresentation(context: ActionContext, element: KtModifierListOwner): Presentation = Presentation.of(text)
+    override fun getActionPresentation(context: ActionContext, element: KtModifierListOwner): Presentation = Presentation.of(text)
 
     override fun getFamilyName(): String = KotlinBundle.message("replace.modifier")
 
     override fun invoke(
-        actionContext: ActionContext,
+        context: ActionContext,
         element: KtModifierListOwner,
         updater: ModPsiUpdater,
     ) {
-        element.removeModifier(KtTokens.INLINE_KEYWORD)
-        element.addModifier(KtTokens.VALUE_KEYWORD)
+        element.removeModifierKeyword(KtTokens.INLINE_KEYWORD)
+        element.addModifierKeyword(KtTokens.VALUE_KEYWORD)
         if (element.containingKtFile.hasJvmTarget()) {
             element.addAnnotation(ClassId.topLevel(StandardKotlinNames.Jvm.JvmInline))
         }

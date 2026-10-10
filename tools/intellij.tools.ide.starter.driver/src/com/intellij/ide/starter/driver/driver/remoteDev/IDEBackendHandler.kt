@@ -11,7 +11,6 @@ import com.intellij.ide.starter.driver.engine.DriverOptions
 import com.intellij.ide.starter.driver.engine.LocalDriverRunner
 import com.intellij.ide.starter.ide.IDERemDevTestContext
 import com.intellij.ide.starter.ide.IDETestContext
-import com.intellij.ide.starter.project.NoProject
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDERunContext
 import com.intellij.openapi.diagnostic.LogLevel
@@ -27,19 +26,15 @@ internal class IDEBackendHandler(
   companion object {
     internal fun Driver.remoteDevDirectLink(): String {
       return waitNotNull("Join link", 20.seconds) {
-        service(UnattendedModeManagerImpl::class).remoteDevDirectLink()
+        val service = runCatching { service(UnattendedModeManagerImpl::class).also {it.remoteDevDirectLink()} }
+          .getOrElse { service(UnattendedModeManagerImplFallback::class) }
+        service.remoteDevDirectLink()
       }
     }
   }
 
-  private fun buildBackendCommandLine(): (IDERunContext) -> IDECommandLine {
-    return { _: IDERunContext ->
-      if (ideRemDevTestContext.testCase.projectInfo == NoProject) IDECommandLine.Args(listOf("serverMode"))
-      else IDECommandLine.OpenTestCaseProject(ideRemDevTestContext, listOf("serverMode"))
-    }
-  }
-
   fun run(
+    commandLine: IDECommandLine,
     commands: Iterable<MarshallableCommand>,
     runTimeout: Duration,
     useStartupScript: Boolean,
@@ -47,7 +42,7 @@ internal class IDEBackendHandler(
     expectedKill: Boolean,
     expectedExitCode: Int,
     collectNativeThreads: Boolean,
-    pauseOnIndexing: Duration? = null,
+    pauseOnIndicators: Duration? = null,
     configure: IDERunContext.() -> Unit = {},
   ): BackgroundRun {
     if (ConfigurationStorage.useInstaller()) {
@@ -56,7 +51,7 @@ internal class IDEBackendHandler(
 
     applyBackendVMOptionsPatch()
     return LocalDriverRunner().runIdeWithDriver(context = ideRemDevTestContext,
-                                                commandLine = buildBackendCommandLine(),
+                                                commandLine = commandLine,
                                                 commands = commands,
                                                 runTimeout = runTimeout,
                                                 useStartupScript = useStartupScript,
@@ -64,7 +59,7 @@ internal class IDEBackendHandler(
                                                 expectedKill = expectedKill,
                                                 expectedExitCode = expectedExitCode,
                                                 collectNativeThreads = collectNativeThreads,
-                                                pauseOnIndexing = pauseOnIndexing) {
+                                                pauseOnIndicators = pauseOnIndicators) {
       configure(this)
     }
   }
@@ -85,8 +80,16 @@ internal class IDEBackendHandler(
   }
 
   @Remote(value = "com.jetbrains.rdserver.unattendedHost.connection.UnattendedModeManagerImpl",
-          plugin = "com.jetbrains.remoteDevelopment")
+          plugin = "com.jetbrains.remoteDevelopment/intellij.platform.remoteController.backend")
   interface UnattendedModeManagerImpl {
     fun remoteDevDirectLink(): String?
   }
+
+  /**
+   * Needed for compatibility of 262 driver with older version of IDE.
+   * e.g. for update tests.
+   */
+  @Remote(value = "com.jetbrains.rdserver.unattendedHost.connection.UnattendedModeManagerImpl",
+          plugin = "com.jetbrains.remoteDevelopment")
+  interface UnattendedModeManagerImplFallback : UnattendedModeManagerImpl
 }

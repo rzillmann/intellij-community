@@ -1,8 +1,10 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.newProject
 
+import com.jetbrains.python.sdk.asPyProjectAddingFacet
 import com.intellij.ide.highlighter.ModuleFileType
 import com.intellij.ide.wizard.AbstractNewProjectWizardStep
+import com.intellij.ide.wizard.GitNewProjectWizardData.Companion.gitData
 import com.intellij.ide.wizard.NewProjectWizardBaseData
 import com.intellij.ide.wizard.NewProjectWizardBaseData.Companion.baseData
 import com.intellij.ide.wizard.NewProjectWizardStep
@@ -11,7 +13,9 @@ import com.intellij.openapi.observable.properties.GraphProperty
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.ui.dsl.builder.Panel
+import com.jetbrains.python.DEFAULT_EEL_FOR_NEW_PROJECTS
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.PythonModuleTypeBase
 import com.jetbrains.python.errorProcessing.ErrorSink
@@ -21,10 +25,9 @@ import com.jetbrains.python.onFailure
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.add.v2.PySdkCreator
 import com.jetbrains.python.sdk.add.v2.PythonSdkPanelBuilderAndSdkCreator
-import com.jetbrains.python.sdk.configurePythonSdk
+import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
 import com.jetbrains.python.sdk.moduleIfExists
-import com.jetbrains.python.sdk.pythonSdkConfigurationMutex
-import com.jetbrains.python.util.ShowingMessageErrorSync
+import com.jetbrains.python.sdk.runWithSdkConfigurationLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -72,11 +75,11 @@ private fun <T> GraphProperty<T>.toFlow(): Flow<T> {
  * It works for both PyCharm (where the *.iml file resides in .idea/ directory and the SDK is set for the project) and other
  * IntelliJ-based IDEs (where the *.iml file resides in the module directory and the SDK is set for the module).
  */
-class NewPythonProjectStep(parent: NewProjectWizardStep, val createPythonModuleStructure: Boolean)
-  : AbstractNewProjectWizardStep(parent),
-    NewProjectWizardBaseData by parent.baseData!!,
-    NewProjectWizardPythonData {
-  constructor(parent: NewProjectWizardStep) : this(parent, false) // a separated constructor was made for compatibility with existing plugins
+class NewPythonProjectStep(parent: NewProjectWizardStep, val createPythonModuleStructure: Boolean) : AbstractNewProjectWizardStep(parent),
+                                                                                                     NewProjectWizardBaseData by parent.baseData!!,
+                                                                                                     NewProjectWizardPythonData {
+  constructor(parent: NewProjectWizardStep) : this(parent,
+                                                   false) // a separated constructor was made for compatibility with existing plugins
 
   override val pythonSdkProperty: GraphProperty<Sdk?> = propertyGraph.property(null)
   override var pythonSdk: Sdk? by pythonSdkProperty
@@ -85,8 +88,12 @@ class NewPythonProjectStep(parent: NewProjectWizardStep, val createPythonModuleS
 
   private var intellijModule: Module? = null
   private lateinit var pySdkCreator: PySdkCreator
-  private val errorSink: ErrorSink = ShowingMessageErrorSync
+  private val errorSink: ErrorSink = ErrorSink()
 
+  /**
+   * We only support new projets on local eel in Idea. To create remote projects, use Pycharm.
+   */
+  private val theOnlySupportedEel = DEFAULT_EEL_FOR_NEW_PROJECTS
   private val projectPathFlows = ProjectPathFlows.create(
     pathProperty.toFlow().combine(nameProperty.toFlow()) { dirPath, projectName ->
       try {
@@ -95,16 +102,14 @@ class NewPythonProjectStep(parent: NewProjectWizardStep, val createPythonModuleS
       catch (_: InvalidPathException) {
         "$dirPath$SystemPathSeparator$projectName"
       }
-    }
+    }, onlyAllowPathsOn = theOnlySupportedEel.descriptor
   )
 
   override fun setupUI(builder: Panel) {
     val onShowTrigger = object : JComponent() {}
     builder.row { cell(onShowTrigger) }
 
-    val sdkPanelBuilder = PythonSdkPanelBuilderAndSdkCreator(
-        module = null,
-    )
+    val sdkPanelBuilder = PythonSdkPanelBuilderAndSdkCreator(eel = theOnlySupportedEel)
 
     sdkPanelBuilder.buildPanel(builder, projectPathFlows)
     sdkPanelBuilder.onShownInitialization(onShowTrigger)
@@ -121,23 +126,25 @@ class NewPythonProjectStep(parent: NewProjectWizardStep, val createPythonModuleS
     }
 
     moduleOrProject.moduleIfExists?.takeIf { createPythonModuleStructure }?.let { module ->
+      // What the shared Git step of this wizard was left at, so that a tool scaffolding the project does not create a
+      // repository against it (PY-92436). Absent step — no git4idea, or an added module rather than a new project —
+      // reads as unchecked, which is what the wizard itself would then do.
+      val createGitRepository = gitData?.git == true
       runWithModalProgressBlocking(project, PyBundle.message("python.sdk.creating.python.module.structure")) {
-        pySdkCreator.createPythonModuleStructure(module).onFailure {
+        pySdkCreator.createPythonModuleStructure(module, createGitRepository).onFailure {
           errorSink.emit(it, project)
         }
       }
     }
 
-    runWithModalProgressBlocking(project, PyBundle.message("python.sdk.creating.python.sdk")) {
-      project.pythonSdkConfigurationMutex.withLock {
-        val (sdk, _) = pySdkCreator.getSdk(moduleOrProject).getOr {
-          errorSink.emit(it.error, project)
-          return@withLock
-        }
-        pythonSdk = sdk
-        moduleOrProject.moduleIfExists?.let { module ->
-          configurePythonSdk(project, module, sdk)
-        }
+    runWithSdkConfigurationLock(project) {
+      val (pythonInterpreter, _) = pySdkCreator.getSdk(moduleOrProject).getOr {
+        errorSink.emit(it.error, project)
+        return@runWithSdkConfigurationLock
+      }
+      pythonSdk = pythonInterpreter.getSdkAPI()
+      moduleOrProject.moduleIfExists?.let { module ->
+        module.asPyProjectAddingFacet()?.setPythonInterpreter(pythonInterpreter)
       }
     }
   }

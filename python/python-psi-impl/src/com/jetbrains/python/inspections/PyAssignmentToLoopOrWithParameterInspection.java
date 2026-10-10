@@ -1,4 +1,4 @@
-// Copyright 2000-2017 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
 import com.intellij.codeInspection.LocalInspectionToolSession;
@@ -74,7 +74,7 @@ public final class PyAssignmentToLoopOrWithParameterInspection extends PyInspect
             continue;
           }
           registerProblem(declaredVar,
-                          PyPsiBundle.message("INSP.assignment.to.loop.or.with.parameter", declaredVar.getText()));
+                          PyPsiBundle.problemMessage("INSP.assignment.to.loop.or.with.parameter", declaredVar.getText()));
         }
       }
     }

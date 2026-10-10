@@ -16,16 +16,21 @@ import org.jetbrains.intellij.build.MacDistributionCustomizer
 import org.jetbrains.intellij.build.NativeBinaryDownloader
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.WindowsDistributionCustomizer
-import org.jetbrains.intellij.build.impl.LibraryPackMode
+import org.jetbrains.intellij.build.impl.BuildUtils.checkedReplace
 import org.jetbrains.intellij.build.impl.PlatformLayout
+import org.jetbrains.intellij.build.impl.PluginLayout
+import org.jetbrains.intellij.build.impl.PluginVersionEvaluatorResult
+import org.jetbrains.intellij.build.productLayout.CommunityModuleSets
+import org.jetbrains.intellij.build.productLayout.CommunityProductFragments
 import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
+import org.jetbrains.intellij.build.productLayout.productModules
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.extension
 
-private val javaCompiler: (PlatformLayout, BuildContext) -> Unit = { layout, _ ->
+private val javaCompiler: (PlatformLayout) -> Unit = { layout ->
     for (name in listOf(
         "intellij.java.compiler.antTasks",
         "intellij.java.guiForms.compiler",
@@ -51,14 +56,17 @@ class MPSProperties : JetBrainsProductProperties() {
             "intellij.platform.starter",
             "intellij.idea.community.customization",
             "intellij.java.ide.resources",
-            "intellij.platform.whatsNew",
+            "intellij.platform.buildData",
             "intellij.platform.configurationStore.impl",
+            "intellij.platform.diagnostic.startUpPerformanceReporter",
+            "intellij.platform.jps.build.javac.rt",
             "intellij.platform.resources",
             "intellij.platform.resources.en",
             "intellij.platform.ide.codeinsight.inline",
             "intellij.platform.ide.recentProjects",
             "intellij.platform.ide.util.netty",
             "intellij.platform.util.diff",
+            "intellij.platform.util.text.matching",
             "intellij.platform.syntax.psi",
             "intellij.json.syntax",
         )
@@ -71,17 +79,18 @@ class MPSProperties : JetBrainsProductProperties() {
             "intellij.java.ide.customization",
             "intellij.json",
             "intellij.copyright",
-            "intellij.mcpserver",
+            "intellij.mcpserver.plugin",
             "intellij.properties",
             "intellij.terminal",
-            "intellij.tasks.core",
             "intellij.vcs.git",
             "intellij.vcs.svn",
             "intellij.vcs.github",
             "intellij.vcs.git.commit.modal",
-            "intellij.ant",
+            //"intellij.ant",
             "intellij.sh.plugin",
             "intellij.markdown",
+            "intellij.mermaid",
+            "intellij.yaml",
             "intellij.grazie",
         )
 
@@ -92,15 +101,14 @@ class MPSProperties : JetBrainsProductProperties() {
         productLayout.buildAllCompatiblePlugins = false
         productLayout.compatiblePluginsToIgnore = persistentListOf("intellij.java.plugin")
 
-        val pluginLayouts = productLayout.pluginLayouts + JavaPluginLayout.javaPlugin()
-        productLayout.pluginLayouts = pluginLayouts.toPersistentList()
+        val previousPluginLayouts = productLayout.pluginLayouts
+        productLayout.pluginLayouts = lazy {
+            (previousPluginLayouts.value + JavaPluginLayout.javaPlugin(patchPluginXml())).toPersistentList()
+        }
 
-        productLayout.addPlatformSpec { layout, _ ->
-
+        productLayout.addPlatformSpec { layout ->
             for (moduleName in listOf("intellij.platform.testFramework", "intellij.platform.testFramework.common", "intellij.java.testFramework", "intellij.platform.testFramework.core", "intellij.platform.testFramework.teamCity")) {
-                if (!productLayout.productApiModules.contains(moduleName)) {
-                    layout.withModule(moduleName, "testFramework.jar")
-                }
+              layout.withModule(moduleName, "testFramework.jar")
             }
 
             // Contains the expanded plugin.xml inside
@@ -110,13 +118,9 @@ class MPSProperties : JetBrainsProductProperties() {
 
             layout.excludeFromModule("intellij.platform.testFramework", "mockito-extensions/**")
 
-            layout.withModule("intellij.java.rt", "idea_rt.jar")
-            layout.withProjectLibrary("Eclipse", LibraryPackMode.MERGED)
-            layout.withProjectLibrary("JUnit4", LibraryPackMode.STANDALONE_MERGED)
-            layout.withProjectLibrary("http-client", LibraryPackMode.MERGED)
-            layout.withoutProjectLibrary("Ant")
-            layout.withoutProjectLibrary("Gradle")
-            layout.withProjectLibrary("maven-resolver-provider", LibraryPackMode.STANDALONE_MERGED)
+            layout.withProjectLibrary("Eclipse", "lib.jar", "withProjectLibrary")
+            // the JPS build process reads the library from lib/; the wrapper module itself ships with the aether dependency resolver plugin
+            layout.withModuleLibrary("maven-resolver-provider", "intellij.libraries.maven.resolver.provider", "")
         }
 
         modulesToCompileTests = persistentListOf(
@@ -128,7 +132,7 @@ class MPSProperties : JetBrainsProductProperties() {
         buildSourcesArchive = true
     }
 
-    override suspend fun copyAdditionalFiles(targetDir: Path, context: BuildContext) {
+    override fun copyAdditionalFiles(targetDir: Path, context: BuildContext) {
         val communityHome = COMMUNITY_ROOT.communityRoot
         FileSet(Path.of("$communityHome/lib/ant")).includeAll().copyToDir(Path.of("$targetDir/lib/ant"))
 
@@ -155,7 +159,7 @@ class MPSProperties : JetBrainsProductProperties() {
         generateBuildTxt(context, Path.of("$targetDir/lib"))
     }
 
-    private suspend fun copyExecutables(context: BuildContext, targetDirectory: Path) {
+    private fun copyExecutables(context: BuildContext, targetDirectory: Path) {
         Files.createDirectories(Path.of("$targetDirectory/build/resources"))
         for (osFamily in OsFamily.entries) {
             for (arch in JvmArchitecture.entries) {
@@ -180,7 +184,43 @@ class MPSProperties : JetBrainsProductProperties() {
     override val customProductCode: String
         get() = "MPS"
 
-    override fun getProductContentDescriptor(): ProductModulesContentSpec? = null
+    override fun getProductContentDescriptor(): ProductModulesContentSpec = productModules {
+        alias("com.intellij.modules.java-capable")
+
+        include(CommunityProductFragments.platformCoreFragment())
+
+        moduleSet(CommunityModuleSets.ideCommon())
+        // the bundled Compose plugin needs the Compose runtime
+        moduleSet(CommunityModuleSets.composeRuntime())
+        moduleSet(CommunityModuleSets.platformResourceDefaults())
+
+        module("intellij.platform.whatsNew")
+        module("intellij.ide.startup.importSettings")
+        // the sqlite JDBC driver `importSettings` needs; private, so plugins bundle their own copy of it
+        privateModule("intellij.libraries.sqlite")
+
+        // `productImplementationModules` holds `intellij.platform.jps.build.javac.rt`, which depends on this wrapper.
+        // The declaration keeps the plugin model the only truth for packaging, so `validateImplicitPlatformModule` passes.
+        embeddedModule("intellij.libraries.jps.javac.extension")
+
+        // The platform layout holds `intellij.tools.testsBootstrap`, which depends on these wrappers. The same rule applies.
+        embeddedModule("intellij.libraries.hamcrest")
+        embeddedModule("intellij.libraries.junit4")
+        embeddedModule("intellij.libraries.junit6")
+        embeddedModule("intellij.libraries.junit6.jupiter")
+        embeddedModule("intellij.libraries.junit6.launcher")
+        embeddedModule("intellij.libraries.junit6.vintage")
+        embeddedModule("intellij.libraries.opentest4j")
+
+        module("intellij.platform.customization.min")
+        module("intellij.idea.customization.base")
+
+        embeddedModule("intellij.idea.community.ide.customization")
+
+      module("intellij.platform.ide.nonModalWelcomeScreen")
+      module("intellij.platform.ide.nonModalWelcomeScreen.frontend")
+      module("intellij.platform.ide.nonModalWelcomeScreen.backend")
+    }
 
     override fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String {
         return "MPS${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
@@ -192,13 +232,9 @@ class MPSProperties : JetBrainsProductProperties() {
         return MPSWindowsDistributionCustomizer(MPSBuilder.MPS_HOME)
     }
 
-    override fun createLinuxCustomizer(projectHome: String): LinuxDistributionCustomizer? {
-        return null
-    }
+    override fun createLinuxCustomizer(projectHome: Path): LinuxDistributionCustomizer? = null
 
-    override fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer? {
-        return null
-    }
+    override fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer? = null
 
     private class MPSWindowsDistributionCustomizer(projectHome: Path) : WindowsDistributionCustomizer() {
         override val fileAssociations: List<String>
@@ -215,4 +251,35 @@ class MPSProperties : JetBrainsProductProperties() {
             installerImagesPath = projectHome.resolve("build/resources")
         }
     }
+
+    private fun patchPluginXml(): (PluginLayout.PluginLayoutSpec) -> Unit = { spec ->
+      // The MPS version is not SemVer and not the IDE build scheme, so the descriptor version check must not run on it.
+      spec.semanticVersioning = false
+      spec.withCustomVersion { _, context ->
+        PluginVersionEvaluatorResult(pluginVersion = mpsJavaPluginVersion(context.pluginBuildNumber))
+      }
+      spec.withRawPluginXmlPatcher { text, _ -> replaceJavaPluginTail(text) }
+    }
+}
+
+/** `X.Y.Z` becomes `X.100Y.Z-MPS`. */
+private fun mpsJavaPluginVersion(ideBuildVersion: String): String {
+  return checkedReplace(oldText = ideBuildVersion, regex = """([^.]+)\.([^.]+)\.?(.*)""", newText = "$1.100$2.$3-MPS")
+}
+
+/**
+ * Replaces the source descriptor from `<content namespace="jetbrains">` to the end with the tail of the checked-in
+ * manifest. The tail states every content module with an inline descriptor, so the build embeds nothing into it.
+ */
+private fun replaceJavaPluginTail(text: String): String {
+  val regex = """(?m)(?s)(.*)<content namespace="jetbrains">(.+)</idea-plugin>(\n*)"""
+  val patchedManifestContent = MPSProperties::class.java.classLoader.getResourceAsStream("java-impl.jar/META-INF/plugin.xml")?.use {
+    it.bufferedReader().readText()
+  } ?: throw IllegalStateException("Failed to resolve plugin xml")
+  val matchResult = Regex(regex).matchEntire(patchedManifestContent) ?: throw IllegalStateException("Failed to match regex")
+  return checkedReplace(
+    oldText = text,
+    regex = regex,
+    newText = """$1<content namespace="jetbrains">${matchResult.groups[2]?.value}</idea-plugin>$3""",
+  )
 }

@@ -1,20 +1,16 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.frontend
 
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.platform.debugger.impl.shared.proxy.XBreakpointManagerProxy
-import com.intellij.platform.debugger.impl.shared.proxy.XLightLineBreakpointProxy
+import com.intellij.platform.debugger.impl.frontend.breakpoints.CommonBreakpointGutterIconRenderer
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointHighlighterRange
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointInstallationInfo
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointTypeProxy
 import com.intellij.platform.util.coroutines.childScope
-import com.intellij.xdebugger.SplitDebuggerMode
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement
-import com.intellij.xdebugger.impl.breakpoints.CommonBreakpointGutterIconRenderer
-import com.intellij.xdebugger.impl.breakpoints.XBreakpointVisualRepresentation
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -28,16 +24,16 @@ internal class FrontendXLightLineBreakpoint(
   parentCs: CoroutineScope,
   override val type: XLineBreakpointTypeProxy,
   private val installationInfo: XLineBreakpointInstallationInfo,
-  private val breakpointManager: XBreakpointManagerProxy,
-) : XLightLineBreakpointProxy {
+  private val breakpointManager: FrontendXBreakpointManager,
+) : FrontendXLineBreakpointVisualizable {
   private val cs = parentCs.childScope("FrontendXLightLineBreakpoint")
 
-  private val visualRepresentation = XBreakpointVisualRepresentation(cs, this, SplitDebuggerMode.isSplitDebugger(), breakpointManager)
+  override val visualRepresentation = XBreakpointVisualRepresentation(cs, this)
 
   init {
     // TODO IJPL-185322: let's add loading icon if light breakpoint is alive for more than ~300ms
     cs.launch(Dispatchers.EDT) {
-      breakpointManager.getLineBreakpointManager().breakpointChanged(this@FrontendXLightLineBreakpoint)
+      breakpointManager.getLineBreakpointVisualizationManager().breakpointChanged(this@FrontendXLightLineBreakpoint)
     }
   }
 
@@ -63,7 +59,7 @@ internal class FrontendXLightLineBreakpoint(
     return installationInfo.position.line
   }
 
-  override fun getPlacement(): XLineBreakpointPlacement {
+  override fun getPlacement(): XLineBreakpointVerticalPlacement {
     return installationInfo.placement
   }
 
@@ -79,19 +75,15 @@ internal class FrontendXLightLineBreakpoint(
     // Do nothing for light breakpoint
   }
 
-  override fun createGutterIconRenderer(): GutterIconRenderer? {
+  override fun getGutterIconRenderer(): GutterIconRenderer {
     return FrontendXLightBreakpointGutterIconRenderer(this)
-  }
-
-  override fun doUpdateUI(callOnUpdate: () -> Unit) {
-    visualRepresentation.doUpdateUI(callOnUpdate)
   }
 
   private class FrontendXLightBreakpointGutterIconRenderer(
     private val lightBreakpoint: FrontendXLightLineBreakpoint,
   ) : CommonBreakpointGutterIconRenderer() {
     override fun getVerticalAlignment(): VerticalAlignment {
-      return if (lightBreakpoint.getPlacement() == XLineBreakpointPlacement.INTER_LINE) {
+      return if (lightBreakpoint.getPlacement() == XLineBreakpointVerticalPlacement.INTER_LINE) {
         VerticalAlignment.BETWEEN_LINES
       }
       else {

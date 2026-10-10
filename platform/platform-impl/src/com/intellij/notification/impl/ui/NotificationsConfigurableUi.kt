@@ -1,20 +1,19 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.notification.impl.ui
 
-import com.intellij.ide.GeneralSettings
+import com.intellij.icons.AllIcons
 import com.intellij.ide.IdeBundle
-import com.intellij.ide.ui.UISettingsListener
-import com.intellij.notification.NotificationAnnouncingMode
+import com.intellij.ide.soundSignals.PendingSoundSignals
+import com.intellij.ide.soundSignals.isSoundSignalsFeatureEnabled
 import com.intellij.notification.NotificationGroup
+import com.intellij.notification.NotificationLocation
 import com.intellij.notification.impl.NotificationsConfigurationImpl
-import com.intellij.notification.impl.isNotificationAnnouncerFeatureAvailable
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.options.ConfigurableUi
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.text.NaturalComparator
+import com.intellij.ui.AncestorListenerAdapter
 import com.intellij.ui.ListSpeedSearch
 import com.intellij.ui.ScrollingUtil
 import com.intellij.ui.components.JBList
@@ -25,13 +24,16 @@ import com.intellij.ui.dsl.builder.TopGap
 import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.dsl.listCellRenderer.listCellRenderer
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.layout.selected
+import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.Nullable
 import javax.accessibility.AccessibleContext
+import javax.swing.Icon
 import javax.swing.JCheckBox
 import javax.swing.ListSelectionModel
-
+import javax.swing.event.AncestorEvent
 
 /**
  * @author Konstantin Bulenkov
@@ -54,19 +56,7 @@ internal class NotificationsConfigurableUi(settings: NotificationsConfigurationI
   private lateinit var useSystemNotifications: JCheckBox
   private lateinit var notificationSettings: NotificationSettingsUi
   private val myDoNotAskConfigurableUi = DoNotAskConfigurableUi()
-
-  private val screenReaderEnabledProperty = AtomicBooleanProperty(GeneralSettings.getInstance().isSupportScreenReaders)
-  private val notificationModeToUserString: Map<NotificationAnnouncingMode, String> =
-    if (SystemInfo.isMac) mapOf(
-      NotificationAnnouncingMode.NONE to IdeBundle.message("notifications.configurable.announcing.value.off"),
-      NotificationAnnouncingMode.MEDIUM to IdeBundle.message("notifications.configurable.announcing.value.medium"),
-      NotificationAnnouncingMode.HIGH to IdeBundle.message("notifications.configurable.announcing.value.high")
-    )
-    else mapOf(
-      NotificationAnnouncingMode.NONE to IdeBundle.message("notifications.configurable.announcing.value.off"),
-      NotificationAnnouncingMode.MEDIUM to IdeBundle.message("notifications.configurable.announcing.value.not.interrupting"),
-      NotificationAnnouncingMode.HIGH to IdeBundle.message("notifications.configurable.announcing.value.interrupting")
-    )
+  private val soundSignals = if (isSoundSignalsFeatureEnabled()) PendingSoundSignals() else null
 
   init {
     speedSearch.setupListeners()
@@ -81,21 +71,23 @@ internal class NotificationsConfigurableUi(settings: NotificationsConfigurationI
           .bindSelected(settings::SYSTEM_NOTIFICATIONS)
           .component
       }
-      if (isNotificationAnnouncerFeatureAvailable) {
-        row(IdeBundle.message("notifications.configurable.announcing.title")) {
-          val options = listOf(NotificationAnnouncingMode.NONE,
-                               NotificationAnnouncingMode.MEDIUM,
-                               NotificationAnnouncingMode.HIGH)
-
-          val combo = comboBox(options, textListCellRenderer {
-            notificationModeToUserString[it]
-          }).bindItem(settings::getNotificationAnnouncingMode) { settings.notificationAnnouncingMode = it!! }
-
-          if (SystemInfo.isMac) combo.comment(IdeBundle.message("notifications.configurable.announcing.comment"))
-        }.visibleIf(screenReaderEnabledProperty)
+      row(IdeBundle.message("notifications.configurable.location.title")) {
+        val options = listOf(NotificationLocation.TOP_RIGHT,
+                             NotificationLocation.BOTTOM_RIGHT,
+                             NotificationLocation.TOP_LEFT,
+                             NotificationLocation.BOTTOM_LEFT)
+        comboBox(options, listCellRenderer("") {
+          icon(notificationLocationIcon(value))
+          text(notificationLocationText(value))
+          if (value == NotificationLocation.getDefaultLocation()) {
+            text(IdeBundle.message("notifications.configurable.location.default")) {
+              foreground = greyForeground
+            }
+          }
+        }).bindItem(settings::getNotificationLocation) { settings.notificationLocation = it ?: NotificationLocation.getDefaultLocation() }
       }
       row {
-        notificationSettings = NotificationSettingsUi(notificationList.model.getElementAt(0), useBalloonNotifications.selected)
+        notificationSettings = NotificationSettingsUi(notificationList.model.getElementAt(0), useBalloonNotifications.selected, soundSignals)
         scrollCell(notificationList)
         cell(notificationSettings.ui)
           .align(AlignY.TOP)
@@ -108,11 +100,29 @@ internal class NotificationsConfigurableUi(settings: NotificationsConfigurationI
         .resizableRow()
     }
     ScrollingUtil.ensureSelectionExists(notificationList)
-
-    ApplicationManager.getApplication().messageBus.connect(this).subscribe(UISettingsListener.TOPIC, UISettingsListener {
-      screenReaderEnabledProperty.set(GeneralSettings.getInstance().isSupportScreenReaders)
-    })
+    soundSignals?.let { soundSignals ->
+      soundSignals.view { notificationSettings.renderPlaySound() }
+      ui.addAncestorListener(object : AncestorListenerAdapter() {
+        override fun ancestorAdded(event: AncestorEvent) = soundSignals.render()
+      })
+    }
   }
+
+  private fun notificationLocationIcon(location: NotificationLocation): Icon =
+    when(location) {
+      NotificationLocation.TOP_RIGHT    -> AllIcons.Actions.NotificationsTopRight
+      NotificationLocation.BOTTOM_RIGHT -> AllIcons.Actions.NotificationsBottomRight
+      NotificationLocation.TOP_LEFT     -> AllIcons.Actions.NotificationsTopLeft
+      NotificationLocation.BOTTOM_LEFT  -> AllIcons.Actions.NotificationsBottomLeft
+    }
+
+  private fun notificationLocationText(location: NotificationLocation): @Nls String =
+    IdeBundle.message(when (location) {
+                        NotificationLocation.TOP_RIGHT -> "notifications.configurable.location.value.top.right"
+                        NotificationLocation.BOTTOM_RIGHT -> "notifications.configurable.location.value.bottom.right"
+                        NotificationLocation.TOP_LEFT -> "notifications.configurable.location.value.top.left"
+                        NotificationLocation.BOTTOM_LEFT -> "notifications.configurable.location.value.bottom.left"
+                      })
 
   private fun createNotificationList(): JBList<NotificationSettingsWrapper> {
     return JBList(*NotificationsConfigurablePanel.NotificationsTreeTableModel().allSettings
@@ -144,10 +154,11 @@ internal class NotificationsConfigurableUi(settings: NotificationsConfigurationI
     notificationList.selectedIndex = selectedIndex
     notificationSettings.updateUi(notificationList.selectedValue)
     myDoNotAskConfigurableUi.reset()
+    soundSignals?.reset()
   }
 
   override fun isModified(settings: NotificationsConfigurationImpl): Boolean {
-    return ui.isModified() || isNotificationsModified() || myDoNotAskConfigurableUi.isModified()
+    return ui.isModified() || isNotificationsModified() || myDoNotAskConfigurableUi.isModified() || soundSignals?.isModified() == true
   }
 
   private fun isNotificationsModified(): Boolean {
@@ -174,6 +185,7 @@ internal class NotificationsConfigurableUi(settings: NotificationsConfigurationI
       }
     }
     myDoNotAskConfigurableUi.apply()
+    soundSignals?.apply()
   }
 
   override fun getComponent(): DialogPanel = ui

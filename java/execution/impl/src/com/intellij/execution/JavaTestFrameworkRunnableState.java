@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution;
 
 import com.intellij.codeInsight.daemon.impl.analysis.JavaModuleGraphUtil;
@@ -30,6 +30,7 @@ import com.intellij.execution.target.HostPort;
 import com.intellij.execution.target.ResolvedPortBinding;
 import com.intellij.execution.target.TargetEnvironment;
 import com.intellij.execution.target.TargetEnvironmentRequest;
+import com.intellij.execution.target.TargetProcessHandlers;
 import com.intellij.execution.target.TargetProgressIndicator;
 import com.intellij.execution.target.TargetedCommandLine;
 import com.intellij.execution.target.TargetedCommandLineBuilder;
@@ -56,7 +57,6 @@ import com.intellij.java.JavaPluginDisposable;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.compiler.JavaCompilerBundle;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.extensions.Extensions;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleUtilCore;
@@ -82,7 +82,10 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiJavaModule;
+import com.intellij.psi.PsiJavaModuleReference;
+import com.intellij.psi.PsiModifier;
 import com.intellij.psi.PsiPackage;
+import com.intellij.psi.PsiRequiresStatement;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.GlobalSearchScopesCore;
 import com.intellij.util.PathUtil;
@@ -91,6 +94,7 @@ import com.intellij.util.net.NetUtils;
 import com.intellij.util.ui.UIUtil;
 import org.jdom.Element;
 import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.concurrency.AsyncPromise;
@@ -99,15 +103,25 @@ import org.jetbrains.jps.model.serialization.PathMacroUtil;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+
+import static com.intellij.java.codeserver.core.JpmsModuleAccessInfo.ADD_MODULES_OPTION;
+import static com.intellij.java.codeserver.core.JpmsModuleAccessInfo.ADD_OPENS_OPTION;
+import static com.intellij.java.codeserver.core.JpmsModuleAccessInfo.ADD_READS_OPTION;
+import static com.intellij.java.codeserver.core.JpmsModuleAccessInfo.ALL_UNNAMED;
+import static com.intellij.java.codeserver.core.JpmsModuleAccessInfo.PATCH_MODULE_OPTION;
 
 public abstract class JavaTestFrameworkRunnableState<T extends
   ModuleBasedConfiguration<JavaRunConfigurationModule, Element>
@@ -116,7 +130,6 @@ public abstract class JavaTestFrameworkRunnableState<T extends
   & SMRunnerConsolePropertiesProvider> extends JavaCommandLineState implements RemoteConnectionCreator {
   private static final Logger LOG = Logger.getInstance(JavaTestFrameworkRunnableState.class);
 
-  private static final ExtensionPointName<JUnitPatcher> JUNIT_PATCHER_EP = new ExtensionPointName<>("com.intellij.junitPatcher");
   private static final String JIGSAW_OPTIONS = "Jigsaw Options";
 
   public static ParamsGroup getJigsawOptions(JavaParameters parameters) {
@@ -197,6 +210,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
                                                                                targetedCommandLine.getCharset(),
                                                                                targetedCommandLineBuilder.getFilesToDeleteOnTermination());
 
+    TargetProcessHandlers.setTargetEnvironment(processHandler, remoteEnvironment);
     ProcessTerminatedListener.attach(processHandler);
     if (searchForTestsTask != null) {
       searchForTestsTask.attachTaskToProcess(processHandler);
@@ -239,6 +253,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
     return null;
   }
 
+  @Contract("null -> false; !null -> true")
   protected boolean configureByModule(Module module) {
     return module != null;
   }
@@ -391,7 +406,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
       javaParameters.getClassPath().addFirst(JavaSdkUtil.getIdeaRtJarPath());
       javaParameters.setShortenCommandLine(getConfiguration().getShortenCommandLine(), project);
 
-      for (JUnitPatcher patcher : JUNIT_PATCHER_EP.getExtensionList()) {
+      for (JUnitPatcher patcher : JUnitPatcher.JUNIT_PATCHER_EP.getExtensionList()) {
         patcher.patchJavaParameters(project, module, javaParameters);
       }
 
@@ -499,6 +514,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
 
   protected void collectListeners(JavaParameters javaParameters, StringBuilder buf, String epName, String delimiter) {
     final T configuration = getConfiguration();
+    Set<String> classpath = new LinkedHashSet<>();
     for (final Object listener : Extensions.getRootArea().getExtensionPoint(epName).getExtensionList()) {
       boolean enabled = true;
       for (RunConfigurationExtension ext : RunConfigurationExtension.EP_NAME.getExtensionList()) {
@@ -511,9 +527,17 @@ public abstract class JavaTestFrameworkRunnableState<T extends
         if (!buf.isEmpty()) buf.append(delimiter);
         final Class<?> classListener = listener.getClass();
         buf.append(classListener.getName());
-        javaParameters.getClassPath().add(PathUtil.getJarPathForClass(classListener));
+        classpath.add(PathUtil.getJarPathForClass(classListener));
+        Class<?> parentClass = classListener.getSuperclass();
+        while (parentClass != null) {
+          if (Modifier.isAbstract(parentClass.getModifiers())) {
+            classpath.add(PathUtil.getJarPathForClass(parentClass));
+          }
+          parentClass = parentClass.getSuperclass();
+        }
       }
     }
+    classpath.forEach(javaParameters.getClassPath()::add);
   }
 
   protected void configureClasspath(final JavaParameters javaParameters) throws CantRunException {
@@ -525,7 +549,6 @@ public abstract class JavaTestFrameworkRunnableState<T extends
     Module module = configurationModule.getModule();
     if (configureByModule(module)) {
       JavaParametersUtil.configureModule(configurationModule, javaParameters, pathType, jreHome);
-      LOG.assertTrue(module != null);
       if (JavaSdkUtil.isJdkAtLeast(javaParameters.getJdk(), JavaSdkVersion.JDK_1_9)) {
         configureModulePath(javaParameters, module);
       }
@@ -552,7 +575,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
           .addParamsGroup(JIGSAW_OPTIONS)
           .getParametersList();
 
-        vmParametersList.add("--add-modules");
+        vmParametersList.add(ADD_MODULES_OPTION);
         vmParametersList.add(testModule.getName());
         //setup module path
         JavaParametersUtil.putDependenciesOnModulePath(javaParameters, testModule, true);
@@ -584,30 +607,64 @@ public abstract class JavaTestFrameworkRunnableState<T extends
     //ensure test output is merged to the production module
     VirtualFile testOutput = compilerExt.getCompilerOutputPathForTests();
     if (testOutput != null) {
-      vmParametersList.add("--patch-module");
+      vmParametersList.add(PATCH_MODULE_OPTION);
       vmParametersList.add(new CompositeParameterTargetedValue().addLocalPart(prodModuleName + "=").addPathPart(testOutput.getPath()));
     }
 
     //ensure test dependencies missing from production module descriptor are available in tests
     //todo enumerate all test dependencies explicitly
-    vmParametersList.add("--add-reads");
-    vmParametersList.add(prodModuleName + "=ALL-UNNAMED");
+    vmParametersList.add(ADD_READS_OPTION);
+    vmParametersList.add(prodModuleName + "=" + ALL_UNNAMED);
 
-    //open packages with tests to test runner
     List<String> opensOptions = new ArrayList<>();
     collectPackagesToOpen(opensOptions);
-    for (String option : opensOptions) {
-      if (option.isEmpty()) continue;
-      vmParametersList.add("--add-opens");
-      vmParametersList.add(prodModuleName + "/" + option + "=ALL-UNNAMED");
+    if (!opensOptions.isEmpty()) {
+      Set<String> runtimeModuleNames = DumbService.getInstance(prodModule.getProject())
+        .computeWithAlternativeResolveEnabled(() -> getRuntimeModules(prodModule));
+      // open packages with tests to test runner
+      for (String option : opensOptions) {
+        if (option.isEmpty()) continue;
+        vmParametersList.add(ADD_OPENS_OPTION);
+        vmParametersList.add(prodModuleName + "/" + option + "=" + ALL_UNNAMED);
+        // open packages with tests to all transitively RUNTIME-required named modules
+        for (String runtimeModuleName : runtimeModuleNames) {
+          vmParametersList.add(ADD_OPENS_OPTION);
+          vmParametersList.add(prodModuleName + "/" + option + "=" + runtimeModuleName);
+        }
+      }
     }
 
     //ensure production module is explicitly added as test starter in `idea-rt` doesn't depend on it
-    vmParametersList.add("--add-modules");
+    vmParametersList.add(ADD_MODULES_OPTION);
     vmParametersList.add(prodModuleName);
   }
 
   protected void collectPackagesToOpen(List<String> options) { }
+
+  private static @NotNull Set<String> getRuntimeModules(@NotNull PsiJavaModule module) {
+    Set<String> result = new HashSet<>();
+    collectRuntimeModules(module, result, new HashSet<>());
+    return result;
+  }
+
+  // skipping 'requires static' deps and JDK platform modules, which are not in the runtime module graph
+  private static void collectRuntimeModules(@NotNull PsiJavaModule module,
+                                            @NotNull Set<String> names,
+                                            @NotNull Set<String> visited) {
+    for (PsiRequiresStatement req : module.getRequires()) {
+      if (req.hasModifierProperty(PsiModifier.STATIC)) continue;
+      PsiJavaModuleReference ref = req.getModuleReference();
+      if (ref == null) continue;
+      String moduleName = ref.getCanonicalText();
+      if (PsiJavaModule.JAVA_BASE.equals(moduleName)) continue;
+      if (moduleName.startsWith("java.") || moduleName.startsWith("jdk.")) continue;
+      if (!visited.add(moduleName)) continue;
+      names.add(moduleName);
+      if (ref.resolve() instanceof PsiJavaModule javaModule) {
+        collectRuntimeModules(javaModule, names, visited);
+      }
+    }
+  }
 
   /**
    * called on EDT
@@ -669,7 +726,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
   }
 
   private static boolean toChangeWorkingDirectory(final String workingDirectory) {
-    //noinspection deprecation
+    //noinspection removal
     return PathMacroUtil.DEPRECATED_MODULE_DIR.equals(workingDirectory) ||
            PathMacroUtil.MODULE_WORKING_DIR.equals(workingDirectory) ||
            ProgramParametersConfigurator.MODULE_WORKING_DIR.equals(workingDirectory);

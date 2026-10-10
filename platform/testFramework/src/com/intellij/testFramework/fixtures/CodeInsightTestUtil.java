@@ -32,7 +32,6 @@ import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.DataContext;
 import com.intellij.openapi.actionSystem.IdeActions;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.command.WriteCommandAction;
@@ -57,6 +56,7 @@ import com.intellij.refactoring.rename.PsiElementRenameHandler;
 import com.intellij.refactoring.rename.inplace.InplaceRefactoring;
 import com.intellij.refactoring.rename.inplace.VariableInplaceRenameHandler;
 import com.intellij.testFramework.EdtTestUtil;
+import com.intellij.testFramework.EditorOpenTestUtil;
 import com.intellij.testFramework.TestDataFile;
 import com.intellij.ui.CollectionListModel;
 import com.intellij.ui.components.JBList;
@@ -318,6 +318,7 @@ public final class CodeInsightTestUtil {
       }
       finally {
         Disposer.dispose(popup);
+        EditorOpenTestUtil.awaitPendingNavigationAndEditorOpenIfEnabled(file.getProject());
       }
     }
     return data;
@@ -330,7 +331,9 @@ public final class CodeInsightTestUtil {
     Out result = annotator.doAnnotate(in);
     resultChecker.accept(result);
     return AnnotationSessionImpl.computeWithSession(psiFile, false, annotator, annotationHolder -> {
-      ApplicationManager.getApplication().runReadAction(() -> ((AnnotationHolderImpl)annotationHolder).applyExternalAnnotatorWithContext(psiFile, result));
+      ReadAction.runBlocking(
+        () -> ((AnnotationHolderImpl)annotationHolder).applyExternalAnnotatorWithContext(psiFile, result)
+      );
       ((AnnotationHolderImpl)annotationHolder).assertAllAnnotationsCreated();
       return List.copyOf(((AnnotationHolderImpl)annotationHolder));
     });

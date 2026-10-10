@@ -62,7 +62,6 @@ import com.intellij.psi.PsiManager;
 import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.containers.ContainerUtil;
-import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
@@ -120,11 +119,12 @@ public class ModCommandBatchExecutorImpl implements ModCommandExecutor {
     }
     if (command instanceof ModNavigate || command instanceof ModHighlight ||
         command instanceof ModCopyToClipboard || command instanceof ModStartRename ||
-        command instanceof ModStartTemplate || command instanceof ModUpdateSystemOptions ||
+        command instanceof ModUpdateSystemOptions ||
         command instanceof ModUpdateReferences || command instanceof ModOpenUrl) {
       return Result.INTERACTIVE;
     }
     return switch (command) {
+      case ModStartTemplate template -> template.optional() ? Result.NOTHING : Result.INTERACTIVE;
       case ModLaunchEditorAction action -> action.optional() ? Result.NOTHING : Result.INTERACTIVE;
       case ModRegisterTabOut ignored -> Result.NOTHING;
       case ModUpdateFileText upd -> executeUpdate(project, upd) ? Result.SUCCESS : Result.ABORT;
@@ -142,6 +142,12 @@ public class ModCommandBatchExecutorImpl implements ModCommandExecutor {
       }
       case ModCompositeCommand(var commands) -> {
         BatchExecutionResult result = Result.NOTHING;
+        for (ModCommand subCommand : commands) {
+          if (subCommand instanceof ModStartTemplate template && !template.optional() ||
+              subCommand instanceof ModLaunchEditorAction action && !action.optional()) {
+            yield Result.INTERACTIVE;
+          }
+        }
         for (ModCommand subCommand : commands) {
           result = result.compose(doExecuteInBatch(context, subCommand));
           if (result == Result.ABORT || result instanceof Error) break;
@@ -165,8 +171,7 @@ public class ModCommandBatchExecutorImpl implements ModCommandExecutor {
   }
 
   private BatchExecutionResult executeChooseInBatch(@NotNull ActionContext context, ModChooseAction chooser) {
-    ModCommandAction action = StreamEx.of(chooser.actions()).filter(act -> act.getPresentation(context) != null)
-      .findFirst().orElse(null);
+    ModCommandAction action = ContainerUtil.find(chooser.actions(), act -> act.getPresentation(context) != null);
     if (action == null) return Result.NOTHING;
 
     String name = chooser.title();

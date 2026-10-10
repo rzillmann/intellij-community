@@ -1,4 +1,4 @@
-""" pydevd - a debugging daemon
+"""pydevd - a debugging daemon
 This is the daemon you launch for python remote debugging.
 
 Protocol:
@@ -129,7 +129,9 @@ from _pydev_bundle import _pydev_completer
 
 from pydevd_tracing import get_exception_traceback_str
 from _pydevd_bundle import pydevd_console
+from _pydevd_bundle import pydevd_timeout
 from _pydev_bundle.pydev_monkey import disable_trace_thread_modules, enable_trace_thread_modules
+from contextlib import contextmanager
 from io import StringIO
 
 # CMD_XXX constants imported for backward compatibility
@@ -1157,6 +1159,18 @@ def internal_get_next_statement_targets(dbg, seq, thread_id, frame_id):
         dbg.writer.add_command(cmd)
 
 
+_EVALUATE_RESPONDED = "_pydevd_evaluate_responded"
+
+
+def _send_evaluate_response(py_db, request, variables_response):
+    """
+    Sends an evaluate response and records on the request that it was answered, so that a
+    console interrupt landing right after cannot answer the same request a second time.
+    """
+    setattr(request, _EVALUATE_RESPONDED, True)
+    py_db.writer.add_command(NetCommand(CMD_RETURN, 0, variables_response, is_json=True))
+
+
 def _evaluate_response(py_db, request, result, error_message=""):
     is_error = isinstance(result, ExceptionOnEvaluate)
     if is_error:
@@ -1164,14 +1178,50 @@ def _evaluate_response(py_db, request, result, error_message=""):
     if not error_message:
         body = pydevd_schema.EvaluateResponseBody(result=result, variablesReference=0)
         variables_response = pydevd_base_schema.build_response(request, kwargs={"body": body})
-        py_db.writer.add_command(NetCommand(CMD_RETURN, 0, variables_response, is_json=True))
+        _send_evaluate_response(py_db, request, variables_response)
     else:
         body = pydevd_schema.EvaluateResponseBody(result=result, variablesReference=0)
         variables_response = pydevd_base_schema.build_response(request, kwargs={"body": body, "success": False, "message": error_message})
-        py_db.writer.add_command(NetCommand(CMD_RETURN, 0, variables_response, is_json=True))
+        _send_evaluate_response(py_db, request, variables_response)
 
 
 _global_frame = None
+
+
+@contextmanager
+def _console_interrupt_scope(py_db, request, context):
+    """
+    While a repl evaluation runs, registers a callback that allows interrupting it on request
+    (e.g. Ctrl+C in the debug console) by raising a KeyboardInterrupt in this thread. The
+    callback must be created here so it targets the thread that actually runs the evaluation.
+
+    The callback raises the KeyboardInterrupt once, by an emulated Ctrl+C where that works and
+    by thread ident otherwise, so the interrupt does not depend on the SIGINT disposition the
+    debuggee ended up with.
+    """
+    if context != "repl":
+        yield
+        return
+
+    py_db.set_console_interrupt_callback(pydevd_timeout.create_interrupt_this_thread_by_ident_callback())
+    try:
+        yield
+    except KeyboardInterrupt:
+        # The interrupt arrived after the evaluation produced its result, while the response
+        # was still being built. Clear the callback first, so a second pending interrupt
+        # cannot take the response down too. Without this, the bare `except:` in
+        # PyDB._do_wait_suspend swallows the interrupt and the client waits for a response
+        # which never arrives.
+        py_db.clear_console_interrupt_callback()
+        if not getattr(request, _EVALUATE_RESPONDED, False):
+            _evaluate_response_return_exception(py_db, request, *sys.exc_info())
+    finally:
+        try:
+            py_db.clear_console_interrupt_callback()
+        except KeyboardInterrupt:
+            # A Ctrl+C which arrives exactly here must not replace the answer the evaluation
+            # already produced, so it is dropped. The callback is cleared either way.
+            py_db._console_interrupt_callback = None
 
 
 def internal_evaluate_expression_json(py_db, request, thread_id):
@@ -1197,7 +1247,7 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
         # If we're not in a repl (watch, hover, ...) don't show warnings.
         ctx = filter_all_warnings()
 
-    with ctx:
+    with ctx, _console_interrupt_scope(py_db, request, context):
         try_exec = False
         if frame_id is None:
             if _global_frame is None:
@@ -1217,11 +1267,8 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
             eval_result = pydevd_vars.evaluate_expression(py_db, frame, expression, is_exec=False)
             is_error = isinstance_checked(eval_result, ExceptionOnEvaluate)
             if is_error:
-                if context == "hover":  # In a hover it doesn't make sense to do an exec.
-                    _evaluate_response(py_db, request, result="", error_message="Exception occurred during evaluation.")
-                    return
-                elif context == "watch":
-                    # If it's a watch, don't show it as an exception object, rather, format
+                if context in ["watch", "hover"]:
+                    # If it's hover or watch, don't show it as an exception object, rather, format
                     # it and show it as a string (with success=False).
                     msg = "%s: %s" % (
                         eval_result.result.__class__.__name__,
@@ -1245,12 +1292,16 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
 
         if try_exec:
             try:
-                pydevd_vars.evaluate_expression(py_db, frame, expression, is_exec=True)
+                exec_result = pydevd_vars.evaluate_expression(py_db, frame, expression, is_exec=True)
             except (Exception, KeyboardInterrupt):
                 _evaluate_response_return_exception(py_db, request, *sys.exc_info())
                 return
-            # No result on exec.
-            _evaluate_response(py_db, request, result="")
+            # Use simple string formatting rather than the richer obtain_as_variable path
+            # (which provides type info, variablesReference, etc.) because the exec path is
+            # typically reached when there is no frameId, meaning thread_id="*" and no
+            # frame_tracker is available to build a structured variable response.
+            result = "%s" % (exec_result,) if exec_result is not None else ""
+            _evaluate_response(py_db, request, result=result)
             return
 
         # Ok, we have the result (could be an error), let's put it into the saved variables.
@@ -1289,7 +1340,7 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
                 indexedVariables=var_data.get("indexedVariables"),
             )
         variables_response = pydevd_base_schema.build_response(request, kwargs={"body": body})
-        py_db.writer.add_command(NetCommand(CMD_RETURN, 0, variables_response, is_json=True))
+        _send_evaluate_response(py_db, request, variables_response)
 
 
 def _evaluate_response_return_exception(py_db, request, exc_type, exc, initial_tb):
@@ -1494,6 +1545,10 @@ def build_exception_info_response(dbg, thread_id, thread, request_seq, set_addit
                         if exc_desc is not None:
                             try:
                                 description = str(exc_desc)
+                                if not description:
+                                    # An exception can carry no message, and `str` is then empty.
+                                    # `repr` gives `Exception()`, which the user can read.
+                                    description = repr(exc_desc)
                             except:
                                 pass
 
@@ -1531,13 +1586,14 @@ def build_exception_info_response(dbg, thread_id, thread, request_seq, set_addit
                                 if line_col_info.end_lineno is not None and lineno < line_col_info.end_lineno:
                                     line_text = "\n".join(linecache.getlines(filename_in_utf8)[lineno : line_col_info.end_lineno + 1])
                                 frame_summary = traceback.FrameSummary(
-                                    filename_in_utf8, 
-                                    lineno, 
-                                    method_name, 
-                                    line=line_text, 
-                                    end_lineno=line_col_info.end_lineno, 
-                                    colno=line_col_info.colno, 
-                                    end_colno=line_col_info.end_colno)
+                                    filename_in_utf8,
+                                    lineno,
+                                    method_name,
+                                    line=line_text,
+                                    end_lineno=line_col_info.end_lineno,
+                                    colno=line_col_info.colno,
+                                    end_colno=line_col_info.end_colno,
+                                )
                                 stack_summary.append(frame_summary)
                             else:
                                 frame_summary = traceback.FrameSummary(filename_in_utf8, lineno, method_name, line=line_text)

@@ -4,6 +4,7 @@ package org.jetbrains.kotlin.idea.gradle.statistics.v2.flow
 import com.intellij.internal.statistic.eventLog.events.EventField
 import com.intellij.internal.statistic.eventLog.events.EventFields
 import com.intellij.internal.statistic.eventLog.events.EventPair
+import org.jetbrains.kotlin.idea.gradle.statistics.anonymizedProjectRegexp
 
 /**
  * Base class for all Kotlin build tool Feature Usage Statistics (FUS) metrics.
@@ -85,11 +86,12 @@ internal class KotlinBuildToolBooleanOverrideFusMetric(metric: String) : Boolean
  * 
  * @param metric The name of the metric
  * @param aggregationStep The aggregation step to use for this metric
+ * @param anonymizeByRounding Use [EventFields.RoundedLong] for anonymization. See FUS-7825
  */
-internal open class LongFusMetric(metric: String, aggregationStep: KotlinBuildToolFusFlowAggregationStep<Long>) :
+internal open class LongFusMetric(metric: String, aggregationStep: KotlinBuildToolFusFlowAggregationStep<Long>, anonymizeByRounding: Boolean = false) :
     KotlinBuildToolFusMetric<Long>(
         metric,
-        eventField = EventFields.Long(metric.lowercase()),
+        eventField = if (anonymizeByRounding) EventFields.RoundedLong(metric.lowercase()) else EventFields.Long(metric.lowercase()),
         validationStep = KotlinBuildToolLongFlowValidationStep(),
         aggregationStep = aggregationStep
     )
@@ -108,8 +110,13 @@ internal class KotlinBuildToolLongOverrideFusMetric(metric: String) :
  * The final value will be the sum of all valid values.
  * 
  * @param metric The name of the metric
+ * @param anonymizeByRounding Use [EventFields.RoundedLong] for anonymization. See FUS-7825
  */
-internal class KotlinBuildToolLongSumFusMetric(metric: String) : LongFusMetric(metric, aggregationStep = SumLongValueAggregationStep())
+internal class KotlinBuildToolLongSumFusMetric(metric: String, anonymizeByRounding: Boolean = false) : LongFusMetric(
+    metric,
+    aggregationStep = SumLongValueAggregationStep(),
+    anonymizeByRounding = anonymizeByRounding,
+)
 
 /**
  * Long FUS metric that uses sum aggregation and then anonymizes the result.
@@ -195,8 +202,8 @@ internal class OverrideRegexStringFusMetric(metric: String, regex: String) :
  */
 internal class PathFusMetric(metric: String) : KotlinBuildToolFusMetric<String>(
     metric,
-    EventFields.AnonymizedPath as EventField<String>,
-    validationStep = KotlinBuildToolStringFLowValidationStep,
+    EventFields.StringValidatedByInlineRegexp(metric.lowercase(), anonymizedProjectRegexp) as EventField<String>,
+    validationStep = KotlinBuildToolProjectPathValidationStep,
     aggregationStep = OverrideValueAggregationStep()
 )
 

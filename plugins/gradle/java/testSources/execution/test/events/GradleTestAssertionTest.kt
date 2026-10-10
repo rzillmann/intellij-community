@@ -1,26 +1,20 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.execution.test.events
 
-import com.intellij.gradle.toolingExtension.util.GradleVersionUtil
-import com.intellij.openapi.application.PathManager
-import com.intellij.rt.execution.junit.FileComparisonFailure
-import junit.framework.ComparisonFailure
 import org.gradle.util.GradleVersion
 import org.jetbrains.plugins.gradle.testFramework.GradleTestExecutionTestCase
-import org.jetbrains.plugins.gradle.testFramework.GradleTestFixtureBuilder
 import org.jetbrains.plugins.gradle.testFramework.annotations.AllGradleVersionsSource
-import org.jetbrains.plugins.gradle.testFramework.util.assumeThatGradleIsAtLeast
-import org.jetbrains.plugins.gradle.testFramework.util.assumeThatJunit5IsSupported
-import org.jetbrains.plugins.gradle.testFramework.util.withBuildFile
-import org.jetbrains.plugins.gradle.testFramework.util.withSettingsFile
+import org.jetbrains.plugins.gradle.testFramework.util.GRADLE_CLASSPATH_ENHANCEMENT_POSSIBLE
+import org.jetbrains.plugins.gradle.testFramework.util.JUNIT_5_SUPPORTED_VERSIONS
+import org.jetbrains.plugins.gradle.tooling.annotation.TargetVersions
 import org.junit.jupiter.api.Assertions
-import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.params.ParameterizedTest
 
 class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
+  @TargetVersions(JUNIT_5_SUPPORTED_VERSIONS)
   fun `test assertion result of Junit Platform`(gradleVersion: GradleVersion) {
     testJunitPlatformProject(gradleVersion) {
       writeText("src/test/java/org/example/TestCase.java", """
@@ -235,7 +229,8 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
                 |
                 |org.opentest4j.AssertionFailedError: assertion message 3 ==> expected: <expected text 3> but was: <actual text 3>
               """.trimMargin())
-            } else {
+            }
+            else {
               assertTestConsoleContains("""
                 |org.opentest4j.AssertionFailedError: assertion message 1 ==> expected: <expected text 1> but was: <actual text 1>
               """.trimMargin())
@@ -293,6 +288,7 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
+  @TargetVersions(JUNIT_5_SUPPORTED_VERSIONS)
   fun `test assertion result of Junit Platform (Opentest4j)`(gradleVersion: GradleVersion) {
     testJunitPlatformProject(gradleVersion) {
       writeText("src/test/java/org/example/TestCase.java", """
@@ -459,7 +455,8 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
                 |
                 |org.opentest4j.AssertionFailedError: assertion message 3
               """.trimMargin())
-            } else {
+            }
+            else {
               assertTestConsoleContains("""
                 |org.opentest4j.AssertionFailedError: assertion message 1
               """.trimMargin())
@@ -478,6 +475,7 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
+  @TargetVersions(JUNIT_5_SUPPORTED_VERSIONS)
   fun `test assertion result of Junit 5 (AssertJ)`(gradleVersion: GradleVersion) {
     testJunit5AssertJProject(gradleVersion) {
       writeText("src/test/java/org/example/TestCase.java", """
@@ -1173,7 +1171,8 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
                 |
                 |org.opentest4j.AssertionFailedError: assertion message 3
               """.trimMargin())
-            } else {
+            }
+            else {
               assertTestConsoleContains("""
                 |org.opentest4j.AssertionFailedError: assertion message 1
               """.trimMargin())
@@ -1532,110 +1531,12 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
-  fun `test assertion result of Junit 4 (IJ FileComparisonFailure)`(gradleVersion: GradleVersion) {
-    val fixture = GradleTestFixtureBuilder.create("GradleTestAssertionTest-file-comparison-junit-4") {
-      withSettingsFile(gradleVersion) {
-        setProjectName("GradleTestAssertionTest-file-comparison-junit-4")
-      }
-      withBuildFile(gradleVersion) {
-        withJavaPlugin()
-        withJUnit4()
-        addTestImplementationDependency(call("files", list(
-          PathManager.getJarPathForClass(FileComparisonFailure::class.java)!!,
-          PathManager.getJarPathForClass(ComparisonFailure::class.java)!!
-        )))
-      }
-    }
-    test(gradleVersion, fixture) {
-      val expectedPath = writeText("expected.txt", "Expected text.").path
-      val actualPath = writeText("actual.txt", "Actual text.").path
-      writeText("src/test/java/org/example/TestCase.java", """
-        |package org.example;
-        |
-        |import com.intellij.rt.execution.junit.FileComparisonFailure;
-        |import org.junit.Test;
-        |
-        |public class TestCase {
-        |
-        |  @Test
-        |  public void test_file_comparison_failure() {
-        |    throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", "$actualPath");
-        |  }
-        |
-        |  @Test
-        |  public void test_file_comparison_failure_without_actual_file() {
-        |    throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", null);
-        |  }
-        |
-        |  @Test
-        |  public void test_wrapped_file_comparison_failure() {
-        |    try {
-        |      throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", "$actualPath");
-        |    } catch (AssertionError error) {
-        |      throw new AssertionError("additional message", error);
-        |    }
-        |  }
-        |}
-      """.trimMargin())
-
-      executeTasks(":test", isRunAsTest = true)
-      assertTestViewTree {
-        assertNode("TestCase") {
-          assertNode("test_file_comparison_failure") {
-            assertTestConsoleContains("""
-              |
-              |assertion message
-              |Expected :Expected text.
-              |Actual   :Actual text.
-              |<Click to see difference>
-              |
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-            assertValue { testProxy ->
-              val diffViewerProvider = testProxy.diffViewerProvider!!
-              Assertions.assertEquals(expectedPath, diffViewerProvider.filePath)
-              Assertions.assertEquals(actualPath, diffViewerProvider.actualFilePath)
-            }
-          }
-          assertNode("test_file_comparison_failure_without_actual_file") {
-            assertTestConsoleContains("""
-              |
-              |assertion message
-              |Expected :Expected text.
-              |Actual   :Actual text.
-              |<Click to see difference>
-              |
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-            assertValue { testProxy ->
-              val diffViewerProvider = testProxy.diffViewerProvider!!
-              Assertions.assertEquals(expectedPath, diffViewerProvider.filePath)
-              Assertions.assertEquals(null, diffViewerProvider.actualFilePath)
-            }
-          }
-          assertNode("test_wrapped_file_comparison_failure") {
-            // Wrapped assertion exceptions aren't recognized by Gradle and IDE comparison extractors.
-            assertTestConsoleContains("""
-              |java.lang.AssertionError: additional message
-            """.trimMargin())
-            assertTestConsoleContains("""
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-          }
-        }
-      }
-    }
-  }
-
-  @ParameterizedTest
-  @AllGradleVersionsSource
+  @TargetVersions(
+    "8.4+",
+    reason = "Integration between Intellij and Gradle <7.6 doesn't support custom assertion exceptions " +
+             "and between Junit 4 and Gradle <8.4 doesn't support Opentest4j assertion exceptions."
+  )
   fun `test assertion result of Junit 4 (Opentest4j FileComparisonFailure)`(gradleVersion: GradleVersion) {
-    assumeThatGradleIsAtLeast(gradleVersion, "7.6") {
-      "Integration between Intellij and Gradle ${gradleVersion.version} doesn't support custom assertion exceptions."
-    }
-    assumeThatGradleIsAtLeast(gradleVersion, "8.4") {
-      "Integration between Junit 4 and Gradle ${gradleVersion.version} doesn't support Opentest4j assertion exceptions."
-    }
     testJunit4Opentest4jProject(gradleVersion) {
       val expectedPath = writeText("expected.txt", "Expected text.").path
       val actualPath = writeText("actual.txt", "Actual text.").path
@@ -1727,11 +1628,24 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
   }
 
   @ParameterizedTest
+  @TargetVersions(
+    "<7.6", reason = "Integration between Junit 4 and Gradle [7.6, 8.4) doesn't support Opentest4j assertion exceptions."
+  )
   @AllGradleVersionsSource
+  fun `test assertion result of Junit 4 (Opentest4j FileInfo) 1`(gradleVersion: GradleVersion) {
+    `test assertion result of Junit 4 (Opentest4j FileInfo)`(gradleVersion)
+  }
+
+  @ParameterizedTest
+  @TargetVersions(
+    "8.4+", reason = "Integration between Junit 4 and Gradle [7.6, 8.4) doesn't support Opentest4j assertion exceptions."
+  )
+  @AllGradleVersionsSource
+  fun `test assertion result of Junit 4 (Opentest4j FileInfo) 2`(gradleVersion: GradleVersion) {
+    `test assertion result of Junit 4 (Opentest4j FileInfo)`(gradleVersion)
+  }
+
   fun `test assertion result of Junit 4 (Opentest4j FileInfo)`(gradleVersion: GradleVersion) {
-    Assumptions.assumeTrue(GradleVersionUtil.isGradleOlderThan(gradleVersion, "7.6") || GradleVersionUtil.isGradleAtLeast(gradleVersion, "8.4")) {
-      "Integration between Junit 4 and Gradle ${gradleVersion.version} doesn't support Opentest4j assertion exceptions."
-    }
     testJunit4Opentest4jProject(gradleVersion) {
       val expectedPath = writeText("expected.txt", "Expected text.").path
       val actualPath = writeText("actual.txt", "Actual text.").path
@@ -1806,165 +1720,8 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
-  fun `test assertion result of Junit 5 (IJ FileComparisonFailure)`(gradleVersion: GradleVersion) {
-    assumeThatJunit5IsSupported(gradleVersion)
-    val fixture = GradleTestFixtureBuilder.create("GradleTestAssertionTest-file-comparison-junit-5") {
-      withSettingsFile(gradleVersion) {
-        setProjectName("GradleTestAssertionTest-file-comparison-junit-5")
-      }
-      withBuildFile(gradleVersion) {
-        withJavaPlugin()
-        withJUnit5()
-        addTestImplementationDependency(call("files", list(
-          PathManager.getJarPathForClass(FileComparisonFailure::class.java)!!,
-          PathManager.getJarPathForClass(ComparisonFailure::class.java)!!
-        )))
-      }
-    }
-    test(gradleVersion, fixture) {
-      val expectedPath = writeText("expected.txt", "Expected text.").path
-      val actualPath = writeText("actual.txt", "Actual text.").path
-      val expectedPath1 = writeText("expected1.txt", "Expected text 1.").path
-      val actualPath1 = writeText("actual1.txt", "Actual text 1.").path
-      val expectedPath2 = writeText("expected2.txt", "Expected text 2.").path
-      val actualPath2 = writeText("actual2.txt", "Actual text 2.").path
-      val expectedPath3 = writeText("expected3.txt", "Expected text 3.").path
-      val actualPath3 = writeText("actual3.txt", "Actual text 3.").path
-      writeText("src/test/java/org/example/TestCase.java", """
-        |package org.example;
-        |
-        |import com.intellij.rt.execution.junit.FileComparisonFailure;
-        |import org.junit.jupiter.api.Assertions;
-        |import org.junit.jupiter.api.Test;
-        |
-        |public class TestCase {
-        |
-        |  @Test
-        |  public void test_file_comparison_failure() {
-        |    throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", "$actualPath");
-        |  }
-        |
-        |  @Test
-        |  public void test_file_comparison_failure_without_actual_file() {
-        |    throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", null);
-        |  }
-        |
-        |  @Test
-        |  public void test_multiple_file_comparison_failure() {
-        |    Assertions.assertAll(
-        |      () -> { throw new FileComparisonFailure("assertion message 1", "Expected text 1.", "Actual text 1.", "$expectedPath1", "$actualPath1"); },
-        |      () -> { throw new FileComparisonFailure("assertion message 2", "Expected text 2.", "Actual text 2.", "$expectedPath2", "$actualPath2"); },
-        |      () -> { throw new FileComparisonFailure("assertion message 3", "Expected text 3.", "Actual text 3.", "$expectedPath3", "$actualPath3"); }
-        |    );
-        |  }
-        |
-        |  @Test
-        |  public void test_wrapped_file_comparison_failure() {
-        |    try {
-        |      throw new FileComparisonFailure("assertion message", "Expected text.", "Actual text.", "$expectedPath", "$actualPath");
-        |    } catch (AssertionError error) {
-        |      throw new AssertionError("additional message", error);
-        |    }
-        |  }
-        |}
-      """.trimMargin())
-
-      executeTasks(":test", isRunAsTest = true)
-      assertTestViewTree {
-        assertNode("TestCase") {
-          assertNode("test_file_comparison_failure") {
-            assertTestConsoleContains("""
-              |
-              |assertion message
-              |Expected :Expected text.
-              |Actual   :Actual text.
-              |<Click to see difference>
-              |
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-            assertValue { testProxy ->
-              val diffViewerProvider = testProxy.diffViewerProvider!!
-              Assertions.assertEquals(expectedPath, diffViewerProvider.filePath)
-              Assertions.assertEquals(actualPath, diffViewerProvider.actualFilePath)
-            }
-          }
-          assertNode("test_file_comparison_failure_without_actual_file") {
-            assertTestConsoleContains("""
-              |
-              |assertion message
-              |Expected :Expected text.
-              |Actual   :Actual text.
-              |<Click to see difference>
-              |
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-            assertValue { testProxy ->
-              val diffViewerProvider = testProxy.diffViewerProvider!!
-              Assertions.assertEquals(expectedPath, diffViewerProvider.filePath)
-              Assertions.assertEquals(null, diffViewerProvider.actualFilePath)
-            }
-          }
-          assertNode("test_multiple_file_comparison_failure") {
-            if (isBuiltInTestEventsUsed()) {
-              assertTestConsoleContains("""
-                |
-                |assertion message 1
-                |Expected :Expected text 1.
-                |Actual   :Actual text 1.
-                |<Click to see difference>
-                |
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 1 expected:<[Expected] text 1.> but was:<[Actual] text 1.>
-              """.trimMargin())
-              assertTestConsoleContains("""
-                |
-                |assertion message 2
-                |Expected :Expected text 2.
-                |Actual   :Actual text 2.
-                |<Click to see difference>
-                |
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 2 expected:<[Expected] text 2.> but was:<[Actual] text 2.>
-              """.trimMargin())
-              assertTestConsoleContains("""
-                |
-                |assertion message 3
-                |Expected :Expected text 3.
-                |Actual   :Actual text 3.
-                |<Click to see difference>
-                |
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 3 expected:<[Expected] text 3.> but was:<[Actual] text 3.>
-              """.trimMargin())
-            } else {
-              assertTestConsoleContains("""
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 1 expected:<[Expected] text 1.> but was:<[Actual] text 1.>
-              """.trimMargin())
-              assertTestConsoleContains("""
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 2 expected:<[Expected] text 2.> but was:<[Actual] text 2.>
-              """.trimMargin())
-              assertTestConsoleContains("""
-                |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message 3 expected:<[Expected] text 3.> but was:<[Actual] text 3.>
-              """.trimMargin())
-            }
-          }
-          assertNode("test_wrapped_file_comparison_failure") {
-            // Wrapped assertion exceptions aren't recognized by Gradle and IDE comparison extractors.
-            assertTestConsoleContains("""
-              |java.lang.AssertionError: additional message
-            """.trimMargin())
-            assertTestConsoleContains("""
-              |com.intellij.rt.execution.junit.FileComparisonFailure: assertion message expected:<[Expected] text.> but was:<[Actual] text.>
-            """.trimMargin())
-          }
-        }
-      }
-    }
-  }
-
-  @ParameterizedTest
-  @AllGradleVersionsSource
+  @TargetVersions("7.6+", reason = "Integration between Intellij and Gradle <7.6 doesn't support custom assertion exceptions.")
   fun `test assertion result of Junit Platform (Opentest4j FileComparisonFailure)`(gradleVersion: GradleVersion) {
-    assumeThatGradleIsAtLeast(gradleVersion, "7.6") {
-      "Integration between Intellij and Gradle ${gradleVersion.version} doesn't support custom assertion exceptions."
-    }
     testJunitPlatformProject(gradleVersion) {
       val expectedPath = writeText("expected.txt", "Expected text.").path
       val actualPath = writeText("actual.txt", "Actual text.").path
@@ -2056,6 +1813,7 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
+  @TargetVersions(JUNIT_5_SUPPORTED_VERSIONS)
   fun `test assertion result of Junit Platform (Opentest4j FileInfo)`(gradleVersion: GradleVersion) {
     testJunitPlatformProject(gradleVersion) {
       val expectedPath = writeText("expected.txt", "Expected text.").path
@@ -2131,6 +1889,7 @@ class GradleTestAssertionTest : GradleTestExecutionTestCase() {
 
   @ParameterizedTest
   @AllGradleVersionsSource
+  @TargetVersions(GRADLE_CLASSPATH_ENHANCEMENT_POSSIBLE)
   fun `test controlled spread of Gradle daemon's pollution`(gradleVersion: GradleVersion) {
     testJavaProject(gradleVersion) {
       writeText("src/test/java/org/example/TestCase.java", """

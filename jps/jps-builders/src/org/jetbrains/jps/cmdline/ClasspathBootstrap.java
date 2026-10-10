@@ -31,7 +31,6 @@ import io.netty.util.NetUtil;
 import kotlin.metadata.jvm.JvmMetadataUtil;
 import kotlinx.coroutines.Deferred;
 import net.n3.nanoxml.IXMLBuilder;
-import org.h2.mvstore.MVStore;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -176,7 +175,6 @@ public final class ClasspathBootstrap {
     addToClassPath(cp, Caffeine.class);
     // Hashing
     addToClassPath(cp, Hashing.class);
-    addToClassPath(cp, MVStore.class);
 
     addToClassPath(cp, ArtifactRepositoryManager.getClassesFromDependencies());
     addToClassPath(cp, Tracer.class); // tracing infrastructure
@@ -296,8 +294,22 @@ public final class ClasspathBootstrap {
       if (relevantJarsRoot != null && mapping != null && instrumentationUtilPath.startsWith(relevantJarsRoot)) {
         return Arrays.asList(instrumentationUtilPath, mapping.get("production/intellij.java.compiler.instrumentationUtil.java8"));
       }
-      //running from jars: intellij.java.compiler.instrumentationUtil.java8 is located in the same jar
-      return Collections.singletonList(instrumentationUtilPath);
+
+      //running from jars: intellij.java.compiler.instrumentationUtil.java8 is located in the sibling jar named accordingly
+      String jrtLoaderPath = null;
+      try {
+        jrtLoaderPath = getResourcePath(Class.forName("com.intellij.compiler.instrumentation.JrtLoader"));
+      }
+      catch (Throwable e) {
+        LOG.info("Error resolving JrtLoader path location", e);
+      }
+
+      if (jrtLoaderPath == null) { // fallback
+        jrtLoaderPath = new File(instrumentationUtil.getParentFile(), "intellij.java.compiler.instrumentationUtil.java8.jar").getAbsolutePath();
+        LOG.info("Could not resolve JrtLoader path location; assuming  " + jrtLoaderPath);
+      }
+      
+      return Arrays.asList(instrumentationUtilPath, jrtLoaderPath);
     }
   }
 }

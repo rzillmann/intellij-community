@@ -9,18 +9,24 @@ import com.intellij.formatting.Spacing
 import com.intellij.formatting.SpacingBuilder
 import com.intellij.formatting.Wrap
 import com.intellij.lang.ASTNode
+import com.intellij.openapi.util.TextRange
 import com.intellij.psi.codeStyle.CodeStyleSettings
 import com.intellij.psi.formatter.common.AbstractBlock
 import com.intellij.psi.formatter.common.SettingsAwareBlock
 import com.intellij.psi.tree.TokenSet
+import com.intellij.util.text.CharArrayUtil
 import org.intellij.plugins.markdown.injection.MarkdownCodeFenceUtils
 import org.intellij.plugins.markdown.lang.MarkdownElementTypes
+import org.intellij.plugins.markdown.lang.MarkdownLanguage
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypeSets
+import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
 import org.intellij.plugins.markdown.lang.formatter.settings.MarkdownCustomCodeStyleSettings
 import org.intellij.plugins.markdown.lang.psi.util.children
 import org.intellij.plugins.markdown.lang.psi.util.hasType
 import org.intellij.plugins.markdown.lang.psi.util.parents
 import org.intellij.plugins.markdown.util.MarkdownPsiStructureUtil.isTopLevel
+
+private fun ASTNode.isBlockQuoteContinuationMarker(): Boolean = elementType == MarkdownTokenTypes.BLOCK_QUOTE
 
 /**
  * Formatting block used by markdown plugin
@@ -37,6 +43,15 @@ internal open class MarkdownFormattingBlock(
 
   companion object {
     private val NON_ALIGNABLE_LIST_ELEMENTS = TokenSet.orSet(MarkdownTokenTypeSets.LIST_MARKERS, MarkdownTokenTypeSets.LISTS)
+    private val TEXT_SEPARATED_INLINE_ELEMENTS = TokenSet.create(
+      MarkdownElementTypes.EMPH,
+      MarkdownElementTypes.STRONG,
+      MarkdownElementTypes.STRIKETHROUGH,
+      MarkdownElementTypes.HIGHLIGHT,
+      MarkdownElementTypes.CODE_SPAN,
+      MarkdownTokenTypes.LPAREN,
+      MarkdownTokenTypes.RPAREN
+    )
   }
 
   override fun getSettings(): CodeStyleSettings = settings
@@ -47,11 +62,69 @@ internal open class MarkdownFormattingBlock(
 
   override fun isLeaf(): Boolean = subBlocks.isEmpty()
 
-  override fun getSpacing(child1: Block?, child2: Block): Spacing? = spacing.getSpacing(this, child1, child2)
+  /**
+   * The Markdown lexer folds a nested list item's leading indentation into its `LIST_BULLET`/`LIST_NUMBER` token
+   * (e.g. `"  - "`), so a list / list-item block would otherwise start inside the line's indentation. Trim that
+   * leading whitespace here so the block starts at its real content; otherwise offset-based consumers such as
+   * indent auto-detection (`FormatterBasedLineIndentInfoBuilder`) undercount the indent of nested list lines.
+   */
+  private val actualTextRange by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val range = node.textRange
+    if (node.elementType == MarkdownElementTypes.LIST_ITEM || node.elementType in MarkdownTokenTypeSets.LISTS) {
+      val leading = CharArrayUtil.shiftForward(node.chars, 0, " \t")
+      if (1 <= leading && leading < range.length) {
+        return@lazy TextRange(range.startOffset + leading, range.endOffset)
+      }
+    }
+    range
+  }
+
+  override fun getTextRange(): TextRange = actualTextRange
+
+  override fun getSpacing(child1: Block?, child2: Block): Spacing? {
+    if (node.elementType == MarkdownElementTypes.CODE_FENCE) {
+      return Spacing.getReadOnlySpacing()
+    }
+    // The spaces after a `>` inside a list set the list nesting of that line
+    if ((node.elementType == MarkdownElementTypes.LIST_ITEM || node.elementType in MarkdownTokenTypeSets.LISTS)
+        && (child1 as? AbstractBlock)?.node?.isBlockQuoteContinuationMarker() == true) {
+      return Spacing.getReadOnlySpacing()
+    }
+    val result = spacing.getSpacing(this, child1, child2)
+    if (result != null && isTextGluedToInline(child1, child2)) {
+      return Spacing.createSpacing(0, 0, 0, false, 0)
+    }
+    return result
+  }
+
+  private fun isTextGluedToInline(child1: Block?, child2: Block): Boolean {
+    val node1 = (child1 as? AbstractBlock)?.node ?: return false
+    val node2 = (child2 as? AbstractBlock)?.node ?: return false
+    val areAdjacent = child1.textRange.endOffset == child2.textRange.startOffset
+    return areAdjacent && isTextAndInlineElementPair(node1, node2)
+  }
+
+  private fun isTextAndInlineElementPair(node1: ASTNode, node2: ASTNode): Boolean {
+    return when {
+      node1.elementType == MarkdownTokenTypes.TEXT -> node2.elementType in TEXT_SEPARATED_INLINE_ELEMENTS
+      node2.elementType == MarkdownTokenTypes.TEXT -> node1.elementType in TEXT_SEPARATED_INLINE_ELEMENTS
+      else -> false
+    }
+  }
 
   override fun getIndent(): Indent? {
     if (node.elementType in MarkdownTokenTypeSets.LISTS && node.parents(withSelf = false).any { it.elementType == MarkdownElementTypes.LIST_ITEM }) {
-      return Indent.getNormalIndent()
+      val listItemParent = node.parents(withSelf = false).firstOrNull { it.elementType == MarkdownElementTypes.LIST_ITEM }
+      if (listItemParent != null && listItemParent.children().any { it.elementType == MarkdownElementTypes.TABLE }) {
+        return Indent.getNoneIndent()
+      }
+      val listMarker = listItemParent?.children()?.firstOrNull { it.elementType in MarkdownTokenTypeSets.LIST_MARKERS }
+      if (obtainCustomSettings().USE_FIXED_INDENTS_FOR_SUBLISTS) {
+        val indentSize = settings.getCommonSettings(MarkdownLanguage.INSTANCE).indentOptions?.INDENT_SIZE ?: 0
+        val markerWidth = listMarker?.text?.length ?: 0
+        return if (markerWidth > indentSize) Indent.getSpaceIndent(markerWidth) else Indent.getNormalIndent()
+      }
+      return listMarker?.text?.length?.let(Indent::getSpaceIndent) ?: Indent.getNormalIndent()
     }
     return Indent.getNoneIndent()
   }
@@ -83,9 +156,12 @@ internal open class MarkdownFormattingBlock(
       // would treat blockquote as a part of code fence end token
       MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_SPAN -> emptyList()
       MarkdownElementTypes.FRONT_MATTER_HEADER -> emptyList()
+      MarkdownElementTypes.ADMONITION -> emptyList()
       MarkdownElementTypes.LIST_ITEM -> {
+        val hasTableChild = node.children().any { it.elementType == MarkdownElementTypes.TABLE }
+        val nonAlignable = if (hasTableChild) MarkdownTokenTypeSets.LIST_MARKERS else NON_ALIGNABLE_LIST_ELEMENTS
         MarkdownBlocks.create(node.children(), settings, spacing) {
-          if (it.elementType in NON_ALIGNABLE_LIST_ELEMENTS) alignment else newAlignment
+          if (it.elementType in nonAlignable || it.isBlockQuoteContinuationMarker()) alignment else newAlignment
         }.toList()
       }
       MarkdownElementTypes.PARAGRAPH, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.BLOCK_QUOTE -> {

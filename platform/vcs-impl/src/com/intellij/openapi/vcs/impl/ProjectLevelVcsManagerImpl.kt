@@ -1,19 +1,18 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.vcs.impl
 
 import com.intellij.concurrency.ConcurrentCollectionFactory
-import com.intellij.execution.ui.ConsoleViewContentType
 import com.intellij.ide.trustedProjects.TrustedProjectsListener
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
@@ -21,10 +20,8 @@ import com.intellij.openapi.roots.FileIndexFacade
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.InvalidDataException
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.openapi.util.WriteExternalException
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vcs.AbstractVcs
 import com.intellij.openapi.vcs.CheckoutProvider
 import com.intellij.openapi.vcs.FilePath
@@ -32,7 +29,6 @@ import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsBundle
 import com.intellij.openapi.vcs.VcsConfiguration.StandardConfirmation
 import com.intellij.openapi.vcs.VcsConfiguration.StandardOption
-import com.intellij.openapi.vcs.VcsConsoleLine
 import com.intellij.openapi.vcs.VcsDirectoryMapping
 import com.intellij.openapi.vcs.VcsRoot
 import com.intellij.openapi.vcs.VcsRootChecker
@@ -65,13 +61,10 @@ import com.intellij.project.stateStore
 import com.intellij.ui.content.ContentManager
 import com.intellij.util.ContentUtilEx
 import com.intellij.util.Processor
-import com.intellij.util.ThrowableRunnable
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.text.DateFormatUtil
 import com.intellij.util.text.StringTokenizer
-import com.intellij.vcs.console.VcsConsoleTabService
-import com.intellij.vcsUtil.VcsImplUtil
 import kotlinx.coroutines.CoroutineScope
 import org.jdom.Element
 import org.jetbrains.annotations.ApiStatus
@@ -81,7 +74,6 @@ import org.jetbrains.annotations.SystemIndependent
 import org.jetbrains.annotations.TestOnly
 import java.io.File
 import java.util.Collections
-import java.util.concurrent.Callable
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
 
@@ -114,7 +106,7 @@ class ProjectLevelVcsManagerImpl(
     val vcs = AllVcses.getInstance(project).getByName(name)
     if (vcs == null && project.isDisposed()) {
       // Take readLock to avoid race between Project.isDisposed and Disposer.dispose.
-      ReadAction.run(ThrowableRunnable { ProgressManager.checkCanceled() })
+      runReadActionBlocking { ProgressManager.checkCanceled() }
     }
     return vcs
   }
@@ -486,13 +478,13 @@ class ProjectLevelVcsManagerImpl(
   @CalledInAny
   fun isBackgroundTaskRunning(vararg keys: Any): Boolean = backgroundRunningTasks.contains(ActionKey(*keys))
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun startBackgroundTask(vararg keys: Any) {
     ThreadingAssertions.assertEventDispatchThread()
     LOG.assertTrue(backgroundRunningTasks.add(ActionKey(*keys)))
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun stopBackgroundTask(vararg keys: Any) {
     ThreadingAssertions.assertEventDispatchThread()
     LOG.assertTrue(backgroundRunningTasks.remove(ActionKey(*keys)))
@@ -516,8 +508,8 @@ class ProjectLevelVcsManagerImpl(
 
   override fun isFileInContent(vf: VirtualFile?): Boolean {
     if (vf == null) return false
-    return ReadAction.compute(ThrowableComputable {
-      if (!vf.isValid()) return@ThrowableComputable false
+    return runReadActionBlocking {
+      if (!vf.isValid()) return@runReadActionBlocking false
       val fileIndex = FileIndexFacade.getInstance(project)
       val isUnderProject = isFileInBaseDir(vf) ||
                            isInDirectoryBasedRoot(vf) ||
@@ -525,7 +517,7 @@ class ProjectLevelVcsManagerImpl(
                            fileIndex.isInContent(vf) ||
                            fileIndex.isExcludedFile(vf)
       isUnderProject && !isIgnoredFilePath(vf.path)
-    })
+    }
   }
 
   override fun isIgnored(vf: VirtualFile): Boolean {
@@ -538,13 +530,19 @@ class ProjectLevelVcsManagerImpl(
 
   @ApiStatus.Internal
   fun isIgnoredFileRoot(file: VirtualFile): Boolean {
-    return ReadAction.nonBlocking(Callable {
+    val compute = {
       when {
         project.isDisposed() || project.isDefault -> false
         !file.isValid() -> false
         else -> FileIndexFacade.getInstance(project).isUnderIgnored(file)
       }
-    }).executeSynchronously()
+    }
+    return if (ApplicationManager.getApplication().isDispatchThread) {
+      ReadAction.computeBlocking<Boolean, Throwable>(compute)
+    }
+    else {
+      ReadAction.nonBlocking(compute).executeSynchronously()
+    }
   }
 
   override fun isIgnoredUnderRoot(vcsRoot: VirtualFile, filePath: FilePath): Boolean {
@@ -616,30 +614,7 @@ class ProjectLevelVcsManagerImpl(
     VcsInitialization.getInstance(project).waitFinished()
   }
 
-  @Deprecated("Use {@link com.intellij.vcs.console.VcsConsoleTabService}")
-  override fun showConsole(then: Runnable?) {
-    VcsConsoleTabService.getInstance(project).showConsoleTab(true, null)
-  }
-
-  @Deprecated("Use {@link com.intellij.vcs.console.VcsConsoleTabService}")
-  override fun scrollConsoleToTheEnd() {
-    VcsConsoleTabService.getInstance(project).showConsoleTabAndScrollToTheEnd()
-  }
-
-  @Deprecated("")
-  override fun addMessageToConsoleWindow(message: String?, attributes: TextAttributes?) {
-    addMessageToConsoleWindow(message, ConsoleViewContentType("", attributes))
-  }
-
-  override fun addMessageToConsoleWindow(message: String?, contentType: ConsoleViewContentType) {
-    VcsConsoleTabService.getInstance(project).addMessage(message, contentType)
-  }
-
-  override fun addMessageToConsoleWindow(line: VcsConsoleLine?) {
-    VcsConsoleTabService.getInstance(project).addMessage(line)
-  }
-
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   override fun showUpdateProjectInfo(
     updatedFiles: UpdatedFiles?,
     displayActionName: String?,
@@ -647,7 +622,7 @@ class ProjectLevelVcsManagerImpl(
     canceled: Boolean,
   ): UpdateInfoTree? {
     if (!project.isOpen() || project.isDisposed()) return null
-    val contentManager = contentManager ?: return null // content manager is made null during dispose; flag is set later
+    val contentManager = contentManager ?: return null // content manager is made null during disposal; flag is set later
     val updateInfoTree = UpdateInfoTree(contentManager, project, updatedFiles, displayActionName, actionInfo)
     val tabName = DateFormatUtil.formatDateTime(System.currentTimeMillis())
     ContentUtilEx.addTabbedContent(contentManager, updateInfoTree, "Update Info",

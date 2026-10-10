@@ -21,8 +21,10 @@ use crate::{jvm_property, ui};
 use {
     core_foundation::base::{CFRelease, kCFAllocatorDefault, TCFTypeRef},
     core_foundation::date::CFTimeInterval,
-    core_foundation::runloop::{CFRunLoopAddTimer, CFRunLoopGetCurrent, CFRunLoopRunInMode, CFRunLoopTimerCreate,
-                               CFRunLoopTimerRef, kCFRunLoopDefaultMode, kCFRunLoopRunFinished}
+    core_foundation::runloop::{
+        CFRunLoopAddTimer, CFRunLoopGetCurrent, CFRunLoopRunInMode, CFRunLoopTimerCreate, CFRunLoopTimerRef,
+        kCFRunLoopDefaultMode, kCFRunLoopRunFinished
+    }
 };
 
 #[cfg(target_os = "windows")]
@@ -76,7 +78,15 @@ type CreateJvmCall<'lib> = libloading::Symbol<
     unsafe extern "C" fn(*mut *mut jni::sys::JavaVM, *mut *mut c_void, *mut c_void) -> jint
 >;
 
-pub fn run_jvm_and_event_loop(jre_home: &Path, vm_options: Vec<String>, main_class: &str, args: Vec<String>, debug_mode: bool) -> Result<()> {
+pub fn run_jvm_and_event_loop(
+    jre_home: &Path,
+    vm_options: Vec<String>,
+    main_class: &str,
+    args: Vec<String>,
+    debug_mode: bool,
+    redirect_stdout: bool,
+    is_musl: bool
+) -> Result<()> {
     debug!("Preparing a JVM environment");
     DEBUG_MODE.store(debug_mode, Ordering::Release);
 
@@ -89,6 +99,7 @@ pub fn run_jvm_and_event_loop(jre_home: &Path, vm_options: Vec<String>, main_cla
         reset_signal_handler(libc::SIGINT)?;
     }
 
+    let stdio_fd = if redirect_stdout { redirect_stdout_to_stderr()? } else { 0 };
     let jre_home = jre_home.to_owned();
     let main_class = main_class.to_owned();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -100,6 +111,9 @@ pub fn run_jvm_and_event_loop(jre_home: &Path, vm_options: Vec<String>, main_cla
         debug!("[JVM] Thread started [{:?}]", thread::current().id());
 
         let mut vm_options = vm_options.clone();
+        if stdio_fd != 0 {
+            vm_options.push(jvm_property!("jb.launcher.stdout.fd", stdio_fd));
+        }
         let mut java_command = main_class.clone();
         args.iter().for_each(|arg| {
             java_command += " ";
@@ -107,7 +121,7 @@ pub fn run_jvm_and_event_loop(jre_home: &Path, vm_options: Vec<String>, main_cla
         });
         vm_options.push(jvm_property!("sun.java.command", java_command));
 
-        let jni_env_result = load_and_start_jvm(&jre_home, vm_options);
+        let jni_env_result = load_and_start_jvm(&jre_home, vm_options, is_musl);
         let jni_env = match jni_env_result {
             Ok(jni_env) => {
                 tx.send(None).unwrap();
@@ -159,10 +173,39 @@ fn reset_signal_handler(signal: c_int) -> Result<()> {
     }
 }
 
-fn load_and_start_jvm<'a>(jre_home: &Path, vm_options: Vec<String>) -> Result<EnvUnowned<'a>> {
+#[cfg(target_os = "windows")]
+fn redirect_stdout_to_stderr() -> Result<i64> {
+    use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    unsafe {
+        let h_process = GetCurrentProcess();
+        let stdout = GetStdHandle(STD_OUTPUT_HANDLE)?;
+        let stderr = GetStdHandle(STD_ERROR_HANDLE)?;
+        let mut saved_handle = HANDLE::default();
+        DuplicateHandle(h_process, stdout, h_process, &mut saved_handle, 0, true, DUPLICATE_SAME_ACCESS)?;
+        SetStdHandle(STD_OUTPUT_HANDLE, stderr)?;
+        Ok(saved_handle.0 as i64)
+    }
+}
+
+#[cfg(target_family = "unix")]
+fn redirect_stdout_to_stderr() -> Result<i64> {
+    let saved_fd = unsafe { libc::dup(libc::STDOUT_FILENO) };
+    if saved_fd < 0 {
+        bail!("dup(stdout): {}", std::io::Error::last_os_error());
+    }
+    if unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+        bail!("dup2(stderr, stdout): {}", std::io::Error::last_os_error());
+    }
+    Ok(saved_fd as i64)
+}
+
+fn load_and_start_jvm<'a>(jre_home: &Path, vm_options: Vec<String>, is_musl: bool) -> Result<EnvUnowned<'a>> {
     let libjvm_path = jre_home.join(JVM_LIB_REL_PATH);
     debug!("[JVM] Loading {libjvm_path:?}");
-    let libjvm = load_libjvm(&libjvm_path)?;
+    let libjvm = load_libjvm(&libjvm_path, is_musl)?;
 
     debug!("[JVM] Looking for 'JNI_CreateJavaVM' symbol");
     let create_jvm_call: CreateJvmCall<'_> = unsafe { libjvm.get(b"JNI_CreateJavaVM\0")? };
@@ -202,14 +245,14 @@ fn load_and_start_jvm<'a>(jre_home: &Path, vm_options: Vec<String>) -> Result<En
 }
 
 #[cfg(target_os = "windows")]
-fn load_libjvm(libjvm_path: &Path) -> Result<libloading::Library> {
+fn load_libjvm(libjvm_path: &Path, _: bool) -> Result<libloading::Library> {
     unsafe { libloading::Library::new(libjvm_path) }
         .context("Failed to load 'jvm.dll'")
 }
 
 #[cfg(target_family = "unix")]
-fn load_libjvm(libjvm_path: &Path) -> Result<libloading::Library> {
-    let path_ref = Some(libjvm_path.as_os_str());
+fn load_libjvm(libjvm_path: &Path, is_musl: bool) -> Result<libloading::Library> {
+    let path_ref = if is_musl { libjvm_path.file_name() } else { Some(libjvm_path.as_os_str()) };
     let flags = libloading::os::unix::RTLD_LAZY;
     unsafe { libloading::os::unix::Library::open(path_ref, flags).map(From::from) }
         .with_context(|| format!("Failed to load '{}'", Path::new(libjvm_path.file_name().unwrap()).display()))

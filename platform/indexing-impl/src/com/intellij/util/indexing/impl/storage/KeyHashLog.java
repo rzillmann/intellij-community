@@ -1,11 +1,11 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.util.indexing.impl.storage;
 
-import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.IntRef;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.util.SystemProperties;
 import com.intellij.util.ThrowableRunnable;
@@ -18,6 +18,7 @@ import com.intellij.util.io.DataOutputStream;
 import com.intellij.util.io.EnumeratorStringDescriptor;
 import com.intellij.util.io.IOUtil;
 import com.intellij.util.io.KeyDescriptor;
+import com.intellij.util.io.StorageLockContext;
 import com.intellij.util.io.keyStorage.AppendableObjectStorage;
 import com.intellij.util.io.keyStorage.AppendableStorageBackedByResizableMappedFile;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
@@ -27,6 +28,7 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.BufferedInputStream;
@@ -42,7 +44,8 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.concurrent.atomic.AtomicInteger;
+
+import static com.intellij.concurrency.ConcurrentCollectionFactory.createConcurrentIntObjectMap;
 
 /**
  * A data structure to store key hashes to virtual file id mappings.
@@ -54,32 +57,47 @@ public final class KeyHashLog<Key> implements Closeable {
 
   private final @NotNull KeyDescriptor<Key> myKeyDescriptor;
   private final @NotNull Path myBaseStorageFile;
+  private final @Nullable StorageLockContext myStorageLockContext;
   private final @NotNull AppendableObjectStorage<int[]> myKeyHashToVirtualFileMapping;
-  private final @NotNull ConcurrentIntObjectMap<Boolean> myInvalidatedSessionIds = ConcurrentCollectionFactory.createConcurrentIntObjectMap();
 
-  private volatile int myLastScannedId;
+  private final @NotNull ConcurrentIntObjectMap<Boolean> myInvalidatedSessionIds = createConcurrentIntObjectMap();
+  /// `myKeyHashToVirtualFileMapping.getCurrentLength()` at the last moment the file was scanned;
+  private volatile int myScannedUpToOffsetExclusive;
 
   public KeyHashLog(@NotNull KeyDescriptor<Key> descriptor, @NotNull Path baseStorageFile) throws IOException {
-    this(descriptor, baseStorageFile, true);
+    this(descriptor, baseStorageFile, null);
   }
 
-  private KeyHashLog(@NotNull KeyDescriptor<Key> descriptor, @NotNull Path baseStorageFile, boolean compact) throws IOException {
+  /** Shares the index storage lock context with key-hash mapping files opened next to the main index storage. */
+  public KeyHashLog(@NotNull KeyDescriptor<Key> descriptor,
+                    @NotNull Path baseStorageFile,
+                    @Nullable StorageLockContext storageLockContext) throws IOException {
+    this(descriptor, baseStorageFile, storageLockContext, /*compact: */true);
+  }
+
+  private KeyHashLog(@NotNull KeyDescriptor<Key> descriptor,
+                     @NotNull Path baseStorageFile,
+                     @Nullable StorageLockContext storageLockContext,
+                     boolean compact) throws IOException {
     myKeyDescriptor = descriptor;
     myBaseStorageFile = baseStorageFile;
+    myStorageLockContext = storageLockContext;
     if (compact && isRequiresCompaction()) {
       performCompaction();
     }
-    myKeyHashToVirtualFileMapping =
-      openMapping(getDataFile(), 4096);
+    myKeyHashToVirtualFileMapping = openMapping(getDataFile(), /*size: */ 4096, myStorageLockContext);
   }
 
-  private static @NotNull AppendableStorageBackedByResizableMappedFile<int[]> openMapping(@NotNull Path dataFile, int size) throws IOException {
+  private static @NotNull AppendableStorageBackedByResizableMappedFile<int[]> openMapping(@NotNull Path dataFile,
+                                                                                          int size,
+                                                                                          @Nullable StorageLockContext storageLockContext)
+    throws IOException {
     return new AppendableStorageBackedByResizableMappedFile<>(dataFile,
                                                               size,
-                                                              null,
-                                                              IOUtil.MiB,
-                                                              true,
-                                                              IntPairInArrayKeyDescriptor.INSTANCE);
+                                                              storageLockContext,
+                                                              /*pageSize: */ IOUtil.MiB,
+                                                              /*valuesAreAligned: */ true,
+                                                              IntPairAsArrayExternalizer.INSTANCE);
   }
 
   public void addKeyHashToVirtualFileMapping(Key key, int inputId) throws StorageException {
@@ -92,19 +110,22 @@ public final class KeyHashLog<Key> implements Closeable {
 
   public @NotNull IntSet getSuitableKeyHashes(@NotNull IdFilter filter, @NotNull Project project) throws StorageException {
     IdFilter.FilterScopeType filteringScopeType = filter.getFilteringScopeType();
-    IntSet hashMaskSet = null;
+
     long l = System.currentTimeMillis();
 
-    @NotNull Path sessionProjectCacheFile = getSavedProjectFileValueIds(myLastScannedId,
-                                                                        filteringScopeType == IdFilter.FilterScopeType.OTHER
-                                                                        ? IdFilter.FilterScopeType.PROJECT_AND_LIBRARIES
-                                                                        : filteringScopeType,
-                                                                        project);
-    int id = myKeyHashToVirtualFileMapping.getCurrentLength();
+    @NotNull Path sessionProjectCacheFile = getSavedProjectFileValueIds(
+      myScannedUpToOffsetExclusive,
+      filteringScopeType == IdFilter.FilterScopeType.OTHER ? IdFilter.FilterScopeType.PROJECT_AND_LIBRARIES : filteringScopeType,
+      project
+    );
+    int currentFileLength = myKeyHashToVirtualFileMapping.getCurrentLength();
 
-    final boolean useCachedHashIds = ENABLE_CACHED_HASH_IDS;
-    if (useCachedHashIds && id == myLastScannedId && filter.getFilteringScopeType() == IdFilter.FilterScopeType.PROJECT_AND_LIBRARIES) {
-      if (myInvalidatedSessionIds.remove(id) == null) {
+    boolean shouldCacheResult = (filteringScopeType == IdFilter.FilterScopeType.PROJECT_AND_LIBRARIES);
+    IntSet hashMaskSet = null;
+    if (ENABLE_CACHED_HASH_IDS
+        && currentFileLength == myScannedUpToOffsetExclusive
+        && shouldCacheResult) {
+      if (myInvalidatedSessionIds.remove(currentFileLength) == null) {
         try {
           hashMaskSet = loadProjectHashes(sessionProjectCacheFile);
         }
@@ -114,13 +135,11 @@ public final class KeyHashLog<Key> implements Closeable {
     }
 
     if (hashMaskSet == null) {
-      if (useCachedHashIds && myLastScannedId != 0) {
+      if (ENABLE_CACHED_HASH_IDS && myScannedUpToOffsetExclusive != 0) {
         try {
           FileUtil.delete(sessionProjectCacheFile);
         }
-        catch (NoSuchFileException ignored) {
-
-        }
+        catch (NoSuchFileException ignored) { }
         catch (IOException e) {
           LOG.error(e);
         }
@@ -128,8 +147,8 @@ public final class KeyHashLog<Key> implements Closeable {
 
       hashMaskSet = getSuitableKeyHashes(filter);
 
-      if (useCachedHashIds && filteringScopeType != IdFilter.FilterScopeType.OTHER) {
-        saveHashedIds(hashMaskSet, id, filteringScopeType, project);
+      if (ENABLE_CACHED_HASH_IDS && shouldCacheResult) {
+        saveHashedIds(hashMaskSet, currentFileLength, sessionProjectCacheFile);
       }
     }
 
@@ -143,7 +162,10 @@ public final class KeyHashLog<Key> implements Closeable {
   private void appendKeyHashToVirtualFileMappingToLog(Key key, int inputId) throws StorageException {
     if (inputId == 0) return;
     try {
-      withLock(() -> myKeyHashToVirtualFileMapping.append(new int[]{myKeyDescriptor.getHashCode(key), inputId}), false);
+      withLock(
+        () -> myKeyHashToVirtualFileMapping.append(new int[]{myKeyDescriptor.getHashCode(key), inputId}),
+        /* read: */ false
+      );
     }
     catch (IOException e) {
       throw new StorageException(e);
@@ -152,39 +174,39 @@ public final class KeyHashLog<Key> implements Closeable {
   }
 
   public @NotNull IntSet getSuitableKeyHashes(@NotNull IdFilter idFilter) throws StorageException {
+    ProgressManager.checkCanceled();
     try {
-      doForce();
-
       Int2ObjectMap<IntSet> hash2inputIds = new Int2ObjectOpenHashMap<>(1000);
-      AtomicInteger uselessRecords = new AtomicInteger();
+      IntRef uselessRecords = new IntRef(0);
 
-      withLock(() -> {
-        ProgressManager.checkCanceled();
+      myKeyHashToVirtualFileMapping.processAll((offset, key) -> {
+        int keyHash = key[0];
+        int inputId = key[1];
 
-        myKeyHashToVirtualFileMapping.processAll((offset, key) -> {
-          ProgressManager.checkCanceled();
-          int inputId = key[1];
-          int absInputId = Math.abs(inputId);
-          if (!idFilter.containsFileId(absInputId)) return true;
-          int keyHash = key[0];
-          if (inputId > 0) {
-            if (!hash2inputIds.computeIfAbsent(keyHash, __ -> new IntOpenHashSet()).add(inputId)) {
-              uselessRecords.incrementAndGet();
+        //Throttle the check (probability of any 5-bit pattern in a good hash is ~1/32)
+        if ((keyHash & 0b11111) == 0) ProgressManager.checkCanceled();
+
+        int absInputId = Math.abs(inputId);
+        if (!idFilter.containsFileId(absInputId)) return true;
+
+
+        if (inputId > 0) {
+          if (!hash2inputIds.computeIfAbsent(keyHash, __ -> new IntOpenHashSet(4)).add(inputId)) {
+            uselessRecords.inc();
+          }
+        }
+        else {
+          IntSet inputIds = hash2inputIds.get(keyHash);
+          if (inputIds != null) {
+            inputIds.remove(absInputId);
+            if (inputIds.isEmpty()) {
+              hash2inputIds.remove(keyHash);
             }
           }
-          else {
-            IntSet inputIds = hash2inputIds.get(keyHash);
-            if (inputIds != null) {
-              inputIds.remove(absInputId);
-              if (inputIds.isEmpty()) {
-                hash2inputIds.remove(keyHash);
-              }
-            }
-            uselessRecords.incrementAndGet();
-          }
-          return true;
-        });
-      }, true);
+          uselessRecords.inc();
+        }
+        return true;
+      });
 
       if (uselessRecords.get() >= hash2inputIds.size()) {
         setRequiresCompaction();
@@ -204,7 +226,7 @@ public final class KeyHashLog<Key> implements Closeable {
   }
 
   private void doForce() throws IOException {
-    withLock(() -> myKeyHashToVirtualFileMapping.force(), false);
+    withLock(() -> myKeyHashToVirtualFileMapping.force(), /*read: */ false);
   }
 
   @Override
@@ -218,7 +240,7 @@ public final class KeyHashLog<Key> implements Closeable {
     Int2ObjectMap<IntSet> data = new Int2ObjectOpenHashMap<>();
     Path oldDataFile = getDataFile();
 
-    AppendableStorageBackedByResizableMappedFile<int[]> oldMapping = openMapping(oldDataFile, 0);
+    AppendableStorageBackedByResizableMappedFile<int[]> oldMapping = openMapping(oldDataFile, 0, myStorageLockContext);
     try {
       oldMapping.processAll((offset, key) -> {
         int inputId = key[1];
@@ -250,7 +272,7 @@ public final class KeyHashLog<Key> implements Closeable {
     String dataFileName = oldDataFile.getFileName().toString();
     String newDataFileName = "new." + dataFileName;
     Path newDataFile = oldDataFile.resolveSibling(newDataFileName);
-    AppendableStorageBackedByResizableMappedFile<int[]> newMapping = openMapping(newDataFile, 32 * 2 * data.size());
+    AppendableStorageBackedByResizableMappedFile<int[]> newMapping = openMapping(newDataFile, 32 * 2 * data.size(), myStorageLockContext);
 
     newMapping.lockWrite();
     try {
@@ -293,21 +315,21 @@ public final class KeyHashLog<Key> implements Closeable {
 
   private static @NotNull IntSet loadProjectHashes(@NotNull Path fileWithCaches) throws IOException {
     try (DataInputStream inputStream = new DataInputStream(new BufferedInputStream(Files.newInputStream(fileWithCaches)))) {
-      int capacity = DataInputOutputUtil.readINT(inputStream);
-      IntSet hashMaskSet = new IntOpenHashSet(capacity);
-      while (capacity > 0) {
+      int hashesCount = DataInputOutputUtil.readINT(inputStream);
+      IntSet hashMaskSet = new IntOpenHashSet(hashesCount);
+      while (hashesCount > 0) {
         hashMaskSet.add(DataInputOutputUtil.readINT(inputStream));
-        --capacity;
+        --hashesCount;
       }
       return hashMaskSet;
     }
   }
 
-  private void saveHashedIds(@NotNull IntSet hashMaskSet, int largestId, @NotNull IdFilter.FilterScopeType scopeType, @NotNull Project project) {
-    @NotNull Path newFileWithCaches = getSavedProjectFileValueIds(largestId, scopeType, project);
-
+  private void saveHashedIds(@NotNull IntSet hashMaskSet,
+                             int largestId,
+                             @NotNull Path fileToStoreCache) {
     boolean savedSuccessfully = true;
-    try (com.intellij.util.io.DataOutputStream stream = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(newFileWithCaches)))) {
+    try (DataOutputStream stream = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(fileToStoreCache)))) {
       DataInputOutputUtil.writeINT(stream, hashMaskSet.size());
       IntIterator iterator = hashMaskSet.iterator();
       while (iterator.hasNext()) {
@@ -318,7 +340,7 @@ public final class KeyHashLog<Key> implements Closeable {
       savedSuccessfully = false;
     }
     if (savedSuccessfully) {
-      myLastScannedId = largestId;
+      myScannedUpToOffsetExclusive = largestId;
     }
   }
 
@@ -349,10 +371,10 @@ public final class KeyHashLog<Key> implements Closeable {
   }
 
   private void invalidateKeyHashToVirtualFileMappingCache() {
-    int lastScannedId = myLastScannedId;
+    int lastScannedId = myScannedUpToOffsetExclusive;
     if (lastScannedId != 0) { // we have write lock
       myInvalidatedSessionIds.putIfAbsent(lastScannedId, Boolean.TRUE);
-      myLastScannedId = 0;
+      myScannedUpToOffsetExclusive = 0;
     }
   }
 
@@ -406,8 +428,8 @@ public final class KeyHashLog<Key> implements Closeable {
     return myBaseStorageFile.resolveSibling(myBaseStorageFile.getFileName() + ".project");
   }
 
-  private static final class IntPairInArrayKeyDescriptor implements DataExternalizer<int[]> {
-    private static final IntPairInArrayKeyDescriptor INSTANCE = new IntPairInArrayKeyDescriptor();
+  private static final class IntPairAsArrayExternalizer implements DataExternalizer<int[]> {
+    private static final IntPairAsArrayExternalizer INSTANCE = new IntPairAsArrayExternalizer();
 
     @Override
     public void save(@NotNull DataOutput out, int[] value) throws IOException {
@@ -415,9 +437,16 @@ public final class KeyHashLog<Key> implements Closeable {
       DataInputOutputUtil.writeINT(out, value[1]);
     }
 
+    /// This externalizer is used _only_ privately in this class => we can be sure returned array doesn't leak
+    /// from this class, and thread-local caching is ok:
+    private static final ThreadLocal<int[]> PAIR = ThreadLocal.withInitial(() -> new int[2]);
+
     @Override
     public int[] read(@NotNull DataInput in) throws IOException {
-      return new int[]{DataInputOutputUtil.readINT(in), DataInputOutputUtil.readINT(in)};
+      int[] result = PAIR.get();
+      result[0] = DataInputOutputUtil.readINT(in);
+      result[1] = DataInputOutputUtil.readINT(in);
+      return result;
     }
   }
 
@@ -426,7 +455,7 @@ public final class KeyHashLog<Key> implements Closeable {
     String indexPath = args[0];
     EnumeratorStringDescriptor enumeratorStringDescriptor = EnumeratorStringDescriptor.INSTANCE;
 
-    try (KeyHashLog<String> keyHashLog = new KeyHashLog<>(enumeratorStringDescriptor, Path.of(indexPath), false)) {
+    try (KeyHashLog<String> keyHashLog = new KeyHashLog<>(enumeratorStringDescriptor, Path.of(indexPath), null, false)) {
       IntSet allHashes = keyHashLog.getSuitableKeyHashes(IdFilter.ACCEPT_ALL);
 
       for (Integer hash : allHashes) {

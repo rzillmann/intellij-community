@@ -1,188 +1,215 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk
 
-import com.intellij.icons.AllIcons
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.jetbrains.python.project.PyProject.Companion.getPyProjects
+import com.jetbrains.python.project.PyProject.Companion.asPyProject
+import com.jetbrains.python.project.PyProject
+import com.intellij.python.sdk.backend.getSdkAPI
+import com.intellij.python.sdk.backend.asItem
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
+import com.intellij.ide.ui.icons.icon
+import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.module.Module
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.io.FileUtil
-import com.intellij.ui.LayeredIcon
+import com.intellij.openapi.projectRoots.Sdk
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.python.sdk.backend.pyInterpreterItems
+import com.intellij.util.concurrency.annotations.RequiresEdt
+import com.intellij.python.sdk.common.PyInterpreterItem
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.isCondaVirtualEnv
-import com.jetbrains.python.isVirtualEnv
-import com.jetbrains.python.psi.LanguageLevel
-import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
+import com.jetbrains.python.isNonToolVirtualEnv
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil.isRemote
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
-import javax.swing.Icon
+import javax.swing.JComponent
 
+@Nls
 val noInterpreterMarker: String = "<${PyBundle.message("python.sdk.there.is.no.interpreter")}>"
-
-@ApiStatus.Internal
-
-fun name(sdk: Sdk): Triple<String?, String, String?> = name(sdk, sdk.name)
-
-/**
- * Returns modifier that shortly describes that is wrong with passed [sdk], [name] and additional info.
- */
-@ApiStatus.Internal
-
-fun name(sdk: Sdk, name: String): Triple<String?, String, String?> {
-  val modifier = when {
-    !sdk.sdkSeemsValid -> "invalid"
-    !LanguageLevel.SUPPORTED_LEVELS.contains(PySdkUtil.getLanguageLevelForSdk(sdk)) -> "unsupported"
-    else -> null
-  }
-  val providedForSdk = PySdkProvider.EP_NAME.extensions.firstNotNullOfOrNull { it.getSdkAdditionalText(sdk) }
-
-  val secondary = providedForSdk ?: if (PythonSdkType.isRunAsRootViaSudo(sdk)) "[sudo]" else null
-
-  return Triple(modifier, name, secondary)
-}
-
-/**
- * Returns a path to be rendered as the sdk's path.
- *
- * Initial value is taken from the [sdk],
- * then it is converted to a path relative to the user home directory.
- *
- * Returns null if the initial path or the relative value are presented in the sdk's name.
- *
- * @see FileUtil.getLocationRelativeToUserHome
- */
-@ApiStatus.Internal
-
-fun path(sdk: Sdk): @NlsSafe String? {
-  val name = sdk.name
-  val homePath = sdk.homePath ?: return null
-
-  if (sdk.isTargetBased()) {
-    return homePath
-  }
-
-  if (sdk.sdkAdditionalData is PyRemoteSdkAdditionalDataMarker) {
-    return homePath.takeIf { homePath !in name }
-  }
-
-  return homePath.let { FileUtil.getLocationRelativeToUserHome(it) }.takeIf { homePath !in name && it !in name }
-}
-
-/**
- * Returns an icon to be used as the sdk's icon.
- *
- * Result is wrapped with [AllIcons.Actions.Cancel]
- * if the sdk is local and does not exist, or remote and incomplete or has invalid credentials, or is not supported.
- *
- * @see sdkSeemsValid
- * @see PythonSdkType.isIncompleteRemote
- * @see PythonSdkType.hasInvalidRemoteCredentials
- * @see LanguageLevel.SUPPORTED_LEVELS
- */
-@ApiStatus.Internal
-
-fun icon(sdk: Sdk): Icon {
-  val flavor: PythonSdkFlavor<*> = sdk.getOrCreateAdditionalData().flavor
-
-  val icon = flavor.icon
-
-  val providedIcon = PySdkProvider.EP_NAME.extensions.firstNotNullOfOrNull { it.getSdkIcon(sdk) }
-
-  return when {
-    !sdk.sdkSeemsValid || !LanguageLevel.SUPPORTED_LEVELS.contains(PySdkUtil.getLanguageLevelForSdk(sdk)) ->
-      wrapIconWithWarningDecorator(icon)
-    sdk is PyDetectedSdk -> IconLoader.getTransparentIcon(icon)
-    providedIcon != null -> providedIcon
-    else -> icon
-  }
-}
-
-/**
- * Groups valid sdks associated with the [module] by types.
- * Virtual environments, pipenv and conda environments are considered as [PyRenderedSdkType.VIRTUALENV].
- * Remote interpreters are considered as [PyRenderedSdkType.REMOTE].
- * All the others are considered as [PyRenderedSdkType.SYSTEM].
- *
- * @see Sdk.isAssociatedWithAnotherModule
- * @see com.jetbrains.python.sdk.legacy.PythonSdkUtil.isVirtualEnv
- * @see com.jetbrains.python.sdk.legacy.PythonSdkUtil.isCondaVirtualEnv
- * @see com.jetbrains.python.sdk.legacy.PythonSdkUtil.isRemote
- * @see PyRenderedSdkType
- */
-@ApiStatus.Internal
-
-fun groupModuleSdksByTypes(allSdks: List<Sdk>, module: Module?, invalid: (Sdk) -> Boolean): Map<PyRenderedSdkType, List<Sdk>> {
-  return allSdks
-    .asSequence()
-    .filter { !it.isAssociatedWithAnotherModule(module) && !invalid(it) }
-    .groupBy {
-      when {
-        it.isVirtualEnv || it.isCondaVirtualEnv -> PyRenderedSdkType.VIRTUALENV
-        isRemote(it) -> PyRenderedSdkType.REMOTE
-        else -> PyRenderedSdkType.SYSTEM
-      }
-    }
-}
 
 /**
  * Order is important, sdks are rendered in the same order as the types are defined.
  *
- * @see groupModuleSdksByTypes
+ * @see groupInterpreterItemsByTypes
  */
 @ApiStatus.Internal
-
 enum class PyRenderedSdkType {
   VIRTUALENV, SYSTEM, REMOTE
 }
 
-private fun wrapIconWithWarningDecorator(icon: Icon): LayeredIcon =
-  LayeredIcon(2).apply {
-    setIcon(icon, 0)
-    setIcon(AllIcons.Actions.Cancel, 1)
+/**
+ * These SDKs as a UI list holds them, grouped by type, with the ones [module] cannot use dropped.
+ *
+ * Virtual environments, pipenv and conda environments are grouped as [PyRenderedSdkType.VIRTUALENV].
+ * Remote interpreters are grouped as [PyRenderedSdkType.REMOTE]. All the others are [PyRenderedSdkType.SYSTEM].
+ *
+ * An interpreter that is associated with another module is dropped, and so is one that cannot be used at all. Whether
+ * it can be used is what the interpreter itself answers, so this runs each of them and must not be called on the EDT.
+ * The SDK is read here, while grouping, and never reaches the list: the caller gets items.
+ *
+ * @see Sdk.isAssociatedWithAnotherModule
+ * @see com.jetbrains.python.sdk.legacy.PythonSdkUtil.isRemote
+ */
+@ApiStatus.Internal
+suspend fun List<Sdk>.groupInterpreterItemsByTypes(module: Module?): Map<PyRenderedSdkType, List<PyInterpreterItem>> {
+  val assignable = filter { !it.isAssociatedWithAnotherModule(module) }
+  // `pyInterpreterItems` keeps the order it was given, so the two lists line up.
+  return assignable.zip(assignable.pyInterpreterItems())
+    .filter { (_, item) -> item.problem == null }
+    .groupBy({ (sdk, _) -> sdk.renderedSdkType }, { (_, item) -> item })
+}
+
+/**
+ * [groupInterpreterItemsByTypes] for a Java caller that cannot suspend.
+ *
+ * The interpreters are read under a progress over [owner], so they run off the EDT. One progress covers the whole
+ * list, where before PY-91967 each row probed the file system under a modal progress of its own while it was painted.
+ */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun List<Sdk>.groupInterpreterItemsByTypesUnderProgress(
+  module: Module?,
+  owner: JComponent,
+): Map<PyRenderedSdkType, List<PyInterpreterItem>> =
+  runWithModalProgressBlocking(ModalTaskOwner.component(owner), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    groupInterpreterItemsByTypes(module)
   }
 
+/**
+ * These SDKs as a UI list holds them, read under a progress over [owner], for a Java caller that cannot suspend.
+ *
+ * Order is kept, so a caller that also holds the SDKs can line the two lists up.
+ */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun List<Sdk>.interpreterItemsUnderProgress(owner: JComponent): List<PyInterpreterItem> =
+  runWithModalProgressBlocking(ModalTaskOwner.component(owner), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    pyInterpreterItems()
+  }
+
+/**
+ * The same, for a caller that has no component to hang the progress on yet, such as a form constructor.
+ */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun List<Sdk>.interpreterItemsUnderProgress(project: Project): List<PyInterpreterItem> =
+  runWithModalProgressBlocking(ModalTaskOwner.project(project), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    pyInterpreterItems()
+  }
+
+/**
+ * The interpreters of the [PyProject] of [module], or of every [PyProject] of [project] when [module] is `null`. A run
+ * configuration offers them before the user picks its module.
+ */
+private suspend fun pyProjectInterpreters(project: Project, module: Module?): List<PythonInterpreter> {
+  val registry = PythonInterpreterRegistry.getInstance(project)
+  val pyProjects = if (module != null) listOfNotNull(module.asPyProject()) else project.getPyProjects()
+  return pyProjects.flatMap { registry.interpreters(it) }.distinct()
+}
+
+/**
+ * The interpreters of [module] as a UI list holds them, read under a progress over [owner], for a Java caller that
+ * cannot suspend. See [pyProjectInterpreters].
+ */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun pyProjectInterpreterItemsUnderProgress(project: Project, module: Module?, owner: JComponent): List<PyInterpreterItem> =
+  runWithModalProgressBlocking(ModalTaskOwner.component(owner), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    pyProjectInterpreters(project, module).map { it.asItem() }
+  }
+
+/** The same, for a caller that has no component to hang the progress on yet, such as a form constructor. */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun pyProjectInterpreterItemsUnderProgress(project: Project, module: Module?): List<PyInterpreterItem> =
+  runWithModalProgressBlocking(ModalTaskOwner.project(project), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    pyProjectInterpreters(project, module).map { it.asItem() }
+  }
+
+/**
+ * The SDKs of the interpreters of [module] under a progress, for a Java caller that lines them up with
+ * [interpreterItemsUnderProgress]. See [pyProjectInterpreters].
+ */
+@ApiStatus.Internal
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+fun pyProjectPythonSdksUnderProgress(project: Project, module: Module?): List<Sdk> =
+  runWithModalProgressBlocking(ModalTaskOwner.project(project), PyBundle.message("python.interpreters.reading.interpreters.progress")) {
+    @Suppress("DEPRECATION") // A Java caller still holds SDKs.
+    pyProjectInterpreters(project, module).map { it.getSdkAPI() }
+  }
+
+/**
+ * What an unexpected list entry renders as.
+ *
+ * Nothing to localize: the row only exists because the list was built with the wrong type, and naming what it holds is
+ * what tells whoever sees it where to look.
+ */
+private val Any.diagnosticLabel: @NlsSafe String get() = toString()
+
+private val Sdk.renderedSdkType: PyRenderedSdkType
+  get() = when {
+    isNonToolVirtualEnv || isCondaVirtualEnv -> PyRenderedSdkType.VIRTUALENV
+    isRemote(this) -> PyRenderedSdkType.REMOTE
+    else -> PyRenderedSdkType.SYSTEM
+  }
+
+/**
+ * Draws one row of an interpreter list.
+ *
+ * [value] is whatever the heterogeneous list holds: a [PyInterpreterItem], a [PySdkToInstall] offer, a plain label, or
+ * `null` for the "project default" row. Everything an item needs was computed off the EDT, so this only reads.
+ *
+ * @param nullItem the interpreter the "project default" row stands for, or `null` to show [nullLabel] alone.
+ */
 internal fun SimpleColoredComponent.customizeWithSdkValue(
   value: Any?,
-  nullSdkName: @Nls String,
-  nullSdkValue: Sdk?,
-  actualSdkName: String? = null,
+  nullLabel: @Nls String,
+  nullItem: PyInterpreterItem?,
 ) {
   when (value) {
     is PySdkToInstall -> {
       value.renderInList(this)
     }
-    is Sdk -> {
-      appendName(value, name(value, actualSdkName ?: value.name))
-      icon = icon(value)
-    }
+    is PyInterpreterItem -> appendItem(value)
     is String -> append(value)
     null -> {
-      if (nullSdkValue != null) {
-        appendName(nullSdkValue, name(nullSdkValue, nullSdkName))
-        icon = icon(nullSdkValue)
+      if (nullItem != null) {
+        appendItem(nullItem)
       }
       else {
-        append(nullSdkName)
+        append(nullLabel)
       }
+    }
+    // A list that still holds SDKs would otherwise draw empty rows and say nothing about why.
+    else -> {
+      thisLogger().error("An interpreter list holds a ${value.javaClass.name}. It must hold ${PyInterpreterItem::class.java.simpleName}s.")
+      append(value.diagnosticLabel)
     }
   }
 }
 
-private fun SimpleColoredComponent.appendName(sdk: Sdk, name: Triple<String?, String, String?>) {
-  val (modifier, primary, secondary) = name
-  if (modifier != null) {
-    append("[$modifier] $primary", SimpleTextAttributes.ERROR_ATTRIBUTES)
+private fun SimpleColoredComponent.appendItem(item: PyInterpreterItem) = with(item) {
+  this@appendItem.icon = icon.icon()
+  val problem = problem
+  if (problem != null) {
+    append("[${problem.marker}] $name", SimpleTextAttributes.ERROR_ATTRIBUTES)
   }
   else {
-    append(primary)
+    append(name)
   }
 
-  if (secondary != null) {
-    append(" $secondary", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+  if (suffix != null) {
+    append(" $suffix", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
   }
 
-  path(sdk)?.let { append(" $it", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES) }
+  append(" $description", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+
+  // Why the row is flagged, where the user can read it. Until PY-91967 this reached `idea.log` only. A renderer is
+  // reused across rows, so a healthy row must clear it rather than inherit the previous tooltip.
+  this@appendItem.toolTipText = problem?.reason
 }

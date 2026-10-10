@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.community.services.systemPython.impl.providers
 
 import com.intellij.execution.configurations.PathEnvironmentVariableUtil
@@ -12,18 +12,21 @@ import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.sdk.WinRegistryService
 import com.jetbrains.python.sdk.getAppxFiles
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.intellij.python.sdk.backend.SystemPythonEnvironment
+import com.intellij.python.sdk.backend.detectPythonEnvironment
 import com.jetbrains.python.venvReader.tryResolvePath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
+import java.io.IOException
 import java.util.regex.Pattern
 import kotlin.io.path.exists
-import kotlin.io.path.pathString
-
 
 class WindowsSystemPythonProvider(val winRegistryBase: WinRegistryService? = null) : SystemPythonProvider {
-  private val LOGGER: Logger = Logger.getInstance(WindowsSystemPythonProvider::class.java)
+  private companion object {
+    private val LOGGER: Logger = Logger.getInstance(WindowsSystemPythonProvider::class.java)
+  }
 
   private val names = listOf(
     "pypy.exe",
@@ -44,40 +47,31 @@ class WindowsSystemPythonProvider(val winRegistryBase: WinRegistryService? = nul
   private val pythonVersionedExePattern = Pattern.compile("python[0-9.]*?\\.exe$")
 
   override suspend fun findSystemPythons(eelApi: EelApi): PyResult<Set<PythonBinary>> {
-    if (eelApi != localEel || !eelApi.platform.isWindows || useLegacyPythonProvider()) {
+    if (eelApi != localEel || !eelApi.platform.isWindows) {
       return PyResult.success(emptySet())
     }
 
     val pythons = withContext(Dispatchers.IO) {
-      try {
-        val candidates = mutableSetOf<Path>()
+      val fromPath = names.flatMap { name ->
+        PathEnvironmentVariableUtil.findAll(name)
+      }.filter { it.detectPythonEnvironment().successOrNull is SystemPythonEnvironment }
 
-        for (name in names) {
-          val binaries = PathEnvironmentVariableUtil.findAllExeFilesInPath(name)
-            .mapNotNull { it.toPath() }
-            .filter { !PythonSdkUtil.isConda(it.pathString) }
-            .toSet()
-
-          candidates.addAll(binaries)
-        }
-
-        candidates.addAll(getPythonsFromStore())
-        candidates.addAll(getPythonsFromRegistry())
-
-        return@withContext candidates
-      }
-      catch (e: RuntimeException) {
-        LOGGER.error("Failed to discover Windows system pythons", e)
-      }
-
-      return@withContext emptySet<PythonBinary>()
+      (fromPath + getPythonsFromStore() + getPythonsFromRegistry()).toSet()
     }
 
     return PyResult.success(pythons)
   }
 
   // Check https://www.python.org/dev/peps/pep-0514/ for windows registry layout to understand
-  private fun getPythonsFromRegistry(): Set<Path> {
+  private fun getPythonsFromRegistry(): Set<Path> = try {
+    getPythonsFromRegistryImpl()
+  }
+  catch (e: IOException) {
+    LOGGER.debug("Error reading Python from Windows registry", e)
+    emptySet()
+  }
+
+  private fun getPythonsFromRegistryImpl(): Set<Path> {
     val candidates = mutableSetOf<Path>()
 
     for (regRoot in REG_ROOTS) {
@@ -110,7 +104,7 @@ class WindowsSystemPythonProvider(val winRegistryBase: WinRegistryService? = nul
         .map { it.toAbsolutePath() }
         .toSet()
     }
-    catch (e: Exception) {
+    catch (e: IOException) {
       LOGGER.debug("Error getting Python from Windows Store", e)
       emptySet()
     }

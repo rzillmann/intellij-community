@@ -20,7 +20,7 @@ import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.registry.RegistryValue;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.util.text.Strings;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileVisitor;
@@ -50,6 +50,7 @@ import com.intellij.util.io.PathKt;
 import com.intellij.util.ui.UIUtil;
 import junit.framework.AssertionFailedError;
 import junit.framework.TestCase;
+import junit.framework.TestResult;
 import kotlinx.coroutines.Job;
 import org.jdom.Element;
 import org.jetbrains.annotations.ApiStatus;
@@ -66,13 +67,11 @@ import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -248,6 +247,11 @@ public abstract class UsefulTestCase extends TestCase {
   }
 
   @Override
+  public void run(TestResult result) {
+    ApplicationManagerEx.runInStressTest(isStressTest(), () -> super.run(result));
+  }
+
+  @Override
   protected void setUp() throws Exception {
     super.setUp();
 
@@ -256,7 +260,6 @@ public abstract class UsefulTestCase extends TestCase {
     setupTempDir();
 
     boolean isStressTest = isStressTest();
-    ApplicationManagerEx.setInStressTest(isStressTest);
     if (isPerformanceTest()) {
       Timings.getStatistics();
     }
@@ -541,6 +544,11 @@ Most likely there was an uncaught exception in asynchronous execution that resul
   }
 
   protected void runBare(@NotNull ThrowableRunnable<Throwable> testRunnable) throws Throwable {
+    // Toggle the stress-test flag here too (not only in run(TestResult)): JUnit4 reaches runBare() without calling it.
+    ApplicationManagerEx.runInStressTest(isStressTest(), () -> doRunBare(testRunnable));
+  }
+
+  private void doRunBare(@NotNull ThrowableRunnable<Throwable> testRunnable) throws Throwable {
     ThrowableRunnable<Throwable> wrappedRunnable = wrapTestRunnable(testRunnable);
     if (runInDispatchThread()) {
       try {
@@ -994,58 +1002,28 @@ Most likely there was an uncaught exception in asynchronous execution that resul
   }
 
   public static void assertSameLinesWithFile(@NotNull String filePath, @NotNull String actualText) {
-    assertSameLinesWithFile(filePath, actualText, true);
+    PlatformTestUtil.assertSameLinesWithFile(filePath, actualText);
   }
 
   public static void assertSameLinesWithFile(@NotNull String filePath,
                                              @NotNull String actualText,
                                              @NotNull Supplier<String> messageProducer) {
-    assertSameLinesWithFile(filePath, actualText, true, messageProducer);
+    PlatformTestUtil.assertSameLinesWithFile(filePath, actualText, messageProducer);
   }
 
   public static void assertSameLinesWithFile(@NotNull String filePath, @NotNull String actualText, boolean trimBeforeComparing) {
-    assertSameLinesWithFile(filePath, actualText, trimBeforeComparing, null);
+    PlatformTestUtil.assertSameLinesWithFile(filePath, actualText, trimBeforeComparing);
   }
 
   protected static void checkCaseSensitiveFS(@NotNull String fullOrRelativePath, @NotNull File ioFile) throws IOException {
-    fullOrRelativePath = FileUtil.toSystemDependentName(FileUtil.toCanonicalPath(fullOrRelativePath));
-    var canonicalPath = ioFile.getCanonicalPath();
-    if (!canonicalPath.endsWith(fullOrRelativePath) && StringUtil.endsWithIgnoreCase(canonicalPath, fullOrRelativePath)) {
-      throw new RuntimeException("Queried for: " + fullOrRelativePath + "; but found: " + canonicalPath);
-    }
+    PlatformTestUtil.checkCaseSensitiveFS(fullOrRelativePath, ioFile);
   }
 
   public static void assertSameLinesWithFile(@NotNull String filePath,
                                              @NotNull String actualText,
                                              boolean trimBeforeComparing,
                                              @Nullable Supplier<String> messageProducer) {
-    String fileText;
-    try {
-      if (OVERWRITE_TESTDATA) {
-        VfsTestUtil.overwriteTestData(filePath, actualText, trimBeforeComparing);
-        //noinspection UseOfSystemOutOrSystemErr
-        System.out.println("File " + filePath + " created.");
-      }
-      File file = new File(filePath);
-      checkCaseSensitiveFS(filePath, file);
-      fileText = FileUtil.loadFile(file, StandardCharsets.UTF_8);
-    }
-    catch (FileNotFoundException e) {
-      String message = "No output text found.";
-      if (!IS_UNDER_TEAMCITY) {
-        VfsTestUtil.overwriteTestData(filePath, actualText);
-        message += " File " + filePath + " created.";
-      }
-      throw new AssertionFailedError(message);
-    }
-    catch (IOException e) {
-      throw new RuntimeException(e);
-    }
-    String expected = StringUtil.convertLineSeparators(trimBeforeComparing ? fileText.trim() : fileText);
-    String actual = StringUtil.convertLineSeparators(trimBeforeComparing ? actualText.trim() : actualText);
-    if (!Objects.equals(expected, actual)) {
-      throw new FileComparisonFailedError(messageProducer == null ? null : messageProducer.get(), expected, actual, filePath);
-    }
+    PlatformTestUtil.assertSameLinesWithFile(filePath, actualText, trimBeforeComparing, messageProducer);
   }
 
   public static void assertTextEquals(@NotNull String expectedText, @NotNull String actualText) {
@@ -1249,7 +1227,7 @@ Most likely there was an uncaught exception in asynchronous execution that resul
   }
 
   public static VirtualFile refreshAndFindFile(@NotNull File file) {
-    return UIUtil.invokeAndWaitIfNeeded(() -> LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file));
+    return UIUtil.invokeAndWaitIfNeeded(() -> StandardFileSystems.local().refreshAndFindFileByPath(file.getAbsolutePath()));
   }
 
   public static void waitForAppLeakingThreads(long timeout, @NotNull TimeUnit timeUnit) {

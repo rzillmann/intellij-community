@@ -13,20 +13,16 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.PsiShortNamesCache
 import com.intellij.util.Processor
 import org.jetbrains.annotations.ApiStatus
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.KaBuiltinTypes
-import org.jetbrains.kotlin.analysis.api.components.analysisScope
-import org.jetbrains.kotlin.analysis.api.components.builtinTypes
-import org.jetbrains.kotlin.analysis.api.components.callableSymbol
-import org.jetbrains.kotlin.analysis.api.components.namedClassSymbol
-import org.jetbrains.kotlin.analysis.api.components.resolveExtensionScopeWithTopLevelDeclarations
-import org.jetbrains.kotlin.analysis.api.components.withNullability
+import org.jetbrains.kotlin.analysis.api.javaInterop.callableSymbol
+import org.jetbrains.kotlin.analysis.api.javaInterop.namedClassSymbol
 import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinProjectStructureProvider
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaDanglingFileModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
+import org.jetbrains.kotlin.analysis.api.resolve.extensions.resolveExtensionScopeWithTopLevelDeclarations
+import org.jetbrains.kotlin.analysis.api.session.analysisScope
+import org.jetbrains.kotlin.analysis.api.session.useSiteModule
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
@@ -36,6 +32,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.namedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.receiverType
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
+import org.jetbrains.kotlin.analysis.api.types.KaBuiltinTypes
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
@@ -43,13 +40,13 @@ import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
-import org.jetbrains.kotlin.analysis.api.useSiteModule
+import org.jetbrains.kotlin.analysis.api.types.builtinTypes
+import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.base.analysis.isExcludedFromAutoImport
 import org.jetbrains.kotlin.idea.base.psi.kotlinFqName
 import org.jetbrains.kotlin.idea.stubindex.KotlinClassShortNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinExtensionsByReceiverTypeStubIndexHelper
 import org.jetbrains.kotlin.idea.stubindex.KotlinExtensionsInObjectsByReceiverTypeIndex
-import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinFunctionShortNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinPropertyShortNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinSubclassObjectNameIndex
@@ -59,6 +56,7 @@ import org.jetbrains.kotlin.idea.stubindex.KotlinTopLevelPropertyFqnNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinTypeAliasByExpansionShortNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinTypeAliasShortNameIndex
 import org.jetbrains.kotlin.idea.stubindex.cancelableCollectFilterProcessor
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.platform.isMultiPlatform
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
@@ -108,7 +106,6 @@ class KtSymbolFromIndexProvider(
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getKotlinClassesByName(
         name: Name,
         scope: GlobalSearchScope = analysisScope,
@@ -118,7 +115,7 @@ class KtSymbolFromIndexProvider(
 
         return getClassLikeSymbols(
             classDeclarations = KotlinClassShortNameIndex.getAllElements(name.asString(), useSiteModule.project, scope) {
-                it.isAcceptable(psiFilter)
+                !it.isLocal && it.isAcceptable(psiFilter)
             },
             typeAliasDeclarations = KotlinTypeAliasShortNameIndex.getAllElements(name.asString(), useSiteModule.project, scope) {
                 it.isAcceptable(psiFilter)
@@ -128,7 +125,6 @@ class KtSymbolFromIndexProvider(
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getKotlinClassesByNameFilter(
         nameFilter: (Name) -> Boolean,
         scope: GlobalSearchScope = analysisScope,
@@ -138,8 +134,8 @@ class KtSymbolFromIndexProvider(
         val resolveExtensionScope = resolveExtensionScopeWithTopLevelDeclarations
 
         return getClassLikeSymbols(
-            classDeclarations = KotlinFullClassNameIndex.getAllElements(useSiteModule.project, scope, keyFilter) {
-                it.isAcceptable(psiFilter)
+            classDeclarations = KotlinClassShortNameIndex.getAllElements(useSiteModule.project, scope, keyFilter) {
+                !it.isLocal && it.isAcceptable(psiFilter)
             },
             typeAliasDeclarations = KotlinTypeAliasShortNameIndex.getAllElements(useSiteModule.project, scope, keyFilter) {
                 it.isAcceptable(psiFilter)
@@ -180,11 +176,11 @@ class KtSymbolFromIndexProvider(
         nameFilter: (Name) -> Boolean,
         scope: GlobalSearchScope = analysisScope,
         psiFilter: (KtEnumEntry) -> Boolean = { true },
-    ): Sequence<KaEnumEntrySymbol> = KotlinFullClassNameIndex.getAllElements<KtEnumEntry>(
+    ): Sequence<KaEnumEntrySymbol> = KotlinClassShortNameIndex.getAllElements<KtEnumEntry>(
         project = useSiteModule.project,
         scope = scope,
         keyFilter = keyFilter(nameFilter),
-    ) { it.isAcceptable(psiFilter) }
+    ) { !it.isLocal && it.isAcceptable(psiFilter) }
         .map { it.symbol }
 
     context(_: KaSession)
@@ -234,7 +230,6 @@ class KtSymbolFromIndexProvider(
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getKotlinCallableSymbolsByNameFilter(
         nameFilter: (Name) -> Boolean,
         scope: GlobalSearchScope = analysisScope,
@@ -256,7 +251,6 @@ class KtSymbolFromIndexProvider(
             resolveExtensionScopeWithTopLevelDeclarations.callables(nameFilter)
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getKotlinCallableSymbolsByName(
         name: Name,
         scope: GlobalSearchScope = analysisScope,
@@ -369,7 +363,6 @@ class KtSymbolFromIndexProvider(
      *  Returns top-level callables, excluding extensions. To obtain extensions use [getExtensionCallableSymbolsByNameFilter].
      */
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getTopLevelCallableSymbolsByNameFilter(
         nameFilter: (Name) -> Boolean,
         scope: GlobalSearchScope = analysisScope,
@@ -401,7 +394,6 @@ class KtSymbolFromIndexProvider(
      * Returns top-level callables, including extensions.
      */
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getTopLevelCallableSymbolsByNameFilterIncludingExtensions(
         nameFilter: (Name) -> Boolean,
         scope: GlobalSearchScope = analysisScope,
@@ -428,7 +420,6 @@ class KtSymbolFromIndexProvider(
             resolveExtensionScopeWithTopLevelDeclarations.callables(nameFilter)
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getExtensionCallableSymbolsByName(
         name: Name,
         receiverTypes: List<KaType>,
@@ -465,7 +456,6 @@ class KtSymbolFromIndexProvider(
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun getExtensionCallableSymbolsByNameFilter(
         nameFilter: (Name) -> Boolean,
         receiverTypes: List<KaType>,
@@ -528,6 +518,8 @@ private fun findAllNamesForTypes(
     scope: GlobalSearchScope,
     builtinTypes: KaBuiltinTypes,
 ): Set<Name> {
+    val visitedTypes = hashMapOf<ClassId, Set<Name>>()
+
     fun findAllNamesForType(type: KaType): Set<Name> = when (type) {
         is KaFlexibleType -> findAllNamesForType(type.lowerBound)
 
@@ -550,13 +542,15 @@ private fun findAllNamesForTypes(
         }
 
         is KaClassType -> {
-            val typeName = type.classId
-                .shortClassName
+            val classId = type.classId
+            val typeName = classId.shortClassName
 
-            if (typeName.isSpecial)
+            if (typeName.isSpecial) {
                 emptySet()
-            else
-                buildSet {
+            } else {
+                visitedTypes[classId]?.let { return it }
+
+                val names = buildSet {
                     add(typeName)
                     addAll(getPossibleTypeAliasExpansionNames(project, typeName, scope))
 
@@ -566,6 +560,9 @@ private fun findAllNamesForTypes(
                         ?.flatMap { findAllNamesForType(it) }
                         ?.forEach { add(it) }
                 }
+                visitedTypes[classId] = names
+                names
+            }
         }
 
         else -> emptySet()
@@ -618,7 +615,6 @@ private fun MutableSet<Name>.createNamesProcessor(
 /**
  * Returns whether the module can declare expect declarations that could be implemented by an implementing module.
  */
-@OptIn(KaPlatformInterface::class)
 private fun KaModule.canHaveExpectDeclarations(): Boolean {
     if (targetPlatform.isMultiPlatform()) return true
 
@@ -637,8 +633,8 @@ private fun KaModule.canHaveExpectDeclarations(): Boolean {
  * We ignore expect declarations within completion in leaf modules because they will already be filled by their (more relevant)
  * actual counterpart.
  */
-context(_: KaSession)
 @ApiStatus.Internal
+context(_: KaSession)
 fun KaDeclarationSymbol.isIgnoredExpectDeclaration(): Boolean {
     if (!isExpect) return false
     return !useSiteModule.canHaveExpectDeclarations()
@@ -648,8 +644,8 @@ fun KaDeclarationSymbol.isIgnoredExpectDeclaration(): Boolean {
 /**
  * See [KaDeclarationSymbol.isIgnoredExpectDeclaration].
  */
-context(_: KaSession)
 @ApiStatus.Internal
+context(_: KaSession)
 fun KtDeclaration.isIgnoredExpectDeclaration(): Boolean {
     if (!isExpectDeclaration()) return false
     return !useSiteModule.canHaveExpectDeclarations()

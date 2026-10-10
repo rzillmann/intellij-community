@@ -1,3 +1,5 @@
+<!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
+     checks that the result matches the distribution produced by the build scripts. See IJPL-251444. -->
 <idea-plugin>
   <vendor>JetBrains</vendor>
   <name>Images</name>
@@ -10,17 +12,49 @@
 
   <dependencies>
     <plugin id="com.intellij.modules.lang"/>
+    <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+    <module name="intellij.libraries.commons.imaging"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.xml.parser"/>
+    <module name="intellij.xml.psi"/>
     <module name="intellij.xml.psi.impl"/>
+    <!-- endregion -->
   </dependencies>
 
   <content namespace="jetbrains">
+    <module name="intellij.platform.images.jcef" loading="optional"/>
     <module name="intellij.platform.images.copyright"/>
     <module name="intellij.platform.images.xdebugger"/>
   </content>
 
+  <extensionPoints>
+    <extensionPoint qualifiedName="org.intellij.images.svgImageViewerProvider"
+                    interface="org.intellij.images.editor.impl.SvgImageViewerProvider"
+                    dynamic="true"/>
+  </extensionPoints>
+
   <extensions defaultExtensionNs="com.intellij">
     <fileEditorProvider implementation="org.intellij.images.editor.impl.ImageFileEditorProvider"/>
-    <colorSettingsPage implementation="org.intellij.images.options.impl.ImageEditorColorSchemeSettings"/>
+    <colorSettings implementation="org.intellij.images.options.impl.ImageEditorColorSchemeSettings"
+                   bundle="messages.ImagesBundle" key="settings.page.name" priority="OTHER_SETTINGS"/>
 
     <applicationService serviceInterface="org.intellij.images.fileTypes.ImageFileTypeManager"
                         serviceImplementation="org.intellij.images.fileTypes.impl.ImageFileTypeManagerImpl"/>
@@ -51,6 +85,7 @@
     <registryKey key="ide.images.sci.mode.channels.operations" defaultValue="true"
                  description="Show combobox for image channels operations"/>
     <statistics.counterUsagesCollector implementationClass="org.intellij.images.scientific.statistics.ScientificImageActionsCollector"/>
+    <applicationSettings service="org.intellij.images.options.impl.OptionsManagerImpl"/>
   </extensions>
 
   <actions>
@@ -195,7 +230,7 @@
       <separator/>
       <reference ref="Images.EditExternally"/>
       <reference ref="Images.EditExternalEditorPath"/>
-      <reference ref="ExternalToolsGroup"/>
+      <reference ref="ExternalToolsGroupPlaceholder"/>
     </group>
   </actions>
 </idea-plugin>

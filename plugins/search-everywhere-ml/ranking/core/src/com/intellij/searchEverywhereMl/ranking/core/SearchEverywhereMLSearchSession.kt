@@ -1,32 +1,35 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
-@file:OptIn(IntellijInternalApi::class)
-
 package com.intellij.searchEverywhereMl.ranking.core
 
 import ai.grazie.emb.FloatTextEmbedding
 import com.intellij.concurrency.ConcurrentCollectionFactory
-import com.intellij.ide.actions.searcheverywhere.*
+import com.intellij.ide.actions.searcheverywhere.ActionSearchEverywhereContributor
+import com.intellij.ide.actions.searcheverywhere.ClassSearchEverywhereContributor
+import com.intellij.ide.actions.searcheverywhere.FileSearchEverywhereContributor
+import com.intellij.ide.actions.searcheverywhere.RecentFilesSEContributor
 import com.intellij.ide.util.scopeChooser.ScopeDescriptor
 import com.intellij.internal.statistic.eventLog.events.EventPair
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.platform.searchEverywhere.SeFilterState
 import com.intellij.searchEverywhereMl.SearchEverywhereTab
 import com.intellij.searchEverywhereMl.TextEmbeddingProvider
 import com.intellij.searchEverywhereMl.isLoggingEnabled
 import com.intellij.searchEverywhereMl.isTabWithMlRanking
+import com.intellij.searchEverywhereMl.ranking.core.adapters.LegacyContributorAdapter
 import com.intellij.searchEverywhereMl.ranking.core.adapters.MlProbability
 import com.intellij.searchEverywhereMl.ranking.core.adapters.SearchResultAdapter
-import com.intellij.searchEverywhereMl.ranking.core.adapters.LegacyContributorAdapter
-import com.intellij.searchEverywhereMl.ranking.core.adapters.SessionWideId
 import com.intellij.searchEverywhereMl.ranking.core.adapters.SearchResultProviderAdapter
 import com.intellij.searchEverywhereMl.ranking.core.adapters.SearchStateChangeReason
+import com.intellij.searchEverywhereMl.ranking.core.adapters.SessionWideId
 import com.intellij.searchEverywhereMl.ranking.core.adapters.StateLocalId
-import com.intellij.searchEverywhereMl.ranking.core.features.*
+import com.intellij.searchEverywhereMl.ranking.core.features.FeaturesProviderCacheDataProvider
+import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereContextFeaturesProvider
+import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereContributorFeaturesProvider
+import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereElementFeaturesProvider
 import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereElementFeaturesProvider.Companion.ML_SCORE_KEY
+import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereStateFeaturesProvider
 import com.intellij.searchEverywhereMl.ranking.core.features.statistician.SearchEverywhereStatisticianService
 import com.intellij.searchEverywhereMl.ranking.core.features.statistician.increaseProvidersUseCount
 import com.intellij.searchEverywhereMl.ranking.core.id.MissingKeyProviderCollector
@@ -38,8 +41,6 @@ import com.intellij.searchEverywhereMl.ranking.core.utils.convertNameToNaturalLa
 import com.intellij.util.applyIf
 import com.intellij.util.concurrency.NonUrgentExecutor
 import java.util.Collections
-import java.util.HashMap
-import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -90,12 +91,14 @@ internal class SearchEverywhereMLSearchSession private constructor(
     get() = synchronized(stateTransitionLock) { _activeState.get() ?: stateHistory.lastOrNull() }
 
   private val performanceTracker = PerformanceTracker()
+  private var initialTab: SearchEverywhereTab? = null
 
   fun onSessionStarted(tabId: String, isNewSearchEverywhere: Boolean) {
     val tab = SearchEverywhereTab.getById(tabId)
+    initialTab = tab
     LOG.trace("Session started: sessionId=$sessionId, tab=$tab, isNew=$isNewSearchEverywhere")
     SearchEverywhereMLStatisticsCollector.onSessionStarted(project, sessionId, tab, isNewSearchEverywhere,
-                                                           sessionStartTime, cachedContextInfo.features, providersInfo.isMixedList)
+                                                            sessionStartTime, cachedContextInfo.features, providersInfo.isMixedList)
   }
 
   fun onStateStarted(
@@ -186,13 +189,21 @@ internal class SearchEverywhereMLSearchSession private constructor(
 
     val (interruptedState, lastState) = synchronized(stateTransitionLock) {
       val interruptedState = finishUnfinishedActiveStateLocked()
-      interruptedState to checkNotNull(stateHistory.lastOrNull()) { "No previous search state found " }
+      interruptedState to stateHistory.lastOrNull()
     }
 
     reportInterruptedState(interruptedState)
 
-    LOG.trace("Session finished: sessionId=$sessionId, duration=${sessionDuration}ms, lastStateIndex=${lastState.index}")
-    SearchEverywhereMLStatisticsCollector.onSessionFinished(project, sessionId, lastState.tab, sessionDuration)
+    val sessionTab = lastState?.tab ?: initialTab
+    if (sessionTab == null) {
+      LOG.warn("Session finished before it was started: sessionId=$sessionId, duration=${sessionDuration}ms")
+      MissingKeyProviderCollector.report(sessionId)
+      return
+    }
+
+    val isCorrupted = lastState == null
+    LOG.trace("Session finished: sessionId=$sessionId, duration=${sessionDuration}ms, lastStateIndex=${lastState?.index}, corrupted=$isCorrupted")
+    SearchEverywhereMLStatisticsCollector.onSessionFinished(project, sessionId, sessionTab, sessionDuration, isCorrupted)
     MissingKeyProviderCollector.report(sessionId)
   }
 
@@ -468,7 +479,7 @@ internal class SearchEverywhereMLSearchSession private constructor(
     private fun SearchResultAdapter.Processed.tryComputeId(): SearchResultAdapter.Processed {
       if (rawItem == null) return this
 
-      val id = ReadAction.compute<Int?, Nothing> { sessionWideIdProvider.getId(rawItem) }
+      val id = sessionWideIdProvider.getId(rawItem)
       return if (id != null) {
           this.copy(sessionWideId = SessionWideId(id))
       }

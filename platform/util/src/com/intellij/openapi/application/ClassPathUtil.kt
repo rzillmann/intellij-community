@@ -8,9 +8,8 @@ import com.intellij.openapi.util.text.Strings
 import com.intellij.util.lang.JavaVersion
 import com.intellij.util.lang.UrlClassLoader
 import com.intellij.util.text.CharArrayCharSequence
-import com.sun.jna.TypeMapper
-import com.sun.jna.platform.FileUtils
 import it.unimi.dsi.fastutil.objects.Object2IntMap
+import kotlinx.serialization.StringFormat
 import kotlinx.serialization.json.JsonElement
 import net.jpountz.lz4.LZ4Factory
 import org.apache.log4j.Appender
@@ -55,13 +54,12 @@ object ClassPathUtil {
       Document::class.java,  // JDOM
       Appender::class.java,  // Log4J
       Object2IntMap::class.java,  // fastutil
-      TypeMapper::class.java,  // JNA
-      FileUtils::class.java,  // JNA (jna-platform)
       PatternMatcher::class.java,  // OROMatcher
       LZ4Factory::class.java,  // LZ4-Java
       ReaderConfig::class.java,  // Aalto XML
       XMLStreamReader2::class.java,  // Aalto XML
-      JsonElement::class.java,  // kotlinx-serialization
+      StringFormat::class.java,  // kotlinx-serialization-core
+      JsonElement::class.java,  // kotlinx-serialization-json
       Pair::class.java // Kotlin stdlib
     )
   }

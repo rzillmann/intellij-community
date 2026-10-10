@@ -18,8 +18,21 @@ import javax.xml.stream.XMLStreamConstants
 private const val REGION_START = "<!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->"
 private const val REGION_END = "<!-- endregion -->"
 private const val REGION_MARKER = "region Generated dependencies"
-// Legacy marker for backward compatibility with existing files
+// Legacy markers for backward compatibility with existing files
 private const val LEGACY_MARKER = "editor-fold desc=\"Generated dependencies"
+private const val LEGACY_REGION_END = "<!-- end editor-fold -->"
+
+/**
+ * Returns true when the comment is one of the fold/region markers owned by the generator
+ * (region start/end or legacy editor-fold start/end). Such comments must not be treated as
+ * user-authored content to preserve when rewriting the `<dependencies>` section.
+ */
+private fun isFoldMarkerComment(commentText: String): Boolean {
+  return commentText.contains(REGION_MARKER) ||
+         commentText.contains(LEGACY_MARKER) ||
+         commentText.contains("endregion") ||
+         commentText.contains("end editor-fold")
+}
 
 private enum class RegionType { NONE, WRAPS_ENTIRE_SECTION, INSIDE_SECTION }
 
@@ -31,6 +44,7 @@ private data class RemovalRange(
 private sealed class DepEntry {
   data class Plugin(val id: String) : DepEntry()
   data class Module(val name: String) : DepEntry()
+  data class Comment(val text: String) : DepEntry()
 }
 
 private data class DepOccurrence(
@@ -42,6 +56,9 @@ private data class DepOccurrence(
 internal data class ParsedDependenciesEntries(
   @JvmField val moduleNames: List<String>,
   @JvmField val pluginIds: List<String>,
+  @JvmField val managedModuleNames: List<String>,
+  @JvmField val managedPluginIds: List<String>,
+  @JvmField val hasManagedRegion: Boolean,
 )
 
 private class DependenciesInfo(
@@ -63,8 +80,8 @@ private fun findFoldRegion(content: String, markerStart: Int): FoldRegion? {
   var endIndex = content.indexOf(REGION_END, markerStart)
   var endMarkerLength = REGION_END.length
   if (endIndex == -1) {
-    endIndex = content.indexOf("<!-- end editor-fold -->", markerStart)
-    endMarkerLength = "<!-- end editor-fold -->".length
+    endIndex = content.indexOf(LEGACY_REGION_END, markerStart)
+    endMarkerLength = LEGACY_REGION_END.length
   }
   if (endIndex == -1) return null
 
@@ -74,6 +91,31 @@ private fun findFoldRegion(content: String, markerStart: Int): FoldRegion? {
   if (endOffset < content.length && content[endOffset] == '\n') endOffset++
 
   return FoldRegion(lineStart, endOffset, indent)
+}
+
+/**
+ * Returns the offset just past the region end marker that follows [from] with only whitespace in between,
+ * or null when no marker directly follows.
+ */
+private fun findRegionEndAfter(content: String, from: Int): Int? {
+  var index = from
+  while (index < content.length && content[index].isWhitespace()) index++
+  val marker = when {
+    content.startsWith(REGION_END, index) -> REGION_END
+    content.startsWith(LEGACY_REGION_END, index) -> LEGACY_REGION_END
+    else -> return null
+  }
+  var end = index + marker.length
+  if (end < content.length && content[end] == '\r') end++
+  if (end < content.length && content[end] == '\n') end++
+  return end
+}
+
+/** Returns the offset of `/` when the tag spanning [tagStart]..[tagEnd] (offset of `>`) is self-closing, `-1` otherwise. */
+private fun selfClosingSlashIndex(content: String, tagStart: Int, tagEnd: Int): Int {
+  var index = tagEnd - 1
+  while (index > tagStart && content[index].isWhitespace()) index--
+  return if (content[index] == '/') index else -1
 }
 
 private fun StringBuilder.appendModules(indent: String, modules: List<String>) {
@@ -178,6 +220,7 @@ internal fun buildUpdatedXmlDependenciesContent(
     when (val entry = occurrence.entry) {
       is DepEntry.Plugin -> preserveExistingPlugin?.invoke(entry.id) == true
       is DepEntry.Module -> preserveExistingModule?.invoke(entry.name) == true
+      is DepEntry.Comment -> true
     }
   }
 
@@ -284,9 +327,17 @@ internal fun buildUpdatedXmlDependenciesContent(
  */
 internal fun extractDependenciesEntries(content: String): ParsedDependenciesEntries? {
   val info = parseDependenciesInfo(content = content, allowInsideSectionRegion = true) ?: return null
-  val moduleNames = info.entries.mapNotNull { (it.entry as? DepEntry.Module)?.name }
-  val pluginIds = info.entries.mapNotNull { (it.entry as? DepEntry.Plugin)?.id }
-  return ParsedDependenciesEntries(moduleNames = moduleNames, pluginIds = pluginIds)
+  val managedEntries = when (info.regionType) {
+    RegionType.INSIDE_SECTION -> info.entries.filter { it.inRegion }
+    else -> info.entries
+  }
+  return ParsedDependenciesEntries(
+    moduleNames = info.entries.mapNotNull { (it.entry as? DepEntry.Module)?.name },
+    pluginIds = info.entries.mapNotNull { (it.entry as? DepEntry.Plugin)?.id },
+    managedModuleNames = managedEntries.mapNotNull { (it.entry as? DepEntry.Module)?.name },
+    managedPluginIds = managedEntries.mapNotNull { (it.entry as? DepEntry.Plugin)?.id },
+    hasManagedRegion = info.regionType != RegionType.NONE,
+  )
 }
 
 private fun parseDependenciesInfo(content: String, allowInsideSectionRegion: Boolean): DependenciesInfo? {
@@ -321,6 +372,20 @@ private fun parseDependenciesInfo(content: String, allowInsideSectionRegion: Boo
               "module" -> reader.getAttributeValue(null, "name")?.let {
                 val startOffset = content.lastIndexOf("<module", reader.location.characterOffset)
                 entries.add(DepEntry.Module(it))
+                entryOffsets.add(startOffset)
+              }
+            }
+          }
+        }
+        XMLStreamConstants.COMMENT -> if (depth > 0) {
+          val locOffset = reader.location.characterOffset
+          val startOffset = content.lastIndexOf("<!--", locOffset)
+          if (startOffset >= 0) {
+            val endIdx = content.indexOf("-->", startOffset)
+            if (endIdx >= 0) {
+              val fullText = content.substring(startOffset, endIdx + "-->".length)
+              if (!isFoldMarkerComment(fullText)) {
+                entries.add(DepEntry.Comment(fullText))
                 entryOffsets.add(startOffset)
               }
             }
@@ -371,19 +436,29 @@ private fun parseDependenciesInfo(content: String, allowInsideSectionRegion: Boo
                regionType = RegionType.NONE,
              )
 
+  // A region starting before `<dependencies>` wraps the whole section, so its end marker has to follow `</dependencies>`.
+  // A stray `endregion` inside the section (left over from a hand-edit) would otherwise cut the replaced range short
+  // and leave an orphaned `</dependencies>` behind, producing malformed XML.
+  val regionEnd = if (foldStart < depsStart && fold.endOffset < depsEnd) {
+    findRegionEndAfter(content, depsEnd) ?: depsEnd
+  }
+  else {
+    fold.endOffset
+  }
+
   // Determine which entries are inside the generated region
   val occurrences = entries.mapIndexed { index, entry ->
     val offset = entryOffsets[index]
     DepOccurrence(
       entry = entry,
       startOffset = offset,
-      inRegion = offset >= fold.startOffset && offset < fold.endOffset,
+      inRegion = offset >= fold.startOffset && offset < regionEnd,
     )
   }
 
   return if (foldStart < depsStart) {
     // Editor-fold wraps entire section (module descriptors)
-    DependenciesInfo(fold.startOffset, fold.endOffset, occurrences, fold.indent, RegionType.WRAPS_ENTIRE_SECTION)
+    DependenciesInfo(fold.startOffset, regionEnd, occurrences, fold.indent, RegionType.WRAPS_ENTIRE_SECTION)
   }
   else {
     if (allowInsideSectionRegion) {
@@ -419,6 +494,7 @@ private fun dedupeOccurrencesKeepingFirst(
       is DepEntry.Plugin -> {
         if (entry.id in generatedPluginIds || !seenPlugins.add(entry.id)) continue
       }
+      is DepEntry.Comment -> Unit
     }
     result.add(entry)
   }
@@ -438,6 +514,7 @@ private fun collectDuplicateRemovalRanges(
     val shouldRemove = when (val entry = occurrence.entry) {
       is DepEntry.Module -> entry.name in generatedModuleNames || !seenModules.add(entry.name)
       is DepEntry.Plugin -> entry.id in generatedPluginIds || !seenPlugins.add(entry.id)
+      is DepEntry.Comment -> false
     }
     if (shouldRemove) {
       createEntryRemovalRange(content, occurrence)?.let(ranges::add)
@@ -450,6 +527,7 @@ private fun createEntryRemovalRange(content: String, occurrence: DepOccurrence):
   val tagName = when (occurrence.entry) {
     is DepEntry.Module -> "module"
     is DepEntry.Plugin -> "plugin"
+    is DepEntry.Comment -> return null
   }
   val startOffset = occurrence.startOffset
   if (startOffset < 0) return null
@@ -485,8 +563,20 @@ private fun removeRanges(content: String, ranges: List<RemovalRange>): String {
 }
 
 private fun insertDependenciesSection(content: String, modules: List<String>, plugins: List<String>): String {
-  val pos = content.indexOf('>', content.indexOf("<idea-plugin"))
+  val rootStart = content.indexOf("<idea-plugin")
+  if (rootStart == -1) return content
+  val pos = content.indexOf('>', rootStart)
   if (pos == -1) return content
+
+  // A self-closing root (`<idea-plugin .../>`) has no body - expand it into an open/close pair,
+  // otherwise the section would be appended after the root element and the file would not parse.
+  val slashIndex = selfClosingSlashIndex(content, rootStart, pos)
+  if (slashIndex != -1) {
+    return content.substring(0, slashIndex).trimEnd() + ">\n" +
+           buildFullBlock("  ", emptyList(), modules, plugins) +
+           "</idea-plugin>\n" +
+           content.substring(pos + 1).removeSingleLeadingLineBreak()
+  }
 
   val nextLine = content.indexOf('\n', pos + 1)
   val indent = (if (nextLine != -1) content.substring(nextLine + 1).takeWhile { it == ' ' || it == '\t' } else "").ifEmpty { "  " }
@@ -590,18 +680,25 @@ private fun buildFoldOnly(indent: String, autoModules: List<String>, autoPlugins
 
 /** Full region block with <dependencies> (for WRAPS_ENTIRE_SECTION - module descriptors) */
 private fun buildFullBlock(indent: String, manualEntries: List<DepEntry>, autoModules: List<String>, autoPlugins: List<String>): String {
-  val manualPlugins = manualEntries.filterIsInstance<DepEntry.Plugin>().map { it.id }
-  val manualModules = manualEntries.filterIsInstance<DepEntry.Module>().map { it.name }
   return StringBuilder().apply {
     append(indent).append(REGION_START).append("\n")
     append(indent).append("<dependencies>\n")
-    appendPlugins("$indent  ", manualPlugins)
+    for (entry in manualEntries) {
+      appendDependencyEntry("$indent  ", entry)
+    }
     appendPlugins("$indent  ", autoPlugins)
-    appendModules("$indent  ", manualModules)
     appendModules("$indent  ", autoModules)
     append(indent).append("</dependencies>\n")
     append(indent).append(REGION_END).append("\n")
   }.toString()
+}
+
+private fun StringBuilder.appendDependencyEntry(indent: String, entry: DepEntry) {
+  when (entry) {
+    is DepEntry.Plugin -> append(indent).append("<plugin id=\"").append(entry.id).append("\"/>\n")
+    is DepEntry.Module -> append(indent).append("<module name=\"").append(entry.name).append("\"/>\n")
+    is DepEntry.Comment -> append(indent).append(entry.text).append("\n")
+  }
 }
 
 /** Full <dependencies> section preserving original order of plugins and manual modules (for `NONE` case) */
@@ -609,10 +706,7 @@ private fun buildWithEntries(indent: String, manualEntries: List<DepEntry>, auto
   return StringBuilder().apply {
     append(indent).append("<dependencies>\n")
     for (entry in manualEntries) {
-      when (entry) {
-        is DepEntry.Plugin -> append(indent).append("  <plugin id=\"").append(entry.id).append("\"/>\n")
-        is DepEntry.Module -> append(indent).append("  <module name=\"").append(entry.name).append("\"/>\n")
-      }
+      appendDependencyEntry("$indent  ", entry)
     }
     if (autoPlugins.isNotEmpty() || autoModules.isNotEmpty()) {
       append(indent).append("  ").append(REGION_START).append("\n")

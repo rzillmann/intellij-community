@@ -22,10 +22,28 @@
       "key": "Banner.infoBorderColor"
     },
     {
+      "key": "Banner.infoMutedBackground"
+    },
+    {
+      "key": "Banner.infoMutedBorderColor"
+    },
+    {
+      "key": "Banner.neutralMutedBackground"
+    },
+    {
+      "key": "Banner.neutralMutedBorderColor"
+    },
+    {
       "key": "Banner.successBackground"
     },
     {
       "key": "Banner.successBorderColor"
+    },
+    {
+      "key": "Banner.aiBackground"
+    },
+    {
+      "key": "Banner.aiBorderColor"
     },
     {
       "key": "Banner.warningBackground",
@@ -330,6 +348,16 @@
       "key": "Code.Block.borderRadius",
       "description": "Block code elements border radius in pixels",
       "since": "2024.1"
+    },
+    {
+      "key": "Diff.ContentTitle.gap",
+      "description": "A gap between individual diff viewer title in case they are stacked on top of each other",
+      "since": "2026.2"
+    },
+    {
+      "key": "Diff.ContentTitle.insets",
+      "description": "An empty space around the diff viewer title",
+      "since": "2026.2"
     },
     {
       "key": "CombinedDiff.mainToolbarInsets",
@@ -1213,7 +1241,7 @@
     },
     {
       "key": "GutterTooltip.lineSeparatorColor",
-      "description": "Separator line between lines of text"
+      "deprecated": true
     },
     {
       "key": "HeaderColor.active",
@@ -1438,21 +1466,6 @@
     {
       "key": "Island.inactiveAlpha",
       "description": "The transparency of islands when it is inactive",
-      "since": "2026.1"
-    },
-    {
-      "key": "Island.inactiveAlphaInStatusBar.os.linux",
-      "description": "The transparency of islands in the status bar when it is inactive on Linux",
-      "since": "2026.1"
-    },
-    {
-      "key": "Island.inactiveAlphaInStatusBar.os.mac",
-      "description": "The transparency of islands in the status bar when it is inactive on macOS",
-      "since": "2026.1"
-    },
-    {
-      "key": "Island.inactiveAlphaInStatusBar.os.windows",
-      "description": "The transparency of islands in the status bar when it is inactive on Windows",
       "since": "2026.1"
     },
     {
@@ -1726,6 +1739,14 @@
       "key": "NotificationsToolwindow.Notification.hoverBackground"
     },
     {
+      "key": "NuGet.section.background",
+      "description": "Background color of a section of the NuGet package listing"
+    },
+    {
+      "key": "NuGet.section.hoverBackground",
+      "description": "Hover background color of a section of the NuGet package listing"
+    },
+    {
       "key": "OnePixelDivider.background",
       "description": "One pixel divider color"
     },
@@ -1788,6 +1809,36 @@
     {
       "key": "ParameterInfo.lineSeparatorColor",
       "description": "Separator lines between text lines"
+    },
+    {
+      "key": "PillButton.blueBackground",
+      "description": "Background color for blue pill button",
+      "since": "2026.3"
+    },
+    {
+      "key": "PillButton.blueBorderColor",
+      "description": "Border color for blue pill button",
+      "since": "2026.3"
+    },
+    {
+      "key": "PillButton.blueForeground",
+      "description": "Text color for blue pill button",
+      "since": "2026.3"
+    },
+    {
+      "key": "PillButton.blueHoverBackground",
+      "description": "Background color for blue pill button on hover",
+      "since": "2026.3"
+    },
+    {
+      "key": "PillButton.blueHoverBorderColor",
+      "description": "Border color for blue pill button on hover",
+      "since": "2026.3"
+    },
+    {
+      "key": "PillButton.blueHoverForeground",
+      "description": "Text color for blue pill button on hover",
+      "since": "2026.3"
     },
     {
       "key": "Plugins.background",
@@ -2561,22 +2612,34 @@
       "since": "2019.2"
     },
     {
-      "key": "ToggleButton.borderColor"
+      "key": "OnOffButtonUI",
+      "description": "UI delegate for the on/off toggle. New UI uses DarculaOnOffButtonUI unless a theme sets its own, Classic UI uses the default delegate",
+      "source": "com.intellij.ui.components.OnOffButton"
     },
     {
-      "key": "ToggleButton.buttonColor"
+      "key": "ToggleButton.borderColor",
+      "description": "Classic UI only. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors"
     },
     {
-      "key": "ToggleButton.offBackground"
+      "key": "ToggleButton.buttonColor",
+      "description": "Classic UI only. Sliding knob fill. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors",
+      "since": "2026.2"
     },
     {
-      "key": "ToggleButton.offForeground"
+      "key": "ToggleButton.offBackground",
+      "description": "Classic UI only. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors"
     },
     {
-      "key": "ToggleButton.onBackground"
+      "key": "ToggleButton.offForeground",
+      "description": "Classic UI only. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors"
     },
     {
-      "key": "ToggleButton.onForeground"
+      "key": "ToggleButton.onBackground",
+      "description": "Classic UI only. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors"
+    },
+    {
+      "key": "ToggleButton.onForeground",
+      "description": "Classic UI only. Ignored in New UI, where DarculaOnOffButtonUI uses the toggle-* theme colors"
     },
     {
       "key": "SegmentedButton.selectedStartBorderColor",
@@ -2675,6 +2738,10 @@
     {
       "key": "ToolWindow.DragAndDrop.areaBackground",
       "description": "Background of the drop target area in a tool window"
+    },
+    {
+      "key": "ToolWindow.DragAndDrop.hintBackground",
+      "description": "Background of the drop hint area in a tool window"
     },
     {
       "key": "ToolWindow.Header.background",

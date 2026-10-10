@@ -29,6 +29,7 @@ import com.intellij.debugger.engine.evaluation.expression.ExpressionEvaluator;
 import com.intellij.debugger.engine.evaluation.expression.UnBoxingEvaluator;
 import com.intellij.debugger.engine.jdi.VirtualMachineProxy;
 import com.intellij.debugger.engine.requests.RequestManagerImpl;
+import com.intellij.debugger.engine.requests.StepRequestor;
 import com.intellij.debugger.jdi.GeneratedLocation;
 import com.intellij.debugger.jdi.GeneratedReferenceType;
 import com.intellij.debugger.jdi.JvmtiError;
@@ -84,8 +85,8 @@ import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.threadDumpParser.ThreadState;
 import com.intellij.ui.classFilter.ClassFilter;
 import com.intellij.ui.content.Content;
+import com.intellij.unscramble.DumpItem;
 import com.intellij.unscramble.DumpItemKt;
-import com.intellij.unscramble.MergeableDumpItem;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.SmartList;
 import com.intellij.util.ThreeState;
@@ -110,7 +111,6 @@ import com.sun.jdi.BooleanValue;
 import com.sun.jdi.ClassNotLoadedException;
 import com.sun.jdi.ClassType;
 import com.sun.jdi.Field;
-import com.sun.jdi.InterfaceType;
 import com.sun.jdi.InternalException;
 import com.sun.jdi.InvalidTypeException;
 import com.sun.jdi.Location;
@@ -130,7 +130,6 @@ import org.jdom.Attribute;
 import org.jdom.Element;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Contract;
-import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -183,43 +182,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
       if (element instanceof PsiClass || element instanceof PsiLambdaExpression) {
         return null;
       }
-      if (element instanceof PsiMethod) {
-        return (PsiMethod)element;
-      }
-    }
-    return null;
-  }
-
-  @Deprecated(forRemoval = true)
-  public static ReferenceType getSuperClass(final @NotNull String baseQualifiedName, @NotNull ReferenceType checkedType) {
-    if (baseQualifiedName.equals(checkedType.name())) {
-      return checkedType;
-    }
-
-    if (checkedType instanceof ClassType classType) {
-      ClassType superClassType = classType.superclass();
-      if (superClassType != null) {
-        ReferenceType superClass = getSuperClass(baseQualifiedName, superClassType);
-        if (superClass != null) {
-          return superClass;
-        }
-      }
-      List<InterfaceType> interfaces = classType.allInterfaces();
-      for (InterfaceType iface : interfaces) {
-        ReferenceType superClass = getSuperClass(baseQualifiedName, iface);
-        if (superClass != null) {
-          return superClass;
-        }
-      }
-    }
-
-    if (checkedType instanceof InterfaceType) {
-      List<InterfaceType> list = ((InterfaceType)checkedType).superinterfaces();
-      for (InterfaceType superInterface : list) {
-        ReferenceType superClass = getSuperClass(baseQualifiedName, superInterface);
-        if (superClass != null) {
-          return superClass;
-        }
+      if (element instanceof PsiMethod method) {
+        return method;
       }
     }
     return null;
@@ -261,32 +225,6 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
 
   public static int getEnabledNumber(ClassFilter[] classFilters) {
     return (int)Arrays.stream(classFilters).filter(ClassFilter::isEnabled).count();
-  }
-
-  /**
-   * @deprecated Use {@link DebuggerSettingsUtils#readFilters} directly
-   */
-  @Deprecated(forRemoval = true)
-  public static ClassFilter[] readFilters(List<? extends Element> children) {
-    return DebuggerSettingsUtils.readFilters(children);
-  }
-
-  /**
-   * @deprecated Use {@link DebuggerSettingsUtils#writeFilters} directly
-   */
-  @Deprecated(forRemoval = true)
-  public static void writeFilters(@NotNull Element parentNode,
-                                  @NonNls String tagName,
-                                  ClassFilter[] filters) throws WriteExternalException {
-    DebuggerSettingsUtils.writeFilters(parentNode, tagName, filters);
-  }
-
-  /**
-   * @deprecated Use {@link DebuggerSettingsUtils#filterEquals} directly
-   */
-  @Deprecated(forRemoval = true)
-  public static boolean filterEquals(ClassFilter[] filters1, ClassFilter[] filters2) {
-    return DebuggerSettingsUtils.filterEquals(filters1, filters2);
   }
 
   private static boolean elementListsEqual(List<? extends Element> l1, List<? extends Element> l2) {
@@ -358,6 +296,15 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
     return elementsEqual(root1, root2);
   }
 
+  /**
+   * The first breakpoint event of the event set of [suspendContext] that was hit. An event whose requestor voted to resume
+   * shares the set with the step or the event that stopped the thread and is skipped, see {@link SuspendContextImpl#isEventNotHit}.
+   */
+  public static @Nullable Pair<Breakpoint, Event> getHitEventDescriptor(@Nullable SuspendContextImpl suspendContext) {
+    if (suspendContext == null) return null;
+    return ContainerUtil.find(getEventDescriptors(suspendContext), descriptor -> !suspendContext.isEventNotHit(descriptor.getSecond()));
+  }
+
   public static @NotNull List<Pair<Breakpoint, Event>> getEventDescriptors(@Nullable SuspendContextImpl suspendContext) {
     DebuggerManagerThreadImpl.assertIsManagerThread();
     if (suspendContext != null) {
@@ -366,8 +313,14 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
         List<Pair<Breakpoint, Event>> eventDescriptors = new SmartList<>();
         for (Event event : events) {
           Requestor requestor = RequestManagerImpl.findRequestor(event.request());
-          if (requestor instanceof Breakpoint) {
-            eventDescriptors.add(Pair.create((Breakpoint)requestor, event));
+          if (requestor instanceof Breakpoint breakpoint) {
+            eventDescriptors.add(Pair.create(breakpoint, event));
+          }
+          if (requestor instanceof StepRequestor stepRequestor) {
+            Requestor originalRequestor = stepRequestor.getOriginalRequestor();
+            if (originalRequestor instanceof Breakpoint<?> originalBreakpoint) {
+              eventDescriptors.add(Pair.create(originalBreakpoint, event));
+            }
           }
         }
         return eventDescriptors;
@@ -377,17 +330,17 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
   }
 
   public static void addThreadDump(Project project, List<ThreadState> threads, RunnerLayoutUi ui, GlobalSearchScope searchScope) {
-    List<MergeableDumpItem> javaThreadDump = new ArrayList<>(DumpItemKt.toDumpItems(threads));
+    List<DumpItem> javaThreadDump = new ArrayList<>(DumpItemKt.toDumpItems(threads));
     List<Filter> filters = ExceptionFilters.getFilters(searchScope);
     SharedDebuggerUtils.createThreadDumpPanel(project, javaThreadDump, ui, filters);
   }
 
   public static void addCollectionHistoryTab(@NotNull XDebugSession session, @NotNull XValueNodeImpl node) {
     XValueContainer container = node.getValueContainer();
-    if (container instanceof JavaValue) {
-      ValueDescriptorImpl descriptor = ((JavaValue)container).getDescriptor();
-      if (descriptor instanceof FieldDescriptor) {
-        Field field = ((FieldDescriptor)descriptor).getField();
+    if (container instanceof JavaValue value) {
+      ValueDescriptorImpl descriptor = value.getDescriptor();
+      if (descriptor instanceof FieldDescriptor fieldDescriptor) {
+        Field field = fieldDescriptor.getField();
         String clsName = field.declaringType().name().replace("$", ".");
         String fieldName = field.name();
         addCollectionHistoryTab(session, clsName, fieldName, node);
@@ -486,7 +439,7 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
    * @deprecated use {@link #mirrorOfString(String, EvaluationContext)}
    */
   @SuppressWarnings("SSBasedInspection")
-  @Deprecated
+  @Deprecated(forRemoval = true)
   public static StringReference mirrorOfString(@NotNull String s, VirtualMachineProxyImpl virtualMachineProxy, EvaluationContext context)
     throws EvaluateException {
     VirtualMachine vm = virtualMachineProxy.getVirtualMachine();
@@ -531,8 +484,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
 
     // The comment below is a workaround for QD-10948.
     //noinspection ConstantValue
-    if (array instanceof ArrayReferenceImpl) {
-      ((ArrayReferenceImpl)array).setValues(0, values, 0, -1, checkAssignable);
+    if (array instanceof ArrayReferenceImpl reference) {
+      reference.setValues(0, values, 0, -1, checkAssignable);
     }
     else {
       array.setValues(values);
@@ -577,8 +530,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
       Field field = DebuggerUtils.findField(type, "$assertionsDisabled");
       if (field != null && field.isStatic() && field.isSynthetic()) {
         Value value = type.getValue(field);
-        if (value instanceof BooleanValue) {
-          return ThreeState.fromBoolean(!((BooleanValue)value).value());
+        if (value instanceof BooleanValue booleanValue) {
+          return ThreeState.fromBoolean(!booleanValue.value());
         }
       }
     }
@@ -861,8 +814,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
 
   public static @Nullable SourcePosition toSourcePosition(@Nullable XSourcePosition position, Project project) {
     if (position != null) {
-      if (position instanceof JavaXSourcePosition) {
-        return ((JavaXSourcePosition)position).mySourcePosition;
+      if (position instanceof JavaXSourcePosition sourcePosition) {
+        return sourcePosition.mySourcePosition;
       }
       PsiFile psiFile = getPsiFile(position, project);
       if (psiFile != null) {
@@ -1071,35 +1024,35 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
     }
     // add initial lambda if we're inside already
     PsiElement method = getContainingMethod(element);
-    if (method instanceof PsiLambdaExpression && !lambdas.contains(method)) {
-      lambdas.add((PsiLambdaExpression)method);
+    if (method instanceof PsiLambdaExpression expression && !lambdas.contains(method)) {
+      lambdas.add(expression);
     }
     return lambdas;
   }
 
   public static @Nullable PsiElement getBody(PsiElement method) {
-    if (method instanceof PsiParameterListOwner) {
-      return ((PsiParameterListOwner)method).getBody();
+    if (method instanceof PsiParameterListOwner owner) {
+      return owner.getBody();
     }
-    else if (method instanceof PsiClassInitializer) {
-      return ((PsiClassInitializer)method).getBody();
+    else if (method instanceof PsiClassInitializer initializer) {
+      return initializer.getBody();
     }
     return null;
   }
 
   public static PsiParameter @NotNull [] getParameters(PsiElement method) {
-    if (method instanceof PsiParameterListOwner) {
-      return ((PsiParameterListOwner)method).getParameterList().getParameters();
+    if (method instanceof PsiParameterListOwner owner) {
+      return owner.getParameterList().getParameters();
     }
     return PsiParameter.EMPTY_ARRAY;
   }
 
   public static boolean evaluateBoolean(ExpressionEvaluator evaluator, EvaluationContextImpl context) throws EvaluateException {
     Object value = UnBoxingEvaluator.unbox(evaluator.evaluate(context), context);
-    if (!(value instanceof BooleanValue)) {
+    if (!(value instanceof BooleanValue booleanValue)) {
       throw EvaluateExceptionUtil.createEvaluateException(JavaDebuggerBundle.message("evaluation.error.boolean.expected"));
     }
-    return ((BooleanValue)value).booleanValue();
+    return booleanValue.booleanValue();
   }
 
   public static boolean intersects(@NotNull TextRange range, @NotNull PsiElement elem) {
@@ -1114,8 +1067,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
     PsiElement body = lambda.getBody();
     if (body == null || !intersects(lineRange, body)) return null;
 
-    if (body instanceof PsiCodeBlock) {
-      PsiStatement[] statements = ((PsiCodeBlock)body).getStatements();
+    if (body instanceof PsiCodeBlock block) {
+      PsiStatement[] statements = block.getStatements();
       if (statements.length == 0) {
         // empty lambda
         LOG.assertTrue(lineRange.contains(body.getTextOffset()));
@@ -1211,8 +1164,8 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
   }
 
   public static void enableCollection(ObjectReference reference) {
-    if (reference instanceof ObjectReferenceImpl) {
-      ((ObjectReferenceImpl)reference).enableCollectionAsync();
+    if (reference instanceof ObjectReferenceImpl objectReference) {
+      objectReference.enableCollectionAsync();
     }
     else {
       try {
@@ -1268,18 +1221,27 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
                                                        @NotNull String className,
                                                        @NotNull String methodName,
                                                        int line) {
-    ReferenceType classType = ContainerUtil.getFirstItem(virtualMachine.classesByName(className));
-    if (classType == null) {
-      classType = new GeneratedReferenceType(virtualMachine, className);
-    }
-    else if (line >= 0) {
-      for (Method method : declaredMethodsByName(classType, methodName)) {
-        List<Location> locations = locationsOfLine(method, line);
-        if (!locations.isEmpty()) {
-          return locations.get(0);
+    GeneratedLocation generatedLocation = null;
+    for (ReferenceType classType : virtualMachine.classesByName(className)) {
+      try {
+        if (line >= 0) {
+          for (Method method : declaredMethodsByName(classType, methodName)) {
+            List<Location> locations = locationsOfLine(method, line);
+            if (!locations.isEmpty()) {
+              return locations.getFirst();
+            }
+          }
+        }
+        if (generatedLocation == null) {
+          generatedLocation = new GeneratedLocation(classType, methodName, line);
         }
       }
+      catch (ObjectCollectedException ignored) {
+      }
     }
-    return new GeneratedLocation(classType, methodName, line);
+    if (generatedLocation != null) {
+      return generatedLocation;
+    }
+    return new GeneratedLocation(new GeneratedReferenceType(virtualMachine, className), methodName, line);
   }
 }

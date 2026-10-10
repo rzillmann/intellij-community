@@ -1,16 +1,10 @@
 <idea-plugin>
+  <resource-bundle>messages.TerminalBundle</resource-bundle>
   <extensions defaultExtensionNs="com.intellij">
-    <toolWindow id="Terminal" anchor="bottom" icon="org.jetbrains.plugins.terminal.TerminalIcons.OpenTerminal_13x13"
+    <toolWindow id="Terminal" anchor="bottom" icon="com.intellij.terminal.icons.TerminalIcons.OpenTerminal_13x13"
                 factoryClass="org.jetbrains.plugins.terminal.TerminalToolWindowFactory"
                 secondary="false"
                 canCloseContents="true"/>
-    <applicationService serviceImplementation="org.jetbrains.plugins.terminal.DefaultTerminalRunnerFactory" open="true"/>
-
-    <projectConfigurable groupId="tools"
-                         bundle="messages.IdeBundle"
-                         key="configurable.TerminalOptionsConfigurable.display.name"
-                         id="terminal" instance="org.jetbrains.plugins.terminal.TerminalOptionsConfigurable"/>
-
     <fileEditorProvider id="classic-terminal-session-editor"
                         implementation="org.jetbrains.plugins.terminal.vfs.ClassicTerminalSessionEditorProvider"/>
 
@@ -18,9 +12,6 @@
     <applicationService serviceInterface="org.jetbrains.plugins.terminal.settings.TerminalLocalOptions"
                         serviceImplementation="org.jetbrains.plugins.terminal.settings.impl.TerminalLocalOptionsImpl"/>
     <applicationService serviceImplementation="org.jetbrains.plugins.terminal.TerminalFontSettingsService"/>
-
-    <projectService serviceInterface="org.jetbrains.plugins.terminal.block.reworked.TerminalPortForwardingUiProvider" open="true"
-                    serviceImplementation="org.jetbrains.plugins.terminal.block.reworked.TerminalNoPortForwardingUiProvider"/>
 
     <rdct.remoteSettingProvider implementation="org.jetbrains.plugins.terminal.TerminalRemoteSettingsInfoProvider"/>
     <applicationSettings service="org.jetbrains.plugins.terminal.block.BlockTerminalOptions"/>
@@ -50,13 +41,16 @@
     <registryKey key="terminal.new.ui.reworked" defaultValue="false"
                  description="No-op, use Terminal Engine option in Terminal settings instead"/>
 
+    <registryKey key="terminal.use.ghostty.emulator" defaultValue="true"
+                 description="Experimental: drive the reworked terminal session with the Ghostty VT emulator instead of JediTerm, unless specified explicitly. Requires the bundled libghostty-vt native library."/>
+
     <registryKey key="terminal.new.ui.option.visible" defaultValue="false"
                  description="Whether Experimental 2024 terminal engine option visible in the settings"/>
     <registryKey key="terminal.new.ui.fish" defaultValue="false"
                  description="Enable new terminal for Fish"/>
     <registryKey key="terminal.new.ui.show.promotion" defaultValue="false"
                  description="Whether to show the GotIt tooltip with a proposal to try the New Terminal"/>
-    <registryKey key="terminal.agent.workbench.promotion.enabled" defaultValue="true"
+    <registryKey key="terminal.agent.workbench.promotion.enabled" defaultValue="false"
                  description="Enable Agent Workbench promotion in the reworked terminal when supported AI CLIs are used"/>
     <registryKey key="terminal.new.ui.autocompletion" defaultValue="true"
                  description="Whether to run autocompletion in the New Terminal"/>
@@ -68,16 +62,27 @@
                   For WSL environments, the shell process in WSL will be launched via IJEnt instead of using wsl.exe."/>
     <registryKey key="terminal.new.ui.completion.popup" defaultValue="true"
                  description="Whether popup-based command completion feature is enabled in the Reworked Terminal"/>
-    <registryKey key="terminal.type.ahead" defaultValue="true"
-                 description="Whether terminal should predict how shell handles typing to minimize the typing latency. Monolith-only at the moment"/>
+    <registryKey key="terminal.type.ahead.v2" defaultValue="true"
+                 description="Whether to use the new experimental terminal type-ahead implementation"/>
     <registryKey key="terminal.generic.hyperlinks" defaultValue="true"
                  description="Show generic file hyperlinks in the reworked terminal. Such hyperlinks are highlighted on mouse hover.
                   Open a new terminal after enabling this option to take effect."/>
     <registryKey key="terminal.generic.hyperlinks.for.relative.path" defaultValue="true"
                  description="Show generic file hyperlinks for relative paths in the reworked terminal. Requires enabled `terminal.generic.hyperlinks`."/>
-    <registryKey key="terminal.ai.inline.completion.enabled" defaultValue="false"
+    <registryKey key="terminal.generic.hyperlinks.in.consoles" defaultValue="true"
+                 description="Show invisible file hyperlinks for absolute paths in consoles outside the terminal, such as the Run and Debug consoles."/>
+    <registryKey key="terminal.hyperlinks.on.hover" defaultValue="true"
+                 description="Compute invisible file hyperlinks in the reworked terminal only for the line under the mouse pointer.
+                  When disabled, they are computed for every output line. Open a new terminal after changing this option to take effect."/>
+    <registryKey key="terminal.minimal.document.edits" defaultValue="true"
+                 description="When updating the terminal document, try to perform minimal edits,
+                  to preserve range markers (hyperlink highlighters) over unchanged lines so they blink less.
+                  When disabled, the changed range is always replaced in a single edit."/>
+    <registryKey key="terminal.ai.inline.completion.enabled" defaultValue="true"
                  description="Whether Terminal AI Inline Completion is enabled and visible in the settings"/>
-    <consoleFilterProvider implementation="org.jetbrains.plugins.terminal.block.reworked.hyperlinks.TerminalGenericFileFilterProvider"/>
+    <registryKey key="terminal.prefer.image.path.paste.over.text" defaultValue="true"
+                 description="When pasting in the terminal, prefer inserting an image path if it is available in the clipboard
+                  even if text representation is available."/>
 
     <experimentalFeature id="terminal.shell.command.handling" percentOfUsers="100"/>
     <terminal.shellCommandHandler implementation="org.jetbrains.plugins.terminal.RunAnythingTerminalBridge"/>
@@ -107,13 +112,10 @@
                             id="terminalPowerShell"
                             implementationClass="org.jetbrains.plugins.terminal.block.completion.powershell.PowerShellCompletionContributor"
                             order="first, before shShebang, before liveTemplates, after ml_context"/>
-    <completion.ml.model implementation="org.jetbrains.plugins.terminal.block.completion.ml.ShMLRankingProvider"/>
     <weigher key="completion"
              id="terminalCommandSpecGen2"
              order="before stats"
              implementationClass="org.jetbrains.plugins.terminal.block.completion.ShellCommandSpecCompletionWeigher"/>
-    <feedback.idleFeedbackSurvey implementation="org.jetbrains.plugins.terminal.block.feedback.ReworkedTerminalFeedbackSurvey"/>
-    <feedback.idleFeedbackSurvey implementation="org.jetbrains.plugins.terminal.block.completion.feedback.TerminalCompletionFeedbackSurvey"/>
 
     <lang.fileViewProviderFactory language="Terminal Prompt"
                                   implementationClass="org.jetbrains.plugins.terminal.block.prompt.lang.TerminalPromptFileViewProviderFactory"/>
@@ -129,11 +131,19 @@
     <advancedSetting id="terminal.shift.enter.sends.esc.cr" default="true"
                      bundle="messages.TerminalBundle" groupKey="group.advanced.settings.terminal"/>
 
-    <remote.customDataContextSerializer implementation="org.jetbrains.plugins.terminal.block.reworked.TerminalSessionIdDataContextSerializer" />
-    <remote.customDataContextSerializer implementation="org.jetbrains.plugins.terminal.block.reworked.IsAlternateBufferDataContextSerializer" />
-    <remote.customDataContextSerializer implementation="org.jetbrains.plugins.terminal.block.reworked.hyperlinks.HyperlinkIdDataContextSerializer" />
+    <remote.customDataContextSerializer implementation="org.jetbrains.plugins.terminal.hyperlinks.menu.TerminalHyperlinksSessionIdDataContextSerializer"/>
+    <remote.customDataContextSerializer implementation="org.jetbrains.plugins.terminal.hyperlinks.menu.HyperlinkIdDataContextSerializer"/>
 
     <notificationGroup displayType="BALLOON" id="terminal" bundle="messages.TerminalBundle" key="notification.group.terminal"/>
+
+    <applicationService serviceInterface="org.jetbrains.plugins.terminal.startup.TerminalEnvironmentVariablesProvider"
+                        serviceImplementation="org.jetbrains.plugins.terminal.startup.TerminalEnvironmentVariablesProviderImpl"/>
+    <applicationSettings service="org.jetbrains.plugins.terminal.arrangement.TerminalCommandHistoryManager"/>
+    <applicationSettings service="org.jetbrains.plugins.terminal.settings.impl.TerminalLocalOptionsImpl"/>
+    <projectSettings service="org.jetbrains.plugins.terminal.arrangement.TerminalArrangementManager"/>
+    <projectSettings service="org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider"/>
+    <projectSettings service="org.jetbrains.plugins.terminal.settings.impl.TerminalTabsStorage"/>
+    <applicationSettings service="org.jetbrains.plugins.terminal.block.reworked.TerminalUsageLocalStorage"/>
   </extensions>
 
   <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
@@ -146,13 +156,16 @@
     <shellSupport key="powershell" implementationClass="org.jetbrains.plugins.terminal.block.shellSupport.powershell.PowerShellSupport"/>
 
     <shellsDetector implementation="org.jetbrains.plugins.terminal.shellDetection.LocalProjectShellsDetector"/>
+    <shellsDetector implementation="org.jetbrains.plugins.terminal.shellDetection.RemoteProjectShellsDetector"/>
   </extensions>
 
   <extensionPoints>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.shellExecOptionsCustomizer"
                     interface="org.jetbrains.plugins.terminal.startup.ShellExecOptionsCustomizer" dynamic="true"/>
-    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.terminalSettingsProvider" dynamic="true"
-                    interface="org.jetbrains.plugins.terminal.settings.TerminalSettingsProvider"/>
+    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.shellExecOptionsCustomizerDisabler"
+                    interface="org.jetbrains.plugins.terminal.startup.ShellExecOptionsCustomizerDisabler" dynamic="true"/>
+    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.workingDirectoryCustomizer" dynamic="true"
+                    interface="org.jetbrains.plugins.terminal.startup.TerminalWorkingDirectoryCustomizer"/>
     <!--suppress DeprecatedClassUsageInspection -->
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.localTerminalCustomizer"
                     interface="org.jetbrains.plugins.terminal.LocalTerminalCustomizer" dynamic="true"/>
@@ -160,6 +173,8 @@
                     interface="com.intellij.terminal.TerminalShellCommandHandler" dynamic="true"/>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.openPredefinedTerminalProvider"
                     interface="org.jetbrains.plugins.terminal.ui.OpenPredefinedTerminalActionProvider" dynamic="true"/>
+    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.terminalAgentProvider"
+                    interface="org.jetbrains.plugins.terminal.agent.TerminalAgentProvider" dynamic="true"/>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.commandSpecsProvider"
                     interface="org.jetbrains.plugins.terminal.block.completion.spec.ShellCommandSpecsProvider" dynamic="true"/>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.shellSupport"
@@ -176,10 +191,10 @@
                     interface="org.jetbrains.plugins.terminal.TerminalCloudCompletionSettingsProvider"/>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.toolWindowInitializer"
                     interface="org.jetbrains.plugins.terminal.TerminalToolWindowInitializer" dynamic="true"/>
-    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.hyperlinkNavigationInterceptor" dynamic="true"
-                    interface="org.jetbrains.plugins.terminal.hyperlinks.TerminalHyperlinkNavigationInterceptor"/>
     <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.shellsDetector" dynamic="true"
                     interface="org.jetbrains.plugins.terminal.shellDetection.TerminalShellsDetector"/>
+    <extensionPoint qualifiedName="org.jetbrains.plugins.terminal.customTerminalRunnerProvider" dynamic="true"
+                    interface="org.jetbrains.plugins.terminal.classic.CustomTerminalRunnerProvider"/>
   </extensionPoints>
 
   <applicationListeners>
@@ -193,6 +208,6 @@
   </projectListeners>
 
   <actions resource-bundle="messages.TerminalBundle">
-    <group id="Terminal.HyperlinkContextMenu" class="org.jetbrains.plugins.terminal.hyperlinks.HyperlinkContextMenuActionGroup" />
+    <group id="Terminal.HyperlinkContextMenu" class="org.jetbrains.plugins.terminal.hyperlinks.menu.HyperlinkContextMenuActionGroup"/>
   </actions>
 </idea-plugin>

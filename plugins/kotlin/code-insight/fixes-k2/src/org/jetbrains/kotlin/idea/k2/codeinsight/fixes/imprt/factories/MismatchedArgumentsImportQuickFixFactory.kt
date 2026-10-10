@@ -6,8 +6,9 @@ import com.intellij.psi.util.parentOfType
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.diagnostics.KaDiagnosticWithPsi
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
-import org.jetbrains.kotlin.analysis.api.resolution.KaSuccessCallInfo
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.KtSymbolFromIndexProvider
+import org.jetbrains.kotlin.idea.highlighter.operationReferenceForBinaryExpressionOrThis
 import org.jetbrains.kotlin.idea.imports.KtFileWithReplacedImports
 import org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.AbstractImportCandidatesProvider
 import org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.CallableImportCandidatesProvider
@@ -29,9 +30,11 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.psiUtil.getPossiblyQualifiedCallExpression
+import org.jetbrains.kotlin.resolution.KtResolvableCall
 
 internal object MismatchedArgumentsImportQuickFixFactory : AbstractImportQuickFixFactory() {
-    override fun KaSession.detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext? {
+    context(session: KaSession)
+    override fun detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext? {
         return when (diagnostic) {
             is KaFirDiagnostic.TooManyArguments,
             is KaFirDiagnostic.NoValueForParameter,
@@ -41,7 +44,7 @@ internal object MismatchedArgumentsImportQuickFixFactory : AbstractImportQuickFi
             is KaFirDiagnostic.WrongNumberOfTypeArguments,
             is KaFirDiagnostic.CannotInferParameterType -> {
 
-                val originalDiagnosticPsi = diagnostic.psi
+                val originalDiagnosticPsi = diagnostic.psi.operationReferenceForBinaryExpressionOrThis
 
                 val adjustedDiagnosticPsi = when {
                     originalDiagnosticPsi is KtOperationReferenceExpression -> originalDiagnosticPsi
@@ -64,7 +67,8 @@ internal object MismatchedArgumentsImportQuickFixFactory : AbstractImportQuickFi
         return (importContext.position as? KtSimpleNameExpression)?.mainReference?.resolvesByNames?.toSet().orEmpty()
     }
 
-    override fun KaSession.provideImportCandidates(
+    context(session: KaSession)
+    override fun provideImportCandidates(
         unresolvedName: Name,
         importContext: ImportContext,
         indexProvider: KtSymbolFromIndexProvider
@@ -121,9 +125,7 @@ internal object MismatchedArgumentsImportQuickFixFactory : AbstractImportQuickFi
 
         return fileWithReplacedImports.withExtraImport(candidateFqName) {
             fileWithReplacedImports.analyze {
-                val copyCallInfo = copyCallExpression.resolveToCall()
-
-                copyCallInfo is KaSuccessCallInfo
+                (copyCallExpression as? KtResolvableCall)?.resolveSuccessfulCall() != null
             }
         }
     }

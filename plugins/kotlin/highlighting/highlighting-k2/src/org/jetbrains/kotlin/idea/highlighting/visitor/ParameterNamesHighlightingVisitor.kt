@@ -6,14 +6,14 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.util.endOffset
 import com.intellij.psi.util.startOffset
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.resolveToCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaCallableMemberCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
-import org.jetbrains.kotlin.analysis.api.resolution.successfulCallOrNull
+import org.jetbrains.kotlin.analysis.api.resolution.function
+import org.jetbrains.kotlin.analysis.api.resolution.single
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.idea.base.highlighting.BeforeResolveHighlightingExtension
+import org.jetbrains.kotlin.idea.base.highlighting.NamedArgumentsHighlightingRefinement
 import org.jetbrains.kotlin.idea.base.projectStructure.languageVersionSettings
 import org.jetbrains.kotlin.idea.highlighter.KotlinHighlightInfoTypeSemanticNames
 import org.jetbrains.kotlin.idea.highlighter.visitor.AbstractHighlightingVisitor
@@ -33,7 +33,6 @@ internal class ParameterNamesHighlightingVisitor(
             ?.languageVersionSettings
             ?.supportsFeature(LanguageFeature.ExplicitContextArguments) == true
 
-    @OptIn(KaExperimentalApi::class)
     override fun visitArgument(argument: KtValueArgument) {
         val argumentName = argument.getArgumentName() ?: return
         val eq = argument.equalsToken ?: return
@@ -61,11 +60,11 @@ internal class ParameterNamesHighlightingVisitor(
 
                 else -> {
                     context(kaSession) {
-                        val resolvedSymbol =
-                            callExpression.resolveToCall()?.successfulCallOrNull<KaCallableMemberCall<*, *>>()?.partiallyAppliedSymbol
-                        val contextArguments = resolvedSymbol?.contextArguments ?: emptyList()
-                        contextArguments.any { (it as? KaExplicitReceiverValue)?.expression == argumentExpression } ||
-                                (contextArguments.isEmpty() && argumentExpression == null)
+                        val resolutionAttempt = callExpression.tryResolveCall()
+                        val call = resolutionAttempt?.single?.function ?: return
+                        val contextParameterSymbols =
+                            call.symbol.contextParameters
+                        contextParameterSymbols.any { it.name == argumentName.asName }
                     }
                 }
             }
@@ -83,7 +82,8 @@ internal class ParameterNamesHighlightingVisitor(
     }
 }
 
-internal class ParameterNamesHighlightingExtension : KotlinAbstractSemanticHighlightingVisitor(), BeforeResolveHighlightingExtension {
+internal class ParameterNamesHighlightingExtension : KotlinAbstractSemanticHighlightingVisitor(), BeforeResolveHighlightingExtension,
+    NamedArgumentsHighlightingRefinement {
     override fun createVisitor(holder: HighlightInfoHolder): AbstractHighlightingVisitor =
         ParameterNamesHighlightingVisitor(holder)
 

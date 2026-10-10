@@ -1,18 +1,20 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
 import com.intellij.codeInspection.ProblemHighlightType.GENERIC_ERROR
+import com.intellij.codeInspection.ProblemHighlightType.GENERIC_ERROR_OR_WARNING
 import com.intellij.codeInspection.ProblemsHolder
 import com.intellij.psi.PsiElementVisitor
 import com.intellij.psi.PsiNameIdentifierOwner
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyPsiBundle
-import com.jetbrains.python.codeInsight.controlflow.PyTypeAssertionEvaluator.expandClassInfoExpressions
+import com.jetbrains.python.codeInsight.controlflow.PyTypeAssertionEvaluator.Companion.expandClassInfoExpressions
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.codeInsight.typing.inspectProtocolSubclass
 import com.jetbrains.python.codeInsight.typing.isProtocol
 import com.jetbrains.python.codeInsight.typing.isRuntimeCheckable
+import com.jetbrains.python.inspections.PyInspectionMessages.CodifiedParam
 import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyClassPattern
@@ -35,8 +37,13 @@ class PyProtocolInspection : PyInspection() {
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor = Visitor(
-    holder, PyInspectionVisitor.getContext(session))
+  ): PsiElementVisitor {
+    val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
+    return Visitor(holder, context)
+  }
 
   private class Visitor(holder: ProblemsHolder, context: TypeEvalContext) : PyInspectionVisitor(holder, context) {
 
@@ -73,9 +80,9 @@ class PyProtocolInspection : PyInspection() {
         .filterIsInstance<PyClassType>()
         .filter { it.isProtocol(myTypeEvalContext) }
         .forEach { protocol ->
-          inspectProtocolSubclass(protocol, type, myTypeEvalContext).forEach {
+          inspectProtocolSubclass(protocol.toInstance(), type.toInstance(), myTypeEvalContext).forEach {
             val subclassElements = it.second
-            if (subclassElements.isNotEmpty()) {
+            if (subclassElements.isNotEmpty() && it.first.name !in CONSTRUCTOR_NAMES) {
               checkMemberCompatibility(it.first, subclassElements, type, protocol)
             }
           }
@@ -242,10 +249,17 @@ class PyProtocolInspection : PyInspection() {
           val elementName = if (element is PsiNameIdentifierOwner) element.name else return@forEach
 
           if (!PyTypeChecker.match(expectedMember.type, it.type, myTypeEvalContext)) {
-            registerProblem(place, PyPsiBundle.message("INSP.protocol.element.type.incompatible.with.protocol", elementName, protocol.name))
+            val actualType = it.type
+            val message = PyPsiBundle.problemMessage("INSP.protocol.element.type.incompatible.with.protocol", elementName, CodifiedParam.ofReference(protocol.pyClass))
+            // The aligned diff (for structural members) with the assignability breakdown appended below it on-the-fly.
+            val diff = PyTypeDiff.diffTooltip(expectedMember.type, actualType, myTypeEvalContext)
+            val enriched = if (diff != null) message.copy(tooltip = diff) else message
+            registerProblemWithTooltip(place, enriched, GENERIC_ERROR_OR_WARNING) {
+              PyTypeCheckerInspectionProblemRegistrar.breakdownTooltip(enriched, expectedMember.type, actualType, myTypeEvalContext, place)
+            }
           }
           else if (expectedMember.isWritable && !it.isWritable || expectedMember.isDeletable && !it.isDeletable) {
-            registerProblem(place, PyPsiBundle.message("INSP.protocol.element.type.not.writable", elementName, protocol.name))
+            registerProblem(place, PyPsiBundle.problemMessage("INSP.protocol.element.type.not.writable", elementName, CodifiedParam.ofReference(protocol.pyClass)))
           }
         }
     }
@@ -257,10 +271,13 @@ class PyProtocolInspection : PyInspection() {
         val cls = resolveResult.getElement()
         if (cls is PyClass) {
           if (cls.isProtocol(myTypeEvalContext)) {
-            registerProblem(node, PyPsiBundle.message("INSP.protocol.cannot.instantiate.protocol.class", cls.name))
+            registerProblem(node, PyPsiBundle.problemMessage("INSP.protocol.cannot.instantiate.protocol.class", CodifiedParam.ofReference(cls)))
           }
         }
       }
     }
   }
 }
+
+/** The inspection does not check these protocol members against a subclass, because a subclass can change its constructor signature. */
+private val CONSTRUCTOR_NAMES = setOf(PyNames.INIT, PyNames.NEW)

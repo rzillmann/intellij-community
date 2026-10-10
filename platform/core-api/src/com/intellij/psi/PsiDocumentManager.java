@@ -9,12 +9,14 @@ import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.EventListener;
+import java.util.function.Supplier;
 
 /**
  * Manages the relationship between documents and PSI trees.
@@ -48,10 +50,12 @@ public abstract class PsiDocumentManager {
 
   // todo IJPL-339 rework usages
   @RequiresBackgroundThread(generateAssertion = false)
+  @RequiresReadLock
   public abstract @Nullable PsiFile getPsiFile(@NotNull Document document);
 
   @ApiStatus.Experimental
   @RequiresBackgroundThread(generateAssertion = false)
+  @RequiresReadLock
   public abstract @Nullable PsiFile getPsiFile(@NotNull Document document, @NotNull CodeInsightContext context);
 
   /**
@@ -60,9 +64,11 @@ public abstract class PsiDocumentManager {
    * @param document the document for which the PSI file is requested.
    * @return the PSI file instance, or {@code null} if there is currently no cached PSI tree for the file.
    */
+  @RequiresReadLock
   public abstract @Nullable PsiFile getCachedPsiFile(@NotNull Document document);
 
   @ApiStatus.Experimental
+  @RequiresReadLock
   public abstract @Nullable PsiFile getCachedPsiFile(@NotNull Document document, @NotNull CodeInsightContext context);
 
   /**
@@ -71,6 +77,7 @@ public abstract class PsiDocumentManager {
    * @param psiFile the file for which the document is requested.
    * @return the document instance, or {@code null} if the file is binary or has no associated document.
    */
+  @RequiresReadLock
   public abstract @Nullable Document getDocument(@NotNull PsiFile psiFile);
 
   /**
@@ -79,6 +86,7 @@ public abstract class PsiDocumentManager {
    * @param psiFile the file for which the document is requested.
    * @return the document instance, or {@code null} if there is currently no cached document for the file.
    */
+  @RequiresReadLock
   public abstract @Nullable Document getCachedDocument(@NotNull PsiFile psiFile);
 
   /**
@@ -111,10 +119,21 @@ public abstract class PsiDocumentManager {
    * Before a modified document is committed, accessing its PSI may return elements corresponding to the original (unmodified) state of
    * the document.<p/>
    * <p>
-   * For documents with event-system-enabled PSI ({@link FileViewProvider#isEventSystemEnabled()}), should be called on EDT in
+   * For documents with event-system-enabled PSI ({@link FileViewProvider#supportsSendingPsiEvents()}), should be called on EDT in
    * a write-safe context (see {@link com.intellij.openapi.application.TransactionGuard}).
    * For other documents, it can be called in background thread with read access. It's the responsibility of the caller to properly
    * synchronize that PSI and ensure no other threads are reading or modifying it concurrently.
+   *
+   * <h4>Versioned environment</h4>
+   * <b> Warning: experimental functionality! </b> <br>
+   * It is possible to call this function inside {@link com.intellij.psi.util.PsiVersioningService#executeWithTimeline}.
+   * In this case, the function will update the isolated snapshot referenced by previously acquired {@link com.intellij.psi.util.PsiVersioningService#forkTimeline}.
+   * Key differences:
+   * <ol>
+   *   <li> PSI tree change events are not sent. It means that {@link PsiTreeChangeListener} listeners will not be invoked.</li>
+   *   <li> Smart pointers are not updated. </li>
+   * </ol>
+   * The commit performed this way is referenced to as <i>lightweight document commit</i>.
    *
    * @param document the document to commit.
    */
@@ -151,16 +170,20 @@ public abstract class PsiDocumentManager {
    * @return the array of uncommitted documents.
    * @see #commitDocument(Document)
    */
+  @RequiresReadLock
   public abstract @NotNull Document @NotNull [] getUncommittedDocuments();
 
   /**
    * Checks if the specified document has been committed.
+   * Is equivalent to {@code !isUncommitted(document)}.
    *
    * @param document the document to check.
    * @return true if the document was modified but not committed, false otherwise
    * @see #commitDocument(Document)
    */
-  public abstract boolean isUncommited(@NotNull Document document);
+  public final boolean isUncommited(@NotNull Document document) {
+    return !isCommitted(document);
+  }
 
   /**
    * Checks if any modified documents have not been committed.
@@ -171,7 +194,7 @@ public abstract class PsiDocumentManager {
 
   /**
    * @return if any modified documents with event-system-enabled PSI have not been committed.
-   * @see FileViewProvider#isEventSystemEnabled()
+   * @see FileViewProvider#supportsSendingPsiEvents()
    */
   @ApiStatus.Experimental
   public boolean hasEventSystemEnabledUncommittedDocuments() {
@@ -179,7 +202,7 @@ public abstract class PsiDocumentManager {
   }
 
   /**
-   * Commits the documents and runs the specified operation, which does not return a value, in a read action.
+   * Commits the documents and runs the specified operation, which does not return a value, in a non-blocking read action.
    * Can be called from a thread other than the Swing dispatch thread.
    *
    * @param runnable the operation to execute.
@@ -187,7 +210,7 @@ public abstract class PsiDocumentManager {
   public abstract void commitAndRunReadAction(@NotNull Runnable runnable);
 
   /**
-   * Commits the documents and runs the specified operation, which returns a value, in a read action.
+   * Commits the documents and runs the specified operation, which returns a value, in a non-blocking read action.
    * Can be called from a thread other than the Swing dispatch thread.
    *
    * @param computation the operation to execute.
@@ -216,16 +239,6 @@ public abstract class PsiDocumentManager {
      * @see PsiDocumentManager#getDocument(PsiFile)
      */
     void documentCreated(@NotNull Document document, @Nullable PsiFile psiFile);
-
-    /**
-     * Called when a file instance is created for a document.
-     *
-     * @param psiFile  the created file instance.
-     * @param document the document for which the file was created.
-     * @see PsiDocumentManager#getDocument(PsiFile)
-     */
-    default void fileCreated(@NotNull PsiFile psiFile, @NotNull Document document) {
-    }
   }
 
   /**
@@ -267,4 +280,21 @@ public abstract class PsiDocumentManager {
    * If the project is disposed before this moment, the {@code runnable} is not executed.
    */
   public abstract void performLaterWhenAllCommitted(@NotNull ModalityState modalityState, @NotNull Runnable runnable);
+
+  /**
+   * Runs {@code action} so that {@link #commitDocument} of {@code document} inside it needs no write-intent lock.
+   * Only the block of this method sees the result of such a commit.
+   * Outside the block, PSI shows the last commit that a write action published.
+   * <p>
+   * When the caller already holds a lock, this method runs {@code action} directly.
+   * <p>
+   * When this block is reentered several times consecutively, and there was no commit of {@code document} between enterings,
+   * then the result of committed document is reused in all the blocks.
+   *
+   * @param document the document that owns the isolated timeline of the block
+   * @param action   the computation to run on the isolated timeline
+   * @return the value that {@code action} returns
+   */
+  @ApiStatus.Experimental
+  public abstract <T> T allowIsolatedCommits(@NotNull Document document, @NotNull Supplier<? extends T> action);
 }

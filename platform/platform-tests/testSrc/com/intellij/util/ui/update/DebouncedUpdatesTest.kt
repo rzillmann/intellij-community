@@ -5,15 +5,16 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LeakHunter
 import com.intellij.testFramework.LoggedErrorProcessor
+import com.intellij.testFramework.LoggedErrorProcessor.Action.ALL
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.drainUncaughtExceptions
 import com.intellij.ui.ComponentUtil.forceMarkAsShowing
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.withForcedRespectIsShowingClientProperty
 import com.intellij.util.ui.withShowingChanged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -35,7 +36,6 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 @TestApplication
-@OptIn(DelicateCoroutinesApi::class)
 class DebouncedUpdatesTest {
 
   @BeforeEach
@@ -322,6 +322,49 @@ class DebouncedUpdatesTest {
   }
 
   @Test
+  fun `test component queue stops processing after cancelOnDispose`() {
+    edtTest {
+      val component = JLabel()
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val disposable = Disposer.newDisposable()
+
+      withShowingChanged { container.add(component) }
+      yield()
+
+      val queue = DebouncedUpdates.forComponent<Int>(component, "test-cancel-on-dispose", 50.milliseconds)
+        .runLatest { value ->
+          executedValues.add(value)
+        }
+        .cancelOnDispose(disposable)
+
+      // Queue item and let it execute normally
+      queue.queue(1)
+      assertEquals(listOf(1), awaitValue(listOf(1)) { executedValues.toList() })
+
+      // Dispose — cancels the queue including background jobs
+      Disposer.dispose(disposable)
+      delay(100.milliseconds)
+
+      // Queueing after disposal should log a warning and skip
+      val warnings = mutableListOf<String>()
+      LoggedErrorProcessor.executeWith<Exception>(object : LoggedErrorProcessor() {
+        override fun processWarn(category: String, message: String, t: Throwable?): Boolean {
+          warnings.add(message)
+          return true
+        }
+      }, {
+        queue.queue(2)
+      })
+
+      assertTrue(warnings.size == 1, "Expected exactly one warning when queueing after disposal, got ${warnings.size}")
+
+      // Verify action was not executed
+      delay(100.milliseconds)
+      assertEquals(listOf(1), executedValues.toList(), "No items should be processed after disposal")
+    }
+  }
+
+  @Test
   fun `test channel holds no values after scope cancellation`() {
     timeoutRunBlocking {
       class QueuedValue(val id: Int) {
@@ -363,7 +406,15 @@ class DebouncedUpdatesTest {
     val processedValues = CopyOnWriteArrayList<Int>()
     val errorMessage = "Test exception for value 2"
 
-    val error = LoggedErrorProcessor.executeAndReturnLoggedError {
+    /**
+     * To ensure the queue does not die even in Unit tests
+     * the action on [Logger.error] must include [com.intellij.testFramework.LoggedErrorProcessor.Action.RETHROW].
+     * We use [ALL] (default for unit tests), which includes RETHROW.
+     *
+     * IMPORTANT: the exception would be re-thrown on background threads and treated as uncaught by the test framework,
+     * so we need to drain it later.
+     */
+    val error = LoggedErrorProcessor.executeAndReturnLoggedError(/* action = */ ALL) {
       timeoutRunBlocking {
         val queue = DebouncedUpdates.forScope<Int>(scope, "test-exception-handling", 50.milliseconds)
           .runLatest { value ->
@@ -389,6 +440,14 @@ class DebouncedUpdatesTest {
 
     // Verify the exception was logged
     assertTrue(error.message?.contains(errorMessage) == true, "Expected error should have been logged")
+
+    // Drain the uncaught exception that LOG.error re-throws on background threads.
+    // The coroutine machinery wraps it, so check suppressed and cause chains for the original error.
+    val uncaught = drainUncaughtExceptions { e ->
+      val causeChain = generateSequence(e) { it.cause }
+      causeChain.contains(error)
+    }
+    assertEquals(1, uncaught.size, "Expected 1 uncaught exception from LOG.error re-throw")
 
     // Verify that values before and after the exception were processed
     assertEquals(listOf(1, 3), processedValues, "Should process values 1 and 3")
@@ -635,41 +694,6 @@ class DebouncedUpdatesTest {
   }
 
   @Test
-  fun `test component batched queue collects items only when showing`() {
-    edtTest {
-      val component = JLabel()
-      val batches = CopyOnWriteArrayList<List<Int>>()
-
-      val queue = DebouncedUpdates.forComponent<Int>(component, "test-component-batched", 100.milliseconds)
-        .runBatched { batch ->
-          batches.add(batch)
-        }
-
-      // Queue items when not showing
-      queue.queue(1)
-      delay(40.milliseconds)
-      queue.queue(2)
-      delay(120.milliseconds)
-      assertEquals(emptyList<List<Int>>(), awaitValue(emptyList()) { batches.toList() })
-
-      // Show component - batched items should execute
-      withShowingChanged { container.add(component) }
-      yield()
-      delay(120.milliseconds)
-      assertEquals(1, awaitValue(1) { batches.size })
-      assertEquals(listOf(1, 2), awaitValue(listOf(1, 2)) { batches[0] })
-
-      // Queue more items while showing
-      queue.queue(3)
-      delay(40.milliseconds)
-      queue.queue(4)
-      delay(120.milliseconds)
-      assertEquals(2, awaitValue(2) { batches.size })
-      assertEquals(listOf(3, 4), awaitValue(listOf(3, 4)) { batches[1] })
-    }
-  }
-
-  @Test
   fun `test zero delay processes immediately`() {
     edtTest {
       val executedValues = CopyOnWriteArrayList<Int>()
@@ -868,6 +892,367 @@ class DebouncedUpdatesTest {
       } finally {
         scope.cancel()
       }
+    }
+  }
+
+  @Test
+  fun `test component queue does not lose item when hidden during processing`() {
+    edtTest {
+      val component = JLabel()
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val processingStarted = AtomicInteger(0)
+
+      withShowingChanged { container.add(component) }
+      yield()
+
+      val queue = DebouncedUpdates.forComponent<Int>(component, "test-hide-during-processing", 50.milliseconds)
+        .runLatest { value ->
+          processingStarted.incrementAndGet()
+          delay(100.milliseconds) // Simulate slow processing
+          executedValues.add(value)
+        }
+
+      // Queue item and let it start processing
+      queue.queue(1)
+      delay(80.milliseconds) // Wait for debounce + processing to start
+
+      assertEquals(1, processingStarted.get(), "Processing should have started")
+
+      // Hide component during processing — action should be cancelled before it completes
+      withShowingChanged { container.remove(component) }
+      yield()
+      delay(50.milliseconds) // Give time for cancellation
+      assertTrue(executedValues.isEmpty(), "Action should not have completed while component was hidden")
+
+      // Show component again - item should be retried
+      withShowingChanged { container.add(component) }
+      yield()
+
+      // Wait for item to be processed (action should have been started twice: once cancelled, once completed)
+      assertEquals(listOf(1), awaitValue(listOf(1)) { executedValues.toList() })
+      assertEquals(2, processingStarted.get(), "Action should have been started twice (cancelled + retried)")
+    }
+  }
+
+  @Test
+  fun `test component queue prioritizes new item over pending`() {
+    edtTest {
+      val component = JLabel()
+      val executedValues = CopyOnWriteArrayList<Int>()
+
+      withShowingChanged { container.add(component) }
+      yield()
+
+      val queue = DebouncedUpdates.forComponent<Int>(component, "test-prioritize-new", 50.milliseconds)
+        .runLatest { value ->
+          delay(100.milliseconds) // Simulate slow processing
+          executedValues.add(value)
+        }
+
+      // Queue item 1 and let it start processing
+      queue.queue(1)
+      delay(80.milliseconds) // Wait for debounce + processing to start
+
+      // Hide component during processing (item 1 becomes pending)
+      withShowingChanged { container.remove(component) }
+      yield()
+      delay(50.milliseconds)
+      assertTrue(executedValues.isEmpty(), "Item 1 should not have completed before hiding")
+
+      // Queue item 2 while component is hidden
+      queue.queue(2)
+      delay(80.milliseconds) // Wait for debounce
+
+      // Show component - should process item 2 (newer), not item 1 (pending)
+      withShowingChanged { container.add(component) }
+      yield()
+
+      // Wait for item to be processed
+      assertEquals(listOf(2), awaitValue(listOf(2)) { executedValues.toList() })
+    }
+  }
+
+  @Test
+  fun `test component queue can be created from a background thread`() {
+    // IJPL-245313: launchOnShow asserts EDT internally; forComponent(...).runLatest(...)
+    // must hop to EDT internally so the builder works from any thread.
+    timeoutRunBlocking(timeout = 30.seconds) {
+      withForcedRespectIsShowingClientProperty {
+        val component = JLabel()
+        val executedValues = CopyOnWriteArrayList<Int>()
+
+        val queue = withContext(Dispatchers.Default) {
+          assertTrue(!com.intellij.util.ui.EDT.isCurrentThreadEdt(),
+                     "precondition: builder must be invoked off EDT")
+          DebouncedUpdates.forComponent<Int>(component, "test-bg-create", 50.milliseconds)
+            .runLatest { value ->
+              executedValues.add(value)
+            }
+        }
+
+        // Queue an item from a background thread before the component is shown.
+        // It should be buffered in the processing channel until the EDT hop completes
+        // and the component becomes showing.
+        withContext(Dispatchers.Default) {
+          queue.queue(1)
+        }
+
+        withContext(Dispatchers.EDT) {
+          withShowingChanged { container.add(component) }
+          yield()
+        }
+
+        assertEquals(listOf(1), awaitValue(listOf(1)) { executedValues.toList() })
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending drops items waiting for the delay`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-pending", 200.milliseconds)
+          .runLatest { value ->
+            executedValues.add(value)
+          }
+
+        queue.queue(1)
+        queue.cancelPending()
+        delay(300.milliseconds)
+
+        assertEquals(emptyList<Int>(), executedValues.toList(), "Pending item should not be processed")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending drops the item already claimed by the collector`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-claimed", 200.milliseconds)
+          .runLatest { value ->
+            executedValues.add(value)
+          }
+
+        queue.queue(1)
+        // The collector has taken the item out of the channel and is waiting for the delay to expire.
+        delay(80.milliseconds)
+        queue.cancelPending()
+        delay(300.milliseconds)
+
+        assertEquals(emptyList<Int>(), executedValues.toList(), "Item claimed by the collector should be dropped too")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test items queued after cancelPending are processed`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-then-queue", 200.milliseconds)
+          .runLatest { value ->
+            executedValues.add(value)
+          }
+
+        queue.queue(1)
+        delay(80.milliseconds)
+        queue.cancelPending()
+        // Queued during the same collection cycle: must survive the cancellation of item 1.
+        queue.queue(2)
+        delay(300.milliseconds)
+
+        assertEquals(listOf(2), executedValues.toList(), "Item queued after cancelPending should be processed")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending does not stop the running action`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val started = AtomicInteger(0)
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-running", 50.milliseconds)
+          .runLatest { value ->
+            started.incrementAndGet()
+            delay(200.milliseconds)
+            executedValues.add(value)
+          }
+
+        queue.queue(1)
+        assertEquals(1, awaitValue(1) { started.get() }, "Action should have started")
+
+        queue.cancelPending()
+
+        assertEquals(listOf(1), awaitValue(listOf(1)) { executedValues.toList() },
+                     "An action that already started must not be interrupted")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending on an empty queue does not schedule anything`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-empty", 100.milliseconds)
+          .runLatest { value ->
+            executedValues.add(value)
+          }
+
+        queue.cancelPending()
+        delay(200.milliseconds)
+        assertEquals(emptyList<Int>(), executedValues.toList(), "cancelPending must not start a processing cycle")
+
+        // The queue stays usable
+        queue.queue(1)
+        delay(200.milliseconds)
+        assertEquals(listOf(1), executedValues.toList(), "Queue should still work after cancelPending")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending does not reset the throttle timer`() {
+    timeoutRunBlocking {
+      val executedValues = CopyOnWriteArrayList<Int>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-keeps-timer", 300.milliseconds)
+          .runLatest { value ->
+            executedValues.add(value)
+          }
+
+        queue.queue(1)
+        delay(150.milliseconds)
+        queue.cancelPending()
+
+        // The current window still expires 300ms after item 1, so item 2 is processed ~150ms from now.
+        val mark = TimeSource.Monotonic.markNow()
+        queue.queue(2)
+
+        assertEquals(listOf(2), awaitValue(listOf(2)) { executedValues.toList() })
+        assertTrue(mark.elapsedNow() < 300.milliseconds,
+                   "cancelPending must not restart the delay, but item 2 took ${mark.elapsedNow()}")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending drops the collected batch`() {
+    timeoutRunBlocking {
+      val batches = CopyOnWriteArrayList<List<Int>>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+      try {
+        val queue = DebouncedUpdates.forScope<Int>(scope, "test-cancel-batched", 200.milliseconds)
+          .runBatched { batch ->
+            batches.add(batch)
+          }
+
+        queue.queue(1)
+        queue.queue(2)
+        delay(80.milliseconds)
+        queue.cancelPending()
+        queue.queue(3)
+        delay(300.milliseconds)
+
+        assertEquals(listOf(listOf(3)), batches.toList(), "Only the item queued after cancelPending should be batched")
+      }
+      finally {
+        scope.cancel()
+      }
+    }
+  }
+
+  @Test
+  fun `test cancelPending drops the item awaiting the component to show`() {
+    edtTest {
+      val component = JLabel()
+      val executedValues = CopyOnWriteArrayList<Int>()
+
+      val queue = DebouncedUpdates.forComponent<Int>(component, "test-cancel-component", 50.milliseconds)
+        .runLatest { value ->
+          executedValues.add(value)
+        }
+
+      // The item passes the delay and waits for the component to become showing.
+      queue.queue(1)
+      delay(150.milliseconds)
+      assertEquals(emptyList<Int>(), executedValues.toList(), "precondition: component is not showing")
+
+      queue.cancelPending()
+
+      withShowingChanged { container.add(component) }
+      yield()
+      delay(150.milliseconds)
+
+      assertEquals(emptyList<Int>(), executedValues.toList(), "Item cancelled while hidden must not be delivered on show")
+
+      // The queue stays usable once the component is showing
+      queue.queue(2)
+      assertEquals(listOf(2), awaitValue(listOf(2)) { executedValues.toList() })
+    }
+  }
+
+  @Test
+  fun `test the modality component is not retained after the scope is cancelled`() {
+    timeoutRunBlocking {
+      // The component is stored by the queue to resolve its modality state on every dispatch,
+      // so it must be released together with the queue.
+      class ModalityComponent : JLabel()
+
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+      val executedValues = CopyOnWriteArrayList<Int>()
+
+      val queue = DebouncedUpdates.forScope<Int>(scope, "test-modality-retention", 50.milliseconds)
+        .withContext(Dispatchers.EDT)
+        .withComponentModality(ModalityComponent())
+        .runLatest { value ->
+          executedValues.add(value)
+        }
+
+      queue.queue(1)
+      assertEquals(listOf(1), awaitValue(listOf(1)) { executedValues.toList() })
+
+      scope.cancel()
+      delay(100.milliseconds)
+
+      // The queue itself keeps the component until it is collected, but nothing must keep the queue:
+      // once the scope is cancelled, the component is reachable neither from the scope nor from its jobs.
+      LeakHunter.checkLeak(scope, ModalityComponent::class.java)
     }
   }
 

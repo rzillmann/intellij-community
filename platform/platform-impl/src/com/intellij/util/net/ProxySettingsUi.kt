@@ -3,9 +3,6 @@ package com.intellij.util.net
 
 import com.intellij.credentialStore.Credentials
 import com.intellij.ide.IdeBundle
-import com.intellij.notification.NotificationAction
-import com.intellij.notification.NotificationType
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.options.ConfigurableUi
 import com.intellij.openapi.options.ConfigurationException
@@ -22,7 +19,6 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.actionListener
 import com.intellij.ui.dsl.builder.panel
-import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.layout.and
 import com.intellij.ui.layout.not
 import com.intellij.ui.layout.selected
@@ -88,7 +84,6 @@ internal class ProxySettingsUi(
   private fun getMainPanel() = mainPanel
 
   init {
-    // TODO would be nice to reimplement it using bindings
     mainPanel = panel {
       row {
         systemProxyDefinedWarning = label(UIBundle.message("proxy.system.label")).applyToComponent {
@@ -242,7 +237,8 @@ internal class ProxySettingsUi(
       withContext(Dispatchers.IO) {
         try {
           val client = PlatformHttpClient.client()
-          val request = PlatformHttpClient.requestBuilder(URI(url)).timeout(Duration.ofSeconds(3)).build()
+          val uri = URI(url).takeIf { it.scheme != null } ?: URI("https://$url")
+          val request = PlatformHttpClient.requestBuilder(uri).timeout(Duration.ofSeconds(3)).build()
           JdkProxyProvider.toggleProxyAuthNotification(suppress = true)
           PlatformHttpClient.send(client, request, HttpResponse.BodyHandlers.discarding())
         }
@@ -307,9 +303,10 @@ internal class ProxySettingsUi(
   }
 
   private fun parseCredentials(): Result<Credentials?> = runCatching {
+    if (!proxyAuthCheckBox.isSelected) return@runCatching null
     val login = proxyLoginTextField.text
     val password = proxyPasswordTextField.password
-    if (useHttpProxyRb.isSelected && proxyAuthCheckBox.isSelected) {
+    if (useHttpProxyRb.isSelected) {
       if (login.isNullOrBlank()) throw ConfigurationException(IdeBundle.message("dialog.message.login.empty"))
       if (password.isEmpty()) throw ConfigurationException(IdeBundle.message("dialog.message.password.empty"))
     }
@@ -384,7 +381,7 @@ internal class ProxySettingsUi(
       pluginOverrideCheckbox.isSelected = overrideProvider != null && settings.isOverrideEnabled
       if (overrideProvider != null) {
         val pluginName = settings.getProviderPluginName(overrideProvider) ?: "<unknown>".also {
-          thisLogger().error("couldn't find plugin descriptor for $overrideProvider")
+          thisLogger().error("can't find a plugin descriptor for ${overrideProvider}")
         }
         pluginOverrideCheckbox.text = UIBundle.message("proxy.settings.override.by.plugin.checkbox", pluginName)
       }
@@ -413,19 +410,16 @@ internal class ProxySettingsUi(
         settings.isOverrideEnabled = pluginOverrideCheckbox.isSelected
       }
       settings.proxyState = state
-    } else {
+    }
+    else {
       settings.setProxyConfiguration(state.asProxyConfiguration())
     }
     credentialStore.setCredentials(state.PROXY_HOST, state.PROXY_PORT, credentials, rememberProxyPasswordCheckBox.isSelected)
 
     disabledPromptsManager.enableAllPromptedAuthentications()
-    if (modified && JBCefApp.isStarted()) {
-      JBCefApp.getNotificationGroup()
-        .createNotification(IdeBundle.message("notification.title.jcef.proxyChanged"), IdeBundle.message("notification.content.jcef.applySettings"), NotificationType.WARNING)
-        .addAction(NotificationAction.createSimple(IdeBundle.message("action.jcef.restart")) { ApplicationManager.getApplication().restart() })
-        .notify(null)
+    if (modified) {
+      ProxySettingsListener.notifyProxySettingsChanged()
     }
-
     lastUserConfiguration = state
     lastProxyError = ""
   }

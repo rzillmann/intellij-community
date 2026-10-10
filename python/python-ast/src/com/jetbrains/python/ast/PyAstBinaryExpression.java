@@ -8,7 +8,6 @@ import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.ObjectUtils;
-import com.intellij.util.containers.ContainerUtil;
 import com.jetbrains.python.PyNames;
 import com.jetbrains.python.PyTokenTypes;
 import com.jetbrains.python.ast.impl.PyPsiUtilsCore;
@@ -17,8 +16,6 @@ import com.jetbrains.python.psi.PyElementType;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.util.List;
 
 
 @ApiStatus.Experimental
@@ -50,6 +47,14 @@ public interface PyAstBinaryExpression extends PyAstQualifiedExpression, PyAstCa
   }
 
   default boolean isOperator(String chars) {
+    return getOperatorTokensText().equals(chars);
+  }
+
+  /**
+   * The concatenated text of the {@link PyTokenTypes#BINARY_OPS} tokens making up this expression's operator,
+   * e.g. {@code "notin"} for {@code not in} - a compound operator spread across two sibling keyword tokens.
+   */
+  default String getOperatorTokensText() {
     ASTNode child = getNode().getFirstChildNode();
     StringBuilder buf = new StringBuilder();
     while (child != null) {
@@ -59,19 +64,7 @@ public interface PyAstBinaryExpression extends PyAstQualifiedExpression, PyAstCa
       }
       child = child.getTreeNext();
     }
-    return buf.toString().equals(chars);
-  }
-
-  default @Nullable PyAstExpression getOppositeExpression(PyAstExpression expression) throws IllegalArgumentException {
-    PyAstExpression right = getRightExpression();
-    PyAstExpression left = getLeftExpression();
-    if (expression.equals(left)) {
-      return right;
-    }
-    if (expression.equals(right)) {
-      return left;
-    }
-    throw new IllegalArgumentException("expression " + expression + " is neither left exp or right exp");
+    return buf.toString();
   }
 
   default boolean isRightOperator(@Nullable PyAstCallable resolvedCallee) {
@@ -99,6 +92,9 @@ public interface PyAstBinaryExpression extends PyAstQualifiedExpression, PyAstCa
     if (t == PyTokenTypes.DIV && isTrueDivEnabled(this)) {
       return PyNames.TRUEDIV;
     }
+    if (t == PyTokenTypes.NOT_KEYWORD && isOperator("notin")) {
+      return PyNames.CONTAINS;
+    }
     return t != null ? t.getSpecialMethodName() : null;
   }
 
@@ -108,20 +104,10 @@ public interface PyAstBinaryExpression extends PyAstQualifiedExpression, PyAstCa
     return op != null ? op.getNode() : null;
   }
 
-  @Override
-  default @Nullable PyAstExpression getReceiver(@Nullable PyAstCallable resolvedCallee) {
-    return isRightOperator(resolvedCallee) ? getRightExpression() : getChainedComparisonAwareLeftExpression();
-  }
-
-  @Override
-  default @NotNull List<@NotNull PyAstExpression> getArguments(@Nullable PyAstCallable resolvedCallee) {
-    PyAstExpression operand = isRightOperator(resolvedCallee) ? getChainedComparisonAwareLeftExpression() : getRightExpression();
-    return ContainerUtil.createMaybeSingletonList(operand);
-  }
-
-  private @Nullable PyAstExpression getChainedComparisonAwareLeftExpression() {
-    final PyAstExpression leftOperand = getLeftExpression();
-    if (PyTokenTypes.COMPARISON_OPERATIONS.contains(getOperator())) {
+  @ApiStatus.Internal
+  static @Nullable PyAstExpression getChainedComparisonAwareLeftExpression(@NotNull PyAstBinaryExpression expression) {
+    final PyAstExpression leftOperand = expression.getLeftExpression();
+    if (PyTokenTypes.COMPARISON_OPERATIONS.contains(expression.getOperator())) {
       final PyAstBinaryExpression leftBinaryExpr = ObjectUtils.tryCast(leftOperand, PyAstBinaryExpression.class);
       if (leftBinaryExpr != null && PyTokenTypes.COMPARISON_OPERATIONS.contains(leftBinaryExpr.getOperator())) {
         return leftBinaryExpr.getRightExpression();

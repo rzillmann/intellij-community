@@ -7,7 +7,6 @@ import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult.Compani
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult.Companion.WRONG_DOCUMENT_VERSION
 import com.intellij.concurrency.ConcurrentCollectionFactory
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
@@ -38,6 +37,7 @@ import com.intellij.psi.impl.PsiDocumentManagerBase
 import com.intellij.psi.util.PsiUtilBase
 import com.intellij.util.ConcurrencyUtil
 import com.intellij.util.Processor
+import com.intellij.util.concurrency.ThreadingAssertions
 import org.jetbrains.annotations.ApiStatus
 
 /**
@@ -48,9 +48,9 @@ import org.jetbrains.annotations.ApiStatus
  * - the [com.intellij.codeInsight.highlighting.BackgroundHighlighter] starts the identifier highlighting activity in the background
  * - which calls [getMarkupData]
  * - which checks if the information for the current offset is already computed (i.e. exists [IdentifierHighlightingResult] where target range markers overlap with caret position)
- * - if not found, the call [IdentifierHighlightingAccessor.getMarkupData] which either
- * --- calls [IdentifierHighlightingComputer.computeRanges] directly in the local monolith case which computes all the necessary ranges by doing resolve/find usages etc., see [IdentifierHighlightingAccessorImpl]
- * --- or calls RPC to the server, see [com.intellij.platform.identifiers.highlighting.frontend.split.ThinIdentifierHighlightingAccessor]
+ * - if not found, the call [IdentifierHighlightingAccessor.getMarkupData] is made which either
+ *     - calls [IdentifierHighlightingComputer.computeRanges] directly in the local monolith case which computes all the necessary ranges by doing resolve/find usages etc., see [IdentifierHighlightingAccessorImpl]
+ *     - or calls RPC to the server, see [com.intellij.platform.identifiers.highlighting.frontend.split.ThinIdentifierHighlightingAccessor]
  */
 @ApiStatus.Internal
 class IdentifierHighlightingManagerImpl(private val myProject: Project) : IdentifierHighlightingManager, Disposable {
@@ -134,7 +134,7 @@ class IdentifierHighlightingManagerImpl(private val myProject: Project) : Identi
   }
 
   override suspend fun getMarkupData(editor: Editor, visibleRange: ProperTextRange): IdentifierHighlightingResult {
-    ApplicationManager.getApplication().assertIsNonDispatchThread()
+    ThreadingAssertions.assertBackgroundThread()
     val start = System.currentTimeMillis()
     val document = editor.getDocument()
     val modStamp = (document as DocumentEx).modificationSequence

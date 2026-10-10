@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.kotlin.idea.fir.copyPaste;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -20,12 +19,6 @@ import org.junit.runner.RunWith;
 @RunWith(JUnit3RunnerWithInners.class)
 @TestMetadata("../../idea/tests/testData/copyPaste/plainTextLiteral")
 public class FirLiteralTextToKotlinCopyPasteTestGenerated extends AbstractFirLiteralTextToKotlinCopyPasteTest {
-    @java.lang.Override
-    @org.jetbrains.annotations.NotNull
-    public final KotlinPluginMode getPluginMode() {
-        return KotlinPluginMode.K2;
-    }
-
     private void runTest(String testDataFilePath) throws Exception {
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
     }
@@ -68,6 +61,11 @@ public class FirLiteralTextToKotlinCopyPasteTestGenerated extends AbstractFirLit
     @TestMetadata("NoSpecialCharsToSingleQuote.txt")
     public void testNoSpecialCharsToSingleQuote() throws Exception {
         runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/NoSpecialCharsToSingleQuote.txt");
+    }
+
+    @TestMetadata("RawDollarBeforeKeywordInTheMiddle.txt")
+    public void testRawDollarBeforeKeywordInTheMiddle() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/RawDollarBeforeKeywordInTheMiddle.txt");
     }
 
     @TestMetadata("RawNoPrefixTwoDollars1.txt")
@@ -218,6 +216,51 @@ public class FirLiteralTextToKotlinCopyPasteTestGenerated extends AbstractFirLit
     @TestMetadata("RawPrefix3TwoSeparatedDollars5.txt")
     public void testRawPrefix3TwoSeparatedDollars5() throws Exception {
         runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/RawPrefix3TwoSeparatedDollars5.txt");
+    }
+
+    @TestMetadata("RawTrailingDollarBeforeEntryInTarget.txt")
+    public void testRawTrailingDollarBeforeEntryInTarget() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/RawTrailingDollarBeforeEntryInTarget.txt");
+    }
+
+    @TestMetadata("SingleQuotedDollarBeforeIdentifierAndKeyword.txt")
+    public void testSingleQuotedDollarBeforeIdentifierAndKeyword() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedDollarBeforeIdentifierAndKeyword.txt");
+    }
+
+    @TestMetadata("SingleQuotedDollarBeforeQuoteAndNewLine.txt")
+    public void testSingleQuotedDollarBeforeQuoteAndNewLine() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedDollarBeforeQuoteAndNewLine.txt");
+    }
+
+    @TestMetadata("SingleQuotedDollarNotBeforeIdentifier.txt")
+    public void testSingleQuotedDollarNotBeforeIdentifier() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedDollarNotBeforeIdentifier.txt");
+    }
+
+    @TestMetadata("SingleQuotedPrefix2OneTrailingDollarBeforeIdentifier.txt")
+    public void testSingleQuotedPrefix2OneTrailingDollarBeforeIdentifier() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedPrefix2OneTrailingDollarBeforeIdentifier.txt");
+    }
+
+    @TestMetadata("SingleQuotedPrefix2TwoTrailingDollarsBeforeIdentifier.txt")
+    public void testSingleQuotedPrefix2TwoTrailingDollarsBeforeIdentifier() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedPrefix2TwoTrailingDollarsBeforeIdentifier.txt");
+    }
+
+    @TestMetadata("SingleQuotedTrailingDollarBeforeDigitInTarget.txt")
+    public void testSingleQuotedTrailingDollarBeforeDigitInTarget() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedTrailingDollarBeforeDigitInTarget.txt");
+    }
+
+    @TestMetadata("SingleQuotedTrailingDollarBeforeEntryInTarget.txt")
+    public void testSingleQuotedTrailingDollarBeforeEntryInTarget() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedTrailingDollarBeforeEntryInTarget.txt");
+    }
+
+    @TestMetadata("SingleQuotedTrailingDollarBeforeIdentifierInTarget.txt")
+    public void testSingleQuotedTrailingDollarBeforeIdentifierInTarget() throws Exception {
+        runTest("../../idea/tests/testData/copyPaste/plainTextLiteral/SingleQuotedTrailingDollarBeforeIdentifierInTarget.txt");
     }
 
     @TestMetadata("Stacktrace.txt")

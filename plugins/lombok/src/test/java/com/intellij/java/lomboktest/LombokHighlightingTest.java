@@ -9,10 +9,11 @@ import com.intellij.codeInspection.dataFlow.DataFlowInspection;
 import com.intellij.codeInspection.deadCode.UnusedDeclarationInspection;
 import com.intellij.codeInspection.defUse.DefUseInspection;
 import com.intellij.codeInspection.ex.InspectionProfileImpl;
+import com.intellij.codeInspection.javaDoc.JavadocDeclarationInspection;
+import com.intellij.codeInspection.uncheckedWarnings.UncheckedWarningLocalInspection;
 import com.intellij.codeInspection.varScopeCanBeNarrowed.FieldCanBeLocalInspection;
 import com.intellij.profile.codeInspection.ProjectInspectionProfileManager;
 import com.intellij.testFramework.LightProjectDescriptor;
-import com.intellij.testFramework.PlatformTestUtil;
 import com.siyeh.ig.bugs.ObjectEqualityInspection;
 import com.siyeh.ig.bugs.ObjectToStringInspection;
 import com.siyeh.ig.style.FieldMayBeFinalInspection;
@@ -74,6 +75,14 @@ public class LombokHighlightingTest extends LightDaemonAnalyzerTestCase {
   }
 
   public void testStaticConstructorGenericsInference() {
+    // Enable UncheckedWarningLocalInspection to detect regression that manifest itself with following warning:
+    // Unchecked assignment: 'WithLombok' to 'WithLombok<java.lang.String>'
+    enableInspectionTool(new UncheckedWarningLocalInspection());
+    doTest();
+  }
+
+  public void testLombokJavadocDeclaration() {
+    enableInspectionTool(new JavadocDeclarationInspection());
     doTest();
   }
 
@@ -110,11 +119,11 @@ public class LombokHighlightingTest extends LightDaemonAnalyzerTestCase {
   }
 
   private void doTest() {
-    doTest("/plugins/lombok/testData/highlighting/" + getTestName(false) + ".java", true, false);
+    doTest(getTestName(false) + ".java", true, false);
   }
 
   @Override
   protected @NonNls @NotNull String getTestDataPath() {
-    return PlatformTestUtil.getCommunityPath();
+    return LombokTestUtil.getTestDataPath() + "/highlighting/";
   }
 }

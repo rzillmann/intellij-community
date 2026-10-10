@@ -1,5 +1,6 @@
 <!--suppress PluginXmlDynamicPlugin -->
 <idea-plugin>
+  <resource-bundle>messages.VcsBundle</resource-bundle>
   <extensions defaultExtensionNs="com.intellij">
     <applicationService serviceInterface="com.intellij.openapi.vcs.actions.VcsContextFactory"
                         serviceImplementation="com.intellij.peer.impl.VcsContextFactoryImpl"/>
@@ -38,6 +39,14 @@
     <!-- preload only for performance reasons -->
     <projectService serviceInterface="com.intellij.openapi.vcs.ProjectLevelVcsManager"
                     serviceImplementation="com.intellij.openapi.vcs.impl.ProjectLevelVcsManagerImpl" preload="notHeadless"/>
+    <registryKey key="vcs.watch.roots" defaultValue="false" restartRequired="true"
+                 description="Add VCS repository roots as recursive VFS watch roots"/>
+    <registryKey key="vcs.changelist.move.changes.on.create" defaultValue="false" restartRequired="false"
+                 description="Move the currently selected changes into a changelist right after it is created"/>
+    <registryKey key="vcs.recent.project.commit" defaultValue="false" restartRequired="true"
+                 description="Commit a recent project from the Welcome screen, without opening it. Its changes are then computed like those of an open project, and its Commit action is offered along with its branch actions"/>
+    <registryKey key="vcs.changelist.manager.lock.free.queries" defaultValue="true" restartRequired="false"
+                 description="Read the change lists and the file holders without a read action. Turn it off if a query deadlocks, or if it fails because it takes a read action under the data lock"/>
     <dependencyCollector kind="vcs" implementation="com.intellij.openapi.vcs.impl.MissingVcsPluginAdvertiser"/>
     <!--suppress LightServiceMigrationXML - see DefaultProjectStoreTest (IDE needs to know correct Storage without service being loaded) -->
     <projectService serviceImplementation="com.intellij.openapi.vcs.impl.OptionsAndConfirmationsHolder"/>
@@ -171,6 +180,7 @@
 
     <projectService serviceInterface="com.intellij.openapi.vcs.changes.ChangesViewI"
                     serviceImplementation="com.intellij.openapi.vcs.changes.ChangesViewManager"/>
+    <changeListManagerStatusProvider implementation="com.intellij.openapi.vcs.changes.ChangeListManagerUpdateErrorStatusProvider"/>
     <projectService serviceInterface="com.intellij.openapi.vcs.changes.ui.ChangesViewContentI"
                     serviceImplementation="com.intellij.openapi.vcs.changes.ui.ChangesViewContentManager"/>
 
@@ -274,7 +284,7 @@
     <projectService serviceInterface="com.intellij.openapi.vcs.impl.LineStatusTrackerManagerI"
                     serviceImplementation="com.intellij.openapi.vcs.impl.LineStatusTrackerManager"/>
     <checkinHandlerFactory implementation="com.intellij.openapi.vcs.impl.LineStatusTrackerManager$CheckinFactory"/>
-    <projectService serviceInterface="com.intellij.openapi.vcs.impl.ActiveChangeListTracker" open="true"
+    <projectService serviceInterface="com.intellij.openapi.vcs.impl.ActiveChangeListTracker" open="false"
                     serviceImplementation="com.intellij.openapi.vcs.impl.ActiveChangeListTrackerImpl"/>
     <gutterMarkPreprocessor implementation="com.intellij.openapi.vcs.ex.ClientIdGutterIconMerge"/>
 
@@ -287,7 +297,7 @@
                       id="PlatformProjectCheckoutListener"
                       order="last"/>
 
-    <ignoredFileProvider id="VCS.DefaultIgnoredFileProvider" implementation="com.intellij.openapi.vcs.changes.ChangeListManagerImpl$DefaultIgnoredFileProvider" order="first"/>
+    <ignoredFileProvider id="VCS.DefaultIgnoredFileProvider" implementation="com.intellij.openapi.vcs.changes.DefaultIgnoredFileProvider" order="first"/>
     <ignoredFileProvider implementation="com.intellij.openapi.vcs.changes.ProjectExcludesIgnoredFileProvider" order="after VCS.DefaultIgnoredFileProvider"/>
     <nonProjectFileWritingAccessExtension implementation="com.intellij.openapi.vcs.changes.IgnoredFileWritingAccessExtension"/>
 
@@ -367,12 +377,13 @@
 
     <vcsAwareCheckoutListener implementation="com.intellij.openapi.vcs.checkout.RegisterMappingCheckoutListener"/>
 
-    <platform.rpc.backend.remoteApiProvider implementation="com.intellij.vcs.VcsRemoteApiProvider"/>
-    <vcs.impl.backend.treeNodeConverter implementation="com.intellij.vcs.shelf.ShelvedChangeListToEntityConverter"/>
-    <vcs.impl.backend.treeNodeConverter implementation="com.intellij.vcs.shelf.TagNodeToEntityConverter"/>
-    <vcs.impl.backend.treeNodeConverter implementation="com.intellij.vcs.shelf.ShelvedChangeNodeConverter"/>
-    <vcs.impl.backend.treeNodeConverter implementation="com.intellij.vcs.shelf.ModuleNodeToEntityConverter"/>
-    <vcs.impl.backend.treeNodeConverter implementation="com.intellij.vcs.shelf.FilePathNodeToEntityConverter"/>
+    <platform.rpc.backend.remoteApiProvider implementation="com.intellij.vcs.VcsRemoteApiProvider"
+                                            apiInterfaces="com.intellij.platform.vcs.impl.shared.rpc.ChangeListsApi,
+                                                           com.intellij.platform.vcs.impl.shared.rpc.VcsMappingsApi,
+                                                           com.intellij.platform.vcs.impl.shared.rpc.PartialChangesApi,
+                                                           com.intellij.platform.vcs.impl.shared.rpc.ChangesViewApi,
+                                                           com.intellij.platform.vcs.impl.shared.rpc.ChangesViewDiffApi,
+                                                           com.intellij.platform.vcs.impl.shared.rpc.ChangesViewInclusionModelApi"/>
 
     <applicationService serviceImplementation="com.intellij.openapi.vcs.changes.ui.BackendChangesTreeCompatibilityProvider"
                         serviceInterface="com.intellij.openapi.vcs.changes.ChangesTreeCompatibilityProvider"/>
@@ -384,6 +395,17 @@
     <projectService
       serviceInterface="com.intellij.openapi.vcs.changes.ChangesListManagerStateProvider"
       serviceImplementation="com.intellij.openapi.vcs.changes.ChangesListManagerStateProviderImpl"/>
+    <projectSettings service="com.intellij.vcs.commit.message.CommitMessageInspectionProfile"/>
+    <projectSettings service="com.intellij.openapi.vcs.impl.OptionsAndConfirmationsHolder"/>
+    <projectSettings service="com.intellij.openapi.vcs.changes.ChangeListManagerImpl"/>
+    <projectSettings service="com.intellij.openapi.vcs.contentAnnotation.VcsContentAnnotationSettings"/>
+    <projectSettings service="com.intellij.openapi.vcs.impl.ProjectLevelVcsManagerImpl"/>
+    <projectSettings service="com.intellij.openapi.vcs.changes.committed.CommittedChangesCache"/>
+    <projectSettings service="com.intellij.openapi.vcs.changes.ignore.IgnoredFileGeneratorImpl$IgnoredFileRootStore"/>
+    <projectSettings service="com.intellij.openapi.vcs.changes.shelf.ShelveChangesManager"/>
+    <projectSettings service="com.intellij.openapi.vcs.update.RestoreUpdateTree"/>
+    <projectSettings service="com.intellij.openapi.vcs.impl.projectlevelman.VcsDirectoryMappingCache"/>
+    <applicationSettings service="com.intellij.openapi.vcs.changes.VcsEditorTabFilesManager"/>
   </extensions>
 
   <extensions defaultExtensionNs="org.jetbrains">
@@ -426,4 +448,3 @@
               topic="com.intellij.openapi.vcs.impl.LineStatusTrackerManager$Listener"/>
   </projectListeners>
 </idea-plugin>
-

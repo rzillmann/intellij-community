@@ -4,6 +4,7 @@ package com.intellij.platform.structureView.frontend.uiModel
 import com.intellij.ide.rpc.ShortcutId
 import com.intellij.ide.util.treeView.smartTree.ActionPresentation
 import com.intellij.platform.structureView.impl.uiModel.StructureUiTreeElement
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import org.jetbrains.annotations.Nls
 
 class NodeProviderTreeAction(
@@ -17,25 +18,20 @@ class NodeProviderTreeAction(
   override val checkboxText: @Nls String,
 ) : CheckboxTreeAction {
 
-  @Volatile
-  private var myNodes: List<StructureUiTreeElement> = emptyList()
+  private var myNodesByParentId: Map<Int, List<StructureViewNode>> = emptyMap()
 
-  @Volatile
+  @all:RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   var nodesLoaded: Boolean = false
     private set
 
-  val nodes: List<StructureUiTreeElement>
-    get() = myNodes
-
-  fun setNodes(newNodes: List<StructureUiTreeElement>) {
-    myNodes = newNodes
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  internal fun setNodesByParentId(nodesByParentId: Map<Int, List<StructureViewNode>>) {
+    myNodesByParentId = nodesByParentId
     nodesLoaded = true
   }
 
-  fun getNodes(parent: StructureUiTreeElement): List<StructureUiTreeElement> {
-    return nodes.filter {
-      if (it !is StructureUiTreeElementImpl) return@filter false
-      it.dto.parentId == parent.id
-    }
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  internal fun getNodes(parent: StructureUiTreeElement): List<StructureViewNode> {
+    return myNodesByParentId[parent.id] ?: emptyList()
   }
 }

@@ -9,7 +9,7 @@ import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 
 interface OpenPredefinedTerminalActionProvider {
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   fun listOpenPredefinedTerminalActions(project: Project): List<AnAction>
 
@@ -18,7 +18,7 @@ interface OpenPredefinedTerminalActionProvider {
       "org.jetbrains.plugins.terminal.openPredefinedTerminalProvider")
 
     @JvmStatic
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     fun collectAll(project: Project): List<AnAction> = EP_NAME.extensionList.flatMap {
       it.listOpenPredefinedTerminalActions(project)

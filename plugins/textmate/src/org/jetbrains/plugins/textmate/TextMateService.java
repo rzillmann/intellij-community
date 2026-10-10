@@ -42,6 +42,8 @@ public abstract class TextMateService {
    */
   public abstract void reloadEnabledBundles();
 
+  public abstract void startInitialization();
+
   public abstract @Nullable TextMateLanguageDescriptor getLanguageDescriptorByExtension(@Nullable CharSequence extension);
 
   public abstract @NotNull ShellVariablesRegistry getShellVariableRegistry();

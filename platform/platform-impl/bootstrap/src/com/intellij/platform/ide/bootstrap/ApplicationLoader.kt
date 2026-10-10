@@ -6,14 +6,17 @@ package com.intellij.platform.ide.bootstrap
 
 import com.intellij.diagnostic.COROUTINE_DUMP_HEADER
 import com.intellij.diagnostic.LoadingState
+import com.intellij.diagnostic.LocksActionsDumper
 import com.intellij.diagnostic.PluginException
+import com.intellij.diagnostic.ProgressIndicatorDumper
 import com.intellij.diagnostic.WriteLockMeasurer
 import com.intellij.diagnostic.dumpCoroutines
 import com.intellij.diagnostic.logs.LogLevelConfigurationManager
 import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.ApplicationActivity
 import com.intellij.ide.ApplicationInitializedListener
-import com.intellij.ide.ApplicationLoadListener
+import com.intellij.ide.ApplicationLoadHandlers
+import com.intellij.ide.BeforeApplicationLoadedEvent
 import com.intellij.ide.BootstrapBundle
 import com.intellij.ide.CliResult
 import com.intellij.ide.CommandLineProcessor
@@ -24,6 +27,7 @@ import com.intellij.ide.ProtocolHandler
 import com.intellij.ide.bootstrap.InitAppContext
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.plugins.PluginSet
+import com.intellij.ide.plugins.ThirdPartyPluginsPrivacyConsentState
 import com.intellij.ide.plugins.marketplace.statistics.PluginManagerUsageCollector
 import com.intellij.ide.plugins.marketplace.statistics.enums.DialogAcceptanceResultEnum
 import com.intellij.ide.plugins.saveBundledPluginsState
@@ -51,6 +55,7 @@ import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.application.ex.ApplicationInfoEx
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.impl.ApplicationImpl
+import com.intellij.openapi.application.impl.islands.IslandsUICustomization
 import com.intellij.openapi.components.impl.stores.ComponentStoreOwner
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
@@ -61,8 +66,6 @@ import com.intellij.openapi.extensions.impl.ExtensionPointImpl
 import com.intellij.openapi.extensions.impl.ExtensionsAreaImpl
 import com.intellij.openapi.extensions.useOrLogError
 import com.intellij.openapi.keymap.KeymapManager
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.impl.CoreProgressManager
 import com.intellij.openapi.updateSettings.impl.UpdateSettings
 import com.intellij.openapi.util.SystemPropertyBean
 import com.intellij.openapi.util.io.OSAgnosticPathUtil
@@ -74,6 +77,7 @@ import com.intellij.platform.ide.ideFingerprint
 import com.intellij.platform.settings.SettingsController
 import com.intellij.ui.AppIcon
 import com.intellij.ui.ExperimentalUI
+import com.intellij.ui.tabs.impl.UIThemeCustomization
 import com.intellij.util.PlatformUtils
 import com.intellij.util.io.URLUtil
 import com.intellij.util.io.createDirectories
@@ -93,7 +97,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
-import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -134,7 +137,7 @@ internal suspend fun loadApp(
       }
 
       span("app component registration") {
-        app.registerComponents(pluginSet.getEnabledModules(), app)
+        app.registerComponents(pluginSet.sequenceResolvedSortedDescriptorsForRegistration(), app)
       }
       // ApplicationManager.getApplication may be used in ApplicationInitializedListener constructor
       ApplicationManager.setApplication(app)
@@ -149,7 +152,7 @@ internal suspend fun loadApp(
         else null
       }
     }
-    
+
     val euaTaskDeferred: Deferred<(suspend () -> Boolean)?>? = if (AppMode.isHeadless()) null else {
       async(CoroutineName("eua document")) {
         prepareShowEuaIfNeededTask(documentStatus = euaDocumentDeferred.await(), appInfoDeferred, asyncScope)
@@ -277,8 +280,7 @@ internal suspend fun loadApp(
 @Suppress("ReplaceJavaStaticMethodWithKotlinAnalog", "CanConvertToMultiDollarString")
 private val asyncAppListenerAllowListForNonCorePlugin = java.util.Set.of(
   "com.jetbrains.rdserver.unattendedHost.logs.BackendMessagePoolExporter\$MyAppListener",
-  "com.intellij.settingsSync.SettingsSynchronizerApplicationInitializedListener",
-  "com.intellij.dataspell.ide.impl.jupyter.JupyterDSProjectLifecycleListener",
+  "com.intellij.settingsSync.core.SettingsSynchronizerApplicationInitializedListener",
   "com.jetbrains.gateway.GatewayBuildDateExpirationListener",
   "com.intellij.ide.misc.PluginAgreementUpdateScheduler",
   "org.jetbrains.kotlin.idea.macros.ApplicationWideKotlinBundledPathMacroCleaner",
@@ -288,7 +290,9 @@ private val asyncAppListenerAllowListForNonCorePlugin = java.util.Set.of(
   "com.intellij.ide.AgreementUpdater",
   "com.intellij.internal.statistic.updater.StatisticsJobsScheduler",
   "com.intellij.internal.statistic.updater.StatisticsStateCollectorsScheduler",
-  "org.jetbrains.kotlin.idea.base.plugin.K2UnsupportedPluginsNotificationActivity",
+  "com.intellij.platform.daemon.client.DaemonApplicationActivity",
+  "com.intellij.platform.ijent.community.impl.IjentMessageBusAdapter",
+  "com.intellij.platform.compose.SkikoPreloader",
 )
 
 private fun executeAsyncAppInitListeners(scope: CoroutineScope) {
@@ -373,7 +377,6 @@ private suspend fun enableCoroutineDumpAndJstack() {
   }
 }
 
-private const val PROGRESS_INDICATOR_DUMP: @NonNls String = "---------- ProgressIndicator dump ----------"
 
 private suspend fun enableLockMonitoring(application: ApplicationImpl) {
   application.serviceAsync<WriteLockMeasurer>()
@@ -386,8 +389,11 @@ private suspend fun enableJstack() {
 $COROUTINE_DUMP_HEADER
 ${dumpCoroutines(stripDump = false)}
 
-$PROGRESS_INDICATOR_DUMP
-${(ProgressManager.getInstance() as? CoreProgressManager)?.progressStateRepresentation}
+${ProgressIndicatorDumper.dumpProgressIndicatorState()}
+${LocksActionsDumper.dumpLocksAndActionsStateOrNull().let {
+  if (it == null) "" else "\n$it"
+}
+}
 """
     }
   }
@@ -419,6 +425,9 @@ private suspend fun initLafManagerAndCss(app: ApplicationImpl, asyncScope: Corou
       if (lafManager is LafManagerImpl) {
         lafManager.applyInitState()
       }
+      // depends on LafManager
+      val uiCustomization = IslandsUICustomization()
+      UIThemeCustomization.activate(uiCustomization)
     }
 
     if (app.isHeadlessEnvironment) {
@@ -443,9 +452,10 @@ suspend fun initConfigurationStore(app: ApplicationImpl, args: List<String>) {
     }
 
     span("beforeApplicationLoaded") {
-      for (extension in ApplicationLoadListener.EP_NAME.filterableLazySequence()) {
+      val event = BeforeApplicationLoadedEvent(app, configDir, args)
+      for (extension in ApplicationLoadHandlers.EP_NAME.filterableLazySequence()) {
         extension.useOrLogError {
-          it.beforeApplicationLoaded(app, configDir, args)
+          it.beforeApplicationLoaded(event)
         }
       }
     }
@@ -511,7 +521,7 @@ private suspend fun createAppStarter(args: List<String>, asyncScope: CoroutineSc
   val commandName = args.firstOrNull()  // the first argument maybe a project path
   return when {
     commandName == null -> {
-      asyncScope.async(CoroutineName("app starter creation")) { IdeStarter() }
+      asyncScope.async(CoroutineName("app starter creation")) { createProductDefaultAppStarter() }
     }
     args.size == 1 && OSAgnosticPathUtil.isAbsolute(commandName) -> {
       asyncScope.async(CoroutineName("app starter creation")) { createDefaultAppStarter() }
@@ -530,6 +540,7 @@ private suspend fun createAppStarter(args: List<String>, asyncScope: CoroutineSc
           StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), message)
           exitProcess(AppExitCodes.NO_GRAPHICS)
         }
+        AppMode.setStatisticsAllowedByStarter(starter.shouldReportStatistics)
         // must be executed before container creation
         starter.premain(args)
         CompletableDeferred(starter)
@@ -538,8 +549,24 @@ private suspend fun createAppStarter(args: List<String>, asyncScope: CoroutineSc
   }
 }
 
-private fun createDefaultAppStarter(): ApplicationStarter =
-  if (PlatformUtils.getPlatformPrefix() == "LightEdit") IdeStarter.StandaloneLightEditStarter() else IdeStarter()
+private fun createDefaultAppStarter(): ApplicationStarter {
+  return when (PlatformUtils.getPlatformPrefix()) {
+    "LightEdit" -> IdeStarter.StandaloneLightEditStarter()
+    else -> createProductDefaultAppStarter()
+  }
+}
+
+/**
+ * A product may replace the default [IdeStarter] used when the IDE is started without an explicit command
+ * (either without arguments at all or with a project path only) by an [ApplicationStarter] bundled in the product layout:
+ * the starter ID is specified in the [DEFAULT_APP_STARTER_ID_PROPERTY] system property (usually set via the product's launcher JVM arguments).
+ */
+private fun createProductDefaultAppStarter(): ApplicationStarter {
+  val starterId = System.getProperty(DEFAULT_APP_STARTER_ID_PROPERTY) ?: return IdeStarter()
+  return ApplicationStarter.findStarter(starterId) ?: IdeStarter()
+}
+
+private const val DEFAULT_APP_STARTER_ID_PROPERTY: String = "ide.default.app.starter.id"
 
 @VisibleForTesting
 internal fun createAppLocatorFile() {
@@ -573,13 +600,12 @@ private fun setActivationListeners() {
 
 private suspend fun handleExternalCommand(args: List<String>, currentDirectory: String?): CommandLineProcessorResult {
   if (args.isNotEmpty() && args[0].contains(URLUtil.SCHEME_SEPARATOR)) {
-    val cliResult = CommandLineProcessor.processProtocolCommand(args[0])
-    val result = CommandLineProcessorResult(project = null, cliResult)
+    val result = CommandLineProcessor.processProtocolCommand(args[0])
     withContext(Dispatchers.EDT) {
       if (result.hasError) {
         result.showError()
       }
-      else if (cliResult.exitCode != ProtocolHandler.PLEASE_DO_NOT_FOCUS) {
+      else if (result.getExitCode() != ProtocolHandler.PLEASE_DO_NOT_FOCUS) {
         CommandLineProcessor.findVisibleFrame()?.let { frame ->
           AppIcon.getInstance().requestFocus(frame)
         }
@@ -602,7 +628,7 @@ fun callAppInitialized(scope: CoroutineScope, listeners: List<ApplicationInitial
 }
 
 private suspend fun checkThirdPartyPluginsAllowed() {
-  val noteAccepted = PluginManagerCore.consumeThirdPartyPluginsNoteAcceptedFlag() ?: return
+  val noteAccepted = ThirdPartyPluginsPrivacyConsentState.consumeState() ?: return
   if (noteAccepted) {
     serviceAsync<UpdateSettings>().isThirdPartyPluginsAllowed = true
     PluginManagerUsageCollector.thirdPartyAcceptanceCheck(DialogAcceptanceResultEnum.ACCEPTED)

@@ -5,7 +5,6 @@ import com.intellij.ide.plugins.cl.PluginAwareClassLoader;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.components.Service;
-import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.PluginDescriptor;
 import com.intellij.openapi.extensions.PluginId;
 import org.jetbrains.annotations.ApiStatus;
@@ -14,20 +13,23 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.AbstractList;
 import java.util.Collection;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static com.intellij.ide.plugins.PluginManagerCore.CORE_ID;
 
+/**
+ * @see PluginDetailsService for information about plugins for applied functionality
+ */
 @Service
 public final class PluginManager {
+  @ApiStatus.Internal
   public static final String INSTALLED_TXT = "installed.txt";
+
+  @ApiStatus.Internal
   public static final Pattern EXPLICIT_BIG_NUMBER_PATTERN = Pattern.compile("(.*)\\.(9{4,}+|10{4,}+)");
 
   public static @NotNull PluginManager getInstance() {
@@ -44,12 +46,21 @@ public final class PluginManager {
     return Files.isRegularFile(onceInstalledFile) ? onceInstalledFile : null;
   }
 
-  /** @deprecated Use {@link PluginManagerCore#getPlugin(PluginId)} */
+  /**
+   * Internal. Use {@link PluginDetailsService} instead in plugins.
+   *
+   * @deprecated Use {@link PluginManagerCore#getPlugin(PluginId)}
+   */
   @Deprecated
+  @ApiStatus.Internal
   public static @Nullable IdeaPluginDescriptor getPlugin(@Nullable PluginId id) {
     return PluginManagerCore.getPlugin(id);
   }
 
+  /**
+   * Internal. Use {@link PluginDetailsService} instead in plugins.
+   */
+  @ApiStatus.Internal
   public static IdeaPluginDescriptor @NotNull [] getPlugins() {
     return PluginManagerCore.getPlugins();
   }
@@ -63,6 +74,7 @@ public final class PluginManager {
    * started from sources, because in that case the single classloader loads classes from all the plugins. So if you know ID of the plugin,
    * it's better to use {@link #findEnabledPlugin(PluginId)} instead.
    */
+  @ApiStatus.Internal
   public static @Nullable PluginDescriptor getPluginByClass(@NotNull Class<?> aClass) {
     ClassLoader loader = aClass.getClassLoader();
     return loader instanceof PluginAwareClassLoader ? ((PluginAwareClassLoader)loader).getPluginDescriptor() : null;
@@ -80,71 +92,41 @@ public final class PluginManager {
    */
   @ApiStatus.Internal
   public static @Nullable PluginId getPluginByClassNameAsNoAccessToClass(@NotNull String className) {
-    PluginDescriptor result = PluginUtils.getPluginDescriptorOrPlatformByClassName(className);
-    PluginId id = result == null ? null : result.getPluginId();
-    return (id == null || CORE_ID.equals(id)) ? null : id;
+    PluginSet pluginSet = PluginManagerCore.getPluginSetOrNull();
+    IdeaPluginDescriptorImpl plugin = pluginSet == null ? null : PluginUtils.getPluginByClassNameAsNoAccessToClass(className, pluginSet);
+    PluginId id = plugin == null ? null : plugin.getPluginId();
+    return id == null || CORE_ID.equals(id) ? null : id;
   }
 
+  /**
+   * Internal. Use {@link PluginDetailsService} instead in plugins.
+   */
+  @ApiStatus.Internal
   public static @NotNull List<? extends IdeaPluginDescriptor> getLoadedPlugins() {
     return PluginManagerCore.getLoadedPlugins();
   }
 
-  /**
-   * @deprecated Bad API, sorry. Please use {@link PluginManagerCore#isDisabled(PluginId)} to check plugin's state,
-   * {@link DisabledPluginsState#disabledPlugins} to get an unmodifiable collection of all disabled plugins (rarely needed).
-   */
-  @Deprecated
-  @ApiStatus.ScheduledForRemoval
-  public static @NotNull List<String> getDisabledPlugins() {
-    Set<PluginId> list = DisabledPluginsState.Companion.getDisabledIds();
-    return new AbstractList<String>() {
-      //<editor-fold desc="Just a list-like immutable wrapper over a set; move along.">
-      @Override
-      public boolean contains(Object o) {
-        return list.contains(o);
-      }
-
-      @Override
-      public int size() {
-        return list.size();
-      }
-
-      @Override
-      public String get(int index) {
-        if (index < 0 || index >= list.size()) {
-          throw new IndexOutOfBoundsException("index=" + index + " size=" + list.size());
-        }
-        Iterator<PluginId> iterator = list.iterator();
-        for (int i = 0; i < index; i++) {
-          iterator.next();
-        }
-        return iterator.next().getIdString();
-      }
-      //</editor-fold>
-    };
-  }
-
+  @ApiStatus.Internal
   public static boolean disablePlugin(@NotNull String id) {
     return PluginManagerCore.disablePlugin(PluginId.getId(id));
   }
 
   /** @deprecated Use {@link PluginManagerCore#enablePlugin(PluginId)} */
   @Deprecated
+  @ApiStatus.Internal
   public static boolean enablePlugin(@NotNull String id) {
     return PluginManagerCore.enablePlugin(PluginId.getId(id));
   }
 
+  @ApiStatus.Internal
   public boolean enablePlugin(@NotNull PluginId id) {
     return PluginManagerCore.enablePlugin(id);
   }
 
-  /** @deprecated Use own logger. */
-  @Deprecated
+  /**
+   * Internal. Use {@link PluginDetailsService} instead in plugins.
+   */
   @ApiStatus.Internal
-  public static @NotNull Logger getLogger() {
-    return PluginManagerCore.getLogger();
-  }
-
   public @Nullable IdeaPluginDescriptor findEnabledPlugin(@NotNull PluginId id) {
     return PluginManagerCore.getPluginSet().findEnabledPlugin(id);
   }

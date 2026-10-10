@@ -1,9 +1,11 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.tests;
 
+import com.intellij.platform.bazel.runfiles.BazelRunfilesManifest;
 import com.intellij.tests.bazel.BazelJUnitOutputListener;
 import com.intellij.tests.bazel.IjSmTestExecutionListener;
-import com.intellij.tests.bazel.bucketing.BucketsPostDiscoveryFilter;
+import com.intellij.tests.bazel.TestExecutionOutputDecorator;
+import com.intellij.util.ArrayUtil;
 import org.junit.platform.engine.DiscoverySelector;
 import org.junit.platform.engine.Filter;
 import org.junit.platform.engine.FilterResult;
@@ -24,16 +26,23 @@ import org.junit.platform.launcher.core.LauncherFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
@@ -44,6 +53,8 @@ import java.util.stream.Stream;
 
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectMethod;
+import static org.junit.platform.launcher.LauncherConstants.CAPTURE_STDERR_PROPERTY_NAME;
+import static org.junit.platform.launcher.LauncherConstants.CAPTURE_STDOUT_PROPERTY_NAME;
 
 @SuppressWarnings("UseOfSystemOutOrSystemErr")
 public final class JUnit5BazelRunner {
@@ -76,21 +87,60 @@ public final class JUnit5BazelRunner {
   private static final String jbEnvTestUniqueIds = "JB_TEST_UNIQUE_IDS";
   // Allow specifying test filter in JUnit5 format. Example: include-package=com.intellij.tests;exclude-classname=com.intellij.tests.IgnoredTest
   private static final String jbEnvJunit5TestFilter = "JB_TEST_JUNIT5_FILTERS";
+  // Allow caller to provide a TestExecutionResultInterceptor. Android Studio team needs this when running tests on ART because some tests
+  // are expected to fail on ART.
+  private static final String jbEnvTestExecutionResultInterceptor = "JB_TEST_EXCECUTION_RESULT_INTERCEPTOR";
+  // Allow test target to specify test jar explicitly. Android Studio runs tests from a external targets so SELF_LOCATION can't be used
+  private static final String jbEnvTestJar = "JB_TEST_JAR";
+
+  // Test-only escape hatch for runner self-tests: build the real request while ignoring filters inherited from the outer Bazel run.
+  private static final String intellijBuildTestRunnerIgnoreInheritedFilters = "intellij.build.test.runner.ignore.inherited.filters";
+
+  private static final String intellijBuildTestGroups = "intellij.build.test.groups";
+  private static final String intellijBuildTestGroupRoots = "test.group.roots";
+  private static final String commonTestGroupsResourceName = "tests/testGroups.properties";
 
   private static final ClassLoader ourClassLoader = Thread.currentThread().getContextClassLoader();
   private static final Launcher launcher = LauncherFactory.create();
 
-  private static final BucketsPostDiscoveryFilter bucketingPostDiscoveryFilter = new BucketsPostDiscoveryFilter();
+  private static JUnit5TeamCityRunner.BucketingClassNameFilter bucketingClassNameFilter;
   private static final PostDiscoveryFilter performancePostDiscoveryFilter = new JUnit5TeamCityRunner.PerformancePostDiscoveryFilter();
+  private static final PostDiscoveryFilter ignorePostDiscoveryFilter = new JUnit5TeamCityRunner.IgnorePostDiscoveryFilter();
+  private static final PostDiscoveryFilter headlessPostDiscoveryFilter = new JUnit5TeamCityRunner.HeadlessPostDiscoveryFilter();
+  private static final PostDiscoveryFilter shardFilter = ShardFilter.create();
+
+  private static JUnit5TeamCityRunner.BucketingClassNameFilter getBucketingClassNameFilter() {
+    if (bucketingClassNameFilter == null) {
+      bucketingClassNameFilter = new JUnit5TeamCityRunner.BucketingClassNameFilter();
+    }
+    return bucketingClassNameFilter;
+  }
 
   private static LauncherDiscoveryRequest getDiscoveryRequest() throws Throwable {
     List<? extends DiscoverySelector> bazelTestSelectors = getTestsSelectors(ourClassLoader);
-    return LauncherDiscoveryRequestBuilder.request()
+    return createDiscoveryRequest(bazelTestSelectors);
+  }
+
+  public static LauncherDiscoveryRequest createDiscoveryRequest(List<? extends DiscoverySelector> bazelTestSelectors) {
+    boolean ignoreInheritedFilters = Boolean.getBoolean(intellijBuildTestRunnerIgnoreInheritedFilters);
+    LauncherDiscoveryRequestBuilder builder = LauncherDiscoveryRequestBuilder.request()
       .configurationParameter("junit.jupiter.extensions.autodetection.enabled", "true")
-      .selectors(bazelTestSelectors)
-      .filters(getTestFilters(bazelTestSelectors))
-      .filters(generateFiltersFromJbEnv().toArray(new Filter[0]))
-      .build();
+      .selectors(bazelTestSelectors);
+    if (!ignoreInheritedFilters) {
+      builder
+        .filters(getTestFilters(bazelTestSelectors))
+        .filters(generateFiltersFromJbEnv().toArray(new Filter[0]));
+    }
+
+    if (!"true".equals(System.getenv(jbEnvIdeSmRun))) {
+      builder
+        .configurationParameter(CAPTURE_STDOUT_PROPERTY_NAME, "true")
+        .configurationParameter(CAPTURE_STDERR_PROPERTY_NAME, "true");
+    }
+
+    builder = builder.filters(ignorePostDiscoveryFilter);
+
+    return builder.build();
   }
 
   private static List<? extends DiscoverySelector> getTestSelectorsByClassPathRoots(ClassLoader classLoader) throws Throwable {
@@ -158,6 +208,8 @@ public final class JUnit5BazelRunner {
       Path ideaHome;
       Path tempDir = getBazelTempDir();
 
+      ShardFilter.writeShardStatus();
+
       String jbEnvSandboxValue = System.getenv(jbEnvSandbox);
       if (jbEnvSandboxValue == null) {
         throw new RuntimeException("Missing " + jbEnvSandbox + " env variable in bazel test environment");
@@ -175,6 +227,14 @@ public final class JUnit5BazelRunner {
 
         // org/jetbrains/intellij/build/dependencies/BuildDependenciesCommunityRoot.kt -> ctor
         Files.writeString(ideaHome.resolve("intellij.idea.community.main.iml"), "");
+
+        // the real home may be a read-only mount inside bazel's sandbox
+        Path userHome = tempDir.resolve("userHome");
+        Files.createDirectories(userHome);
+        System.setProperty("user.home", userHome.toString());
+      }
+      else if (System.getProperty("idea.home.path") != null) {  // TODO: https://youtrack.jetbrains.com/issue/MRI-5478
+        ideaHome = Path.of(System.getProperty("idea.home.path"));
       }
       else {
         // Traditional arts: idea.home is set to monorepo checkout root
@@ -189,12 +249,13 @@ public final class JUnit5BazelRunner {
       System.out.println("Number of test engines: " + ServiceLoader.load(TestEngine.class).stream().count());
 
       var xmlOutputFile = getXmlOutputFile();
+      var bucketingClassNameFilter = getBucketingClassNameFilter();
 
       // If bucketing filters out all tests, we emit a minimal JUnit XML with a single testsuite named "Bucketing".
       // See: com.intellij.tests.JUnit5BazelRunner.xmlReportBucketingTestsFilteringOut
       TestPlan testPlan = getTestPlan();
       if (!testPlan.containsTests()) {
-        if (!bucketingPostDiscoveryFilter.hasExcludedClasses() && !bucketingPostDiscoveryFilter.hasIncludedClasses()) {
+        if (!bucketingClassNameFilter.hasExcludedClasses() && !bucketingClassNameFilter.hasIncludedClasses()) {
           //see org.jetbrains.intellij.build.impl.TestingTasksImpl.NO_TESTS_ERROR
           System.err.println("No tests found");
           System.exit(42);
@@ -227,7 +288,11 @@ public final class JUnit5BazelRunner {
             new Thread(() -> bazelJUnitOutputListener.closeForInterrupt(), "BazelJUnitOutputListenerShutdownHook")
           );
         testExecutionListeners.add(bazelJUnitOutputListener);
-        launcher.registerTestExecutionListeners(testExecutionListeners.toArray(TestExecutionListener[]::new));
+        TestExecutionResultInterceptor interceptor = loadTestExecutionResultInterceptor();
+        Stream<InterceptingTestExecutionListener> listeners =
+          testExecutionListeners.stream().map(it -> new InterceptingTestExecutionListener(it, interceptor));
+
+        launcher.registerTestExecutionListeners(listeners.toArray(TestExecutionListener[]::new));
         launcher.execute(testPlan);
       }
 
@@ -277,6 +342,8 @@ public final class JUnit5BazelRunner {
       } else {
         myListeners.add(new ConsoleTestLogger());
       }
+    } else {
+      myListeners.add(new TestExecutionOutputDecorator(System.out));
     }
     return myListeners;
   }
@@ -327,6 +394,7 @@ public final class JUnit5BazelRunner {
   private static List<Filter<?>> generateFiltersFromJbEnv() {
     List<Filter<?>> out = new ArrayList<>();
     String junitFilters = System.getenv(jbEnvJunit5TestFilter);
+    Map<JUnit5FilterOption, List<String>> junitFilterOptionToFilterStringsMap = new HashMap<>();
     if (junitFilters != null && !junitFilters.isBlank()) {
       for (String filter : junitFilters.split(";")) {
         String[] parts = filter.split("=");
@@ -335,16 +403,35 @@ public final class JUnit5BazelRunner {
         }
         JUnit5FilterOption filterOption = JUnit5FilterOption.fromString(parts[0]);
         String filterString = parts[1];
-        out.add(filterOption.toJunitFilter(filterString));
+
+        List<String> filterStrings = junitFilterOptionToFilterStringsMap.computeIfAbsent(filterOption, _ -> new ArrayList<>());
+        filterStrings.add(filterString);
       }
     }
+
+    junitFilterOptionToFilterStringsMap.forEach((filterOption, filterStrings) -> {
+      out.add(filterOption.toJunitFilter(ArrayUtil.toStringArray(filterStrings)));
+    });
+
     return out;
   }
 
   private static Filter<?>[] getTestFilters(List<? extends DiscoverySelector> bazelTestSelectors) {
     List<Filter<?>> filters = new ArrayList<>();
-    filters.add(bucketingPostDiscoveryFilter);
+    if (isTestGroupsFilterRequested()) {
+      try {
+        setTestGroupRootsPropertyIfNeeded();
+      } catch (IOException e) {
+        throw new IllegalStateException("Failed to set test group roots property", e);
+      }
+      filters.add(new JUnit5TeamCityRunner.CommonTestClassesFilter());
+    }
+    filters.add(getBucketingClassNameFilter()); // bucketing
     filters.add(performancePostDiscoveryFilter);
+    filters.add(headlessPostDiscoveryFilter);
+    if (shardFilter != null) {
+      filters.add(shardFilter);
+    }
 
     // value of --test_filter, if specified
     // https://bazel.build/reference/test-encyclopedia
@@ -367,6 +454,77 @@ public final class JUnit5BazelRunner {
 
     filters.add(classNameFilter);
     return filters.toArray(new Filter[0]);
+  }
+
+  private static boolean isTestGroupsFilterRequested() {
+    String testGroups = System.getProperty(intellijBuildTestGroups);
+    return testGroups != null && !testGroups.isBlank();
+  }
+
+  private static void setTestGroupRootsPropertyIfNeeded() throws IOException {
+    String testGroupRoots = System.getProperty(intellijBuildTestGroupRoots);
+    if (testGroupRoots != null && !testGroupRoots.isBlank()) {
+      return;
+    }
+    if (testGroupRoots != null) {
+      System.clearProperty(intellijBuildTestGroupRoots);
+    }
+
+    List<Path> roots = findTestGroupRoots(getContextClassLoader());
+    if (!roots.isEmpty()) {
+      System.setProperty(intellijBuildTestGroupRoots, roots.stream()
+        .map(path -> path.toAbsolutePath().toString())
+        .collect(Collectors.joining(File.pathSeparator)));
+    }
+  }
+
+  private static List<Path> findTestGroupRoots(ClassLoader classLoader) throws IOException {
+    LinkedHashSet<Path> roots = new LinkedHashSet<>();
+    Enumeration<URL> resources = classLoader.getResources(commonTestGroupsResourceName);
+    int extractedResourceIndex = 0;
+    Path testGroupRootsDir = getTestGroupRootsTempDir();
+    while (resources.hasMoreElements()) {
+      URL resource = resources.nextElement();
+      Path resourcePath = getFileResourcePath(resource);
+      if (resourcePath == null) {
+        resourcePath = extractTestGroupsResource(resource, testGroupRootsDir, extractedResourceIndex++);
+      }
+      roots.add(resourcePath);
+    }
+    return new ArrayList<>(roots);
+  }
+
+  private static ClassLoader getContextClassLoader() {
+    ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+    return classLoader != null ? classLoader : ClassLoader.getSystemClassLoader();
+  }
+
+  private static Path getFileResourcePath(URL resource) throws IOException {
+    if (!"file".equals(resource.getProtocol())) {
+      return null;
+    }
+    try {
+      return Path.of(resource.toURI()).toAbsolutePath();
+    }
+    catch (URISyntaxException e) {
+      throw new IOException("Invalid test group resource URL: " + resource, e);
+    }
+  }
+
+  private static Path extractTestGroupsResource(URL resource, Path testGroupRootsDir, int index) throws IOException {
+    Path testGroupsFile = testGroupRootsDir.resolve("testGroups-" + index + ".properties");
+    try (var stream = resource.openStream()) {
+      Files.copy(stream, testGroupsFile, StandardCopyOption.REPLACE_EXISTING);
+    }
+    return testGroupsFile.toAbsolutePath();
+  }
+
+  private static Path getTestGroupRootsTempDir() throws IOException {
+    String tempDir = System.getenv(bazelEnvTestTmpDir);
+    Path root = tempDir == null || tempDir.isBlank() ? Files.createTempDirectory("junit5-bazel-test-groups") : Path.of(tempDir);
+    Path testGroupRootsDir = root.resolve("test-group-roots");
+    Files.createDirectories(testGroupRootsDir);
+    return testGroupRootsDir;
   }
 
   private static List<? extends DiscoverySelector> getTestsSelectors(ClassLoader classLoader) throws Throwable {
@@ -471,11 +629,14 @@ public final class JUnit5BazelRunner {
   }
 
   private static Boolean isBazelTestRun() {
+    // SELF_LOCATION is set by the POSIX test wrapper and RUNFILES_MANIFEST_ONLY only in manifest mode, so on
+    // Windows with --enable_runfiles neither is present. TEST_SRCDIR is set for every Bazel test on every
+    // platform, which keeps the "are we really under Bazel?" intent without rejecting that combination.
     return Stream.of(bazelEnvTestTmpDir, bazelEnvRunFilesDir, bazelEnvJavaRunFilesDir)
       .allMatch(bazelTestEnv -> {
         var bazelTestEnvValue = System.getenv(bazelTestEnv);
         return bazelTestEnvValue != null && !bazelTestEnvValue.isBlank();
-      }) && Stream.of(bazelEnvSelfLocation, bazelEnvRunfilesManifestOnly).anyMatch(bazelTestEnv -> {
+      }) && Stream.of(bazelEnvSelfLocation, bazelEnvRunfilesManifestOnly, bazelEnvTestSrcDir).anyMatch(bazelTestEnv -> {
         var bazelTestEnvValue = System.getenv(bazelTestEnv);
         return bazelTestEnvValue != null && !bazelTestEnvValue.isBlank();
       });
@@ -570,19 +731,122 @@ public final class JUnit5BazelRunner {
     // Fallback to hardcoded workspace names for backward compatibility
     Path ultimateMarkerFile = workDirPath.resolve("community+").resolve(communityMarkerFileName);
     Path communityMarkerFile = workDirPath.resolve("_main").resolve(communityMarkerFileName);
+    // When runfiles are materialized as copies rather than symlinks, `toRealPath` stays inside the runfiles
+    // tree and the derived root is the runfiles directory, not the checkout. Only then is the manifest
+    // consulted, so runs where symlinks do resolve keep behaving exactly as before.
+    Path realWorkDirPath = workDirPath.toRealPath();
     if (Files.exists(ultimateMarkerFile)) {
       // we are in the ultimate context run
-      Path realUltimatePath = ultimateMarkerFile.toRealPath().getParent().getParent();
+      Path realUltimateMarkerFile = ultimateMarkerFile.toRealPath();
+      if (realUltimateMarkerFile.startsWith(realWorkDirPath)) {
+        Path fromManifest = resolveWorkspaceDirFromManifest(testWorkspace, communityMarkerFileName, workDirPath);
+        if (fromManifest != null) {
+          return fromManifest;
+        }
+      }
+      Path realUltimatePath = realUltimateMarkerFile.getParent().getParent();
       if (!Files.exists(realUltimatePath.resolve(".ultimate.root.marker"))) {
         throw new RuntimeException("Missing .ultimate.root.marker file in " + realUltimatePath + " directory candidate");
       }
       return realUltimatePath;
     } else if (Files.exists(communityMarkerFile)) {
       //we are in the community context run
-      return communityMarkerFile.toRealPath().getParent();
+      Path realCommunityMarkerFile = communityMarkerFile.toRealPath();
+      if (realCommunityMarkerFile.startsWith(realWorkDirPath)) {
+        Path fromManifest = resolveWorkspaceDirFromManifest(testWorkspace, communityMarkerFileName, workDirPath);
+        if (fromManifest != null) {
+          return fromManifest;
+        }
+        throw new RuntimeException(
+          "The runfiles copy of " + communityMarkerFileName + " does not resolve outside " + realWorkDirPath +
+          " and no runfiles manifest maps it back to the checkout, so the workspace directory cannot be determined.");
+      }
+      return realCommunityMarkerFile.getParent();
     } else {
       throw new RuntimeException("Cannot find marker files " + ultimateMarkerFile + " either " + communityMarkerFile);
     }
+  }
+
+  /**
+   * Maps the community marker file back to its place in the real checkout through the runfiles manifest.
+   *
+   * <p>Needed whenever Bazel materializes runfiles as copies rather than symlinks, which is what happens on
+   * Windows without symlink support. {@link Path#toRealPath} then cannot escape the runfiles tree, so the
+   * directory derived from it is the runfiles directory instead of the checkout, and everything downstream
+   * that resolves against {@code idea.home.path} looks for checkout files that were never copied there.
+   * The manifest maps each runfiles path to the real file, so it still points into the checkout.
+   *
+   * @return the workspace directory, or {@code null} when no manifest is available or none has an entry.
+   */
+  private static Path resolveWorkspaceDirFromManifest(String testWorkspace, String communityMarkerFileName, Path workDirPath) {
+    List<Path> manifestCandidates = new ArrayList<>();
+    String runfilesManifestFile = System.getenv("RUNFILES_MANIFEST_FILE");
+    if (runfilesManifestFile != null && !runfilesManifestFile.isBlank()) {
+      manifestCandidates.add(Path.of(runfilesManifestFile));
+    }
+    // Bazel also drops a MANIFEST next to a materialized tree, which is what a copy-mode run has.
+    manifestCandidates.add(workDirPath.resolve("MANIFEST"));
+
+    // Order matters: the Ultimate-context keys are tried first, exactly as the manifest-only branch does.
+    List<String> searchKeys = new ArrayList<>();
+    if (testWorkspace != null && !testWorkspace.isBlank()) {
+      searchKeys.add(testWorkspace + "/external/community+/" + communityMarkerFileName);
+      searchKeys.add(testWorkspace + "/" + communityMarkerFileName);
+    }
+    searchKeys.add("community+/" + communityMarkerFileName);
+    searchKeys.add("_main/" + communityMarkerFileName);
+
+    for (Path manifestPath : manifestCandidates) {
+      if (!Files.exists(manifestPath)) {
+        continue;
+      }
+      // Parsed by the shared reader rather than by hand: Bazel escapes an entry whose path contains a space.
+      Map<String, String> entries;
+      try {
+        entries = new BazelRunfilesManifest(manifestPath.toString()).getEntries();
+      }
+      catch (RuntimeException e) {
+        continue;
+      }
+      for (String searchKey : searchKeys) {
+        String realPath = entries.get(searchKey);
+        if (realPath == null) {
+          continue;
+        }
+
+        Path realMarkerFile;
+        try {
+          realMarkerFile = Path.of(realPath).toRealPath();
+        }
+        catch (IOException e) {
+          continue;
+        }
+
+        Path communityRoot = realMarkerFile.getParent();
+        if (communityRoot == null) {
+          continue;
+        }
+
+        // Which key matched says which workspace layout this is, and that is the only reliable signal.
+        // Inferring it instead from an `.ultimate.root.marker` sitting above the community directory gets
+        // the community-workspace-inside-an-Ultimate-checkout case wrong: the marker is there, but the
+        // right answer is still the community directory. This mirrors how the two branches below decide.
+        boolean ultimateContext = searchKey.contains("community+/");
+        if (!ultimateContext) {
+          return communityRoot;
+        }
+
+        Path ultimateRoot = communityRoot.getParent();
+        if (ultimateRoot == null || !Files.exists(ultimateRoot.resolve(".ultimate.root.marker"))) {
+          throw new RuntimeException(
+            "Manifest key '" + searchKey + "' points at an Ultimate layout, but no .ultimate.root.marker exists in " +
+            ultimateRoot + " (resolved from " + realMarkerFile + ")");
+        }
+        return ultimateRoot;
+      }
+    }
+
+    return null;
   }
 
   private static void setSandboxPath(String property, Path path) throws IOException {
@@ -602,21 +866,101 @@ public final class JUnit5BazelRunner {
   public static Set<Path> getClassPathRoots(ClassLoader classLoader) throws Throwable {
     // to get relevant jars for the current test target, we do the following:
     // - get the list of all the paths in classpath by getBaseUrls() using reflection
-    // - get from this list only those paths, that located next to env.SELF_LOCATION
+    // - get from this list only those paths that are located next to env.SELF_LOCATION
     // where SELF_LOCATION is the path to the test executable/script and set by Bazel automatically
     Method getBaseUrls = classLoader.getClass().getMethod("getBaseUrls");
     //noinspection unchecked
     List<Path> paths = (List<Path>)getBaseUrls.invoke(classLoader);
 
-    String bazelTestSelfLocation = System.getenv(bazelEnvSelfLocation);
-    // the relevant jars are expected to be next to the classloader when no SELF_LOCATION is set (singlejar, windows runs)
-    if (bazelTestSelfLocation == null || bazelTestSelfLocation.isBlank()) {
-      return new HashSet<>(paths);
+    String bazelTestJar = System.getenv(jbEnvTestJar);
+    if (bazelTestJar != null) {
+      return paths.stream()
+        .filter(p -> p.toString().endsWith(bazelTestJar))
+        .collect(Collectors.toSet());
     }
-    Path bazelTestSelfLocationDir = Path.of(bazelTestSelfLocation).getParent().toAbsolutePath();
+
+    // Linux/macOS: SELF_LOCATION points to the test binary inside its materialized
+    // runfiles tree, so all target-specific jars share its parent directory.
+    String selfLocation = System.getenv(bazelEnvSelfLocation);
+    if (selfLocation != null && !selfLocation.isBlank()) {
+      Path selfDir = Path.of(selfLocation).toAbsolutePath().getParent();
+      return paths.stream()
+        .filter(p -> selfDir.equals(p.toAbsolutePath().getParent()))
+        .collect(Collectors.toSet());
+    }
+
+    // Windows (RUNFILES_MANIFEST_ONLY=1): no materialized runfiles tree,
+    // so we have to match by the VIRTUAL parent instead of a REAL one.
+
+    String testBinary = System.getenv("TEST_BINARY");
+    String testWorkspace = System.getenv("TEST_WORKSPACE");
+    String testBinaryVirtualParent = getTestBinaryVirtualParent(testWorkspace, testBinary);
+
+    // Reverse-map each entry through the runfiles MANIFEST to its VIRTUAL runfiles path
+    // (e.g., _main/toolbox/app-starter/app-starter-tests.jar)
+    Map<Path, List<String>> realToVirtuals = buildRealToVirtualMap(testBinary, testWorkspace);
+
+    // return the ones that have the same VIRTUAL parent as the test binary
     return paths.stream()
-      .filter(p -> bazelTestSelfLocationDir.equals(p.toAbsolutePath().getParent()))
+      .filter(p -> {
+        List<String> virtuals = realToVirtuals.get(p.toAbsolutePath());
+        if (virtuals == null) {
+          return false;
+        }
+
+        for (String virtual : virtuals) {
+          int idx = virtual.lastIndexOf('/');
+          String parent = idx > 0 ? virtual.substring(0, idx) : "";
+
+          if (testBinaryVirtualParent.equals(parent)) {
+            return true;
+          }
+        }
+        return false;
+      })
       .collect(Collectors.toSet());
+  }
+
+  private static String getTestBinaryVirtualParent(String testWorkspace, String testBinary) {
+    // Normalize so that e.g., TEST_WORKSPACE=_main + TEST_BINARY=../community+/foo/bar.exe
+    // collapses to community+/foo/bar.exe (targets in external workspaces).
+    Path testBinaryVirtualPath = Path.of(
+      testWorkspace,
+      testBinary.replace('\\', '/')
+    ).normalize();
+
+    Path testBinaryVirtualParentPath = testBinaryVirtualPath.getParent();
+    if (testBinaryVirtualParentPath == null) {
+      throw new IllegalStateException("Expected TEST_BINARY to have a parent: " + testBinary);
+    }
+
+    return testBinaryVirtualParentPath.toString().replace('\\', '/');
+  }
+
+  // Each REAL path may appear under multiple VIRTUAL paths in the manifest
+  // (e.g. _main/external/community+/foo and community+/foo for a target in the
+  // community+ external workspace). Collect all VIRTUAL paths per REAL path so we
+  // can match against whichever form the test binary's VIRTUAL path normalizes to.
+  private static Map<Path, List<String>> buildRealToVirtualMap(String testBinary, String testWorkspace) {
+    BazelRunfilesManifest manifest = new BazelRunfilesManifest();
+    if (!manifest.getExists() ||
+        testBinary == null || testBinary.isBlank() ||
+        testWorkspace == null || testWorkspace.isBlank()) {
+      throw new IllegalStateException(
+        "Cannot determine test binary directory: " + bazelEnvSelfLocation + " is unset" +
+        " and RUNFILES_MANIFEST_FILE/TEST_BINARY/TEST_WORKSPACE are not all set." +
+        " Refusing to scan the full manifest-expanded classpath for test discovery.");
+    }
+
+    Map<Path, List<String>> realToVirtuals = new HashMap<>();
+
+    manifest.getEntries().forEach(
+      (virtual, real) -> realToVirtuals.computeIfAbsent(
+        Path.of(real).toAbsolutePath(),
+        k -> new ArrayList<>()).add(virtual)
+    );
+
+    return realToVirtuals;
   }
 
   public static List<? extends DiscoverySelector> getSelectors(Set<Path> classPathRoots) {
@@ -700,6 +1044,23 @@ public final class JUnit5BazelRunner {
     catch (IOException t) {
       // Non-fatal: we still exit successfully, but log the problem to stderr
       System.err.println("Failed to write XML_OUTPUT_FILE for bucketing-empty plan: " + t.getMessage());
+    }
+  }
+
+  private static TestExecutionResultInterceptor loadTestExecutionResultInterceptor() {
+    String className = System.getenv(jbEnvTestExecutionResultInterceptor);
+    if (className == null) {
+      return (identifier, result) -> result;
+    }
+    try {
+      ClassLoader loader = ClassLoader.getSystemClassLoader();
+      @SuppressWarnings("unchecked")
+      Class<TestExecutionResultInterceptor> cls = (Class<TestExecutionResultInterceptor>)loader.loadClass(className);
+      Constructor<TestExecutionResultInterceptor> constructor = cls.getDeclaredConstructor();
+      return constructor.newInstance();
+    }
+    catch (ClassNotFoundException | NoSuchMethodException | InstantiationException | IllegalAccessException | InvocationTargetException e) {
+      throw new RuntimeException(e);
     }
   }
 }

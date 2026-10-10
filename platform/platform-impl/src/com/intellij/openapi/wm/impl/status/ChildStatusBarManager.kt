@@ -27,7 +27,7 @@ internal class ChildStatusBarManager(
 
   fun isEmpty(): Boolean = children.isEmpty()
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun createChild(coroutineScope: CoroutineScope, currentFileEditorFlow: StateFlow<FileEditor?>): IdeStatusBarImpl {
     EDT.assertIsEdt()
     val bar = IdeStatusBarImpl(
@@ -39,11 +39,11 @@ internal class ChildStatusBarManager(
     bar.isVisible = parent.isVisible
 
     synchronized(parent) {
-      children = children.add(bar)
+      children = children.adding(bar)
     }
     coroutineScope.coroutineContext.job.invokeOnCompletion {
       synchronized(parent) {
-        children = children.remove(bar)
+        children = children.removing(bar)
       }
     }
 

@@ -76,6 +76,8 @@ a:com.intellij.platform.workspace.storage.EntityType
 - b:<init>(com.intellij.platform.workspace.storage.EntityType,I,kotlin.jvm.internal.DefaultConstructorMarker):V
 - pf:builder():com.intellij.platform.workspace.storage.WorkspaceEntity$Builder
 - p:getEntityClass():java.lang.Class
+- p:getEntityImplBuilderClass():java.lang.Class
+- p:getEntityImplClass():java.lang.Class
 com.intellij.platform.workspace.storage.ExternalEntityMapping
 - a:forEach(kotlin.jvm.functions.Function2):V
 - a:getDataByEntity(com.intellij.platform.workspace.storage.WorkspaceEntity):java.lang.Object
@@ -151,13 +153,15 @@ com.intellij.platform.workspace.storage.WorkspaceEntityWithSymbolicId
 - a:getSymbolicId():com.intellij.platform.workspace.storage.SymbolicEntityId
 @:com.intellij.platform.workspace.storage.annotations.Abstract
 - java.lang.annotation.Annotation
-@:com.intellij.platform.workspace.storage.annotations.Child
-- java.lang.annotation.Annotation
 @:com.intellij.platform.workspace.storage.annotations.Default
+- java.lang.annotation.Annotation
+@:com.intellij.platform.workspace.storage.annotations.IndexVfu
 - java.lang.annotation.Annotation
 @:com.intellij.platform.workspace.storage.annotations.Open
 - java.lang.annotation.Annotation
 @:com.intellij.platform.workspace.storage.annotations.Parent
+- java.lang.annotation.Annotation
+@:com.intellij.platform.workspace.storage.annotations.ToString
 - java.lang.annotation.Annotation
 f:com.intellij.platform.workspace.storage.impl.url.VirtualFileUrlImplKt
 - sf:toVirtualFileUrl(java.io.File,com.intellij.platform.workspace.storage.url.VirtualFileUrlManager):com.intellij.platform.workspace.storage.url.VirtualFileUrl
@@ -171,6 +175,9 @@ com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumenta
 - a:resolveReference(com.intellij.platform.workspace.storage.EntityPointer):com.intellij.platform.workspace.storage.WorkspaceEntity
 @:com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 - java.lang.annotation.Annotation
+f:com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationKt
+- sf:getInstrumentation(com.intellij.platform.workspace.storage.EntityStorage):com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
+- sf:getInstrumentation(com.intellij.platform.workspace.storage.MutableEntityStorage):com.intellij.platform.workspace.storage.instrumentation.MutableEntityStorageInstrumentation
 com.intellij.platform.workspace.storage.instrumentation.ImmutableEntityStorageInstrumentation
 - com.intellij.platform.workspace.storage.ImmutableEntityStorage
 - com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
@@ -417,6 +424,8 @@ com.intellij.platform.workspace.storage.url.VirtualFileUrl
 com.intellij.platform.workspace.storage.url.VirtualFileUrlIndex
 - a:findEntitiesByUrl(com.intellij.platform.workspace.storage.url.VirtualFileUrl):kotlin.sequences.Sequence
 com.intellij.platform.workspace.storage.url.VirtualFileUrlManager
-- a:findByUrl(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
+- findByUrl(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
 - a:fromPath(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
-- a:getOrCreateFromUrl(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
+- a:get(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
+- getOrCreateFromUrl(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl
+- a:storeAndGet(java.lang.String):com.intellij.platform.workspace.storage.url.VirtualFileUrl

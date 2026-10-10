@@ -11,6 +11,7 @@ import org.jetbrains.intellij.build.productLayout.TestPluginSpec
 import org.jetbrains.intellij.build.productLayout.buildContentBlocksAndChainMapping
 import org.jetbrains.intellij.build.productLayout.config.ContentModuleSuppression
 import org.jetbrains.intellij.build.productLayout.config.SuppressionConfig
+import org.jetbrains.intellij.build.productLayout.contentName
 import org.jetbrains.intellij.build.productLayout.deps.ContentModuleDependencyPlan
 import org.jetbrains.intellij.build.productLayout.deps.buildAllowedMissingByModule
 import org.jetbrains.intellij.build.productLayout.discovery.findProductPropertiesSourceFile
@@ -45,7 +46,7 @@ internal object ContentModulePluginDependencyValidator : PipelineNode {
 
   override val requires: Set<DataSlot<*>> get() = setOf(Slots.CONTENT_MODULE_PLAN)
 
-  override suspend fun execute(ctx: ComputeContext) {
+  override fun execute(ctx: ComputeContext) {
     val model = ctx.model
     val plans = ctx.get(Slots.CONTENT_MODULE_PLAN).plans
     val dslDeclaredModules = HashSet<ContentModuleName>()
@@ -55,7 +56,7 @@ internal object ContentModulePluginDependencyValidator : PipelineNode {
         val contentData = buildContentBlocksAndChainMapping(spec.spec, collectModuleSetAliases = false)
         for (contentBlock in contentData.contentBlocks) {
           for (module in contentBlock.modules) {
-            dslDeclaredModules.add(module.name)
+            dslDeclaredModules.add(module.contentName())
           }
         }
         val allowedByModule = buildAllowedMissingByModule(contentData)
@@ -132,7 +133,7 @@ private fun validateContentModulePluginDependencies(
       val moduleName = plan.contentModuleName
 
       val writtenPluginDeps = plan.writtenPluginDependencies.toHashSet()
-      val allJpsPluginDeps = plan.allJpsPluginDependencies
+      val requiredPluginDeps = plan.requiredPluginDependencies
 
       val isDslDeclaredModule = moduleName in dslDeclaredModules
       val allowedForModule = if (isDslDeclaredModule) {
@@ -146,7 +147,9 @@ private fun validateContentModulePluginDependencies(
       // (including --update-suppressions auto-capture) and must not fail validation.
       val plannerSuppressedForModule = plan.suppressedPlugins
 
-      val candidateMissing = allJpsPluginDeps - writtenPluginDeps - allowedForModule - plannerSuppressedForModule
+      val candidateMissing = requiredPluginDeps.filterNotTo(LinkedHashSet()) {
+        it in writtenPluginDeps || it in allowedForModule || it in plannerSuppressedForModule
+      }
       if (candidateMissing.isEmpty()) {
         continue
       }
@@ -446,7 +449,7 @@ private fun specContainsModule(
 ): Boolean {
   val contentData = buildContentBlocksAndChainMapping(spec.spec, collectModuleSetAliases = false)
   for (block in contentData.contentBlocks) {
-    if (block.modules.any { it.name == contentModuleName }) {
+    if (block.modules.any { it.contentName() == contentModuleName }) {
       return true
     }
   }

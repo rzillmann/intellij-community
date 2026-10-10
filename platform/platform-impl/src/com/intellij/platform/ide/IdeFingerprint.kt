@@ -12,6 +12,7 @@ import com.intellij.openapi.application.impl.ApplicationInfoImpl
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.vfs.limits.FileSizeLimit
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.util.indexing.FileBasedIndexExtension
 import org.jetbrains.annotations.ApiStatus.Internal
 import java.nio.file.Files
@@ -68,7 +69,6 @@ private fun computeIdeFingerprint(debugHelperToken: Int): IdeFingerprint {
     hasher.putLong(appInfo.buildTime.toEpochSecond())
   }
   hasher.putString(appInfo.build.asString())
-  hasher.putString(System.getProperty("idea.kotlin.plugin.use.k1") ?: "k2") // IJPL-156028
 
   // the loadedPlugins list is sorted
   val loadedPlugins = PluginManagerCore.loadedPlugins
@@ -90,8 +90,10 @@ private fun computeIdeFingerprint(debugHelperToken: Int): IdeFingerprint {
   //    could change without code change, by sys-properties or other env conditions change.
   //    E.g., sharding: # shards could be changed with system properties and could change automatically if #CPU changed.
   //MAYBE RC: use com.intellij.util.indexing.FbiSnapshot -- it is an 'index version hash' thing developed for other (but similar) purposes?
-  FileBasedIndexExtension.EXTENSION_POINT_NAME.extensionList.forEach {
-    hasher.putInt(it.version)
+  if (!IdeProductMode.isMonolithLight) { // skip for light standalone as it should have no indexes on startup, see IJPL-256215
+    FileBasedIndexExtension.EXTENSION_POINT_NAME.extensionList.forEach {
+      hasher.putInt(it.version)
+    }
   }
 
   hasher.putInt(debugHelperToken)
@@ -124,7 +126,7 @@ private fun hashByFileContent(descriptor: IdeaPluginDescriptorImpl, hasher: Hash
 
   ProgressManager.checkCanceled()
 
-  val files = descriptor.jarFiles!!
+  val files = descriptor.ownClassPath!!
   hasher.putInt(files.size)
   for (file in files) {
     // if the path is not a directory, only "this" file will be visited

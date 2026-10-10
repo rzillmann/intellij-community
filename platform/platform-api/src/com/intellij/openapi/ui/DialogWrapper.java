@@ -59,6 +59,7 @@ import com.intellij.util.Alarm;
 import com.intellij.util.ReflectionUtil;
 import com.intellij.util.SlowOperations;
 import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.DialogUtil;
 import com.intellij.util.ui.GridBag;
@@ -412,7 +413,7 @@ public abstract class DialogWrapper {
    * <p/>
    * @deprecated use {@link DialogWrapper#DialogWrapper(Project, boolean, boolean)}
    */
-  @Deprecated
+  @Deprecated(forRemoval = true)
   protected DialogWrapper(boolean canBeParent, boolean applicationModalIfPossible) {
     this(null, canBeParent, applicationModalIfPossible);
   }
@@ -1041,6 +1042,7 @@ public abstract class DialogWrapper {
    * center of the dialog's content pane. The implementation can return {@code null}
    * value. In this case there will be no options panel.
    */
+  @RequiresEdt
   protected abstract @Nullable JComponent createCenterPanel();
 
   /** @see Window#toFront() */
@@ -1267,6 +1269,11 @@ public abstract class DialogWrapper {
    */
   protected @NotNull Action getHelpAction() {
     return myHelpAction;
+  }
+
+  @ApiStatus.Internal
+  public boolean isUseWriteIntentReadAction() {
+    return useWriteIntentReadAction;
   }
 
   @ApiStatus.Internal // maybe experimental?

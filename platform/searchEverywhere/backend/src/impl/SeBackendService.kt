@@ -1,8 +1,9 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.searchEverywhere.backend.impl
 
+import com.intellij.ide.rpc.DataContextDeserializationResult
 import com.intellij.ide.rpc.DataContextId
-import com.intellij.ide.rpc.dataContext
+import com.intellij.ide.rpc.dataContextWithDiagnostics
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.EDT
@@ -20,15 +21,20 @@ import com.intellij.platform.searchEverywhere.SePreviewInfo
 import com.intellij.platform.searchEverywhere.SeProviderId
 import com.intellij.platform.searchEverywhere.SeProviderIdUtils
 import com.intellij.platform.searchEverywhere.SeSession
+import com.intellij.platform.searchEverywhere.SeTabBackendInfoProvider
 import com.intellij.platform.searchEverywhere.SeTransferEnd
 import com.intellij.platform.searchEverywhere.SeTransferEvent
 import com.intellij.platform.searchEverywhere.SeTransferItem
+import com.intellij.platform.searchEverywhere.SeTransferSkippedItem
 import com.intellij.platform.searchEverywhere.asRef
 import com.intellij.platform.searchEverywhere.equalityProviders.SeEqualityChecker
+import com.intellij.platform.searchEverywhere.impl.SeFindToolWindowManager
 import com.intellij.platform.searchEverywhere.presentations.SeItemPresentation
+import com.intellij.platform.searchEverywhere.providers.SeLegacyContributorsRegistry
 import com.intellij.platform.searchEverywhere.providers.SeLog
 import com.intellij.platform.searchEverywhere.providers.SeProvidersHolder
 import com.intellij.platform.searchEverywhere.providers.SeSortedProviderIds
+import com.intellij.platform.searchEverywhere.providers.SeWrappedLegacyContributorItemsProviderFactory
 import com.intellij.platform.searchEverywhere.providers.areCommandsSupported
 import com.intellij.platform.searchEverywhere.providers.isExtendedInfoEnabled
 import com.intellij.platform.searchEverywhere.providers.isPreviewEnabled
@@ -113,8 +119,9 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
     return flow {
       itemsFlows.merge().buffer(capacity = 0, onBufferOverflow = BufferOverflow.SUSPEND).mapNotNull { transferEvent ->
         when (transferEvent) {
-          is SeTransferEnd -> transferEvent
+          is SeTransferEnd, is SeTransferSkippedItem -> transferEvent
           is SeTransferItem -> equalityChecker.checkAndUpdateIfNeeded(transferEvent.itemData)?.let { SeTransferItem(it) }
+                               ?: SeTransferSkippedItem(transferEvent.itemData.providerId)
         }
       }.collect { item ->
         requestedCountState.first { it > 0 }
@@ -133,7 +140,11 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
     dataContextId: DataContextId,
   ): SeSortedProviderIds? {
     val providersHolder = getProvidersHolder(session, dataContextId) ?: return null
-    val allProviderIds = (SeItemsProviderFactory.EP_NAME.extensionList.map { it.id.toProviderId() } +
+    val allProviderIds = (SeItemsProviderFactory.EP_NAME.extensionList.filter {
+      // A wrapped legacy factory has no provider when its legacy contributor is not available.
+      // Do not report such an ID: the frontend drops its own provider with the same ID.
+      it !is SeWrappedLegacyContributorItemsProviderFactory || providersHolder.get(it.id.toProviderId(), false) != null
+    }.map { it.id.toProviderId() } +
                           providersHolder.legacyContributors.allTab.map { it.key }).filter {
       // Remove the frontend version of TopHit contributor
       it.value != SeProviderIdUtils.TOP_HIT_ID
@@ -160,16 +171,23 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
         return@withLock null
       }
 
-      val dataContext = withContext(Dispatchers.EDT) {
-        dataContextId.dataContext()
-      } ?: run {
-        SeLog.error("Cannot create providers on the backend: couldn't deserialize data context")
+      val dataContextResolution = withContext(Dispatchers.EDT) {
+        dataContextId.dataContextWithDiagnostics()
+      }
+      val dataContext = dataContextResolution.dataContext ?: run {
+        logDataContextDeserializationFailure(dataContextResolution)
         return@withLock null
       }
 
       val actionEvent = AnActionEvent.createEvent(dataContext, null, "", ActionUiKind.NONE, null)
       val providersHolder = SeProvidersHolder.initialize(actionEvent, project, session, "Backend", true)
+
+      if (!Disposer.tryRegister(project, providersHolder)) {
+        Disposer.dispose(providersHolder)
+        return@withLock null
+      }
       sessionIdToProviderHolders[sessionEntity.eid] = providersHolder
+      SeLegacyContributorsRegistry.getInstance().register(session, providersHolder.legacyContributors, providersHolder)
 
       sessionEntity.onDispose(coroutineScope.coroutineContext[Rete]!!) {
         Disposer.dispose(providersHolder)
@@ -178,6 +196,45 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
 
       return@withLock providersHolder
     }
+
+  private fun logDataContextDeserializationFailure(result: DataContextDeserializationResult) {
+    val message = buildString {
+      append("Cannot create providers on the backend: couldn't deserialize data context")
+      append(" [reason=").append(describeDeserializationReason(result))
+      result.serializerClassName?.let {
+        append(", serializer=").append(it)
+      }
+      formatCauseChain(result.failure)?.let {
+        append(", failure=").append(it)
+      }
+      append(']')
+    }
+
+    SeLog.error(message)
+  }
+
+  private fun describeDeserializationReason(result: DataContextDeserializationResult): String {
+    return when {
+      !result.hasSerializedValue -> "missing-serialized-value"
+      result.serializerClassName == null -> "no-matching-rpc-serializer"
+      result.failure != null -> "serializer-threw"
+      else -> "serializer-returned-null"
+    }
+  }
+
+  private fun formatCauseChain(throwable: Throwable?): String? {
+    if (throwable == null) return null
+
+    return generateSequence(throwable) { it.cause }
+      .joinToString(" -> ") { current ->
+        buildString {
+          append(current::class.java.name)
+          current.message?.takeIf { it.isNotBlank() }?.let {
+            append(": ").append(it)
+          }
+        }
+      }
+  }
 
   suspend fun itemSelected(session: SeSession, itemData: SeItemData, modifiers: Int, searchText: String, isAllTab: Boolean): Boolean {
     val provider = getProvidersHolder(session, null)?.get(itemData.providerId, isAllTab) ?: return false
@@ -200,7 +257,7 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
   }
 
   suspend fun getTypeVisibilityStatesForProviders(
-    index: Int,
+    key: String,
     session: SeSession,
     dataContextId: DataContextId,
     providerIds: List<SeProviderId>,
@@ -208,7 +265,7 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
   ): List<SeTypeVisibilityStatePresentation> {
     return providerIds.mapNotNull { providerId ->
       val provider = getProvidersHolder(session, dataContextId)?.get(providerId, isAllTab)
-      provider?.getTypeVisibilityStates(index)
+      provider?.getTypeVisibilityStates(key)
     }.flatten()
   }
 
@@ -245,6 +302,8 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
     return getProvidersHolder(session, dataContextId)?.getLegacyContributor(providerId, false)?.isShownInSeparateTab ?: false
   }
 
+  suspend fun isTabAvailable(tabId: String): Boolean = SeTabBackendInfoProvider.isTabAvailable(project, tabId)
+
   suspend fun openInFindToolWindow(
     projectId: ProjectId,
     session: SeSession,
@@ -255,6 +314,10 @@ class SeBackendService(val project: Project, private val coroutineScope: Corouti
   ): Boolean {
     val providersHolder = getProvidersHolder(session, dataContextId)
     if (providersHolder == null) return false
+
+    val providerIds = providerIds.filter { providerId ->
+      providersHolder.get(providerId, isAllTab)?.canBeShownInFindResults() == true
+    }
 
     SeFindToolWindowManager(project).openInFindToolWindow(
       providerIds, params, isAllTab, providersHolder, projectId,

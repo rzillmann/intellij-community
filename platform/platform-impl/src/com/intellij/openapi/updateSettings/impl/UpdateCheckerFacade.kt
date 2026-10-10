@@ -8,7 +8,6 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.BuildNumber
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 import org.jetbrains.annotations.ApiStatus
@@ -36,16 +35,16 @@ interface UpdateCheckerFacade {
 
   fun loadProductData(indicator: ProgressIndicator?): Product?
 
-  @IntellijInternalApi
+  @ApiStatus.Internal
   fun updateDescriptorsForInstalledPlugins()
 
   /**
    * When [buildNumber] is null, returns new versions of plugins compatible with the current IDE version,
    * otherwise, returns versions compatible with the specified build.
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
-  @IntellijInternalApi
+  @ApiStatus.Internal
   fun getPluginUpdates(
     plugins: Collection<PluginId>,
     indicator: ProgressIndicator? = null,
@@ -56,9 +55,9 @@ interface UpdateCheckerFacade {
    * When [buildNumber] is null, returns new versions of plugins compatible with the current IDE version,
    * otherwise, returns versions compatible with the specified build.
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
-  @IntellijInternalApi
+  @ApiStatus.Internal
   fun checkInstalledPluginUpdates(
     indicator: ProgressIndicator? = null,
     buildNumber: BuildNumber? = null,

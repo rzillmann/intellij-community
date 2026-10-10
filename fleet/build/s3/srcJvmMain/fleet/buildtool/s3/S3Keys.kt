@@ -21,9 +21,6 @@ sealed class S3Version {
 
 private const val partsPrefix = "fleet-parts"
 
-fun Platform.fleetFleetDockS3Key(s3Version: S3Version): String = fleetPartS3Key(s3Version, "fleet-dock", { ".tar.zst" })
-fun Platform.fleetFleetJBRS3Key(s3Version: S3Version): String = fleetPartS3Key(s3Version, "fleet-jbr", { ".tar.zst" }, archiveName = "jbr")
-
 fun Platform.fleetPartS3Key(
   s3Version: S3Version,
   partName: String,
@@ -56,8 +53,28 @@ fun fleetPartS3Key(
   extension: () -> String,
   distributionSlug: String,
   archiveName: String = partName,
-): String = when (s3Version) {
-  S3Version.Latest -> "fleet-parts/latest/$partName/$distributionSlug$archiveName-latest${extension()}"
-  is S3Version.Specific -> "$partsPrefix/$partName/$distributionSlug$archiveName-${s3Version.version}${extension()}"
-}
+): String = "$partsPrefix/${s3Key(s3Version, partName, extension, distributionSlug, archiveName)}"
 
+fun Platform.s3Key(
+  s3Version: S3Version,
+  partName: String,
+  extension: () -> String,
+  archiveName: String = partName,
+): String = s3Key(
+  s3Version = s3Version,
+  partName = partName,
+  extension = extension,
+  distributionSlug = "${toS3DistributionSlug()}/",
+  archiveName = archiveName,
+)
+
+fun s3Key(
+  s3Version: S3Version,
+  partName: String,
+  extension: () -> String,
+  distributionSlug: String,
+  archiveName: String = partName,
+): String = when (s3Version) {
+  S3Version.Latest -> "latest/$partName/$distributionSlug$archiveName-latest${extension()}"
+  is S3Version.Specific -> "$partName/$distributionSlug$archiveName-${s3Version.version}${extension()}"
+}

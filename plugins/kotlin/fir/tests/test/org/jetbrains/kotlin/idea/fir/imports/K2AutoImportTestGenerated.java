@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.kotlin.idea.fir.imports;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -20,12 +19,6 @@ import org.junit.runner.RunWith;
 @RunWith(JUnit3RunnerWithInners.class)
 @TestMetadata("../../idea/tests/testData/editor/autoImport")
 public class K2AutoImportTestGenerated extends AbstractK2AutoImportTest {
-    @java.lang.Override
-    @org.jetbrains.annotations.NotNull
-    public final KotlinPluginMode getPluginMode() {
-        return KotlinPluginMode.K2;
-    }
-
     private void runTest(String testDataFilePath) throws Exception {
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
     }
@@ -108,6 +101,11 @@ public class K2AutoImportTestGenerated extends AbstractK2AutoImportTest {
     @TestMetadata("multipleCandidates2")
     public void testMultipleCandidates2() throws Exception {
         runTest("../../idea/tests/testData/editor/autoImport/multipleCandidates2/");
+    }
+
+    @TestMetadata("multipleCandidatesWithDeprecated")
+    public void testMultipleCandidatesWithDeprecated() throws Exception {
+        runTest("../../idea/tests/testData/editor/autoImport/multipleCandidatesWithDeprecated/");
     }
 
     @TestMetadata("nestedClassifier")

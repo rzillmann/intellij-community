@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.completion
 
 import com.intellij.codeInsight.TailTypes
@@ -44,7 +44,7 @@ import one.util.streamex.StreamEx
  */
 fun autoInsertSingleItem(context: AutoCompletionContext): AutoCompletionDecision =
   if (context.items.size == 1) {
-    AutoCompletionDecision.insertItem(context.items.first())!!
+    AutoCompletionDecision.insertItem(context.items.first())
   }
   else {
     AutoCompletionDecision.SHOW_LOOKUP!!

@@ -1,5 +1,6 @@
 package org.jetbrains.jewel.samples.standalone.markdown
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -18,12 +19,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.awt.Component
 import java.awt.Frame
-import java.io.File
+import java.nio.file.Path
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+import kotlin.io.path.extension
+import kotlin.io.path.readText
 import org.jetbrains.jewel.foundation.LocalComponent
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.Orientation
@@ -34,14 +38,19 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextArea
 
 @Composable
-internal fun MarkdownEditor(state: TextFieldState, modifier: Modifier = Modifier) {
+internal fun MarkdownEditor(
+    state: TextFieldState,
+    scrollState: ScrollState,
+    onTextLayout: (TextLayoutResult) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier) {
         ControlsRow(
             modifier = Modifier.fillMaxWidth().background(JewelTheme.globalColors.panelBackground).padding(8.dp),
             onLoadMarkdown = { state.edit { replace(0, length, it) } },
         )
         Divider(orientation = Orientation.Horizontal, Modifier.fillMaxWidth())
-        Editor(state = state, modifier = Modifier.fillMaxWidth().weight(1f))
+        Editor(state, scrollState, onTextLayout, modifier = Modifier.fillMaxWidth().weight(1f))
     }
 }
 
@@ -83,7 +92,12 @@ private fun ControlsRow(onLoadMarkdown: (String) -> Unit, modifier: Modifier = M
 }
 
 @Composable
-private fun Editor(state: TextFieldState, modifier: Modifier = Modifier) {
+private fun Editor(
+    state: TextFieldState,
+    scrollState: ScrollState,
+    onTextLayout: (TextLayoutResult) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Box(modifier) {
         TextArea(
             state = state,
@@ -91,11 +105,13 @@ private fun Editor(state: TextFieldState, modifier: Modifier = Modifier) {
             undecorated = true,
             textStyle = JewelTheme.editorTextStyle,
             decorationBoxModifier = Modifier.padding(horizontal = 8.dp),
+            scrollState = scrollState,
+            onTextLayout = { getResult -> getResult()?.let(onTextLayout) },
         )
     }
 }
 
-private fun pickMarkdownFile(component: Component): File? {
+private fun pickMarkdownFile(component: Component): Path? {
     val fileChooser =
         JFileChooser().apply {
             @Suppress("HardCodedStringLiteral")
@@ -107,7 +123,7 @@ private fun pickMarkdownFile(component: Component): File? {
         }
 
     return if (fileChooser.showOpenDialog(component) == JFileChooser.APPROVE_OPTION) {
-        fileChooser.selectedFile.takeIf { it.extension == "md" }
+        fileChooser.selectedFile.toPath().takeIf { it.extension == "md" }
     } else {
         null
     }

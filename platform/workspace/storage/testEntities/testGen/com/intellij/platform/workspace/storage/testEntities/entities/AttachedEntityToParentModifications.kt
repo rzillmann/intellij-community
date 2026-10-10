@@ -6,10 +6,11 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.annotations.Parent
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.AttachedEntityToParentImpl
 
 @GeneratedCodeApiVersion(3)
 interface AttachedEntityToParentBuilder : WorkspaceEntityBuilder<AttachedEntityToParent> {
@@ -18,7 +19,8 @@ interface AttachedEntityToParentBuilder : WorkspaceEntityBuilder<AttachedEntityT
 }
 
 internal object AttachedEntityToParentType : EntityType<AttachedEntityToParent, AttachedEntityToParentBuilder>() {
-  override val entityClass: Class<AttachedEntityToParent> get() = AttachedEntityToParent::class.java
+  override val entityImplClass: Class<*> get() = AttachedEntityToParentImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = AttachedEntityToParentImpl.Builder::class.java
   operator fun invoke(
     data: String,
     entitySource: EntitySource,
@@ -40,7 +42,6 @@ fun MutableEntityStorage.modifyAttachedEntityToParent(
 @Parent
 var AttachedEntityToParentBuilder.ref: MainEntityToParentBuilder
   by WorkspaceEntity.extensionBuilder(MainEntityToParent::class.java)
-
 
 @JvmOverloads
 @JvmName("createAttachedEntityToParent")

@@ -1,8 +1,8 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.pycharm.community.ide.impl.miscProject.impl
 
-import com.intellij.ide.GeneralLocalSettings
 import com.intellij.ide.impl.OpenProjectTask
+import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
@@ -10,13 +10,9 @@ import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
-import com.intellij.platform.ide.progress.ModalTaskOwner
-import com.intellij.platform.ide.progress.TaskCancellation
-import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
@@ -24,17 +20,19 @@ import com.intellij.pycharm.community.ide.impl.PyCharmCommunityCustomizationBund
 import com.intellij.pycharm.community.ide.impl.miscProject.MiscFileType
 import com.intellij.pycharm.community.ide.impl.miscProject.TemplateFileName
 import com.intellij.python.community.services.systemPython.SystemPythonService
-import com.intellij.util.SystemProperties
+import com.intellij.python.pyproject.model.evolution.findMainPythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.MessageError
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.errorProcessing.getOr
 import com.jetbrains.python.mapResult
+import com.jetbrains.python.projectCreation.SystemPythonRequirements
 import com.jetbrains.python.projectCreation.createVenvAndSdk
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.pythonSdk
-import com.jetbrains.python.sdk.pythonSdkConfigurationMutex
+import com.jetbrains.python.sdk.runWithSdkConfigurationLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,15 +47,8 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.time.Duration.Companion.milliseconds
 
-internal const val MISC_PROJECT_WITH_WELCOME_NAME: String = "Welcome"
-internal const val MISC_PROJECT_NAME = "PyCharmMiscProject"
-
 internal val miscProjectDefaultPath: Path
-  get() {
-    val default = GeneralLocalSettings.getInstance().defaultProjectDirectory
-    val directory = if (default.isEmpty()) Path.of(SystemProperties.getUserHome()) else Path.of(default)
-    return directory.resolve(MISC_PROJECT_NAME)
-  }
+  get() = Path.of(ProjectUtil.getBaseDir()).resolve("PyCharmHome")
 
 /**
  * Creates a project in [projectPath] in a modal window.
@@ -89,10 +80,25 @@ suspend fun createMiscProject(
   }
 }
 
-private suspend fun generateAndOpenFile(projectPath: Path, project: Project, fileType: MiscFileType, sdk: Sdk): PsiFile {
+@ApiStatus.Internal
+suspend fun createMiscProject(
+  confirmInstallation: suspend () -> Boolean,
+  projectPath: Path = miscProjectDefaultPath,
+  systemPythonService: SystemPythonService = SystemPythonService(),
+  currentProject: Project? = null,
+): PyResult<Pair<Project, PythonInterpreter>> {
+  return createOrOpenProjectAndSdk(
+    projectPath,
+    confirmInstallation = confirmInstallation,
+    systemPythonService = systemPythonService,
+    currentProject = currentProject,
+  )
+}
+
+private suspend fun generateAndOpenFile(projectPath: Path, project: Project, fileType: MiscFileType, pythonInterpreter: PythonInterpreter): PsiFile {
   val generateFile = generateFile(projectPath, fileType.fileName)
   val psiFile = openFile(project, generateFile)
-  fileType.fillFile(psiFile, sdk)
+  fileType.fillFile(psiFile, pythonInterpreter.getSdkAPI())
   return psiFile
 }
 
@@ -153,7 +159,7 @@ private suspend fun createOrOpenProjectAndSdk(
   confirmInstallation: suspend () -> Boolean,
   systemPythonService: SystemPythonService,
   currentProject: Project?,
-): PyResult<Pair<Project, Sdk>> {
+): PyResult<Pair<Project, PythonInterpreter>> {
   val isAlreadyMiscOrWelcomeScreenProject = currentProject != null && WelcomeScreenProjectProvider.isWelcomeScreenProject(currentProject)
   val project = if (isAlreadyMiscOrWelcomeScreenProject) {
     currentProject
@@ -162,22 +168,17 @@ private suspend fun createOrOpenProjectAndSdk(
     openProject(projectPath)
   }
 
-  val existingSdk = project.pythonSdk
-  if (isAlreadyMiscOrWelcomeScreenProject && existingSdk != null) {
-    return PyResult.success(project to existingSdk)
+  val existingMainInterpreter = project.findMainPythonInterpreter()
+  if (isAlreadyMiscOrWelcomeScreenProject && existingMainInterpreter != null) {
+    return PyResult.success(project to existingMainInterpreter)
   }
 
   val vfsProjectPath = createProjectDir(projectPath).getOr { return it }
   // Even if the misc project might be already opened, it might not have sdk (if it was opened as a welcome project)
   val sdkResult = withContext(Dispatchers.EDT) {
-    runWithModalProgressBlocking(
-      owner = ModalTaskOwner.guess(),
-      title = PyCharmCommunityCustomizationBundle.message("misc.project.generating.env"),
-      cancellation = TaskCancellation.cancellable()
-    ) {
-      project.pythonSdkConfigurationMutex.withLock {
-        createVenvAndSdk(ModuleOrProject.ProjectOnly(project), confirmInstallation, systemPythonService, vfsProjectPath)
-      }
+    runWithSdkConfigurationLock(project) {
+      val systemPythonRequirements = SystemPythonRequirements.ByVersionSpecifier(systemPythonService, confirmInstallation = confirmInstallation)
+      createVenvAndSdk(ModuleOrProject.ProjectOnly(project), systemPythonRequirements, vfsProjectPath)
     }
   }
   val sdk = sdkResult.getOr(PyBundle.message("project.error.cant.venv")) { return it }

@@ -32,6 +32,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.CommonShortcuts;
 import com.intellij.openapi.actionSystem.CustomShortcutSet;
+import com.intellij.openapi.actionSystem.CustomizedDataContext;
 import com.intellij.openapi.actionSystem.DataContext;
 import com.intellij.openapi.actionSystem.DataKey;
 import com.intellij.openapi.actionSystem.DataSink;
@@ -65,6 +66,7 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.DumbModeBlockedFunctionality;
 import com.intellij.openapi.project.DumbModeBlockedFunctionalityCollector;
 import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.DumbUtil;
 import com.intellij.openapi.project.IncompleteDependenciesService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.popup.JBPopup;
@@ -79,6 +81,7 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.util.text.Strings;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindowManager;
+import com.intellij.platform.ide.productMode.IdeProductMode;
 import com.intellij.pom.Navigatable;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.codeStyle.MinusculeMatcher;
@@ -129,7 +132,6 @@ import com.intellij.util.ui.UIUtil;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 import kotlin.jvm.functions.Function2;
-import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
@@ -197,7 +199,10 @@ import static com.intellij.ide.actions.searcheverywhere.statistics.SearchEverywh
 /**
  * @author Konstantin Bulenkov
  * @author Mikhail.Sokolov
+ * @deprecated The old Search Everywhere is being sunset in favor of the new (Split) Search Everywhere
+ * ({@code com.intellij.platform.searchEverywhere}). This functionality is obsolete.
  */
+@Deprecated
 public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvider, QuickSearchComponent, SearchEverywherePopupInstance {
 
   public static final Topic<SearchListener> SEARCH_EVENTS = Topic.create("Search events", SearchListener.class);
@@ -331,7 +336,7 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
   }
 
   @Override
-  @ApiStatus.Experimental
+  @ApiStatus.Internal
   public void addSplitSearchListener(@NotNull SplitSearchListener listener) {
     addSearchListener(listener.toSearchListener());
   }
@@ -496,6 +501,7 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
   @RequiresReadLock
   private @Nullable Pair<@Nls String, @Nls String> getLoadingTextAndTooltip(List<SearchEverywhereContributor<?>> contributors) {
     if (myProject == null) return null;
+    if (IdeProductMode.isLight()) return null;
 
     boolean isDumb = DumbService.isDumb(myProject);
     boolean isIncomplete = !myProject.getService(IncompleteDependenciesService.class).getState().isComplete();
@@ -588,40 +594,45 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
              ContainerUtil.map2Array(selection, Object.class, SearchEverywhereFoundElementInfo::getElement));
     sink.lazy(PlatformCoreDataKeys.PSI_ELEMENT_ARRAY, () -> {
       List<PsiElement> list =
-        ContainerUtil.mapNotNull(selection, o -> (PsiElement)getDataFromElementInfo(CommonDataKeys.PSI_ELEMENT.getName(), o));
+        ContainerUtil.mapNotNull(selection, o -> getDataFromElementInfo(CommonDataKeys.PSI_ELEMENT, o));
       return list.isEmpty() ? null : list.toArray(PsiElement.EMPTY_ARRAY);
     });
     sink.lazy(CommonDataKeys.VIRTUAL_FILE_ARRAY, () -> {
       List<VirtualFile> list =
-        ContainerUtil.mapNotNull(selection, o -> (VirtualFile)getDataFromElementInfo(CommonDataKeys.VIRTUAL_FILE.getName(), o));
+        ContainerUtil.mapNotNull(selection, o -> getDataFromElementInfo(CommonDataKeys.VIRTUAL_FILE, o));
       return list.isEmpty() ? null : list.toArray(VirtualFile.EMPTY_ARRAY);
     });
     sink.lazy(CommonDataKeys.NAVIGATABLE_ARRAY, () -> {
       List<Navigatable> list = ContainerUtil.mapNotNull(selection, o -> {
-        Navigatable navigatable = (Navigatable)getDataFromElementInfo(CommonDataKeys.NAVIGATABLE.getName(), o);
+        Navigatable navigatable = getDataFromElementInfo(CommonDataKeys.NAVIGATABLE, o);
         if (navigatable != null) return navigatable;
         // make F4 work on multi-selection
-        Object psi = getDataFromElementInfo(CommonDataKeys.PSI_ELEMENT.getName(), o);
-        return psi instanceof Navigatable ? (Navigatable)psi : null;
+        PsiElement psi = getDataFromElementInfo(CommonDataKeys.PSI_ELEMENT, o);
+        return psi instanceof Navigatable n ? n : null;
       });
       return list.isEmpty() ? null : list.toArray(Navigatable.EMPTY_NAVIGATABLE_ARRAY);
     });
     if (onlyItem != null) {
-      sink.set(PlatformCoreDataKeys.BGT_DATA_PROVIDER, dataId -> {
-        return getDataFromElementInfo(dataId, onlyItem);
-      });
+      //noinspection unchecked
+      SearchEverywhereContributor<Object> contributor = (SearchEverywhereContributor<Object>)onlyItem.getContributor();
+      if (contributor != null) {
+        SearchEverywhereDataUtilsKt.addDataForItem(contributor, onlyItem.getElement(), sink);
+      }
     }
   }
 
-  private static @Nullable Object getDataFromElementInfo(@NotNull String dataId, @NotNull SearchEverywhereFoundElementInfo info) {
+  private static <T> @Nullable T getDataFromElementInfo(@NotNull DataKey<T> key, @NotNull SearchEverywhereFoundElementInfo info) {
     //noinspection unchecked
     SearchEverywhereContributor<Object> contributor = (SearchEverywhereContributor<Object>)info.getContributor();
     if (contributor == null) return null;
 
-    return contributor.getDataForItem(info.getElement(), dataId);
+    DataContext ctx = CustomizedDataContext.withSnapshot(DataContext.EMPTY_CONTEXT, sink ->
+      SearchEverywhereDataUtilsKt.addDataForItem(contributor, info.getElement(), sink));
+    return ctx.getData(key);
   }
 
-  @NotNull List<SearchEverywhereFoundElementInfo> getSelectedInfos() {
+  @ApiStatus.Internal
+  public @NotNull List<SearchEverywhereFoundElementInfo> getSelectedInfos() {
     return Arrays.stream(myResultsList.getSelectedIndices())
       .mapToObj(myListModel::getRawFoundElementAt)
       .filter(o -> o.getElement() != SearchListModel.MORE_ELEMENT
@@ -897,12 +908,23 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
 
   private static final long REBUILD_LIST_DELAY = 100;
   private final Alarm rebuildListAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+  /**
+   * True while a rebuild waits in {@link #rebuildListAlarm}.
+   * <p>
+   * The flag drops to false when the rebuild starts, so a change that arrives while the rebuild runs schedules the next
+   * one. {@link Alarm#getActiveRequestCount()} also counts the running request, so it cannot answer this question.
+   */
+  private boolean rebuildListScheduled;
 
   private void scheduleRebuildList(SearchRestartReason reason) {
-    if (!rebuildListAlarm.isDisposed() && rebuildListAlarm.getActiveRequestCount() == 0) {
-      long delay = StringUtil.isEmpty(getSearchPattern()) ? 0 : REBUILD_LIST_DELAY;
-      rebuildListAlarm.addRequest(() -> rebuildList(reason), delay);
-    }
+    if (rebuildListAlarm.isDisposed() || rebuildListScheduled) return;
+
+    rebuildListScheduled = true;
+    long delay = StringUtil.isEmpty(getSearchPattern()) ? 0 : REBUILD_LIST_DELAY;
+    rebuildListAlarm.addRequest(() -> {
+      rebuildListScheduled = false;
+      rebuildList(reason);
+    }, delay);
   }
 
   private void rebuildList(SearchRestartReason reason) {
@@ -921,44 +943,42 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
 
     Map<SearchEverywhereContributor<?>, Integer> contributorsMap = new HashMap<>();
 
-    List<SearchEverywhereContributor<?>> contributors = myHeader.getSelectedTab().getContributors();
+    SETab selectedTab = myHeader.getSelectedTab();
+    boolean isAllTab = selectedTab.getID().equals(ALL_CONTRIBUTORS_GROUP_ID);
+
+    List<SearchEverywhereContributor<?>> contributors = selectedTab.getContributors();
     int limit = contributors.size() > 1 ? MULTIPLE_CONTRIBUTORS_ELEMENTS_LIMIT : SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT;
-    contributors.forEach(c -> contributorsMap.put(c, limit));
+    contributors.forEach(c -> {
+      if (!isAllTab && (FilesTabSEContributor.asMainFilesContributorOrNull(c) != null)) {
+        // Request more elements from the main Files contributor in Files tab
+        contributorsMap.put(c, SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT);
+      }
+      else {
+        contributorsMap.put(c, limit);
+      }
+    });
 
     if (myProject != null) {
       contributors = DumbService.getInstance(myProject).filterByDumbAwareness(contributorsMap.keySet());
       if (contributors.isEmpty() && DumbService.isDumb(myProject)) {
         DumbModeBlockedFunctionalityCollector.INSTANCE.logFunctionalityBlocked(myProject, DumbModeBlockedFunctionality.SearchEverywhere);
-        myResultsList.setEmptyText(IdeBundle.message("searcheverywhere.indexing.mode.not.supported",
-                                                     myHeader.getSelectedTab().getName()));
+        myResultsList.setEmptyText(DumbUtil.dumbModeMessage(
+          IdeBundle.message("searcheverywhere.indexing.mode.not.supported", myHeader.getSelectedTab().getName()),
+          IdeBundle.message("searcheverywhere.light.mode.not.supported", myHeader.getSelectedTab().getName())));
         myListModel.clear();
         return;
       }
       if (contributors.size() != contributorsMap.size()) {
-        myResultsList.setEmptyText(IdeBundle.message("searcheverywhere.indexing.incomplete.results",
-                                                     myHeader.getSelectedTab().getName()));
+        myResultsList.setEmptyText(DumbUtil.dumbModeMessage(
+          IdeBundle.message("searcheverywhere.indexing.incomplete.results", myHeader.getSelectedTab().getName()),
+          IdeBundle.message("searcheverywhere.light.mode.incomplete.results", myHeader.getSelectedTab().getName())));
       }
     }
 
     String tabId = myHeader.getSelectedTab().getID();
-    if (myMlService != null) {
-      var searchResults = myListModel.listElements
-        .stream()
-        .filter(e -> e.element != SearchListModel.MORE_ELEMENT)
-        .toList();
-      myMlService.onStateFinished(searchResults);
-      myMlService.onStateStarted(
-        tabId, reason,
-        namePattern,
-        getSelectedSearchScope(myHeader.getSelectedTab()), myHeader.isEverywhere()
-      );
-    }
 
     myListModel.expireResults();
     contributors.forEach(contributor -> myListModel.setHasMore(contributor, false));
-
-    List<SearchEverywhereFoundElementInfo> completionElements = AutoCompletionProvider.getCompletionElements(contributors, mySearchField);
-    myListModel.addElements(completionElements);
 
     String commandPrefix = SearchTopHitProvider.getTopHitAccelerator();
     if (rawPattern.startsWith(commandPrefix)) {
@@ -975,11 +995,32 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
         else {
           myListModel.clear();
           List<SearchEverywhereFoundElementInfo> lst = ContainerUtil.map(
-            commands, command -> new SearchEverywhereFoundElementInfo(command, 0, myStubCommandContributor));
+            commands, command -> {
+              if (myMlService == null) {
+                return new SearchEverywhereFoundElementInfo(command, 0, myStubCommandContributor);
+              }
+              else {
+                return myMlService.createFoundElementInfo(myStubCommandContributor, command, 0,
+                                                          SearchEverywhereSpellCheckResult.NoCorrection.INSTANCE);
+              }
+            });
           myListModel.addElements(lst);
           ScrollingUtil.ensureSelectionExists(myResultsList);
         }
       }
+    }
+
+    if (myMlService != null) {
+      var searchResults = myListModel.listElements
+        .stream()
+        .filter(e -> e.element != SearchListModel.MORE_ELEMENT)
+        .toList();
+      myMlService.onStateFinished(searchResults);
+      myMlService.onStateStarted(
+        tabId, reason,
+        namePattern,
+        getSelectedSearchScope(myHeader.getSelectedTab()), myHeader.isEverywhere()
+      );
     }
 
     myHintHelper.setSearchInProgress(StringUtil.isNotEmpty(getSearchPattern()));
@@ -1062,12 +1103,13 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
     registerSelectItemAction();
 
     AnAction escape = ActionManager.getInstance().getAction("EditorEscape");
-    DumbAwareAction.create(__ -> closePopup())
+    DumbAwareAction.create(_ -> closePopup())
       .registerCustomShortcutSet(escape == null ? CommonShortcuts.ESCAPE : escape.getShortcutSet(), this);
 
     mySearchField.getDocument().addDocumentListener(new DocumentAdapter() {
       @Override
       protected void textChanged(@NotNull DocumentEvent e) {
+        myHeader.getSelectedTab().closeFilterPopup();
         String newSearchString = getSearchPattern();
         if (myNotFoundString != null) {
           boolean newPatternContainsPrevious = myNotFoundString.length() > 1 && newSearchString.contains(myNotFoundString);
@@ -1390,6 +1432,22 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       SearchEverywhereUsageTriggerCollector.COMMAND_USED.log(myProject);
     }
 
+    List<SearchEverywhereFoundElementInfo> foundElementsInfo = null;
+    if (myMlService != null) {
+      // We collect found elements info for ML service before calling contributor.processSelectedItem,
+      // because the popup may be closed during contributor.processSelectedItem call.
+      // See: IJPL-244597
+      foundElementsInfo = ContainerUtil.copyList(myListModel.getFoundElementsInfo());
+    }
+
+    for (int i : indexes) {
+      SearchEverywhereContributor<Object> contributor = myListModel.getContributorForIndex(i);
+      String selectedTabContributorID = myHeader.getSelectedTab().getReportableID();
+      String reportableContributorID = getReportableContributorID(contributor);
+      ContributorsLocalSummary.getInstance().updateContributorsLocalSummary(reportableContributorID,
+                                                                            selectedTabContributorID.equals(ALL_CONTRIBUTORS_GROUP_ID));
+    }
+
     boolean closePopup = false;
     List<Object> selectedItems = new ArrayList<>();
     for (int i : indexes) {
@@ -1422,19 +1480,11 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       closePopup |= contributor.processSelectedItem(value, modifiers, searchText);
     }
 
-    if (myMlService != null) {
+    if (myMlService != null && foundElementsInfo != null) {
       var tabId = myHeader.getSelectedTab().getID();
       var correctIndexes = hasNotificationElement ? Arrays.stream(indexes).map(i -> (i - 1)).toArray() : indexes;
       myMlService.onItemSelected(
-        tabId, correctIndexes, selectedItems, ContainerUtil.copyList(myListModel.getFoundElementsInfo()), searchText);
-    }
-
-    for (int i : indexes) {
-      SearchEverywhereContributor<Object> contributor = myListModel.getContributorForIndex(i);
-      String selectedTabContributorID = myHeader.getSelectedTab().getReportableID();
-      String reportableContributorID = getReportableContributorID(contributor);
-      ContributorsLocalSummary.getInstance().updateContributorsLocalSummary(reportableContributorID,
-                                                                            selectedTabContributorID.equals(ALL_CONTRIBUTORS_GROUP_ID));
+        tabId, correctIndexes, selectedItems, ContainerUtil.copyList(foundElementsInfo), searchText);
     }
 
     if (closePopup) {
@@ -1457,9 +1507,12 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       myListModel.clearMoreItems();
     }
 
+    SETab selectedTab = myHeader.getSelectedTab();
+    boolean isAllTab = selectedTab.getID().equals(ALL_CONTRIBUTORS_GROUP_ID);
+    int additionalItemsCount = selectedTab.isSingleContributor() ? SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT
+                                                                 : MULTIPLE_CONTRIBUTORS_ELEMENTS_LIMIT;
+
     Map<SearchEverywhereContributor<?>, Collection<SearchEverywhereFoundElementInfo>> found = myListModel.getFoundElementsMap();
-    int additionalItemsCount = myHeader.getSelectedTab().isSingleContributor() ? SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT
-                                                                               : MULTIPLE_CONTRIBUTORS_ELEMENTS_LIMIT;
 
     Stream<Map.Entry<SearchEverywhereContributor<?>, Collection<SearchEverywhereFoundElementInfo>>> stream = found.entrySet().stream();
     if (contributor != null) {
@@ -1470,7 +1523,15 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
     }
 
     Map<? extends SearchEverywhereContributor<?>, Integer> contributorsAndLimits =
-      stream.collect(Collectors.toMap(entry -> entry.getKey(), entry -> entry.getValue().size() + additionalItemsCount));
+      stream.collect(Collectors.toMap(entry -> entry.getKey(), entry -> {
+        int fixedAdditionalItemsCount = additionalItemsCount;
+        if (!isAllTab && (FilesTabSEContributor.asMainFilesContributorOrNull(entry.getKey()) != null)) {
+          // Request more elements from the main Files contributor in Files tab
+          fixedAdditionalItemsCount = SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT;
+        }
+
+        return entry.getValue().size() + fixedAdditionalItemsCount;
+      }));
 
     myHintHelper.setSearchInProgress(StringUtil.isNotEmpty(getSearchPattern()));
     mySearchProgressIndicator = mySearcher.findMoreItems(found, contributorsAndLimits, getSearchPattern());
@@ -1583,7 +1644,7 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       Collection<Object> cached = contributors.stream()
         .flatMap(contributor -> myListModel.getFoundItems(contributor).stream())
         .collect(Collectors.toSet());
-      fillUsages(cached, usages, targets);
+      fillUsages(myProject, cached, usages, targets);
 
       Collection<SearchEverywhereContributor<?>> contributorsForAdditionalSearch;
       contributorsForAdditionalSearch = ContainerUtil.filter(contributors, contributor -> myListModel.hasMoreElements(contributor));
@@ -1610,7 +1671,7 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
                 LOG.warn("ShowInFindToolWindowAction: Contributor " + contributor.getSearchProviderId() +" threw and exception during search:", e);
               }
             }
-            fillUsages(foundElements, usages, targets);
+            fillUsages(myProject, foundElements, usages, targets);
           }
 
           <Item> void fetch(SearchEverywhereContributor<Item> contributor,
@@ -1660,7 +1721,8 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       closePopup();
     }
 
-    private static void fillUsages(Collection<Object> foundElements,
+    private static void fillUsages(Project project,
+                                   Collection<Object> foundElements,
                                    Collection<? super Usage> usages,
                                    Collection<? super PsiElement> targets) {
       for (Object element : foundElements) {
@@ -1674,7 +1736,7 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       }
 
       ReadAction.runBlocking(() -> foundElements.stream()
-        .map(o -> toPsi(o))
+        .map(o -> toPsi(o, project))
         .filter(Objects::nonNull)
         .forEach(element -> {
           if (element.getTextRange() != null) {
@@ -1868,8 +1930,9 @@ public final class SearchEverywhereUI extends BigPopupUI implements UiDataProvid
       if (pattern.isEmpty()) return;
       boolean showResetScope = myHeader.canResetScope();
 
-      SearchEverywhereEmptyTextProvider provider = StreamEx.of(myHeader.getSelectedTab().getContributors())
-        .select(SearchEverywhereEmptyTextProvider.class)
+      SearchEverywhereEmptyTextProvider provider = myHeader.getSelectedTab().getContributors().stream()
+        .filter(SearchEverywhereEmptyTextProvider.class::isInstance)
+        .map(SearchEverywhereEmptyTextProvider.class::cast)
         .findFirst()
         .orElse(null);
 

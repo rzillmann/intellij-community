@@ -12,11 +12,16 @@ import com.intellij.ide.plugins.marketplace.IntellijPluginMetadata
 import com.intellij.ide.plugins.marketplace.PluginReviewComment
 import com.intellij.ide.plugins.marketplace.PluginSearchResult
 import com.intellij.ide.plugins.marketplace.PrepareToUninstallResult
+import com.intellij.ide.plugins.marketplace.ResetPluginsStateResult
 import com.intellij.ide.plugins.marketplace.SetEnabledStateResult
+import com.intellij.ide.plugins.newui.PluginInstallationProgressSink
 import com.intellij.ide.plugins.newui.PluginInstallationState
+import com.intellij.ide.plugins.newui.CustomPluginRepository
+import com.intellij.ide.plugins.newui.CustomPluginRepositoryLoadResult
+import com.intellij.ide.plugins.newui.PluginInventoryEntry
+import com.intellij.ide.plugins.newui.PluginInventorySnapshot
 import com.intellij.ide.plugins.newui.PluginSource
 import com.intellij.ide.plugins.newui.PluginUiModel
-import com.intellij.ide.plugins.newui.PluginUpdatesService
 import com.intellij.ide.plugins.newui.UiPluginManagerController
 import com.intellij.ide.ui.search.TraverseUIMode
 import com.intellij.openapi.application.ModalityState
@@ -25,31 +30,38 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.updateSettings.impl.PluginUpdateSource
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.FUSEventSource
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.platform.pluginManager.shared.rpc.PluginInstallerApi
+import com.intellij.platform.pluginManager.shared.rpc.PluginInstallRpcEvent
 import com.intellij.platform.pluginManager.shared.rpc.PluginManagerApi
 import com.intellij.platform.project.projectId
-import fleet.rpc.client.durable
+import fleet.rpc.client.RpcClientDisconnectedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.annotations.ApiStatus
 import javax.swing.JComponent
 
 @ApiStatus.Internal
-@IntellijInternalApi
 class BackendUiPluginManagerController() : UiPluginManagerController {
   override fun isEnabled(): Boolean {
     return !TraverseUIMode.getInstance().isActive()
   }
 
   override fun getTarget(): PluginSource = PluginSource.REMOTE
+
+  override suspend fun getPluginInventory(): PluginInventorySnapshot {
+    val snapshot = PluginManagerApi.getInstance().getPluginInventory()
+    return PluginInventorySnapshot(
+      runtimePlugins = snapshot.runtimePlugins.map(PluginDto::toInventoryEntry),
+      stagedPlugins = snapshot.stagedPlugins.map(PluginDto::toInventoryEntry),
+    )
+  }
 
   override suspend fun getPlugins(): List<PluginUiModel> {
     return PluginManagerApi.getInstance().getPlugins().withSource()
@@ -65,10 +77,6 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
 
   override suspend fun getInstalledPlugins(): List<PluginUiModel> {
     return PluginManagerApi.getInstance().getInstalledPlugins().withSource()
-  }
-
-  override suspend fun getUpdates(): List<PluginUiModel> {
-    return PluginManagerApi.getInstance().getUpdates().withSource()
   }
 
   override suspend fun getPlugin(id: PluginId): PluginUiModel? {
@@ -91,12 +99,62 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
     return PluginInstallerApi.getInstance().performUninstall(sessionId, pluginId)
   }
 
-  override suspend fun installOrUpdatePlugin(sessionId: String, parentComponent: JComponent?, descriptor: PluginUiModel, updateDescriptor: PluginUiModel?, installSource: FUSEventSource?, modalityState: ModalityState?, pluginEnabler: PluginEnabler?, customRepoPlugins: List<PluginUiModel>?): InstallPluginResult {
-    return PluginInstallerApi.getInstance().installOrUpdatePlugin(sessionId, PluginDto.fromModel(descriptor), updateDescriptor?.let { PluginDto.fromModel(it) }, installSource, customRepoPlugins?.map { PluginDto.fromModel(it) })
+  override suspend fun installOrUpdatePlugin(
+    sessionId: String,
+    parentComponent: () -> JComponent?,
+    descriptor: PluginUiModel,
+    updateDescriptor: PluginUiModel?,
+    installSource: FUSEventSource?,
+    modalityState: ModalityState?,
+    pluginEnabler: PluginEnabler?,
+    customRepoPlugins: List<PluginUiModel>?,
+    progressSink: PluginInstallationProgressSink,
+  ): InstallPluginResult {
+    return collectInstallResult(
+      PluginInstallerApi.getInstance().installOrUpdatePlugin(
+        sessionId, PluginDto.fromModel(descriptor), updateDescriptor?.let { PluginDto.fromModel(it) }, installSource,
+        customRepoPlugins?.map { PluginDto.fromModel(it) },
+      ),
+      progressSink,
+    )
   }
 
-  override suspend fun continueInstallation(sessionId: String, pluginId: PluginId, enableRequiredPlugins: Boolean, allowInstallWithoutRestart: Boolean, pluginEnabler: PluginEnabler?, modalityState: ModalityState?, parentComponent: JComponent?, customRepoPlugins: List<PluginUiModel>?): InstallPluginResult {
-    return PluginInstallerApi.getInstance().continueInstallation(sessionId, pluginId, enableRequiredPlugins, allowInstallWithoutRestart, customRepoPlugins?.map { PluginDto.fromModel(it) })
+  override suspend fun continueInstallation(
+    sessionId: String,
+    pluginId: PluginId,
+    enableRequiredPlugins: Boolean,
+    allowInstallWithoutRestart: Boolean,
+    pluginEnabler: PluginEnabler?,
+    modalityState: ModalityState?,
+    parentComponent: () -> JComponent?,
+    customRepoPlugins: List<PluginUiModel>?,
+    progressSink: PluginInstallationProgressSink,
+  ): InstallPluginResult {
+    return collectInstallResult(
+      PluginInstallerApi.getInstance().continueInstallation(
+        sessionId, pluginId, enableRequiredPlugins, allowInstallWithoutRestart,
+        customRepoPlugins?.map { PluginDto.fromModel(it) },
+      ),
+      progressSink,
+    )
+  }
+
+  private suspend fun collectInstallResult(
+    events: Flow<PluginInstallRpcEvent>,
+    progressSink: PluginInstallationProgressSink,
+  ): InstallPluginResult {
+    var completedResult: InstallPluginResult? = null
+    events.collect { event ->
+      when (event) {
+        is PluginInstallRpcEvent.DependenciesScheduled -> {
+          event.dependencies.forEach { it.source = PluginSource.REMOTE }
+          progressSink.dependenciesScheduled(event.dependencies)
+        }
+        is PluginInstallRpcEvent.DownloadProgressChanged -> progressSink.downloadProgressChanged(event.fraction)
+        is PluginInstallRpcEvent.Completed -> completedResult = event.result
+      }
+    }
+    return checkNotNull(completedResult) { "Plugin installation stream completed without a result" }
   }
 
   override suspend fun getCustomRepoTags(): Set<String> {
@@ -113,6 +171,13 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
 
   override fun markPluginsAsDisabled(pluginIds: List<PluginId>) {
     awaitForResult { PluginManagerApi.getInstance().markPluginsAsDisabled(pluginIds) }
+  }
+
+  suspend fun disablePluginsWithDependencies(
+    pluginIds: List<PluginId>,
+    project: Project?,
+  ): ApplyPluginsStateResult {
+    return PluginManagerApi.getInstance().disablePluginsWithDependencies(pluginIds, project?.projectId())
   }
 
   override fun isPluginRequiresUltimateButItIsDisabled(sessionId: String, pluginId: PluginId): Boolean {
@@ -171,18 +236,6 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
     return PluginManagerApi.getInstance().loadErrors(sessionId, pluginIds)
   }
 
-  @OptIn(FlowPreview::class)
-  override fun connectToUpdateServiceWithCounter(sessionId: String, callback: (Int?) -> Unit): PluginUpdatesService {
-    service<BackendRpcCoroutineContext>().coroutineScope.launch {
-      durable {
-        PluginManagerApi.getInstance().subscribeToUpdatesCount(sessionId).debounce(100).collectLatest {
-          callback(it)
-        }
-      }
-    }
-    return RemotePluginUpdatesService(sessionId)
-  }
-
   override fun filterPluginsRequiringUltimateButItsDisabled(pluginIds: List<PluginId>): List<PluginId> {
     return awaitForResult { PluginManagerApi.getInstance().filterPluginsRequiresUltimateButItsDisabled(pluginIds) }
   }
@@ -207,6 +260,17 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
     return PluginManagerApi.getInstance().getCustomRepositoryPluginMap()
   }
 
+  override suspend fun getCustomPluginRepositories(): List<CustomPluginRepository> {
+    return PluginManagerApi.getInstance().getCustomPluginRepositoryIds().map { repositoryId ->
+      CustomPluginRepository(repositoryId, PluginSource.REMOTE)
+    }
+  }
+
+  override suspend fun loadCustomPluginRepository(repository: CustomPluginRepository): CustomPluginRepositoryLoadResult {
+    val result = PluginManagerApi.getInstance().loadCustomPluginRepository(repository.id)
+    return CustomPluginRepositoryLoadResult(result.plugins.withSource(), result.error, result.httpStatusCode)
+  }
+
   override fun hasPluginRequiresUltimateButItsDisabled(pluginIds: List<PluginId>): Boolean {
     return awaitForResult { PluginManagerApi.getInstance().hasPluginRequiresUltimateButItsDisabled(pluginIds) }
   }
@@ -219,7 +283,7 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
     return PluginInstallerApi.getInstance().prepareToUninstall(pluginsToUninstall)
   }
 
-  override suspend fun resetSession(sessionId: String, removeSession: Boolean, parentComponent: JComponent?): Map<PluginId, Boolean> {
+  override suspend fun resetSession(sessionId: String, removeSession: Boolean, parentComponent: JComponent?): ResetPluginsStateResult {
     return PluginInstallerApi.getInstance().resetSession(sessionId, removeSession)
   }
 
@@ -255,24 +319,52 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
     return awaitForResult { PluginManagerApi.getInstance().getAllPluginsTags() }
   }
 
-  override fun getAllVendors(): Set<String> {
-    return awaitForResult { PluginManagerApi.getInstance().getAllVendors() }
+  override suspend fun getMarketplaceTagCounts(): Map<String, Int> {
+    return PluginManagerApi.getInstance().getMarketplaceTagCounts()
+  }
+
+  override suspend fun getMarketplaceVendors(): Set<String> {
+    return PluginManagerApi.getInstance().getAllVendors()
   }
 
   override suspend fun updateDescriptorsForInstalledPlugins() {
-    service<BackendRpcCoroutineContext>().coroutineScope.launch {
+    launchRpcTask {
       PluginManagerApi.getInstance().updateDescriptorsForInstalledPlugins()
     }
   }
 
-  override suspend fun isNeedUpdate(pluginId: PluginId): Boolean {
-    return PluginManagerApi.getInstance().isNeedUpdate(pluginId)
-  }
-
   override suspend fun closeSession(sessionId: String) {
-    service<BackendRpcCoroutineContext>().coroutineScope.launch {
+    launchRpcTask {
       PluginManagerApi.getInstance().closeSession(sessionId)
     }
+  }
+
+  override suspend fun getPendingPluginUpdateSource(sessionId: String, pluginId: PluginId): PluginUpdateSource? {
+    return PluginManagerApi.getInstance().getPendingPluginUpdateSource(sessionId, pluginId)
+  }
+
+  override suspend fun getPendingPluginUpdateSources(sessionId: String, pluginIds: List<PluginId>): Map<PluginId, PluginUpdateSource> {
+    return PluginManagerApi.getInstance().getPendingPluginUpdateSources(sessionId, pluginIds)
+  }
+
+  override suspend fun setPendingPluginUpdateSourceInSession(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    PluginManagerApi.getInstance().setPendingPluginUpdateSourceInSession(sessionId, pluginId, pluginUpdateSource)
+  }
+
+  override suspend fun persistPluginUpdateSource(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    PluginManagerApi.getInstance().persistPluginUpdateSource(sessionId, pluginId, pluginUpdateSource)
+  }
+
+  override fun isPluginUpdateSourceVisibleInUI(): Boolean {
+    return awaitForResult {  PluginManagerApi.getInstance().isPluginUpdateSourceVisibleInUI() }
+  }
+
+  override fun isMissingUpdateSourceWarningEnabled(): Boolean {
+    return awaitForResult { PluginManagerApi.getInstance().isMissingUpdateSourceWarningEnabled() }
+  }
+
+  override suspend fun getAllPluginUpdateSources(): List<PluginUpdateSource> {
+    return PluginManagerApi.getInstance().getAllPluginUpdateSources()
   }
 
   private fun List<PluginUiModel>.withSource(): List<PluginUiModel> {
@@ -289,10 +381,31 @@ class BackendUiPluginManagerController() : UiPluginManagerController {
   private fun <T> awaitForResult(body: suspend () -> T): T {
     val deferred = CompletableDeferred<T>()
     service<BackendRpcCoroutineContext>().coroutineScope.launch(Dispatchers.IO) {
-      deferred.complete(body())
+      deferred.completeWith(runCatching {
+        body()
+      })
     }
     return runBlocking { deferred.await() }
   }
+
+  private fun launchRpcTask(block: suspend () -> Unit) {
+    service<BackendRpcCoroutineContext>().coroutineScope.launch {
+      try {
+        block()
+      }
+      catch (_: RpcClientDisconnectedException) {
+        // Fire-and-forget plugin manager RPC can race with frontend/backend disconnect.
+      }
+    }
+  }
+}
+
+private fun PluginDto.toInventoryEntry(): PluginInventoryEntry {
+  source = PluginSource.REMOTE
+  return PluginInventoryEntry(
+    model = this,
+    side = PluginSource.REMOTE,
+  )
 }
 
 

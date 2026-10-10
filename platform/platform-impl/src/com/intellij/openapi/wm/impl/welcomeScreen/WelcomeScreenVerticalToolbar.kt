@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.wm.impl.welcomeScreen
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionGroupWrapper
@@ -172,7 +173,7 @@ private class VerticalToolbarLayoutStrategy(
       width = maxOf(width, JBUI.scale(unscaledPreferredButtonWidth))
     }
 
-    val result = JBUI.size(width, height)
+    val result = Dimension(width, height)
     JBInsets.addTo(result, toolbar.component.insets)
     return result
   }
@@ -186,7 +187,7 @@ private class WelcomeScreenDisclosureButtonAction(
 ) : CustomComponentAction {
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent {
     val button = DisclosureButton()
-    button.arrowIcon = null
+    updateArrowIcon(button, presentation, getInlineActions(presentation))
     button.isOpaque = false
 
     if (type == WelcomeScreenToolbarType.FRAME) {
@@ -208,7 +209,7 @@ private class WelcomeScreenDisclosureButtonAction(
     component.text = presentation.text
     component.icon = presentation.icon ?: EmptyIcon.ICON_16
 
-    val inlineActions = presentation.getClientProperty(ActionUtil.INLINE_ACTIONS).orEmpty()
+    val inlineActions = getInlineActions(presentation)
     if (inlineActions.isNotEmpty()) {
       component.additionalAction = object : DisclosureButton.ActionListener {
         override fun actionTriggered(e: InputEvent?) {
@@ -219,8 +220,21 @@ private class WelcomeScreenDisclosureButtonAction(
     else {
       component.additionalAction = null
     }
+    updateArrowIcon(component, presentation, inlineActions)
     UIUtil.setEnabled(component, presentation.isEnabled, true)
   }
+
+  private fun updateArrowIcon(button: DisclosureButton, presentation: Presentation, inlineActions: List<AnAction>) {
+    val rightIcon = presentation.getClientProperty(WelcomeScreenActionsUtil.TEXT_BUTTON_RIGHT_ICON)
+    button.arrowIcon = when {
+      rightIcon != null -> rightIcon
+      @Suppress("DEPRECATION") presentation.getClientProperty("ChevronDown") != null -> AllIcons.General.ChevronDown
+      !presentation.isPopupGroup && inlineActions.isEmpty() -> null
+      else -> AllIcons.General.ChevronRight
+    }
+  }
+
+  private fun getInlineActions(presentation: Presentation): List<AnAction> = presentation.getClientProperty(ActionUtil.INLINE_ACTIONS).orEmpty()
 
   private fun performAction(component: JComponent, presentation: Presentation) {
     val dataContext = ActionToolbar.getDataContextFor(component)

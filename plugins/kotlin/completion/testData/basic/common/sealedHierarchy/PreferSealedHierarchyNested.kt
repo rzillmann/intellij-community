@@ -1,4 +1,4 @@
-// IGNORE_K1
+
 class A1
 class Z1
 class A2
@@ -18,10 +18,10 @@ fun f(foo: Foo) {
 }
 
 // WITH_ORDER
-// EXIST: Bar
-// EXIST: Baz
 // EXIST: BarImpl
 // EXIST: BazImpl
+// EXIST: Bar
+// EXIST: Baz
 // EXIST: Foo
 // EXIST: A1
 // EXIST: A2

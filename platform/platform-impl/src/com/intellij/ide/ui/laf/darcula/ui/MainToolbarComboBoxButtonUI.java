@@ -4,9 +4,12 @@ package com.intellij.ide.ui.laf.darcula.ui;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.ProjectWindowCustomizerService;
 import com.intellij.ide.ui.UISettings;
+import com.intellij.ide.ui.laf.darcula.DarculaNewUIUtil;
+import com.intellij.ide.ui.laf.darcula.DarculaUIUtil;
 import com.intellij.openapi.actionSystem.ex.ComboBoxAction;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.hover.HoverListener;
+import com.intellij.ui.paint.PaintUtil;
 import com.intellij.util.ui.JBInsets;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtilities;
@@ -26,10 +29,11 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 
 @ApiStatus.Internal
 public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
@@ -45,7 +49,7 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
   private static final @NotNull JBColor COLOR = JBColor.namedColor("MainToolbar.Dropdown.background", JBColor.foreground());
   private static final Object HOVER_PROP = "MainToolbarComboBoxButtonUI.isHovered";
 
-  private final HoverListener listener = new HoverListener() {
+  private final HoverListener hoverListener = new HoverListener() {
 
     @Override
     public void mouseEntered(@NotNull Component component, int x, int y) {
@@ -65,6 +69,18 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
     public void mouseMoved(@NotNull Component component, int x, int y) {}
   };
 
+  private final FocusAdapter focusListener = new FocusAdapter() {
+    @Override
+    public void focusGained(FocusEvent e) {
+      e.getComponent().repaint();
+    }
+
+    @Override
+    public void focusLost(FocusEvent e) {
+      e.getComponent().repaint();
+    }
+  };
+
   @Override
   public void installUI(JComponent c) {
     c.setForeground(JBColor.namedColor("MainToolbar.Dropdown.foreground", JBColor.foreground()));
@@ -75,13 +91,15 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
     c.setBorder(border);
     c.setOpaque(true);
 
-    listener.addTo(c);
+    hoverListener.addTo(c);
+    c.addFocusListener(focusListener);
   }
 
   @Override
   public void uninstallUI(JComponent c) {
     super.uninstallUI(c);
-    listener.removeFrom(c);
+    hoverListener.removeFrom(c);
+    c.removeFocusListener(focusListener);
   }
 
   @Override
@@ -90,6 +108,7 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
 
     if (c.isOpaque()) paintBackground(g, button, button.getBackground());
     if (button.isEnabled() && button.getClientProperty(HOVER_PROP) == Boolean.TRUE) paintHover(g, button);
+    if (button.isFocusOwner()) paintFocusBorder(g, button);
     paintContents(g, button);
   }
 
@@ -105,8 +124,7 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
     }
     String text = layout(button, button.getText(), button.getIcon(), fm, width, height);
 
-    Graphics g2 = g.create();
-    try {
+    PaintUtil.useCopy(g, g2 -> {
       g2.setColor(button.getForeground());
       if (button.getIcon() != null) {
         paintIcon(g, button, iconRect);
@@ -128,10 +146,7 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
         int y = height / 2 - EXPAND_ICON.getIconHeight() / 2;
         EXPAND_ICON.paintIcon(button, g2, x, y);
       }
-    }
-    finally {
-      g2.dispose();
-    }
+    });
   }
 
   //@Override
@@ -171,8 +186,7 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
   }
 
   private static void doFill(Graphics g, JComponent c, Color color, boolean rounded) {
-    Graphics2D g2 = (Graphics2D)g.create();
-    try {
+    PaintUtil.useCopy(g, g2 -> {
       g2.setColor(color);
       Rectangle bounds = c.getVisibleRect();
       if (rounded) {
@@ -184,8 +198,12 @@ public final class MainToolbarComboBoxButtonUI extends DarculaButtonUI {
       else {
         g2.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
       }
-    } finally {
-      g2.dispose();
-    }
+    });
+  }
+
+  private static void paintFocusBorder(Graphics g, ComboBoxAction.ComboBoxButton button) {
+    DarculaNewUIUtil.INSTANCE.drawRoundedRectangle(g, button.getVisibleRect(), JBUI.CurrentTheme.Focus.focusColor(),
+                                                   JBUI.CurrentTheme.MainToolbar.Dropdown.hoverArc().getFloat(),
+                                                   DarculaUIUtil.BW.getFloat());
   }
 }

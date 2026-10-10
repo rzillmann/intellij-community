@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2.poetry
 
-import com.intellij.ide.util.PropertiesComponent
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.BaseState
 import com.intellij.openapi.components.SerializablePersistentStateComponent
@@ -14,15 +14,20 @@ import com.intellij.openapi.observable.properties.ObservableProperty
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.ui.validation.DialogValidationRequestor
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.python.community.impl.poetry.common.poetryPath
+import com.intellij.platform.util.progress.withProgressText
+import com.intellij.python.community.impl.poetry.backend.PoetryPyTool
+import com.intellij.python.pytools.backend.PyTool
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.bindSelected
-import com.jetbrains.python.PyBundle
+import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.newProjectWizard.collector.PythonNewProjectWizardCollector
 import com.jetbrains.python.poetry.PoetryPyProjectTomlPythonVersionsService
 import com.jetbrains.python.sdk.add.v2.CustomNewEnvironmentCreator
+import com.jetbrains.python.sdk.add.v2.EelOrTarget
+import com.jetbrains.python.sdk.add.v2.FileSystem
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.add.v2.PythonInterpreterSelectionMethod.SELECT_EXISTING
 import com.jetbrains.python.sdk.add.v2.PythonMutableTargetAddInterpreterModel
@@ -34,7 +39,7 @@ import com.jetbrains.python.sdk.add.v2.VenvExistenceValidationState.Error
 import com.jetbrains.python.sdk.add.v2.VenvExistenceValidationState.Invisible
 import com.jetbrains.python.sdk.add.v2.getBasePath
 import com.jetbrains.python.sdk.add.v2.getOrInstallBasePython
-import com.jetbrains.python.sdk.add.v2.savePathForEelOnly
+import com.jetbrains.python.sdk.add.v2.pathHolder
 import com.jetbrains.python.sdk.poetry.configurePoetryEnvironment
 import com.jetbrains.python.sdk.poetry.createNewPoetrySdk
 import com.jetbrains.python.statistics.InterpreterType
@@ -52,13 +57,23 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
   model: PythonMutableTargetAddInterpreterModel<P>,
   private val module: Module?,
   errorSink: ErrorSink,
-) : CustomNewEnvironmentCreator<P>("poetry", model, errorSink) {
+) : CustomNewEnvironmentCreator<P>(model, errorSink) {
   override val interpreterType: InterpreterType = InterpreterType.POETRY
+  override val pyTool: PyTool = PoetryPyTool.getInstance()
+  override val pyToolPresentableName: String = "Poetry"
   override val toolValidator: ToolValidator<P> = model.poetryViewModel.toolValidator
-  override val installationVersion: String = "1.8.0"
   override val toolExecutable: ObservableProperty<ValidatedPath.Executable<P>?> = model.poetryViewModel.poetryExecutable
   override val toolExecutablePersister: suspend (P) -> Unit = { pathHolder ->
-    savePathForEelOnly(pathHolder) { path -> PropertiesComponent.getInstance().poetryPath = path.toString() }
+    model.fileSystem.persistCustomToolPath(pathHolder, pyTool)
+  }
+
+  /**
+   * Whether this machine can hold an in-project `.venv`: an Eel machine can, a legacy target cannot. Poetry creates the
+   * in-project environment in the project directory, which is local to the Eel machine only.
+   */
+  private val inProjectEnvSupported: Boolean = when (model.fileSystem.eelOrTarget) {
+    is EelOrTarget.IsEel -> true
+    is EelOrTarget.IsTarget -> false
   }
 
   private val isInProjectEnvFlow = MutableStateFlow(service<PoetryConfigService>().state.isInProjectEnv)
@@ -73,7 +88,7 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
 
   override fun setupUI(panel: Panel, validationRequestor: DialogValidationRequestor) {
     super.setupUI(panel, validationRequestor)
-    addInProjectCheckbox(panel)
+    if (inProjectEnvSupported) addInProjectCheckbox(panel)
   }
 
   override fun onShown(scope: CoroutineScope) {
@@ -96,7 +111,7 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
       model.projectPathFlows.projectPathWithDefault
         .combine(isInProjectEnvFlow) { p, i -> Pair(p, i) }
         .collect { (path, isInProjectEnv) ->
-          if (!isInProjectEnv) {
+          if (!inProjectEnvSupported || !isInProjectEnv) {
             venvExistenceValidationState.set(Invisible)
             return@collect
           }
@@ -113,19 +128,26 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
     }
   }
 
-  override suspend fun setupEnvSdk(moduleBasePath: Path): PyResult<Sdk> {
+  override suspend fun setupEnvSdk(moduleOrProject: ModuleOrProject, moduleBasePath: Path): PyResult<PythonInterpreter> {
     val basePythonBinaryPath = model.getOrInstallBasePython()
+                               ?: return PyResult.localizedError(message("python.sdk.provided.path.is.invalid", null))
+    val poetryExecutable = model.poetryViewModel.poetryExecutable.get()?.pathHolder?.getOr { return it }
+                           ?: return PyResult.localizedError(message("sdk.create.custom.poetry.error.poetry.executable.path.is.not.valid"))
 
-    service<PoetryConfigService>().updateExistingPoetryToml(moduleBasePath)
-    return when (basePythonBinaryPath) {
-      is PathHolder.Eel -> createNewPoetrySdk(
+    service<PoetryConfigService>().updateExistingPoetryToml(moduleBasePath, model.fileSystem, poetryExecutable)
+    return withProgressText(message("python.sdk.progress.poetry.creating")) {
+      createNewPoetrySdk(
+        moduleOrProject = moduleOrProject,
         moduleBasePath = moduleBasePath,
-        basePythonBinaryPath = basePythonBinaryPath.path,
+        basePythonBinaryPath = basePythonBinaryPath,
+        fileSystem = model.fileSystem,
+        poetryExecutable = poetryExecutable,
         installPackages = false,
         errorSink = errorSink,
-        inProjectEnv = isInProjectEnvFlow.value,
+        // The saved choice is shared by all machines, so a target ignores it.
+        inProjectEnv = inProjectEnvSupported && isInProjectEnvFlow.value,
+        targetPanelExtension = model.state.targetPanelExtension.get(),
       )
-      else -> PyResult.localizedError(PyBundle.message("target.is.not.supported", basePythonBinaryPath))
     }
   }
 
@@ -143,7 +165,7 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
   private fun addInProjectCheckbox(panel: Panel) {
     with(panel) {
       row("") {
-        checkBox(PyBundle.message("python.sdk.poetry.dialog.add.new.environment.in.project.checkbox"))
+        checkBox(message("python.sdk.poetry.dialog.add.new.environment.in.project.checkbox"))
           .bindSelected(isInProjectEnvProp)
       }
     }
@@ -152,18 +174,27 @@ internal class EnvironmentCreatorPoetry<P : PathHolder>(
 
 @Service(Service.Level.APP)
 @State(name = "PyPoetrySettings", storages = [Storage("pyPoetrySettings.xml")])
-private class PoetryConfigService :
+internal class PoetryConfigService :
   SerializablePersistentStateComponent<PoetryConfigService.PyPoetrySettingsState>(PyPoetrySettingsState()) {
   class PyPoetrySettingsState : BaseState() {
     var isInProjectEnv = false
   }
 
-  suspend fun updateExistingPoetryToml(moduleBasePath: Path) {
+  suspend fun <P : PathHolder> updateExistingPoetryToml(
+    moduleBasePath: Path,
+    fileSystem: FileSystem<P>,
+    poetryExecutable: P?,
+  ) {
     val poetryTomlExists = withContext(Dispatchers.IO) {
       moduleBasePath.resolve("poetry.toml").exists()
     }
     if (poetryTomlExists) {
-      configurePoetryEnvironment(moduleBasePath, "virtualenvs.in-project", state.isInProjectEnv.toString(), "--local")
+      configurePoetryEnvironment(
+        modulePath = moduleBasePath,
+        fileSystem = fileSystem,
+        poetryExecutable = poetryExecutable,
+        "virtualenvs.in-project", state.isInProjectEnv.toString(), "--local",
+      )
     }
   }
 }

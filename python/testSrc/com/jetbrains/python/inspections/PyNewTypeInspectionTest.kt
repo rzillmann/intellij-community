@@ -1,8 +1,13 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
+import com.jetbrains.python.allure.Layers
+import com.jetbrains.python.allure.Subsystems
+
 import com.jetbrains.python.fixtures.PyInspectionTestCase
 
+@Subsystems.Inspections
+@Layers.Functional
 class PyNewTypeInspectionTest : PyInspectionTestCase() {
   fun testNewTypeCannotBeSubclassed() {
     doTestByText(
@@ -67,6 +72,18 @@ class PyNewTypeInspectionTest : PyInspectionTestCase() {
         NewType7 = NewType("NewType7", list[int])
         T = TypeVar("T")
         NewType8 = NewType("NewType8", <warning descr="NewType cannot be generic">list[T]</warning>)
+      """.trimIndent()
+    )
+  }
+
+  // PY-88802
+  fun testFloatAndComplexClassReferencesAsNewTypeBases() {
+    doTestByText(
+      """
+        from typing import NewType
+
+        UserId = NewType("UserId", float)
+        ComplexId = NewType("ComplexId", complex)
       """.trimIndent()
     )
   }

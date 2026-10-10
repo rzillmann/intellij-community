@@ -1,18 +1,18 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.OptionalIntEntity
@@ -23,20 +23,11 @@ import com.intellij.platform.workspace.storage.testEntities.entities.OptionalInt
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class OptionalIntEntityImpl(private val dataSource: OptionalIntEntityData) : OptionalIntEntity, WorkspaceEntityBase(dataSource) {
 
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
-
   override val data: Int?
     get() {
       readField("data")
       return dataSource.data
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -44,38 +35,14 @@ internal class OptionalIntEntityImpl(private val dataSource: OptionalIntEntityDa
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: OptionalIntEntityData?) : ModifiableWorkspaceEntityBase<OptionalIntEntity, OptionalIntEntityData>(
-    result), OptionalIntEntityBuilder {
+  internal class Builder(result: OptionalIntEntityData?) : ModifiableWorkspaceEntityBase<OptionalIntEntity, OptionalIntEntityData>(result),
+                                                           OptionalIntEntityBuilder {
     internal constructor() : this(OptionalIntEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity OptionalIntEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -83,17 +50,16 @@ internal class OptionalIntEntityImpl(private val dataSource: OptionalIntEntityDa
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     // Relabeling code, move information from dataSource to this builder
     override fun relabel(dataSource: WorkspaceEntity, parents: Set<WorkspaceEntity>?) {
       dataSource as OptionalIntEntity
       if (this.entitySource != dataSource.entitySource) this.entitySource = dataSource.entitySource
-      if (this.data != dataSource?.data) this.data = dataSource.data
+      if (this.data != dataSource.data) this.data = dataSource.data
       updateChildToParentReferences(parents)
     }
-
 
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
@@ -101,9 +67,7 @@ internal class OptionalIntEntityImpl(private val dataSource: OptionalIntEntityDa
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var data: Int??
       get() = getEntityData().data
       set(value) {
@@ -119,29 +83,10 @@ internal class OptionalIntEntityImpl(private val dataSource: OptionalIntEntityDa
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class OptionalIntEntityData : WorkspaceEntityData<OptionalIntEntity>() {
   var data: Int? = null
-
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<OptionalIntEntity> {
-    val modifiable = OptionalIntEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): OptionalIntEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = OptionalIntEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): OptionalIntEntity = OptionalIntEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<OptionalIntEntity, *> = OptionalIntEntityImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.OptionalIntEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.OptionalIntEntity") as EntityMetadata
   }
 
   override fun getEntityInterface(): Class<out WorkspaceEntity> {
@@ -162,9 +107,7 @@ internal class OptionalIntEntityData : WorkspaceEntityData<OptionalIntEntity>() 
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as OptionalIntEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.data != other.data) return false
     return true
@@ -173,9 +116,7 @@ internal class OptionalIntEntityData : WorkspaceEntityData<OptionalIntEntity>() 
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as OptionalIntEntityData
-
     if (this.data != other.data) return false
     return true
   }

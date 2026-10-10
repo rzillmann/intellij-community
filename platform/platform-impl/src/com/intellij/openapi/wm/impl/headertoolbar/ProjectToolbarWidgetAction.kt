@@ -14,6 +14,7 @@ import com.intellij.ide.UpdatesInfoProviderManager
 import com.intellij.ide.impl.ProjectUtilCore
 import com.intellij.ide.plugins.newui.ListPluginComponent
 import com.intellij.ide.userScaledProjectIconSize
+import com.intellij.ide.welcomeScreen.WelcomeUtils
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
@@ -40,6 +41,7 @@ import com.intellij.openapi.ui.popup.util.PopupUtil
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.wm.impl.ExpandableComboAction
 import com.intellij.openapi.wm.impl.ToolbarComboButton
 import com.intellij.openapi.wm.impl.ToolbarComboButtonModel
@@ -96,6 +98,7 @@ import kotlin.io.path.invariantSeparatorsPathString
 
 private const val MAX_RECENT_COUNT = 100
 private val projectKey = Key.create<Project>("project-widget-project")
+private val showChevronKey = Key.create<Boolean>("project-widget-show-chevron")
 
 internal class DefaultOpenProjectSelectionPredicateSupplier : OpenProjectSelectionPredicateSupplier {
   override fun getPredicate(): Predicate<AnAction> {
@@ -116,8 +119,12 @@ internal class DefaultOpenProjectSelectionPredicateSupplier : OpenProjectSelecti
 @ApiStatus.Internal
 open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
   override fun createPopup(event: AnActionEvent): JBPopup? {
-    val step = createStep(createActionGroup(event), event.dataContext)
-    return event.project?.let { createPopup(it = it, step = step) }
+    val project = event.project
+    if (project == null) return null
+    val group = createActionGroup(event)
+    if (group.childrenCount == 0) return null
+    val step = createStep(group, event.dataContext)
+    return createPopup(project = project, step = step)
   }
 
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -151,38 +158,62 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
     val widget = component as? ToolbarComboButton ?: return
     widget.isOpaque = false
     widget.positionListeners?.setProjectFromPresentation(presentation)
+    widget.showChevron = presentation.getClientProperty(showChevronKey) ?: false
   }
 
   override fun update(e: AnActionEvent) {
-    val project = e.project
+    val eventProject = e.project
+    val project = eventProject ?: e.getData(IdeFrame.KEY)?.project // we can handle not yet fully-initialized projects
     val projectName = project?.name ?: ""
+    val projectInitialized = eventProject != null
+
     e.presentation.setText(projectName, false)
-    e.presentation.description = FileUtil.getLocationRelativeToUserHome(project?.guessProjectDir()?.path) ?: projectName
     e.presentation.putClientProperty(projectKey, project)
-    val icons = buildList {
-      UpdatesInfoProviderManager.getInstance().getUpdateIcons().let { updateIcons ->
-        for (icon in updateIcons) {
-          if (isNotEmpty()) {
-            addGap()
-          }
-          add(icon)
+    if (projectInitialized) { // compute paths only for fully initialized projects
+      e.presentation.description = FileUtil.getLocationRelativeToUserHome(project?.guessProjectDir()?.path) ?: projectName
+    }
+
+    if (projectName.isNotEmpty()) { // chevron appears only when project ready
+      e.presentation.putClientProperty(
+        showChevronKey,
+        !hideProjectSwitching(e) || UpdatesInfoProviderManager.getInstance().getUpdateActions().isNotEmpty())
+    }
+
+    if (project != null) {
+      val customizer = ProjectWindowCustomizerService.getInstance()
+      if (!projectInitialized) {
+        // not yet fully initialized project, draw good enough icon
+        if (customizer.isAvailable()) {
+          e.presentation.icon = customizer.getProjectIcon(project)
         }
       }
+      else {
+        val icons = buildList {
+          UpdatesInfoProviderManager.getInstance().getUpdateIcons().let { updateIcons ->
+            for (icon in updateIcons) {
+              if (isNotEmpty()) {
+                addGap()
+              }
+              add(icon)
+            }
+          }
 
-      val customizer = ProjectWindowCustomizerService.getInstance()
-      if (project != null && customizer.isAvailable()) {
-        if (isNotEmpty()) addGap()
-        add(customizer.getProjectIcon(project))
+          if (customizer.isAvailable()) {
+            if (isNotEmpty()) addGap()
+            add(customizer.getProjectIcon(project))
+          }
+        }
+        e.presentation.icon = when (icons.size) {
+          0 -> null
+          1 -> icons.single()
+          else -> IconManager.getInstance().createRowIcon(*icons.toTypedArray())
+        }
       }
     }
-    e.presentation.icon = when (icons.size) {
-      0 -> null
-      1 -> icons.single()
-      else -> IconManager.getInstance().createRowIcon(*icons.toTypedArray())
-    }
+
   }
 
-  private fun createPopup(it: Project, step: ListPopupStep<PopupFactoryImpl.ActionItem>): ListPopup {
+  private fun createPopup(project: Project, step: ListPopupStep<PopupFactoryImpl.ActionItem>): ListPopup {
     val widgetRenderer = ProjectWidgetRenderer()
     val renderer = Function<ListCellRenderer<Any>, ListCellRenderer<out Any>> { base ->
       ListCellRenderer<PopupFactoryImpl.ActionItem> { list, value, index, isSelected, cellHasFocus ->
@@ -202,7 +233,7 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
       }
     }
 
-    val result = JBPopupFactory.getInstance().createListPopup(it, step, renderer)
+    val result = JBPopupFactory.getInstance().createListPopup(project, step, renderer)
 
     if (result is ListPopupImpl) {
       ClientProperty.put(result.list, AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true)
@@ -224,7 +255,10 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
     popupStep.updateStepItems(listPopup.list)
   }
 
-  private fun createActionGroup(initEvent: AnActionEvent): ActionGroup {
+  private fun hideProjectSwitching(e: AnActionEvent): Boolean =
+    ProjectWidgetActionsFilter.EP_NAME.extensionList.any { it.shouldHideProjectSwitchingActions(e) }
+
+  private fun createActionGroup(initEvent: AnActionEvent): DefaultActionGroup {
     val result = DefaultActionGroup()
 
     UpdatesInfoProviderManager.getInstance()
@@ -235,22 +269,32 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
         result.addSeparator()
       }
 
-    val group = ActionManager.getInstance().getAction("ProjectWidget.Actions") as ActionGroup
-    result.addAll(group.getChildren(initEvent).asList())
-    val openProjectsPredicate = OpenProjectSelectionPredicateSupplier.getInstance().getPredicate()
-    val actionsMap = RecentProjectListActionProvider.getInstance().getActions(initEvent.project)
-      .asSequence()
-      .take(MAX_RECENT_COUNT)
-      .groupBy { openProjectsPredicate.test(it) }
+    if (!hideProjectSwitching(initEvent)) {
+      val group = ActionManager.getInstance().getAction("ProjectWidget.Actions") as ActionGroup
+      result.addAll(group.getChildren(initEvent).asList())
 
-    actionsMap.get(true)?.let {
-      result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.open.projects"))
-      result.addAll(it)
-    }
+      WelcomeUtils.addWelcomeProjectNewAction(initEvent, initEvent.project, result)
 
-    actionsMap.get(false)?.let {
-      result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.recent.projects"))
-      result.addAll(it)
+      WelcomeUtils.getGotoWelcomeProjectAction()?.let {
+        result.addSeparator()
+        result.add(it)
+      }
+
+      val openProjectsPredicate = OpenProjectSelectionPredicateSupplier.getInstance().getPredicate()
+      val actionsMap = RecentProjectListActionProvider.getInstance().getActions(initEvent.project)
+        .asSequence()
+        .take(MAX_RECENT_COUNT)
+        .groupBy { openProjectsPredicate.test(it) }
+
+      actionsMap.get(true)?.let {
+        result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.open.projects"))
+        result.addAll(it)
+      }
+
+      actionsMap.get(false)?.let {
+        result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.recent.projects"))
+        result.addAll(it)
+      }
     }
 
     return result

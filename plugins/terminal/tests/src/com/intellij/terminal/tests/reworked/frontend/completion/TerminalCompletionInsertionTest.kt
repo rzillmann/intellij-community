@@ -12,6 +12,7 @@ import org.jetbrains.plugins.terminal.block.completion.TerminalCommandCompletion
 import org.jetbrains.plugins.terminal.block.completion.spec.ShellCommandSpec
 import org.jetbrains.plugins.terminal.block.completion.spec.ShellCompletionSuggestion
 import org.jetbrains.plugins.terminal.session.impl.TerminalStartupOptionsImpl
+import org.jetbrains.plugins.terminal.startup.TerminalProcessType
 import org.jetbrains.plugins.terminal.view.TerminalOffset
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,6 +69,44 @@ internal class TerminalCompletionInsertionTest : BasePlatformTestCase() {
                 insertValue("someCustomInsertValue")
               },
               ShellCompletionSuggestion("figures")
+            )
+          }
+        }
+      }
+      subcommand("insert-value-no-escape") {
+        argument {
+          suggestions {
+            listOf(
+              ShellCompletionSuggestion("files") {
+                priority(100)
+                insertValue("files '{cursor}'")
+              },
+              ShellCompletionSuggestion("figures")
+            )
+          }
+        }
+      }
+      subcommand("insert-value-control-chars") {
+        argument {
+          suggestions {
+            listOf(
+              ShellCompletionSuggestion("files") {
+                priority(100)
+                insertValue("a${KILL_LINE}b")
+              },
+              ShellCompletionSuggestion("figures")
+            )
+          }
+        }
+      }
+      subcommand("control-chars") {
+        argument {
+          suggestions {
+            listOf(
+              ShellCompletionSuggestion("zzbeta${KILL_LINE}id$ACCEPT_LINE") {
+                priority(100)
+              },
+              ShellCompletionSuggestion("zzalpha")
             )
           }
         }
@@ -195,11 +234,78 @@ internal class TerminalCompletionInsertionTest : BasePlatformTestCase() {
     fixture.assertOutputModelState(expectedText, expectedCursorOffset)
   }
 
+  @Test
+  fun `test insert value is inserted unescaped`() = doTest { fixture ->
+    fixture.type("test_cmd insert-value-no-escape fi")
+    fixture.callCompletionPopup()
+    val lookup = fixture.getActiveLookup() ?: error("No active lookup")
+    assertThat(lookup.items.map { it.lookupString })
+      .hasSameElementsAs(listOf("figures", "files"))
+    assertThat(lookup.currentItem?.lookupString)
+      .isEqualTo("files")
+
+    fixture.insertSelectedItem()
+
+    val expectedText = "test_cmd insert-value-no-escape files ''"
+    val expectedCursorOffset = TerminalOffset.of(expectedText.length.toLong() - 1)
+    fixture.assertOutputModelState(expectedText, expectedCursorOffset)
+  }
+
+  @Test
+  fun `test control characters are escaped on insertion`() = doTest { fixture ->
+    fixture.type("test_cmd control-chars zz")
+    fixture.callCompletionPopup()
+    val lookup = fixture.getActiveLookup() ?: error("No active lookup")
+    assertThat(lookup.currentItem?.lookupString)
+      .isEqualTo("zzbeta${KILL_LINE}id$ACCEPT_LINE")
+
+    fixture.insertSelectedItem()
+
+    val expectedText = """test_cmd control-chars zzbeta$'\025'id$'\017'"""
+    val expectedCursorOffset = TerminalOffset.of(expectedText.length.toLong())
+    fixture.assertOutputModelState(expectedText, expectedCursorOffset)
+  }
+
+  // PowerShell wraps the token in single quotes, where a control character has no literal form.
+  @Test
+  fun `test control characters are removed on insertion (Windows)`() {
+    doTest(isPowerShell = true) { fixture ->
+      fixture.type("test_cmd control-chars zz")
+      fixture.callCompletionPopup()
+      val lookup = fixture.getActiveLookup() ?: error("No active lookup")
+      assertThat(lookup.currentItem?.lookupString)
+        .isEqualTo("zzbeta${KILL_LINE}id$ACCEPT_LINE")
+
+      fixture.insertSelectedItem()
+
+      val expectedText = "test_cmd control-chars 'zzbetaid'"
+      val expectedCursorOffset = TerminalOffset.of(expectedText.length.toLong() - 1)
+      fixture.assertOutputModelState(expectedText, expectedCursorOffset)
+    }
+  }
+
+  // A custom insert value is the final shell text. `$'...'` is an escape only outside quotes, and this
+  // path cannot know the quoting, so the control character is removed instead.
+  @Test
+  fun `test control characters are removed from an insert value that skips escaping`() = doTest { fixture ->
+    fixture.type("test_cmd insert-value-control-chars fi")
+    fixture.callCompletionPopup()
+    val lookup = fixture.getActiveLookup() ?: error("No active lookup")
+    assertThat(lookup.currentItem?.lookupString)
+      .isEqualTo("files")
+
+    fixture.insertSelectedItem()
+
+    val expectedText = "test_cmd insert-value-control-chars ab"
+    val expectedCursorOffset = TerminalOffset.of(expectedText.length.toLong())
+    fixture.assertOutputModelState(expectedText, expectedCursorOffset)
+  }
+
   private suspend fun TerminalCompletionFixture.assertOutputModelState(
     expectedText: String,
     expectedCursorOffset: TerminalOffset,
   ) {
-    val conditionMet = awaitOutputModelState(3.seconds) { model ->
+    val conditionMet = awaitOutputModelState(3.seconds, waitAdditionally = true) { model ->
       val text = model.getText(model.startOffset, model.endOffset).toString()
       expectedText == text && model.cursorOffset == expectedCursorOffset
     }
@@ -223,6 +329,7 @@ internal class TerminalCompletionInsertionTest : BasePlatformTestCase() {
         shellCommand = if (isPowerShell) listOf("powershell.exe") else listOf("/bin/zsh", "--login", "-i"),
         workingDirectory = "fakeDir",
         envVariables = emptyMap(),
+        processType = TerminalProcessType.SHELL,
         pid = null,
       )
       val session = EchoingTerminalSession(startupOptions, fixtureScope.childScope("EchoingTerminalSession"))

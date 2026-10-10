@@ -18,6 +18,7 @@ import com.intellij.openapi.observable.properties.ObservableMutableProperty
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.Badge
 import com.intellij.ui.components.JBHtmlPane
 import com.intellij.ui.components.JBHtmlPaneConfiguration
 import com.intellij.ui.components.JBHtmlPaneStyleConfiguration
@@ -31,8 +32,8 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.gridLayout.UnscaledGaps
 import com.intellij.util.ui.JBDimension
 import com.intellij.util.ui.JBUI
-import org.jetbrains.plugins.terminal.TERMINAL_CONFIGURABLE_ID
 import org.jetbrains.plugins.terminal.TerminalBundle
+import org.jetbrains.plugins.terminal.TerminalUtil
 import org.jetbrains.plugins.terminal.block.util.TerminalDataContextUtils.isOutputModelEditor
 import java.awt.event.KeyEvent
 import javax.swing.JComponent
@@ -79,7 +80,7 @@ internal class TerminalLookupBottomPanelProvider : LookupBottomPanelProvider {
   }
 
   private fun Row.promotion() {
-    icon(AllIcons.General.New_badge)
+    icon(Badge.new)
       .align(AlignY.CENTER)
       .customize(UnscaledGaps(right = 6))
 
@@ -183,7 +184,7 @@ internal class TerminalCommandCompletionSettingsAction : DumbAwareAction(
 
     ShowSettingsUtilImpl.showSettingsDialog(
       project,
-      idToSelect = TERMINAL_CONFIGURABLE_ID,
+      idToSelect = TerminalUtil.TERMINAL_CONFIGURABLE_ID,
       filter = TerminalBundle.message("terminal.command.completion")
     )
   }
@@ -239,7 +240,7 @@ private class ShortcutHintTextState(
   private fun calculateHintText(): String {
     val selectedItem = lookup.currentItem ?: return defaultText()
     val typedPrefix = lookup.itemPattern(selectedItem)
-    return if (canExecuteWithChosenItem(selectedItem.lookupString, typedPrefix)) {
+    return if (canExecuteWithChosenItem(selectedItem, typedPrefix)) {
       executeText()
     }
     else defaultText()

@@ -1,25 +1,19 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.diagnostic
 
 import com.intellij.featureStatistics.fusCollectors.LifecycleUsageTriggerCollector
-import com.intellij.ide.plugins.IdeaPluginDescriptor
-import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.ide.plugins.PluginUtil
-import com.intellij.idea.AppMode
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.diagnostic.ExceptionWithAttachments
-import com.intellij.openapi.diagnostic.IdeaLoggingEvent
+import com.intellij.openapi.diagnostic.IdeaLogRecord
 import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments
-import com.intellij.openapi.updateSettings.impl.UpdateCheckerFacade
-import com.intellij.openapi.updateSettings.impl.UpdateSettings
+import com.intellij.openapi.diagnostic.UnhandledExceptionKind
 import com.intellij.util.ExceptionUtil
 import com.intellij.util.io.pagecache.impl.Throttler
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import java.util.ArrayDeque
@@ -32,33 +26,45 @@ import java.util.logging.LogRecord
 @ApiStatus.Internal
 class DialogAppender : Handler() {
   private val MAX_EARLY_LOGGING_EVENTS = 20
-  private val NOTIFICATIONS_ENABLED = System.getProperty("idea.fatal.error.notification") != "disabled"
-
-  @OptIn(ExperimentalCoroutinesApi::class)
-  private val context = Dispatchers.IO.limitedParallelism(1) + CoroutineName("DialogAppender")
 
   private var earlyEventCounter = 0
-  private val earlyEvents = ArrayDeque<Pair<String?, Throwable>>()
+  private val earlyEvents = ArrayDeque<Entry>()
   private var loggerBroken = AtomicBoolean(false)
-  private val pluginUpdateScheduled = AtomicBoolean(false)
+  private val queue = Channel<Message>(Channel.UNLIMITED)
+
+  private sealed interface Message
+  /** An error that goes to the message pool. [throwable] is the real cause. See IJPL-254578. */
+  private class Entry(val message: String?, val throwable: Throwable, val unhandledExceptionKind: UnhandledExceptionKind) : Message
+  private class Barrier(val future: CompletableDeferred<Unit>) : Message
+
+  init {
+    @Suppress("RAW_SCOPE_CREATION") // DialogAppender is a process-wide root logger handler.
+    CoroutineScope(SupervisorJob() + CoroutineName("DialogAppender")).launch {
+      for (item in queue) {
+        when (item) {
+          is Entry -> processEvent(item)
+          is Barrier -> item.future.complete(Unit)
+        }
+      }
+    }
+  }
 
   override fun publish(event: LogRecord) {
-    if (
-      event.level.intValue() < Level.SEVERE.intValue() ||
-      loggerBroken.get() ||
-      (AppMode.isCommandLine() && !ApplicationManagerEx.isInIntegrationTest())
-    ) return
+    if (event.level.intValue() < Level.SEVERE.intValue() || loggerBroken.get()) return
 
     val throwable = event.thrown ?: return
+    // `JulLogger` drops the `UnhandledException` wrapper and puts the kind here. See IJPL-254578.
+    val kind = (event as? IdeaLogRecord)?.unhandledExceptionKind ?: UnhandledExceptionKind.HANDLED
+    val entry = Entry(event.message, throwable, kind)
     synchronized(this) {
       if (LoadingState.APP_READY.isOccurred) {
         processEarlyEventsIfNeeded()
-        queueEvent(event.message, throwable)
+        queue.trySend(entry)
       }
       else {
         earlyEventCounter++
         if (earlyEvents.size < MAX_EARLY_LOGGING_EVENTS) {
-          earlyEvents.add(event.message to throwable)
+          earlyEvents.add(entry)
         }
       }
     }
@@ -68,9 +74,9 @@ class DialogAppender : Handler() {
     if (earlyEventCounter == 0) return
 
     while (true) {
-      val (message, throwable) = earlyEvents.poll() ?: break
+      val entry = earlyEvents.poll() ?: break
       earlyEventCounter--
-      queueEvent(message, throwable)
+      queue.trySend(entry)
     }
 
     if (earlyEventCounter > 0) {
@@ -79,20 +85,14 @@ class DialogAppender : Handler() {
     }
   }
 
-  @OptIn(DelicateCoroutinesApi::class)
-  private fun queueEvent(message: String?, throwable: Throwable) {
-    GlobalScope.launch(context) {
-      processEvent(message, throwable)
-    }
-  }
-
   private val oomReportsThrottler = Throttler(100, SECONDS)
 
-  private fun processEvent(message: String?, throwable: Throwable) {
+  private suspend fun processEvent(entry: Entry) {
     try {
       val app = ApplicationManager.getApplication()
       if (app == null || app.isExitInProgress || app.isDisposed()) return
 
+      val throwable = entry.throwable
       val oomErrorKind = DefaultIdeaErrorLogger.getOOMErrorKind(throwable)
       if (oomErrorKind != null) {
         val shouldNotify = synchronized(oomReportsThrottler) {
@@ -103,13 +103,12 @@ class DialogAppender : Handler() {
         }
       }
       else {
-        val plugin = findPlugin(throwable)
-        if (app.isInternal() || NOTIFICATIONS_ENABLED || showPluginError(throwable, message, plugin)) {
-          val withAttachments = ExceptionUtil.causeAndSuppressed(throwable, ExceptionWithAttachments::class.java).toList()
-          val message = withAttachments.asSequence().filterIsInstance<RuntimeExceptionWithAttachments>().firstOrNull()?.userMessage ?: message
-          val attachments = withAttachments.asSequence().flatMap { it.attachments.asSequence() }.toList()
-          MessagePool.getInstance().addIdeFatalMessage(LogMessage(throwable, message, attachments))
-        }
+        val withAttachments = ExceptionUtil.causeAndSuppressed(throwable, ExceptionWithAttachments::class.java).toList()
+        val message = withAttachments.asSequence().filterIsInstance<RuntimeExceptionWithAttachments>().firstOrNull()?.userMessage
+                      ?: entry.message
+        val attachments = withAttachments.asSequence().flatMap { it.attachments.asSequence() }.toList()
+        // always add to MessagePool, dialog notification will decide if it shows or not in IdeMessagePanel
+        MessagePool.getInstance().addErrorMessage(LogMessage(throwable, message, attachments, entry.unhandledExceptionKind))
       }
     }
     catch (e: Throwable) {
@@ -118,20 +117,18 @@ class DialogAppender : Handler() {
     }
   }
 
-  private fun findPlugin(throwable: Throwable): IdeaPluginDescriptor? {
-    val plugin = PluginManagerCore.getPlugin(PluginUtil.getInstance().findPluginId(throwable))
-    if (plugin != null && !plugin.isBundled && !pluginUpdateScheduled.getAndSet(true) && UpdateSettings.getInstance().isPluginsCheckNeeded) {
-      UpdateCheckerFacade.getInstance().updateAndShowResult()
+  @ApiStatus.Internal
+  suspend fun awaitPendingJobs() {
+    synchronized(this) {
+      processEarlyEventsIfNeeded()
     }
-    return plugin
+
+    val future = CompletableDeferred<Unit>()
+    queue.send(Barrier(future))
+    future.await()
   }
 
-  private fun showPluginError(throwable: Throwable, message: String?, plugin: IdeaPluginDescriptor?): Boolean {
-    val submitter = DefaultIdeaErrorLogger.findSubmitter(throwable, plugin)
-    return submitter !is ITNReporter || submitter.showErrorInRelease(IdeaLoggingEvent(message, throwable))
-  }
+  override fun flush() {}
 
-  override fun flush() { }
-
-  override fun close() { }
+  override fun close() {}
 }

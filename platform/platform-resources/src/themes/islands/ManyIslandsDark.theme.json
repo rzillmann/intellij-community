@@ -191,6 +191,8 @@
     "accent-success-bg-secondary": "green-40",
     "accent-success-border-secondary": "green-60",
     "accent-neutral-bg": "gray-80",
+    "accent-ai-bg": "purple-20",
+    "accent-ai-border": "purple-50",
 
     "core-bg-transparent-hovered": "transparent-white-20",
     "core-bg-transparent-pressed": "transparent-white-40",
@@ -215,7 +217,7 @@
     "tool-window-border-inline": "layer-0-border-inline",
     "main-window-bg": "layer-1-bg",
     "main-window-bg-alt": "gray-40",
-    "main-window-border": "layer-2-border",
+    "main-window-border": "layer-1-border",
 
     "control-bg": "dialog-bg",
     "control-bg-disabled": "dialog-bg",
@@ -261,6 +263,8 @@
     "feedback-error-bg": "accent-error-bg-secondary",
     "feedback-error-border": "accent-error-border-secondary",
     "feedback-control-border": "control-border-over-accent",
+    "feedback-ai-bg": "accent-ai-bg",
+    "feedback-ai-border": "accent-ai-border",
 
     "selection-bg-active": "blue-50",
     "selection-bg-active-muted": "blue-40",
@@ -285,9 +289,19 @@
     "inlay-bg": "transparent-white-30",
     "inlay-border": "transparent-white-50",
 
-    "toggle-off-bg": "gray-10",
-    "toggle-button-bg": "gray-70",
-    "toggle-border": "gray-70",
+    "toggle-on-bg": "accent-brand-bg",
+    "toggle-off-bg": "transparent-white-50",
+    "toggle-off-border": "transparent",
+    "toggle-on-border": "accent-brand-bg",
+    "toggle-on-disabled-bg": "transparent",
+    "toggle-off-disabled-bg": "transparent",
+    "toggle-on-disabled-border": "control-border-disabled",
+    "toggle-off-disabled-border": "control-border-disabled",
+    "toggle-focus-border": "control-brand-border",
+    "toggle-on-notch": "white",
+    "toggle-off-notch": "gray-130",
+    "toggle-on-disabled-notch": "icon-disabled",
+    "toggle-off-disabled-notch": "icon-disabled",
 
     "editor-floating-toolbar-bg": "layer-2-bg",
     "popup-completion-match-text": "blue-90",
@@ -296,6 +310,7 @@
     "tree-indent-guide-border": "gray-40",
 
     "icon-default-stroke": "gray-120",
+    "icon-disabled": "gray-70",
     "icon-over-accent": "white",
     "icon-green-stroke": "green-90",
 
@@ -440,20 +455,20 @@
     "Badge": {
       "greenOutlineForeground": "text-success",
       "greenOutlineBorderColor": "control-success-border",
-      "blueSecondaryBackground": "#2E4D89CC",
+      "blueSecondaryBackground": "#2F5EB9B3",
       "blueSecondaryForeground": "blue-140",
       "blueBackground": "blue-90",
       "blueForeground": "gray-20",
-      "greenSecondaryBackground": "#29583CCC",
+      "greenSecondaryBackground": "#2A6E47B3",
       "greenSecondaryForeground": "green-140",
       "greenBackground": "green-90",
       "greenForeground": "gray-20",
-      "purpleSecondaryBackground": "#574092CC",
+      "purpleSecondaryBackground": "#6C4EBBB3",
       "purpleSecondaryForeground": "purple-140",
-      "graySecondaryBackground": "#B5B7BD33",
-      "graySecondaryForeground": "gray-110",
-      "disabledBackground": "#B5B7BD33",
-      "disabledForeground": "gray-90"
+      "graySecondaryBackground": "#FFFFFF29",
+      "graySecondaryForeground": "#FFFFFFCC",
+      "disabledBackground": "#FFFFFF29",
+      "disabledForeground": "#FFFFFF66"
     },
 
     "Banner": {
@@ -465,6 +480,12 @@
       "successBorderColor": "feedback-success-border",
       "infoBackground": "feedback-brand-bg",
       "infoBorderColor": "feedback-brand-border",
+      "infoMutedBackground": "blue-30",
+      "infoMutedBorderColor": "blue-40",
+      "neutralMutedBackground": "gray-30",
+      "neutralMutedBorderColor": "gray-40",
+      "aiBackground": "feedback-ai-bg",
+      "aiBorderColor": "feedback-ai-border",
       "arc": 12,
       "arc.compact": 8
     },
@@ -592,6 +613,53 @@
         "typeForeground": "#6F737A"
       },
       "EvaluateExpression.background": "tool-window-bg"
+    },
+
+    "Profiler": {
+      "ChartSlider": {
+        "foreground": "Gray12",
+        "lineColor": "Gray5"
+      },
+      "CpuChart": {
+        "background": "Green3",
+        "borderColor": "Green6",
+        "inactiveBackground": "Green1",
+        "inactiveBorderColor": "Green3",
+        "pointBackground": "Green6",
+        "pointBorderColor": "Gray2"
+      },
+      "MemoryChart": {
+        "background": "Blue2",
+        "borderColor": "Blue8",
+        "inactiveBackground": "Blue1",
+        "inactiveBorderColor": "Blue3",
+        "pointBackground": "Blue5",
+        "pointBorderColor": "Gray2"
+      },
+      "Timer": {
+        "foreground": "Gray12",
+        "disabledForeground": "Gray7"
+      },
+      "LiveChart": {
+        "horizontalAxisColor": "Gray4"
+      }
+    },
+
+    "LineProfiler": {
+      "Line": {
+        "labelBackground": "#FFFFFF17",
+        "foreground": "#9FA2A8",
+        "hoverBackground": "#FFFFFF29"
+      },
+      "HotLine": {
+        "labelBackground": "#371B1C",
+        "foreground": "#DB5C5C",
+        "hoverBackground": "#56272B"
+      },
+      "IgnoredLine": {
+        "labelBackground": "#FFFFFF29",
+        "foreground": "#73767C"
+      }
     },
 
     "FileColor": {
@@ -722,7 +790,7 @@
       "Panel.background": "popup-bg",
       "SearchField.background": "popup-bg"
     },
-    
+
     "NavBar.borderWidth": 0,
 
     "NewUiOnboarding.Dialog.background": "popup-bg",
@@ -806,6 +874,14 @@
 
     "PasswordField": {
       "border": "com.intellij.ide.ui.laf.darcula.ui.DarculaTextBorderNew"
+    },
+
+    "PillButton": {
+      "blueForeground": "blue-100",
+      "blueBorderColor": "blue-90",
+      "blueHoverForeground": "blue-100",
+      "blueHoverBackground": "blue-40",
+      "blueHoverBorderColor": "blue-90"
     },
 
     "Plugins": {
@@ -1077,15 +1153,6 @@
       "warningForeground": "text-default"
     },
 
-    "ToggleButton": {
-      "onBackground": "control-success-bg",
-      "onForeground": "text-over-accent",
-      "offBackground": "toggle-off-bg",
-      "offForeground": "text-secondary",
-      "buttonColor": "toggle-button-bg",
-      "borderColor": "toggle-border"
-    },
-
     "ToolWindow": {
       "background": "tool-window-bg",
       "borderColor": "transparent",
@@ -1116,7 +1183,8 @@
         }
       },
       "DragAndDrop": {
-        "areaBackground": "#366ACF4D"
+        "areaBackground": "#366ACF4D",
+        "hintBackground": "#366ACF1A"
       }
     },
 
@@ -1219,6 +1287,13 @@
         "preferredSize": "40,40",
         "preferredSize.compact": "40,30",
         "hoverBackground": "toolbar-bg-hovered"
+      }
+    },
+    "Diff": {
+      "ContentTitle.gap": 6,
+      "ContentTitle.insets": "6,6,6,6",
+      "HeaderToolbarPanel": {
+        "UI": "com.intellij.diff.impl.ui.DiffToolbarIslandPanelUI"
       }
     },
 
@@ -1683,6 +1758,13 @@
       "lineSeparatorColor": "feedback-border"
     },
 
+    "NuGet": {
+      "section": {
+        "background": "#212326",
+        "hoverBackground": "#27282A"
+      }
+    },
+
     "DataSummary.Chart.barColor": "#3574F0",
 
     "ManagedIdeBadgeBorder": "#4E5157",
@@ -1706,6 +1788,12 @@
       "errorBackground": "#3D3223",
       "errorBorder": "#5E4D33",
       "errorForeground": "#DFE1E5"
+    },
+
+    "AgentPicker": {
+      "Advertiser": {
+        "background": "gray-40"
+      }
     }
   },
 

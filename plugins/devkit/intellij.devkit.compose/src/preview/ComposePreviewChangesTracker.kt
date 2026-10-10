@@ -4,7 +4,7 @@ package com.intellij.devkit.compose.preview
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.writeAction
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -21,6 +21,7 @@ import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.util.PsiModificationTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
@@ -92,13 +93,16 @@ internal class ComposePreviewChangesTracker(val project: Project, val coroutineS
       merge(changesFlow, manualRefreshFlow)
         .conflate() // drop older refreshes, there is no need to process them
         .collect { (_, virtualFile) ->
-          writeAction {
+          edtWriteAction {
             PsiDocumentManager.getInstance(project).commitAllDocuments()
             FileDocumentManager.getInstance().saveAllDocuments()
           }
 
           try {
             processor(virtualFile)
+          }
+          catch (e: CancellationException) {
+            throw e
           }
           catch (e: Throwable) {
             thisLogger().error("Error during Compose UI Preview refresh chain", e)

@@ -52,19 +52,8 @@ class ClassLoaderConfigurator(
     }
   }
 
-  fun configureDescriptorDynamic(subDescriptor: ContentModuleDescriptor): Boolean {
-    val mainDescriptor = subDescriptor.getMainDescriptor()
-    val pluginId = mainDescriptor.pluginId
-    assert(pluginId == subDescriptor.pluginId) { "pluginId '$pluginId' != moduleDescriptor.pluginId '${subDescriptor.pluginId}'"}
-    // class cast fails in case IU is running from sources, IDEA-318252
-    (mainDescriptor.pluginClassLoader as? PluginClassLoader)?.let {
-      mainToClassPath.put(pluginId, MainPluginDescriptorClassPathInfo(classLoader = it))
-    }
-    return configureModule(subDescriptor)
-  }
-
   fun configure() {
-    for (module in pluginSet.getEnabledModules()) {
+    for (module in pluginSet.getModulesOrderedForClassLoaderConfiguration()) {
       configureModule(module)
     }
   }
@@ -88,8 +77,14 @@ class ClassLoaderConfigurator(
     }
   }
 
+  fun keepClassLoaderOf(plugin: PluginMainDescriptor) { // FIXME this doesn't look right, but it'll do for now
+    val classloader = plugin.pluginClassLoader as? PluginClassLoader
+                      ?: return
+    mainToClassPath.putIfAbsent(plugin.pluginId, MainPluginDescriptorClassPathInfo(classloader))
+  }
+
   private fun configureContentModule(module: ContentModuleDescriptor): Boolean {
-    if (module.packagePrefix == null && module.pluginId != PluginManagerCore.CORE_ID && module.jarFiles == null && module.moduleLoadingRule != ModuleLoadingRule.EMBEDDED) {
+    if (module.packagePrefix == null && module.pluginId != PluginManagerCore.CORE_ID && module.ownClassPath == null && module.moduleLoadingRule != ModuleLoadingRule.EMBEDDED) {
       throw PluginException("Package is not specified (module=$module)", module.pluginId)
     }
 
@@ -125,7 +120,7 @@ class ClassLoaderConfigurator(
       return true
     }
 
-    val customJarFiles = module.jarFiles
+    val customJarFiles = module.ownClassPath
     if (customJarFiles == null) {
       module.pluginClassLoader = PluginClassLoader(
         classPath = mainInfo.classPath,
@@ -138,21 +133,8 @@ class ClassLoaderConfigurator(
       )
     }
     else {
-      val mimicJarUrlConnection = module.vendor == PluginManagerCore.VENDOR_JETBRAINS
-                                  && (module.moduleId.name == "intellij.rider.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.android.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.efCore.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.for.tea.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.fsharp.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.godot.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.unity.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.sqlproj.test.cases"
-                                      || module.moduleId.name == "intellij.rider.plugins.unreal.link.test.cases"
-                                      || module.moduleId.name == "intellij.rider.test.cases.qodana"
-                                      || module.moduleId.name == "intellij.rider.test.cases.consoles"
-                                      || module.moduleId.name == "intellij.rider.test.cases.rdct")
       module.pluginClassLoader = PluginClassLoader(
-        classPath = ClassPath(customJarFiles, DEFAULT_CLASSLOADER_CONFIGURATION, resourceFileFactory, mimicJarUrlConnection),
+        classPath = ClassPath(customJarFiles, DEFAULT_CLASSLOADER_CONFIGURATION, resourceFileFactory, false),
         parents = dependencies,
         pluginDescriptor = module,
         coreLoader = coreLoader,
@@ -167,17 +149,28 @@ class ClassLoaderConfigurator(
   private fun getSortedDependencies(module: PluginModuleDescriptor): Array<PluginModuleDescriptor> {
     val dependenciesList = pluginSet.getSortedDependencies(module)
     var mutableDependenciesList: MutableList<PluginModuleDescriptor>? = null
+    fun contributeDependencies(dependencies: Collection<PluginModuleDescriptor>) {
+      if (mutableDependenciesList == null) {
+        mutableDependenciesList = dependenciesList.toMutableList()
+      }
+      mutableDependenciesList.addAll(dependencies)
+    }
     if (module is PluginMainDescriptor) {
       for (module in module.contentModules) {
         if (module.moduleLoadingRule == ModuleLoadingRule.EMBEDDED) {
-          if (mutableDependenciesList == null) {
-            mutableDependenciesList = dependenciesList.toMutableList()
-          }
-          mutableDependenciesList.addAll(pluginSet.getSortedDependencies(module))
+          contributeDependencies(pluginSet.getSortedDependencies(module))
         }
       }
+      for (descriptor in sequence { yieldAllDependsSubDescriptors(module) }) {
+        if (!pluginSet.resolvedPluginSet.isResolved(descriptor)) {
+          continue
+        }
+        contributeDependencies(pluginSet.getSortedDependencies(descriptor))
+      }
     }
-    val dependencies = (mutableDependenciesList ?: dependenciesList).toTypedArray()
+    val dependencies = (mutableDependenciesList ?: dependenciesList)
+      .filter { it.pluginClassLoader !== coreLoader } // `coreLoader` is added implicitly to every PluginClassLoader, and it comes the last in the list of parent classloaders
+      .toTypedArray()
     sortDependenciesInPlace(dependencies)
     return dependencies
   }
@@ -188,7 +181,7 @@ class ClassLoaderConfigurator(
       return exisingMainInfo
     } 
 
-    var mainModuleFiles = mainDescriptor.jarFiles
+    var mainModuleFiles = mainDescriptor.ownClassPath
     if (mainModuleFiles == null) {
       if (!mainDescriptor.useIdeaClassLoader) {
         LOG.error("jarFiles is not set for $mainDescriptor")
@@ -198,7 +191,7 @@ class ClassLoaderConfigurator(
     var allFiles: MutableSet<Path>? = null
     for (contentModule in mainDescriptor.contentModules) {
       if (contentModule.moduleLoadingRule == ModuleLoadingRule.EMBEDDED) {
-        val customJarFiles = contentModule.jarFiles
+        val customJarFiles = contentModule.ownClassPath
         if (customJarFiles != null) {
           if (allFiles == null) {
             allFiles = LinkedHashSet(mainModuleFiles)
@@ -239,20 +232,12 @@ class ClassLoaderConfigurator(
       if (pluginSet.findEnabledPlugin(dependency.pluginId)?.takeIf { it !== module } == null) {
         continue
       }
-      if (!isKotlinPlugin(module.pluginId) &&
-          isKotlinPlugin(dependency.pluginId) &&
-          isIncompatibleWithKotlinPlugin(module)
-      ) {
-        LOG.error("unexpected condition $module") // TODO drop this branch, probably dead code, should be handled by plugin init
-        // disable dependencies which optionally deepened on Kotlin plugin which are incompatible with Kotlin Plugin K2 mode KTIJ-24797
-        continue
-      }
       setClassLoaderForModuleAndDependsSubDescriptors(subDescriptor, mainClassLoader)
     }
   }
 
   private fun configureCorePluginContentModuleClassLoader(module: ContentModuleDescriptor, deps: Array<PluginModuleDescriptor>) {
-    val jarFiles = module.jarFiles
+    val jarFiles = module.ownClassPath
     if (jarFiles != null) {
       module.pluginClassLoader = PluginClassLoader(
         classPath = ClassPath(jarFiles, DEFAULT_CLASSLOADER_CONFIGURATION, resourceFileFactory, false),
@@ -380,7 +365,7 @@ fun createPluginDependencyAndContentBasedScope(descriptor: PluginMainDescriptor,
       for ((prefix, moduleId) in contentPackagePrefixes) {
         if (name.startsWith(prefix)) {
           return "Class $name must not be requested from main classloader of $pluginId plugin. Matches content module " +
-                 "(packagePrefix=$prefix, moduleId=$moduleId)."
+                 "(packagePrefix=$prefix, moduleId=${moduleId?.displayName})."
         }
       }
 
@@ -403,7 +388,7 @@ private fun getPackagePrefixesLoadedBySeparateClassLoaders(descriptor: PluginMai
 
   val result = ArrayList<Pair<String, PluginModuleId?>>(modules.size)
   for (module in modules) {
-    if (!module.jarFiles.isNullOrEmpty() || module.moduleLoadingRule == ModuleLoadingRule.EMBEDDED) {
+    if (!module.ownClassPath.isNullOrEmpty() || module.moduleLoadingRule == ModuleLoadingRule.EMBEDDED) {
       continue
     }
 
@@ -431,8 +416,7 @@ private fun getDependencyPackagePrefixes(descriptor: PluginMainDescriptor, plugi
   val result = ArrayList<String>(dependencies.size)
   for (item in dependencies) {
     val packagePrefix = (pluginSet.findEnabledModule(item) ?: continue).packagePrefix
-    // intellij.platform.commercial.verifier is injected
-    if (packagePrefix != null && item.name != "intellij.platform.commercial.verifier") {
+    if (packagePrefix != null) {
       result.add("$packagePrefix.")
     }
   }

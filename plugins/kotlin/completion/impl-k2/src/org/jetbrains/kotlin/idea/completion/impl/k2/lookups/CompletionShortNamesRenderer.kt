@@ -5,7 +5,7 @@ package org.jetbrains.kotlin.idea.completion.impl.k2.lookups
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.render
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.KaExpandedTypeRenderingMode
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
 import org.jetbrains.kotlin.analysis.api.signatures.KaVariableSignature
@@ -20,7 +20,6 @@ import org.jetbrains.kotlin.types.Variance
 internal object CompletionShortNamesRenderer {
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     fun renderFunctionalTypeParameters(functionalType: KaFunctionType): String = functionalType.parameterTypes.joinToString(
         prefix = "(",
         postfix = ")",
@@ -32,7 +31,6 @@ internal object CompletionShortNamesRenderer {
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     private fun renderReceiver(variable: KaVariableSignature<*>): String {
         val receiverType = variable.receiverType ?: return ""
         return receiverType.renderVerbose() + "."
@@ -59,7 +57,6 @@ internal object CompletionShortNamesRenderer {
         append(" }")
     }
 
-    @OptIn(KaExperimentalApi::class)
     context(_: KaSession)
     private fun renderFunctionParameter(
         parameter: KaVariableSignature<KaValueParameterSymbol>,
@@ -80,7 +77,6 @@ internal object CompletionShortNamesRenderer {
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     private fun <A : Appendable> A.appendParameter(
         parameterName: Name,
         parameterType: KaType,
@@ -99,8 +95,8 @@ internal object CompletionShortNamesRenderer {
     }
 }
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 internal fun KaType.renderVerbose(): @NonNls String = render(
     renderer = CompletionShortNamesRenderer.rendererVerbose,
     position = Variance.INVARIANT,

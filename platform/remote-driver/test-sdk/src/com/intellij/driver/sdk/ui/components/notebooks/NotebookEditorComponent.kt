@@ -4,30 +4,24 @@ import com.intellij.driver.client.Driver
 import com.intellij.driver.client.service
 import com.intellij.driver.sdk.PsiFile
 import com.intellij.driver.sdk.PsiManager
-import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.invokeActionWithRetries
 import com.intellij.driver.sdk.plugins.notebooks.NotebookEditorInfoService
+import com.intellij.driver.sdk.plugins.notebooks.setCurrentCellText
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.Finder
 import com.intellij.driver.sdk.ui.UiText.Companion.asString
 import com.intellij.driver.sdk.ui.components.ComponentData
 import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.EditorComponentImpl
-import com.intellij.driver.sdk.ui.components.common.IdeaFrameUI
 import com.intellij.driver.sdk.ui.components.common.JEditorUiComponent
 import com.intellij.driver.sdk.ui.components.common.editor
 import com.intellij.driver.sdk.ui.components.common.ideFrame
-import com.intellij.driver.sdk.ui.components.common.toolwindows.ToolWindowLeftToolbarUi
-import com.intellij.driver.sdk.ui.components.common.toolwindows.ToolWindowRightToolbarUi
-import com.intellij.driver.sdk.ui.components.common.toolwindows.projectView
 import com.intellij.driver.sdk.ui.components.elements.ActionButtonUi
 import com.intellij.driver.sdk.ui.components.elements.JButtonUiComponent
 import com.intellij.driver.sdk.ui.components.elements.JLabelUiComponent
-import com.intellij.driver.sdk.ui.components.elements.JTextFieldUI
 import com.intellij.driver.sdk.ui.components.elements.JcefOffScreenViewComponent
 import com.intellij.driver.sdk.ui.components.elements.LetsPlotComponent
 import com.intellij.driver.sdk.ui.components.elements.NotebookTableOutputUi
-import com.intellij.driver.sdk.ui.components.elements.popup
 import com.intellij.driver.sdk.ui.pasteText
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
@@ -96,7 +90,7 @@ class NotebookEditorUiComponent(private val data: ComponentData) : JEditorUiComp
   val notebookCellExecutionInfos: List<JLabelUiComponent>
     get() = xx("//div[@accessiblename='ExecutionLabel']", JLabelUiComponent::class.java).list()
   val notebookTables: List<NotebookTableOutputUi>
-    get() = xx("//div[@class='LoadingDecoratorLayeredPaneImpl']/div[@class='JPanel'][descendant::div[@class='TableResultView']][descendant::div[@class='TwoSideComponent']]",
+    get() = xx("//div[@class='LoadingDecoratorLayeredPaneImpl']/div[@class='JPanel'][descendant::div[@class='TableResultView' or @class='PrimaryTableResultView']][descendant::div[@class='TwoSideComponent']]",
                NotebookTableOutputUi::class.java).list()
   val notebookPlots: List<LetsPlotComponent>
     get() = xx("//div[@class='LetsPlotComponent']", LetsPlotComponent::class.java).list()
@@ -123,6 +117,13 @@ class NotebookEditorUiComponent(private val data: ComponentData) : JEditorUiComp
     get() = xx("//div[@class='JupyterCellActionsToolbar']").list()
   val newCellActions: List<UiComponent>
     get() = x("//div[@class='JupyterAddNewCellToolbar']").xx("//div[@class='ActionButtonWithText']", JButtonUiComponent::class.java).list()
+  val newCodeCellButton: UiComponent
+    get() = x("//div[@class='JupyterAddNewCellToolbar']//div[@class='ActionButtonWithText' and @visible_text='Code']",JButtonUiComponent::class.java)
+  val newMarkdownCellButton: UiComponent
+    get() = x("//div[@class='JupyterAddNewCellToolbar']//div[@class='ActionButtonWithText' and @visible_text='Markdown']",JButtonUiComponent::class.java)
+  val newSqlCellButton: UiComponent
+    get() = x("//div[@class='JupyterAddNewCellToolbar']//div[@class='ActionButtonWithText' and @visible_text='SQL']",JButtonUiComponent::class.java)
+
   val foldingBars: List<UiComponent>
     get() = xx("//div[@class='EditorCellFoldingBarComponent']").list()
 
@@ -182,17 +183,16 @@ class NotebookEditorUiComponent(private val data: ComponentData) : JEditorUiComp
 
   fun addCodeCell(text: String) {
     addEmptyCodeCell()
-    pasteToCurrentCell(text)
-  }
-
-  fun addCodeCellWithRetry(text: String, maxAttempts: Int = 20, delay: Duration = 1.seconds) {
-    addEmptyCodeCell(maxAttempts, delay)
-    pasteToCellWithRetry(LastCell, text)
+    driver.setCurrentCellText(text)
   }
 
   fun addMarkdownCell(content: String) {
     addEmptyMarkdownCell()
-    pasteToCurrentCell(content)
+    driver.setCurrentCellText(content)
+  }
+
+  fun setCurrentCellText(text: String) {
+    driver.setCurrentCellText(text)
   }
 
   /**
@@ -242,7 +242,7 @@ class NotebookEditorUiComponent(private val data: ComponentData) : JEditorUiComp
    * in the current notebook editor.
    */
   fun areAllExecutionsFinished(
-    expectedFinalExecutionCount: Int
+    expectedFinalExecutionCount: Int,
   ): Boolean {
     val infos = notebookCellExecutionInfos
     return infos.isNotEmpty() &&
@@ -279,41 +279,34 @@ class NotebookEditorUiComponent(private val data: ComponentData) : JEditorUiComp
 
   fun pasteToCell(cellSelector: CellSelector, text: String) {
     clickOnCell(cellSelector)
-    driver.ui.pasteText(text)
+    driver.setCurrentCellText(text)
   }
 
-  fun pasteToCellWithRetry(cellSelector: CellSelector, text: String) {
-    waitFor(timeout = 15.seconds) {
-      clickOnCell(cellSelector)
-      driver.ui.pasteText(text)
-      val searchText = text.replace("\n", "").replace(" ", "")
-      val lastCell = waitNotNull { LastCell(notebookCellEditors) }
-      lastCell.getParent().getParent().getAllTexts().asString().replace(" ", "").contains(searchText)
-    }
-  }
-
-
-  class CellEditor(data: ComponentData): UiComponent(data)
+  class CellEditor(data: ComponentData) : UiComponent(data)
 
   /**
    * Use to access text editing area
    */
   val notebookCellEditors: List<CellEditor>
     get() = xx("""
-      //div[@class='FullEditorWidthRenderer']
-      /div[@class='JPanel' and not(
-          .//div[contains(@class, 'NotebookAboveCellDelimiterPanel')] 
-            or 
-          .//div[contains(@class, 'NotebookBelowLastCellPanel')]
-            or
-          .//div[contains(@class, 'OutputComponent')]
-            or
-          .//div[contains(@class, 'LetsPlotComponent')]
-        ) 
-      ]
+      //div[@class='FullEditorWidthRenderer']/div[$cellEditorPanelXPathPredicate]
+      |
+      //div[@class='EditorComponentImpl' and not(@accessiblename='Editor')]/div[$cellEditorPanelXPathPredicate]
     """.trimIndent(),
                CellEditor::class.java
     ).list()
+
+  private val cellEditorPanelXPathPredicate = """
+    @class='JPanel' and not(
+      .//div[contains(@class, 'NotebookAboveCellDelimiterPanel')]
+        or
+      .//div[contains(@class, 'NotebookBelowLastCellPanel')]
+        or
+      .//div[contains(@class, 'OutputComponent')]
+        or
+      .//div[contains(@class, 'LetsPlotComponent')]
+    )
+  """.trimIndent()
 }
 
 fun JLabelUiComponent.hasSuccessfulExecutionIcon(): Boolean = hasExecutionIcon(SUCCESSFUL_EXECUTION_ICON)
@@ -328,95 +321,6 @@ private fun JLabelUiComponent.hasExecutionIcon(icon: String): Boolean {
   }.present()
 }
 
-enum class NotebookType(val typeName: String, val newNotebookActionId: String) {
-  KOTLIN("Kotlin", "NewKotlinNotebookAction"),
-  JUPYTER("Jupyter", "NewJupyterNotebookAction");
-}
-
-/**
- * Creates a new Kotlin or Jupyter notebook in the IDE.
- *
- * @param name The name for the new notebook. Defaults to "New Notebook".
- * @param type The type of notebook to create.
- */
-fun Driver.createNewNotebook(name: String = "New Notebook", type: NotebookType) {
-  ideFrame {
-    leftToolWindowToolbar.projectButton.open() // making sure the project view is open and in focus for correct scrolling
-    projectView {
-      projectViewTree.run {
-        waitFor("wait for project tree to load", 30.seconds) {
-          getAllTexts().isNotEmpty()
-        }
-        invokeActionWithRetries("ScrollPane-scrollHome") // making sure the first line is within the visible bounds
-        getAllTexts().first().strictClick()
-      }
-    }
-
-    invokeAction(type.newNotebookActionId, false)
-
-    popup().run {
-      x("//div[@accessiblename='Name']", JTextFieldUI::class.java).strictClick()
-
-      keyboard {
-        waitFor("expect $name in the popup") {
-          driver.ui.pasteText(name)
-          getAllTexts().any { it.text == name }
-        }
-        enter() // submit the popup
-      }
-    }
-
-    waitFor("the editor is present") {
-      notebookEditor().present()
-    }
-  }
-}
-
-//TODO: @Stankevych should be refactored to a single fun that interacts with the right toolbar
-fun Driver.openRightToolWindow(stripeButtonName: String) {
-  ideFrame {
-    val rightToolbar = xx(ToolWindowRightToolbarUi::class.java) { byClass("ToolWindowRightToolbar") }.list().firstOrNull()
-                       ?: return@ideFrame
-    val varsButton = rightToolbar.stripeButton(stripeButtonName)
-    if (varsButton.present()) {
-      varsButton.open()
-    }
-  }
-}
-
-fun Driver.closeRightToolWindow(stripeButtonName: String) {
-  ideFrame {
-    val rightToolbar = xx(ToolWindowRightToolbarUi::class.java) { byClass("ToolWindowRightToolbar") }.list().firstOrNull()
-                       ?: return@ideFrame
-    val varsButton = rightToolbar.stripeButton(stripeButtonName)
-    if (varsButton.present()) {
-      varsButton.close()
-    }
-  }
-}
-
-//TODO: @Stankevych should be refactored to a single fun that interacts with the left toolbar
-fun Driver.openLeftToolWindow(stripeButtonName: String) {
-  ideFrame {
-    val leftToolbar = xx(ToolWindowLeftToolbarUi::class.java) { byClass("ToolWindowLeftToolbar") }.list().firstOrNull()
-                      ?: return@ideFrame
-    val varsButton = leftToolbar.stripeButton(stripeButtonName)
-    if (varsButton.notPresent()) {
-      varsButton.open()
-    }
-  }
-}
-
-fun Driver.closeLeftToolWindow(stripeButtonName: String) {
-  ideFrame {
-    val leftToolbar = xx(ToolWindowLeftToolbarUi::class.java) { byClass("ToolWindowLeftToolbar") }.list().firstOrNull()
-                      ?: return@ideFrame
-    val varsButton = leftToolbar.stripeButton(stripeButtonName)
-    if (varsButton.present()) {
-      varsButton.close()
-    }
-  }
-}
 
 /**
  * Executes a test block within the context of the notebook editor UI component.
@@ -428,16 +332,4 @@ fun Driver.closeLeftToolWindow(stripeButtonName: String) {
  */
 fun <T> Driver.withNotebookEditor(testBody: NotebookEditorUiComponent.() -> T): T {
   return ui.ideFrame().notebookEditor().testBody()
-}
-
-fun Driver.openNotebookWithProjectPanel(fileName: String): IdeaFrameUI = ideFrame {
-  openLeftToolWindow("Project")
-  projectView {
-    projectViewTree.run {
-      waitOneText(fileName).doubleClick()
-    }
-  }
-  waitFor("the editor is present", timeout = 30.seconds) {
-    notebookEditor().present()
-  }
 }

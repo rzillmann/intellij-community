@@ -10,6 +10,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.ProperTextRange;
+import com.intellij.openapi.util.SimpleModificationTracker;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiDocumentManager;
@@ -21,6 +22,7 @@ import com.intellij.psi.SmartPsiFileRange;
 import com.intellij.psi.impl.PsiDocumentManagerEx;
 import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.testFramework.LightVirtualFile;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.containers.CollectionFactory;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
@@ -37,6 +39,7 @@ import java.util.concurrent.ConcurrentMap;
 
 import static com.intellij.reference.SoftReference.dereference;
 
+@ApiStatus.Internal
 public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
   private static final Logger LOG = Logger.getInstance(SmartPointerManagerImpl.class);
   private static final Key<Reference<SmartPsiElementPointerImpl<?>>> CACHED_SMART_POINTER_KEY = Key.create("CACHED_SMART_POINTER_KEY");
@@ -44,6 +47,7 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
   private final Project myProject;
   private final PsiDocumentManagerEx myPsiDocManager;
   private final Key<WeakReference<SmartPointerTracker>> LIGHT_TRACKER_KEY;
+  private final IncrementInWriteActionOnlyModTracker myPossiblyInvalidationModCounter = new IncrementInWriteActionOnlyModTracker();
   private final ConcurrentMap<VirtualFile, SmartPointerTracker> myPhysicalTrackers = CollectionFactory.createConcurrentWeakValueMap();
 
   public SmartPointerManagerImpl(@NotNull Project project) {
@@ -55,6 +59,13 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
   @Override
   public void dispose() {
     SmartPointerTracker.processQueue();
+    synchronized (myPhysicalTrackers) {
+      for (SmartPointerTracker tracker : myPhysicalTrackers.values()) {
+        if (tracker != null) {
+          tracker.clearPendingState();
+        }
+      }
+    }
   }
 
   private static @NotNull @NonNls String anonymize(@NotNull Project project) {
@@ -79,7 +90,7 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
 
   @Override
   public @NotNull <E extends PsiElement> SmartPsiElementPointer<E> createSmartPsiElementPointer(@NotNull E element,
-                                                                                                PsiFile containingFile) {
+                                                                                                @Nullable PsiFile containingFile) {
     return createSmartPsiElementPointer(element, containingFile, false);
   }
 
@@ -156,13 +167,10 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
 
   private <E extends PsiElement> void trackPointer(@NotNull SmartPsiElementPointerImpl<E> pointer, @NotNull VirtualFile containingFile) {
     SmartPointerElementInfo info = pointer.getElementInfo();
-    if (!(info instanceof SelfElementInfo)) return;
+    if (!(info instanceof ContextAwareInfo)) return;
 
-    SmartPointerTracker tracker = getTracker(containingFile);
-    if (tracker == null) {
-      tracker = getOrCreateTracker(containingFile);
-    }
-    tracker.addReference(pointer);
+    SmartPointerTracker tracker = getOrCreateTracker(containingFile);
+    tracker.startTracking(pointer);
   }
 
   @Override
@@ -191,23 +199,23 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
         if (reference.get() != pointer) {
           throw new IllegalStateException("Reference points to " + reference.get());
         }
-        reference.getTracker().removeReference(reference);
+        reference.delete();
       }
     }
   }
 
-  @ApiStatus.Internal
   @Override
   @Nullable
   public SmartPointerTracker getTracker(@NotNull VirtualFile file) {
     return file instanceof LightVirtualFile ? dereference(file.getUserData(LIGHT_TRACKER_KEY)) : myPhysicalTrackers.get(file);
   }
 
-  private @NotNull SmartPointerTracker getOrCreateTracker(@NotNull VirtualFile file) {
+  @Override
+  public @NotNull SmartPointerTracker getOrCreateTracker(@NotNull VirtualFile file) {
     synchronized (myPhysicalTrackers) {
       SmartPointerTracker tracker = getTracker(file);
       if (tracker == null) {
-        tracker = new SmartPointerTracker();
+        tracker = new SmartPointerTracker(myPossiblyInvalidationModCounter.getModificationCount());
         if (file instanceof LightVirtualFile) {
           file.putUserData(LIGHT_TRACKER_KEY, new WeakReference<>(tracker));
         }
@@ -231,7 +239,6 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
     return SmartPsiElementPointerImpl.pointsToTheSameElementAs(pointer1, pointer2);
   }
 
-  @ApiStatus.Internal
   @Override
   public void updatePointers(@NotNull Document document, @NotNull FrozenDocument frozen, @NotNull List<? extends DocumentEvent> events) {
     VirtualFile file = FileDocumentManager.getInstance().getFile(document);
@@ -245,17 +252,28 @@ public final class SmartPointerManagerImpl extends SmartPointerManagerEx {
     if (list != null) list.updatePointerTargetsAfterReparse();
   }
 
-  @ApiStatus.Internal
   @Override
   @NotNull
   public Project getProject() {
     return myProject;
   }
 
-  @ApiStatus.Internal
   @Override
   @NotNull
   public PsiDocumentManagerEx getPsiDocumentManager() {
     return myPsiDocManager;
+  }
+
+  @Override
+  public @NotNull SimpleModificationTracker getPossiblyInvalidationModCounter() {
+    return myPossiblyInvalidationModCounter;
+  }
+
+  private static final class IncrementInWriteActionOnlyModTracker extends SimpleModificationTracker {
+    @Override
+    public void incModificationCount() {
+      ThreadingAssertions.assertWriteAccess();
+      super.incModificationCount();
+    }
   }
 }

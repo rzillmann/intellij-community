@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.util.Ref
@@ -11,7 +12,7 @@ import com.jetbrains.python.psi.resolve.RatedResolveResult
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Experimental
-class PyOverloadType(val items: List<PyCallableType?>, val impl: Ref<PyType?>?) : PyType {
+class PyOverloadType(val items: List<PyCallableType>, val impl: Ref<PyType?>?) : PyType {
 
   override fun resolveMember(
     name: String,
@@ -36,4 +37,19 @@ class PyOverloadType(val items: List<PyCallableType?>, val impl: Ref<PyType?>?) 
     }
     return visitor.visitPyType(this)
   }
+}
+
+@ApiStatus.Experimental
+fun PyOverloadType.map(mapper: (PyCallableType) -> PyCallableType?): PyType? {
+  val newItems = items.mapNotNull(mapper)
+  if (newItems.isEmpty()) return null
+  if (newItems.size == 1) return newItems.first()
+  var newImpl = impl
+  if (impl != null) {
+    val impl_ = impl.get()
+    if (impl_ is PyCallableType) {
+      newImpl = Ref.create(mapper(impl_))
+    }
+  }
+  return PyOverloadType(newItems, newImpl)
 }

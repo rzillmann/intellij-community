@@ -5,7 +5,6 @@ package com.jetbrains.lsp.protocol
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.nullable
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 
 /**
@@ -56,6 +55,7 @@ data class Diagnostic(
      *
      * @since 3.15.0
      */
+    @Serializable(with = DiagnosticTagListSerializer::class)
     val tags: List<DiagnosticTag>? = null,
 
     /**
@@ -77,7 +77,8 @@ data class Diagnostic(
 class DiagnosticSeveritySerializer : EnumAsIntSerializer<DiagnosticSeverity>(
     serialName = "DiagnosticSeverity",
     serialize = DiagnosticSeverity::value,
-    deserialize = { DiagnosticSeverity.entries[it - 1] },
+    deserialize = { DiagnosticSeverity.entries.getOrNull(it - 1) },
+    fallback = DiagnosticSeverity.Error,
 )
 
 /**
@@ -94,8 +95,11 @@ enum class DiagnosticSeverity(val value: Int) {
 class DiagnosticTagSerializer : EnumAsIntSerializer<DiagnosticTag>(
     serialName = "DiagnosticTag",
     serialize = DiagnosticTag::value,
-    deserialize = { DiagnosticTag.entries[it - 1] },
+    deserialize = { DiagnosticTag.entries.getOrNull(it - 1) },
+    fallback = DiagnosticTag.Unnecessary,
 )
+
+class DiagnosticTagListSerializer : EnumAsIntListSerializer<DiagnosticTag>(DiagnosticTagSerializer())
 
 /**
  * The diagnostic tags.
@@ -202,6 +206,7 @@ data class PublishDiagnosticsClientCapabilities(
         /**
          * The tags supported by the client.
          */
+        @Serializable(with = DiagnosticTagListSerializer::class)
         val valueSet: List<DiagnosticTag>,
     )
 }
@@ -261,18 +266,18 @@ data class DiagnosticOptions(
      * An optional identifier under which the diagnostics are
      * managed by the client.
      */
-    val identifier: String?,
+    val identifier: String? = null,
     /**
      * Whether the language has inter file dependencies meaning that
      * editing code in one file can result in a different diagnostic
      * set in another file. Inter file dependencies are common for
      * most programming languages and typically uncommon for linters.
      */
-    val interFileDependencies: Boolean?,
+    val interFileDependencies: Boolean? = null,
     /**
      * The server provides support for workspace diagnostics as well.
      */
-    val workspaceDiagnostics: Boolean?,
+    val workspaceDiagnostics: Boolean? = null,
 
     override val workDoneProgress: Boolean? = null,
     override val id: String? = null,
@@ -324,9 +329,9 @@ enum class DocumentDiagnosticReportKind {
 @Serializable
 data class DocumentDiagnosticReport(
     val kind: DocumentDiagnosticReportKind,
-    val resultId: String?,
-    val items: List<Diagnostic>?,
-    val relatedDocuments: Map<DocumentUri, DocumentDiagnosticReport>?,
+    val resultId: String? = null,
+    val items: List<Diagnostic>? = null,
+    val relatedDocuments: Map<DocumentUri, DocumentDiagnosticReport>? = null,
 ) {
     companion object {
         val EMPTY_FULL = DocumentDiagnosticReport(
@@ -402,10 +407,10 @@ object Diagnostics {
   /**
    * @see <a href="https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#diagnostic_refresh">workspace/diagnostic/refresh (LSP spec)</a>
    */
-  val Refresh: RequestType<Unit, Unit, Unit> = RequestType(
+  val Refresh: RequestType<Nothing?, Nothing?, Nothing?> = RequestType(
     method = "workspace/diagnostic/refresh",
-    paramsSerializer = Unit.serializer(),
-    resultSerializer = Unit.serializer(),
-    errorSerializer = Unit.serializer(),
+    paramsSerializer = NoValueSerializer,
+    resultSerializer = NoValueSerializer,
+    errorSerializer = NoValueSerializer,
   )
 }

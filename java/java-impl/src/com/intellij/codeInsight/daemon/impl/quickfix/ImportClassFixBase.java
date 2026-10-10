@@ -1,8 +1,9 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.daemon.impl.quickfix;
 
 import com.intellij.application.options.CodeStyle;
 import com.intellij.codeInsight.CodeInsightUtil;
+import com.intellij.codeInsight.CodeInsightWorkspaceSettings;
 import com.intellij.codeInsight.FileModificationService;
 import com.intellij.codeInsight.ImportFilter;
 import com.intellij.codeInsight.completion.JavaCompletionUtil;
@@ -13,11 +14,16 @@ import com.intellij.codeInsight.daemon.impl.SilentChangeVetoer;
 import com.intellij.codeInsight.daemon.impl.actions.AddImportAction;
 import com.intellij.codeInsight.hint.HintManager;
 import com.intellij.codeInsight.hint.QuestionAction;
+import com.intellij.codeInsight.intention.IntentionActionWithModCommandFallback;
 import com.intellij.codeInsight.intention.PriorityAction;
 import com.intellij.codeInsight.intention.impl.BaseIntentionAction;
 import com.intellij.codeInspection.HintAction;
 import com.intellij.ide.IdeBundle;
 import com.intellij.lang.ImportOptimizer;
+import com.intellij.modcommand.ActionContext;
+import com.intellij.modcommand.ModCommand;
+import com.intellij.modcommand.ModCommandAction;
+import com.intellij.modcommand.Presentation;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.editor.Editor;
@@ -81,12 +87,14 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiReference> extends ExpensivePsiIntentionAction implements HintAction, PriorityAction {
+public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiReference> extends ExpensivePsiIntentionAction
+  implements HintAction, PriorityAction, IntentionActionWithModCommandFallback {
   private final @NotNull T myReferenceElement;
   private final @NotNull R myReference;
   private final PsiClass[] myClassesToImport;
@@ -94,13 +102,25 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
   private final PsiFile myContainingPsiFile;
   private final boolean myInContent;
   private final ThreeState extensionsAllowToChangeFileSilently;
+  private final boolean myNarrowByUsage;
 
   @RequiresBackgroundThread
   @RequiresReadLock
   protected ImportClassFixBase(@NotNull T referenceElement, @NotNull R reference) {
+    this(referenceElement, reference, false);
+  }
+
+  /**
+   * @param narrowByUsage whether {@link #filterByContext} may also narrow by how the code uses the
+   *                      type.
+   */
+  @RequiresBackgroundThread
+  @RequiresReadLock
+  protected ImportClassFixBase(@NotNull T referenceElement, @NotNull R reference, boolean narrowByUsage) {
     super(referenceElement.getProject());
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
-    ApplicationManager.getApplication().assertReadAccessAllowed();
+    ThreadingAssertions.assertBackgroundThread();
+    ThreadingAssertions.assertReadAccess();
+    myNarrowByUsage = narrowByUsage;
     myReferenceElement = referenceElement;
     myReference = reference;
     myContainingPsiFile = referenceElement.getContainingFile();
@@ -122,6 +142,10 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
 
   @Override
   public boolean isAvailable(@NotNull Project project, Editor editor, @NotNull PsiFile psiFile) {
+    return isAvailable(project, psiFile);
+  }
+
+  public boolean isAvailable(@NotNull Project project, @NotNull PsiFile psiFile) {
     if (myClassesToImport.length == 0) return false;
     return isStillAvailable() && !getClassesToImport(true).isEmpty();
   }
@@ -134,7 +158,7 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     // ok, something did change. but can we still import? (in case of auto-import there maybe multiple fixes wanting to be executed)
     List<? extends PsiClass> classesToImport = getClassesToImport(true);
     return myContainingPsiFile.isValid() && !classesToImport.isEmpty() && 
-           !isClassDefinitelyPositivelyImportedAlready(myContainingPsiFile, classesToImport.get(0));
+           !isClassDefinitelyPositivelyImportedAlready(myContainingPsiFile, classesToImport.getFirst());
   }
 
   /**
@@ -169,8 +193,6 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
   private record CalcInfo(@NotNull PsiClass @NotNull [] classesToImport, ThreeState extensionsAllowToChangeFileSilently, boolean inContent) {}
   @RequiresBackgroundThread
   private CalcInfo calcClassesToImport() {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
-    ApplicationManager.getApplication().assertReadAccessAllowed();
     PsiFile psiFile = myContainingPsiFile;
     VirtualFile virtualFile = psiFile == null ? null : psiFile.getVirtualFile();
     Project project = psiFile == null ? null : psiFile.getProject();
@@ -271,7 +293,7 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     return false;
   }
 
-  private void filterByPackageName(@NotNull Collection<PsiClass> classList, @NotNull PsiFile psiFile) {
+  private void filterByPackageName(@NotNull Collection<? extends PsiClass> classList, @NotNull PsiFile psiFile) {
     String qualifiedName = getQualifiedName(myReferenceElement);
     String packageName = StringUtil.getPackageName(qualifiedName);
     if (!packageName.isEmpty() &&
@@ -320,7 +342,7 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     return false;
   }
 
-  private static void filterAlreadyImportedButUnresolved(@NotNull Collection<PsiClass> list, @NotNull PsiFile containingFile) {
+  private static void filterAlreadyImportedButUnresolved(@NotNull Collection<? extends PsiClass> list, @NotNull PsiFile containingFile) {
     if (!(containingFile instanceof PsiJavaFile javaFile)) return;
     PsiImportList importList = javaFile.getImportList();
     PsiImportStatementBase[] importStatements = importList == null ? PsiImportStatementBase.EMPTY_ARRAY : importList.getAllImportStatements();
@@ -351,6 +373,11 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
 
   protected @Unmodifiable @NotNull Collection<PsiClass> filterByContext(@NotNull Collection<PsiClass> candidates, @NotNull T referenceElement) {
     return candidates;
+  }
+
+  /** Whether the fix was built to narrow its candidates by how the code uses the type as well. */
+  protected final boolean isNarrowByUsage() {
+    return myNarrowByUsage;
   }
 
   protected abstract boolean isAccessible(@NotNull PsiMember member, @NotNull T referenceElement);
@@ -430,10 +457,14 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     }
 
     if (allowPopup && canImportHere) {
+      String referenceName = getReferenceName(myReference);
+      if (ImportHintDismissalTracker.isDismissed(editor, myReferenceElement, referenceName)) {
+        return Result.POPUP_NOT_SHOWN;
+      }
       if (!ApplicationManager.getApplication().isUnitTestMode() && !HintManager.getInstance().hasShownHintsThatWillHideByOtherHint(true)) {
         String hintText = ShowAutoImportPass.getMessage(classes.length > 1, IdeBundle.message("go.to.class.kind.text"), classes[0].getQualifiedName());
-        HintManager.getInstance().showQuestionHint(editor, hintText, getStartOffset(myReferenceElement, myReference),
-                                                   getEndOffset(myReferenceElement, myReference), action);
+        ImportHintDismissalTracker.showHint(editor, hintText, getStartOffset(myReferenceElement, myReference),
+                                            getEndOffset(myReferenceElement, myReference), action, myReferenceElement, referenceName);
       }
       return Result.POPUP_SHOWN;
     }
@@ -444,7 +475,9 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     try {
       String name = getQualifiedName(myReferenceElement);
       if (name != null) {
-        Pattern pattern = Pattern.compile(DaemonCodeAnalyzerSettings.getInstance().NO_AUTO_IMPORT_PATTERN);
+        DaemonCodeAnalyzerSettings settings = DaemonCodeAnalyzerSettings.getInstance();
+        if (settings == null) return false;
+        Pattern pattern = Pattern.compile(settings.NO_AUTO_IMPORT_PATTERN);
         Matcher matcher = pattern.matcher(name);
         if (matcher.matches()) {
           return true;
@@ -486,7 +519,8 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     PsiFile psiFile = myReferenceElement.isValid() && myContainingPsiFile != null && myContainingPsiFile.isValid() ? myContainingPsiFile : null;
     if (psiFile == null) return false;
 
-    Result result = doFix(editor, true, false, ShowAutoImportPass.mayAutoImportNow(psiFile, myInContent, extensionsAllowToChangeFileSilently));
+    boolean mayAddUnambiguousImportsSilently = ShowAutoImportPass.mayAutoImportNow(psiFile, myInContent, extensionsAllowToChangeFileSilently);
+    Result result = doFix(editor, true, false, mayAddUnambiguousImportsSilently);
     return result == Result.POPUP_SHOWN || result == Result.CLASS_AUTO_IMPORTED;
   }
 
@@ -507,7 +541,7 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
 
   protected abstract boolean hasUnresolvedImportWhichCanImport(@NotNull PsiFile psiFile, @NotNull String name);
 
-  private static void reduceSuggestedClassesBasedOnDependencyRuleViolation(@NotNull List<PsiClass> classes, @NotNull PsiFile psiFile) {
+  private static void reduceSuggestedClassesBasedOnDependencyRuleViolation(@NotNull List<? extends PsiClass> classes, @NotNull PsiFile psiFile) {
     Project project = psiFile.getProject();
     DependencyValidationManager validationManager = DependencyValidationManager.getInstance(project);
     for (int i = classes.size() - 1; i >= 0; i--) {
@@ -555,7 +589,7 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
     return null;
   }
 
-  protected @NotNull AddImportAction createAddImportAction(PsiClass @NotNull [] classes, @NotNull Project project, @NotNull Editor editor) {
+  private @NotNull AddImportAction createAddImportAction(PsiClass @NotNull [] classes, @NotNull Project project, @NotNull Editor editor) {
     return new AddImportAction(project, myReference, editor, classes) {
       @Override
       protected void bindReference(@NotNull PsiReference ref, @NotNull PsiClass targetClass) {
@@ -568,5 +602,44 @@ public abstract class ImportClassFixBase<T extends PsiElement, R extends PsiRefe
         return importOptimizer != null ? importOptimizer : ImportClassFixBase.this.getModCommandFriendlyImportOptimizer();
       }
     };
+  }
+
+  @Override
+  public @Nullable ModCommandAction getFallbackModCommandAction() {
+    return new ImportClassModCommand();
+  }
+
+  private class ImportClassModCommand implements ModCommandAction {
+    @Override
+    public @Nullable Presentation getPresentation(@NotNull ActionContext context) {
+      if (myClassesToImport.length == 0) return null;
+      return Presentation.of(getText());
+    }
+
+    @Override
+    public @NotNull ModCommand perform(@NotNull ActionContext context) {
+      ImportOptimizer importOptimizer = getModCommandFriendlyImportOptimizer();
+      List<? extends PsiClass> classes = getClassesToImport();
+      List<ModCommandAction> actions = classes.stream()
+        .limit(25)
+        .map(cls -> ModCommand.psiUpdateStep(myReferenceElement, Objects.requireNonNull(cls.getQualifiedName()), (ref, updater) -> {
+          PsiReference reference = ref.getReference();
+          if (reference == null) {
+            return;
+          }
+          bindReference(reference, cls);
+          if (importOptimizer != null &&
+              CodeInsightWorkspaceSettings.getInstance(myProject).isOptimizeImportsOnTheFly()) {
+            importOptimizer.processFile(updater.getPsiFile()).run();
+          }
+        }))
+        .toList();
+      return ModCommand.chooseAction(QuickFixBundle.message("class.to.import.chooser.title"), actions);
+    }
+
+    @Override
+    public @NotNull String getFamilyName() {
+      return ImportClassFixBase.this.getFamilyName();
+    }
   }
 }

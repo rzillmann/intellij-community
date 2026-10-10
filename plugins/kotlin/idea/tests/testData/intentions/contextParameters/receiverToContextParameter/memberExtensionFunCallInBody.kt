@@ -1,5 +1,5 @@
 // COMPILER_ARGUMENTS: -Xcontext-parameters
-// K2_AFTER_ERROR: Unresolved reference 'bar'.
+// K2_AFTER_ERROR: UNRESOLVED_REFERENCE
 /* KTIJ-34522 */
 
 fun <caret>Bar.foo() {

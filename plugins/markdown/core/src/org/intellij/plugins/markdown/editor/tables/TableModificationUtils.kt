@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package org.intellij.plugins.markdown.editor.tables
 
+import com.intellij.application.options.CodeStyle
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.util.endOffset
@@ -13,6 +14,7 @@ import org.intellij.plugins.markdown.editor.tables.TableUtils.getColumnAlignment
 import org.intellij.plugins.markdown.editor.tables.TableUtils.getColumnCells
 import org.intellij.plugins.markdown.editor.tables.TableUtils.separatorRow
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
+import org.intellij.plugins.markdown.lang.formatter.settings.TableStyle
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTable
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableCell
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableRow
@@ -20,6 +22,7 @@ import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableSeparatorRow
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableSeparatorRow.CellAlignment
 import org.intellij.plugins.markdown.lang.psi.util.hasType
 import org.jetbrains.annotations.ApiStatus
+import kotlin.math.abs
 
 @ApiStatus.Internal
 @ApiStatus.Experimental
@@ -31,6 +34,7 @@ object TableModificationUtils {
   fun MarkdownTable.modifyColumn(
     document: Document,
     columnIndex: Int,
+    tableStyle: TableStyle,
     transformSeparator: (TextRange) -> Unit,
     transformCell: (MarkdownTableCell) -> Unit
   ): Boolean {
@@ -40,68 +44,113 @@ object TableModificationUtils {
     DocumentUtil.executeInBulk(document, cells.size > 100) {
       for (cell in cells.asReversed()) {
         transformCell.invoke(cell)
+        cell.normalizeContent(document, tableStyle)
       }
     }
     transformSeparator.invoke(separatorRange)
     transformCell.invoke(headerCell)
+    headerCell.normalizeContent(document, tableStyle)
     return true
   }
 
-  private fun getCellPotentialWidth(cellText: String): Int {
-    var width = cellText.length
-    if (!cellText.startsWith(' ')) {
-      width += 1
+  private fun MarkdownTableCell.normalizeContent(document: Document, tableStyle: TableStyle) {
+    if (tableStyle == TableStyle.ALIGNED) {
+      return
     }
-    if (!cellText.endsWith(' ')) {
-      width += 1
+    val range = textRange
+    val content = document.charsSequence.subSequence(range.startOffset, range.endOffset).trim(' ')
+    val replacement = when (tableStyle) {
+      TableStyle.COMPACT -> if (content.isEmpty()) " " else " $content "
+      TableStyle.TIGHT -> content
+      TableStyle.ALIGNED -> error("Unreachable")
     }
-    return width
+    if (document.charsSequence.subSequence(range.startOffset, range.endOffset).toString() != replacement) {
+      document.replaceString(range.startOffset, range.endOffset, replacement)
+    }
   }
+
+  private fun MarkdownTableCell.getStartColumn(): Int {
+    val document = checkNotNull(containingFile.viewProvider.document)
+    val tabSize = CodeStyle.getIndentOptions(containingFile).TAB_SIZE
+    return TableCharacterWidthUtils.calculateStartColumn(document, startOffset, tabSize)
+  }
+
+  private fun MarkdownTableCell.getDisplayWidth(): Int {
+    return TableCharacterWidthUtils.calculateDisplayWidth(text, getStartColumn(), CodeStyle.getIndentOptions(containingFile).TAB_SIZE)
+  }
+
+  private val separatorCellPattern = Regex(":?-+:?")
 
   private fun isSeparatorCellCorrectlyFormatted(cellText: String): Boolean {
-    // Don't have to validate ':' count and positions, since it won't be a separator at all
-    return cellText.all { it =='-' || it == ':' }
+    return separatorCellPattern.matches(cellText.trim())
   }
 
-  fun MarkdownTableCell.hasCorrectPadding(): Boolean {
+  fun MarkdownTableCell.hasCorrectPadding(tableStyle: TableStyle): Boolean {
     val cellText = text
-    return cellText.startsWith(" ") && cellText.endsWith(" ")
+    return when (tableStyle) {
+      TableStyle.ALIGNED -> cellText.startsWith(" ") && cellText.endsWith(" ")
+      TableStyle.COMPACT -> cellText == " " ||
+                            (cellText.startsWith(" ") && cellText.endsWith(" ") &&
+                             cellText.getOrNull(1) != ' ' && cellText.getOrNull(cellText.lastIndex - 1) != ' ')
+      TableStyle.TIGHT -> !cellText.startsWith(' ') && !cellText.endsWith(' ')
+    }
   }
 
-  @Suppress("MemberVisibilityCanBePrivate")
-  fun MarkdownTable.isColumnCorrectlyFormatted(columnIndex: Int, checkAlignment: Boolean = true): Boolean {
+  fun MarkdownTable.isColumnCorrectlyFormatted(columnIndex: Int, tableStyle: TableStyle, checkAlignment: Boolean = true): Boolean {
     val cells = getColumnCells(columnIndex, withHeader = true)
     if (cells.isEmpty()) {
       return true
     }
-    if (checkAlignment && !validateColumnAlignment(columnIndex)) {
+    val separatorCellText = separatorRow?.getCellText(columnIndex) ?: return false
+    if (tableStyle == TableStyle.ALIGNED &&
+        cells.all { it.hasCorrectPadding(TableStyle.COMPACT) } &&
+        separatorCellText.startsWith(' ') &&
+        separatorCellText.endsWith(' ') &&
+        separatorCellText == " ${separatorCellText.trim()} " &&
+        separatorCellText.trim().length >= 3 &&
+        isSeparatorCellCorrectlyFormatted(separatorCellText)) {
+      return true
+    }
+    if (tableStyle == TableStyle.ALIGNED && checkAlignment && !validateColumnAlignment(columnIndex, tableStyle)) {
       return false
     }
-    val separatorCellText = separatorRow?.getCellText(columnIndex)!!
-    val width = getCellPotentialWidth(cells.first().text)
-    if (separatorCellText.length != width || !isSeparatorCellCorrectlyFormatted(separatorCellText)) {
-      return false
+    if (tableStyle != TableStyle.ALIGNED) {
+      val alignment = separatorRow?.getCellAlignment(columnIndex) ?: return false
+      return separatorCellText == buildSeparatorCellContent(alignment, 0, tableStyle) && cells.all { it.hasCorrectPadding(tableStyle) }
     }
-    return cells.all {
-      val selfWidth = getCellPotentialWidth(it.text)
-      it.hasCorrectPadding() && selfWidth == it.textRange.length && selfWidth == width
-    }
+    val width = cells.first().getDisplayWidth()
+    return separatorCellText.length == width &&
+           isSeparatorCellCorrectlyFormatted(separatorCellText) &&
+           cells.all { it.hasCorrectPadding(tableStyle) && it.getDisplayWidth() == width }
   }
 
-  fun MarkdownTable.isCorrectlyFormatted(checkAlignment: Boolean = true): Boolean {
-    return (0 until columnsCount).all { isColumnCorrectlyFormatted(it, checkAlignment) }
+  fun MarkdownTable.isCorrectlyFormatted(tableStyle: TableStyle, checkAlignment: Boolean = true): Boolean {
+    return (0 until columnsCount).all { isColumnCorrectlyFormatted(it, tableStyle, checkAlignment) }
   }
 
-  fun MarkdownTableCell.hasValidAlignment(): Boolean {
+  fun MarkdownTableCell.hasValidAlignment(tableStyle: TableStyle): Boolean {
     val table = parentTable ?: return true
     val columnAlignment = table.getColumnAlignment(columnIndex)
-    return hasValidAlignment(columnAlignment)
+    return hasValidAlignment(columnAlignment, tableStyle)
   }
 
-  fun MarkdownTableCell.hasValidAlignment(expected: CellAlignment): Boolean {
+  fun MarkdownTableCell.hasValidAlignment(expected: CellAlignment, tableStyle: TableStyle): Boolean {
+    if (tableStyle != TableStyle.ALIGNED) {
+      return true
+    }
     val content = text
     if (content.isBlank()) {
       return true
+    }
+    if ('\t' in content) {
+      val startColumn = getStartColumn()
+      val tabSize = CodeStyle.getIndentOptions(containingFile).TAB_SIZE
+      val width = getDisplayWidth()
+      val trimmed = content.trim(' ', '\t')
+      if (TableCharacterWidthUtils.calculateDisplayWidth(trimmed, startColumn + 1, tabSize) + 2 > width) {
+        return false
+      }
+      return content == buildRealignedCellContent(trimmed, width, expected, tableStyle, startColumn, tabSize)
     }
     when (expected) {
       CellAlignment.LEFT -> {
@@ -124,15 +173,24 @@ object TableModificationUtils {
     }
   }
 
-  fun MarkdownTable.validateColumnAlignment(columnIndex: Int): Boolean {
+  fun MarkdownTable.validateColumnAlignment(columnIndex: Int, tableStyle: TableStyle): Boolean {
+    if (tableStyle != TableStyle.ALIGNED) {
+      return true
+    }
     val expected = separatorRow!!.getCellAlignment(columnIndex)
     if (expected == CellAlignment.NONE) {
       return true
     }
-    return getColumnCells(columnIndex, true).all { it.hasValidAlignment(expected) }
+    return getColumnCells(columnIndex, true).all { it.hasValidAlignment(expected, tableStyle) }
   }
 
-  fun buildSeparatorCellContent(alignment: CellAlignment, cellContentWidth: Int): String {
+  fun buildSeparatorCellContent(alignment: CellAlignment, cellContentWidth: Int, tableStyle: TableStyle): String {
+    if (tableStyle == TableStyle.COMPACT) {
+      return " ${buildCompactSeparatorCellContent(alignment)} "
+    }
+    if (tableStyle == TableStyle.TIGHT) {
+      return buildCompactSeparatorCellContent(alignment)
+    }
     return when (alignment) {
       CellAlignment.NONE -> "-".repeat(cellContentWidth)
       CellAlignment.LEFT -> ":${"-".repeat((cellContentWidth - 1).coerceAtLeast(1))}"
@@ -141,13 +199,57 @@ object TableModificationUtils {
     }
   }
 
-  fun buildRealignedCellContent(cellContent: String, wholeCellWidth: Int, alignment: CellAlignment): String {
-    check(wholeCellWidth >= cellContent.length)
+  private fun buildCompactSeparatorCellContent(alignment: CellAlignment): String {
     return when (alignment) {
-      CellAlignment.RIGHT -> "${" ".repeat((wholeCellWidth - cellContent.length - 1).coerceAtLeast(0))}$cellContent "
+      CellAlignment.NONE -> "---"
+      CellAlignment.LEFT -> ":---"
+      CellAlignment.RIGHT -> "---:"
+      CellAlignment.CENTER -> ":---:"
+    }
+  }
+
+  fun buildRealignedCellContent(
+    cellContent: String,
+    wholeCellWidth: Int,
+    alignment: CellAlignment,
+    tableStyle: TableStyle,
+    startColumn: Int = 0,
+    tabSize: Int = 4,
+  ): String {
+    when (tableStyle) {
+      TableStyle.COMPACT -> return buildCompactCellContent(cellContent)
+      TableStyle.TIGHT -> return cellContent
+      TableStyle.ALIGNED -> Unit
+    }
+    if ('\t' in cellContent) {
+      val candidates = when (alignment) {
+        CellAlignment.LEFT, CellAlignment.NONE -> 1..1
+        CellAlignment.RIGHT, CellAlignment.CENTER -> 1 until wholeCellWidth
+      }
+      val padding = candidates.asSequence()
+        .map { left ->
+          val width = TableCharacterWidthUtils.calculateDisplayWidth(cellContent, startColumn + left, tabSize)
+          left to wholeCellWidth - left - width
+        }
+        .filter { (_, right) -> right >= 1 }
+        .minByOrNull { (left, right) ->
+          when (alignment) {
+            CellAlignment.RIGHT -> -left
+            CellAlignment.CENTER -> abs(left - right)
+            CellAlignment.LEFT, CellAlignment.NONE -> left
+          }
+        }
+      val (left, right) = checkNotNull(padding)
+      return "${" ".repeat(left)}$cellContent${" ".repeat(right)}"
+    }
+    val contentDisplayWidth = TableCharacterWidthUtils.calculateDisplayWidth(cellContent)
+    check(wholeCellWidth >= contentDisplayWidth)
+    val paddingNeeded = wholeCellWidth - contentDisplayWidth
+    return when (alignment) {
+      CellAlignment.RIGHT -> "${" ".repeat((paddingNeeded - 1).coerceAtLeast(0))}$cellContent "
       CellAlignment.CENTER -> {
-        val leftPadding = (wholeCellWidth - cellContent.length) / 2
-        val rightPadding = wholeCellWidth - cellContent.length - leftPadding
+        val leftPadding = paddingNeeded / 2
+        val rightPadding = paddingNeeded - leftPadding
         buildString {
           repeat(leftPadding) {
             append(' ')
@@ -159,8 +261,18 @@ object TableModificationUtils {
         }
       }
       // MarkdownTableSeparatorRow.CellAlignment.LEFT
-      else -> " $cellContent${" ".repeat((wholeCellWidth - cellContent.length - 1).coerceAtLeast(0))}"
+      else -> " $cellContent${" ".repeat((paddingNeeded - 1).coerceAtLeast(0))}"
     }
+  }
+
+  private fun buildCompactCellContent(cellContent: String): String {
+    if (cellContent.isEmpty()) {
+      return " "
+    }
+    if (cellContent.all { it == TableProps.CARET_REPLACE_CHAR }) {
+      return " $cellContent"
+    }
+    return " $cellContent "
   }
 
   fun MarkdownTableCell.getContentWithoutWhitespaces(document: Document): String {
@@ -169,42 +281,76 @@ object TableModificationUtils {
     return content.trim(' ')
   }
 
-  fun MarkdownTableSeparatorRow.updateAlignment(document: Document, columnIndex: Int, alignment: CellAlignment) {
+  fun MarkdownTableSeparatorRow.updateAlignment(document: Document, columnIndex: Int, alignment: CellAlignment, tableStyle: TableStyle) {
     val cellRange = getCellRange(columnIndex)!!
     val width = cellRange.length
-    val replacement = buildSeparatorCellContent(alignment, width)
+    val replacement = buildSeparatorCellContent(alignment, width, tableStyle)
     document.replaceString(cellRange.startOffset, cellRange.endOffset, replacement)
   }
 
-  fun MarkdownTableCell.updateAlignment(document: Document, alignment: CellAlignment) {
+  fun MarkdownTable.updateSeparatorAfterCharacterDeletion(document: Document, columnIndex: Int, width: Int, tableStyle: TableStyle) {
+    val separatorRow = separatorRow ?: return
+    val separatorRange = separatorRow.getCellRange(columnIndex) ?: return
+    val minWidth = width.coerceAtLeast(1)
+    if (tableStyle != TableStyle.ALIGNED) {
+      document.replaceString(
+        separatorRange.startOffset,
+        separatorRange.endOffset,
+        buildSeparatorCellContent(separatorRow.getCellAlignment(columnIndex), minWidth, tableStyle),
+      )
+      return
+    }
+    if (separatorRange.length <= minWidth) {
+      return
+    }
+    val text = document.charsSequence
+    val endOffset = separatorRange.endOffset
+    val offset = when {
+      text[endOffset - 1] == '-' -> endOffset - 1
+      text[endOffset - 2] == '-' -> endOffset - 2
+      else -> return
+    }
+    document.deleteString(offset, offset + 1)
+  }
+
+  fun MarkdownTableCell.updateAlignment(document: Document, alignment: CellAlignment, tableStyle: TableStyle) {
     if (alignment == CellAlignment.NONE) {
       return
     }
     val documentText = document.charsSequence
     val cellRange = textRange
     val cellText = documentText.substring(cellRange.startOffset, cellRange.endOffset)
-    val actualContent = cellText.trim(' ')
-    val replacement = buildRealignedCellContent(actualContent, cellText.length, alignment)
+    val actualContent = cellText.trim(' ', '\t')
+    val replacement = buildRealignedCellContent(
+      actualContent,
+      getDisplayWidth(),
+      alignment,
+      tableStyle,
+      getStartColumn(),
+      CodeStyle.getIndentOptions(containingFile).TAB_SIZE,
+    )
     document.replaceString(cellRange.startOffset, cellRange.endOffset, replacement)
   }
 
-  fun MarkdownTable.updateColumnAlignment(document: Document, columnIndex: Int, alignment: CellAlignment) {
+  fun MarkdownTable.updateColumnAlignment(document: Document, columnIndex: Int, alignment: CellAlignment, tableStyle: TableStyle) {
     modifyColumn(
       document,
-      columnIndex,
-      transformSeparator = { separatorRow?.updateAlignment(document, columnIndex, alignment) },
-      transformCell = { it.updateAlignment(document, alignment) }
+      columnIndex = columnIndex,
+      tableStyle = tableStyle,
+      transformSeparator = { separatorRow?.updateAlignment(document, columnIndex, alignment, tableStyle) },
+      transformCell = { it.updateAlignment(document, alignment, tableStyle) }
     )
   }
 
-  fun MarkdownTable.updateColumnAlignment(document: Document, columnIndex: Int) {
+  fun MarkdownTable.updateColumnAlignment(document: Document, columnIndex: Int, tableStyle: TableStyle) {
     val alignment = separatorRow?.getCellAlignment(columnIndex) ?: return
-    updateColumnAlignment(document, columnIndex, alignment)
+    updateColumnAlignment(document, columnIndex, alignment, tableStyle)
   }
 
   fun MarkdownTable.insertColumn(
     document: Document,
     columnIndex: Int,
+    tableStyle: TableStyle,
     after: Boolean = true,
     alignment: CellAlignment = CellAlignment.NONE,
     columnWidth: Int = 3
@@ -212,7 +358,11 @@ object TableModificationUtils {
     val cells = getColumnCells(columnIndex, withHeader = false)
     val headerCell = headerRow?.getCell(columnIndex)!!
     val separatorCell = separatorRow?.getCellRange(columnIndex)!!
-    val cellContent = " ".repeat(columnWidth)
+    val cellContent = when (tableStyle) {
+      TableStyle.ALIGNED -> " ".repeat(columnWidth)
+      TableStyle.COMPACT -> " "
+      TableStyle.TIGHT -> ""
+    }
     for (cell in cells.asReversed()) {
       when {
         after -> document.insertString(cell.endOffset + 1, "${cellContent}${TableProps.SEPARATOR_CHAR}")
@@ -220,8 +370,14 @@ object TableModificationUtils {
       }
     }
     when {
-      after -> document.insertString(separatorCell.endOffset + 1, "${buildSeparatorCellContent(alignment, columnWidth)}${TableProps.SEPARATOR_CHAR}")
-      else -> document.insertString(separatorCell.startOffset - 1, "${TableProps.SEPARATOR_CHAR}${buildSeparatorCellContent(alignment, columnWidth)}")
+      after -> document.insertString(
+        separatorCell.endOffset + 1,
+        "${buildSeparatorCellContent(alignment, columnWidth, tableStyle)}${TableProps.SEPARATOR_CHAR}"
+      )
+      else -> document.insertString(
+        separatorCell.startOffset - 1,
+        "${TableProps.SEPARATOR_CHAR}${buildSeparatorCellContent(alignment, columnWidth, tableStyle)}"
+      )
     }
     when {
       after -> document.insertString(headerCell.endOffset + 1, "${cellContent}${TableProps.SEPARATOR_CHAR}")

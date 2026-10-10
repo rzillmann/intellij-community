@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.generation.surroundWith;
 
 import com.intellij.codeInsight.CodeInsightBundle;
@@ -41,10 +41,16 @@ public class JavaWithCastSurrounder extends JavaExpressionModCommandSurrounder {
   }
 
   @Override
-  protected void surroundExpression(@NotNull ActionContext context, @NotNull PsiExpression expr, @NotNull ModPsiUpdater updater) {
+  public void surroundExpression(@NotNull ActionContext context, @NotNull PsiExpression expr, @NotNull ModPsiUpdater updater) {
     Project project = context.project();
     PsiType[] types =
       DumbService.getInstance(project).computeWithAlternativeResolveEnabled(() -> GuessManager.getInstance(project).guessTypeToCast(expr));
+    Set<LookupElement> itemSet = new LinkedHashSet<>();
+    for (PsiType type : types) {
+      itemSet.add(PsiTypeLookupItem.createLookupItem(type, null));
+    }
+
+    String result = types.length > 0 ? types[0].getPresentableText() : "";
     final boolean parenthesesNeeded = expr instanceof PsiPolyadicExpression ||
                                       expr instanceof PsiConditionalExpression ||
                                       expr instanceof PsiAssignmentExpression;
@@ -52,7 +58,13 @@ public class JavaWithCastSurrounder extends JavaExpressionModCommandSurrounder {
 
     RangeMarker rangeMarker = expr.getUserData(ElementToWorkOn.TEXT_RANGE);
     TextRange range = rangeMarker == null ? expr.getTextRange() : rangeMarker.getTextRange();
-    PsiFile file = updater.getWritable(context.file()); // cannot use expr.getContainingFile(), as expr could be detached (e.g., part of polyadic)
+    PsiFile file;
+    if (updater.getOriginalFile(updater.getPsiFile()) == context.file()) {
+      file = updater.getPsiFile(); //sometimes PsiFile can already contain some changes
+    }
+    else {
+      file = updater.getWritable(context.file()); // cannot use expr.getContainingFile(), as expr could be detached (e.g., part of polyadic)
+    }
     Document document = file.getFileDocument();
     document.replaceString(range.getStartOffset(), range.getEndOffset(), "((x)" + exprText + ")");
     PsiDocumentManager.getInstance(project).commitDocument(document);
@@ -61,12 +73,6 @@ public class JavaWithCastSurrounder extends JavaExpressionModCommandSurrounder {
     cast = (PsiTypeCastExpression)CodeStyleManager.getInstance(project).reformat(cast);
     updater.moveCaretTo(cast.getParent().getTextRange().getEndOffset());
     PsiTypeElement castType = Objects.requireNonNull(cast.getCastType());
-    Set<LookupElement> itemSet = new LinkedHashSet<>();
-    for (PsiType type : types) {
-      itemSet.add(PsiTypeLookupItem.createLookupItem(type, null));
-    }
-
-    String result = types.length > 0 ? types[0].getPresentableText() : "";
     Expression typeExpr = new ConstantNode(result).withLookupItems(itemSet.size() > 1 ? itemSet : Collections.emptySet());
     updater.templateBuilder()
       .field(castType, typeExpr)

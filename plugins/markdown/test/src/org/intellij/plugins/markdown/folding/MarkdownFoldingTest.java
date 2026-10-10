@@ -1,6 +1,7 @@
 package org.intellij.plugins.markdown.folding;
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase;
+import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl;
 import org.intellij.plugins.markdown.MarkdownTestingUtil;
 
 public class MarkdownFoldingTest extends BasePlatformTestCase {
@@ -100,12 +101,58 @@ public class MarkdownFoldingTest extends BasePlatformTestCase {
     doTest();
   }
 
+  /** IJPL-162519: visual table alignment supports folded link destinations. */
+  public void testLinkDestinationsInsideTableAreFolded() {
+    myFixture.configureByText("table.md", """
+      [Regular link](https://jetbrains.com/path)
+
+      | Server | Address                                                   |
+      |--------|-----------------------------------------------------------|
+      | Client | [http://localhost](http://localhost/variable-length-link) |
+      | Server | [http://localhost](http://localhost/variable)             |
+      """);
+
+    String foldingDescription = ((CodeInsightTestFixtureImpl)myFixture).getFoldingDescription(false, false);
+    assertTrue(foldingDescription, foldingDescription.contains("[Regular link](<fold text='...'>https://jetbrains.com/path</fold>)"));
+    assertTrue(foldingDescription, foldingDescription.contains("[http://localhost](<fold text='...'>http://localhost/variable-length-link</fold>)"));
+    assertTrue(foldingDescription, foldingDescription.contains("[http://localhost](<fold text='...'>http://localhost/variable</fold>)"));
+  }
+
   public void testTableOfContents() {
     doTest();
   }
 
   public void testFrontMatter() {
     doTest();
+  }
+
+  public void testFrontMatterIsNotFoldedWhenAPolicyForbidsIt() {
+    MarkdownFrontMatterFoldingPolicy.EP_NAME.getPoint().registerExtension(_ -> false, getTestRootDisposable());
+    myFixture.configureByText("notes.md", "---\nSome front matter\n---\n\nText");
+
+    String foldingDescription = ((CodeInsightTestFixtureImpl)myFixture).getFoldingDescription(false, false);
+    assertFalse(foldingDescription, foldingDescription.contains("<fold"));
+  }
+
+  public void testFrontMatterIsNotFoldedWhenOneOfSeveralPoliciesForbidsIt() {
+    var point = MarkdownFrontMatterFoldingPolicy.EP_NAME.getPoint();
+    point.registerExtension(_ -> true, getTestRootDisposable());
+    point.registerExtension(_ -> false, getTestRootDisposable());
+    point.registerExtension(_ -> true, getTestRootDisposable());
+    myFixture.configureByText("notes.md", "---\nSome front matter\n---\n\nText");
+
+    String foldingDescription = ((CodeInsightTestFixtureImpl)myFixture).getFoldingDescription(false, false);
+    assertFalse(foldingDescription, foldingDescription.contains("<fold"));
+  }
+
+  public void testFrontMatterIsFoldedWhenEveryPolicyAllowsIt() {
+    var point = MarkdownFrontMatterFoldingPolicy.EP_NAME.getPoint();
+    point.registerExtension(_ -> true, getTestRootDisposable());
+    point.registerExtension(_ -> true, getTestRootDisposable());
+    myFixture.configureByText("notes.md", "---\nSome front matter\n---\n\nText");
+
+    String foldingDescription = ((CodeInsightTestFixtureImpl)myFixture).getFoldingDescription(false, false);
+    assertTrue(foldingDescription, foldingDescription.contains("<fold"));
   }
 
   private void doTest() {

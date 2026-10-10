@@ -38,8 +38,9 @@ import com.intellij.openapi.vcs.changes.ContentRevision;
 import com.intellij.openapi.vcs.changes.IgnoredFileContentProvider;
 import com.intellij.openapi.vcs.history.ShortVcsRevisionNumber;
 import com.intellij.openapi.vcs.history.VcsRevisionNumber;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileSystem;
 import com.intellij.openapi.vfs.limits.FileSizeLimit;
 import com.intellij.util.Function;
 import com.intellij.util.ThrowableConvertor;
@@ -155,8 +156,8 @@ public final class VcsUtil {
 
   private static @Nullable <T> T computeValue(@NotNull Project project,
                                               @NotNull java.util.function.Function<? super ProjectLevelVcsManager, ? extends T> provider) {
-    return ReadAction.compute(() -> {
-      //  IDEADEV-17916, when e.g. ContentRevision.getContent is called in
+    return ReadAction.computeBlocking(() -> {
+      //  IDEADEV-17916, when e.g., ContentRevision.getContent is called in
       //  a future task after the component has been disposed.
       T result = null;
       if (!project.isDisposed()) {
@@ -168,25 +169,25 @@ public final class VcsUtil {
   }
 
   public static @Nullable VirtualFile getVirtualFile(@NotNull @NonNls String path) {
-    return ReadAction.compute(() -> LocalFileSystem.getInstance().findFileByPath(path.replace(File.separatorChar, '/')));
+    return ReadAction.computeBlocking(() -> StandardFileSystems.local().findFileByPath(path.replace(File.separatorChar, '/')));
   }
 
   public static @Nullable VirtualFile getVirtualFile(@NotNull File file) {
-    return ReadAction.compute(() -> LocalFileSystem.getInstance().findFileByIoFile(file));
+    return ReadAction.computeBlocking(() -> StandardFileSystems.local().findFileByPath(file.getAbsolutePath()));
   }
 
   public static @Nullable VirtualFile getVirtualFileWithRefresh(@Nullable File file) {
     if (file == null) return null;
-    final LocalFileSystem lfs = LocalFileSystem.getInstance();
-    VirtualFile result = lfs.findFileByIoFile(file);
+    final VirtualFileSystem lfs = StandardFileSystems.local();
+    VirtualFile result = lfs.findFileByPath(file.getAbsolutePath());
     if (result == null) {
-      result = lfs.refreshAndFindFileByIoFile(file);
+      result = lfs.refreshAndFindFileByPath(file.getAbsolutePath());
     }
     return result;
   }
 
   public static @NlsSafe String getFileContent(@NotNull @NonNls String path) {
-    return ReadAction.compute(() -> {
+    return ReadAction.computeBlocking(() -> {
       VirtualFile vFile = getVirtualFile(path);
       assert vFile != null;
       return FileDocumentManager.getInstance().getDocument(vFile).getText();

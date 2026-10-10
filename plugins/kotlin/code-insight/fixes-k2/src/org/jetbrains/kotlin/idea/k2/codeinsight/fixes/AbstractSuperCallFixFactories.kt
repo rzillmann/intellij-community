@@ -6,19 +6,21 @@ import com.intellij.modcommand.ActionContext
 import com.intellij.modcommand.ModCommandAction
 import com.intellij.modcommand.ModPsiUpdater
 import com.intellij.modcommand.Presentation
-import com.intellij.modcommand.PsiUpdateModCommandAction
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.parentOfType
 import org.jetbrains.annotations.PropertyKey
 import org.jetbrains.java.generate.template.TemplateResource
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
-import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleFunctionCall
-import org.jetbrains.kotlin.analysis.api.resolution.successfulCallOrNull
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.allOverriddenSymbols
+import org.jetbrains.kotlin.analysis.api.symbols.containingDeclaration
+import org.jetbrains.kotlin.analysis.api.symbols.importableFqName
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.allOverriddenSymbolsWithSelf
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.shortenReferences
 import org.jetbrains.kotlin.idea.base.resources.BUNDLE
@@ -53,38 +55,36 @@ internal object AbstractSuperCallFixFactories {
         listOfNotNull(createQuickFix(diagnostic.psi))
     }
 
-    val warningFactory = KotlinQuickFixFactory.ModCommandBased { diagnostic: KaFirDiagnostic.AbstractSuperCallWarning ->
-        listOfNotNull(createQuickFix(diagnostic.psi))
-    }
-
-    private fun KaSession.createQuickFix(element: PsiElement): ModCommandAction? {
+    context(session: KaSession)
+    private fun createQuickFix(element: PsiElement): ModCommandAction? {
         val expression = element as? KtNameReferenceExpression ?: return null
         val containingClass = expression.getNonStrictParentOfType<KtClassOrObject>() ?: return null
         val containingFunction = expression.parentOfType<KtNamedFunction>() ?: return null
-        val functionSymbol = expression.resolveToCall()?.successfulCallOrNull<KaSimpleFunctionCall>()?.symbol ?: return null
+        val functionSymbol = expression.resolveSuccessfulCall()?.symbol ?: return null
 
-        fun KaSession.computeInfoIfNotInObject(containingClass: KtClassOrObject): Info? {
+        context(session: KaSession)
+        fun computeInfoIfNotInObject(containingClass: KtClassOrObject): Info? {
             if (containingClass !is KtClass) return null
             val variablesForEquals = getPropertiesToUseInGeneratedMember(containingClass)
             return Info(containingClass, variablesForEquals, variablesForEquals, equalsInClass = null, hashCodeInClass = null)
         }
 
         return when {
-            functionSymbol.isAnyEquals(this.useSiteSession) -> {
+            functionSymbol.isAnyEquals() -> {
                 val info = computeInfoIfNotInObject(containingClass) ?: return null
                 val generatedEquals = GenerateEqualsAndHashCodeUtils.generateEquals(info, tryToFindEqualsMethodForClass = false)
                                       ?: return null
                 val elementContext = UpdateToCorrectMethodFix.ElementContext(generatedEquals)
                 UpdateToCorrectMethodFix(containingFunction, elementContext, UpdateToCorrectMethodFix.Method.EQUALS)
             }
-            functionSymbol.isAnyHashCode(this.useSiteSession) -> {
+            functionSymbol.isAnyHashCode() -> {
                 val info = computeInfoIfNotInObject(containingClass) ?: return null
                 val generatedHashCode = GenerateEqualsAndHashCodeUtils.generateHashCode(info, tryToFindHashCodeMethodForClass = false)
                                         ?: return null
                 val elementContext = UpdateToCorrectMethodFix.ElementContext(generatedHashCode)
                 UpdateToCorrectMethodFix(containingFunction, elementContext, UpdateToCorrectMethodFix.Method.HASH_CODE)
             }
-            functionSymbol.isAnyToString(this.useSiteSession) -> {
+            functionSymbol.isAnyToString() -> {
                 val template = TemplateResource(
                     KotlinBundle.message("action.generate.tostring.template.single"),
                     KotlinToStringTemplatesManager.readFile(DEFAULT_SINGLE),
@@ -128,14 +128,17 @@ private class UpdateToCorrectMethodFix(
         TO_STRING(CallableId(StandardClassIds.Any, Name.identifier("toString")), "action.generate.tostring.name");
 
         companion object {
-            fun KaCallableSymbol.isAnyEquals(analysisSession: KaSession): Boolean =
-                isOverride(EQUALS.callableId, analysisSession)
+            context(session: KaSession)
+            fun KaCallableSymbol.isAnyEquals(): Boolean =
+                isOverride(EQUALS.callableId)
 
-            fun KaCallableSymbol.isAnyHashCode(analysisSession: KaSession): Boolean =
-                isOverride(HASH_CODE.callableId, analysisSession)
+            context(session: KaSession)
+            fun KaCallableSymbol.isAnyHashCode(): Boolean =
+                isOverride(HASH_CODE.callableId)
 
-            fun KaCallableSymbol.isAnyToString(analysisSession: KaSession): Boolean =
-                isOverride(TO_STRING.callableId, analysisSession)
+            context(session: KaSession)
+            fun KaCallableSymbol.isAnyToString(): Boolean =
+                isOverride(TO_STRING.callableId)
         }
     }
 
@@ -157,10 +160,10 @@ private class UpdateToCorrectMethodFix(
 private class SpecifySuperTypeExplicitlyFix(
     element: KtSuperExpression,
     private val superType: FqName,
-) : PsiUpdateModCommandAction<KtSuperExpression>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtSuperExpression>(element) {
     override fun getFamilyName(): @IntentionFamilyName String = KotlinBundle.message("action.generate.super.type")
 
-    override fun getPresentation(
+    override fun getActionPresentation(
         context: ActionContext,
         element: KtSuperExpression,
     ): Presentation {
@@ -174,17 +177,17 @@ private class SpecifySuperTypeExplicitlyFix(
         updater: ModPsiUpdater,
     ) {
         val containingClass = element.getNonStrictParentOfType<KtClassOrObject>() ?: return
-        element.specifySuperType(superType)
         containingClass.addSuperTypeListEntryIfNotExists(superType)
+        element.specifySuperType(superType)
     }
 }
 
-private fun KaSession.getSuperClassFqNameToReferTo(expression: KtNameReferenceExpression): FqName? {
-    fun tryViaCalledFunction(): KaCallableSymbol? = expression.resolveToCall()
-        ?.successfulCallOrNull<KaSimpleFunctionCall>()
-        ?.symbol
+context(session: KaSession)
+private fun getSuperClassFqNameToReferTo(expression: KtNameReferenceExpression): FqName? {
+    fun tryViaCalledFunction(): KaCallableSymbol? = expression.resolveSuccessfulCall()?.symbol
         ?.allOverriddenSymbols?.find { (it as? KaFunctionSymbol)?.modality != KaSymbolModality.ABSTRACT }
 
+    context(session: KaSession)
     fun tryViaContainingFunction(): KaCallableSymbol? = expression.containingFunction()
         ?.symbol
         ?.allOverriddenSymbols
@@ -197,9 +200,7 @@ private fun KaSession.getSuperClassFqNameToReferTo(expression: KtNameReferenceEx
     return callableToUseInstead.containingDeclaration?.importableFqName
 }
 
+context(session: KaSession)
 private fun KaCallableSymbol.isOverride(
-    callableId: CallableId,
-    analysisSession: KaSession,
-): Boolean = with(analysisSession) {
-    allOverriddenSymbolsWithSelf.any { it.callableId == callableId }
-}
+    callableId: CallableId
+): Boolean = allOverriddenSymbolsWithSelf.any { it.callableId == callableId }

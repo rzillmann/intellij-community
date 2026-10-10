@@ -1,4 +1,6 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:Suppress("UnusedImport") // Member extension properties from companion objects are not tracked by detekt
+
 package org.jetbrains.jewel.ui.component.search
 
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -24,10 +26,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.lazy.DefaultMacOsSelectableColumnKeybindings.Companion.isSelectAll
@@ -54,6 +58,63 @@ import org.jetbrains.jewel.ui.component.SpeedSearchScope
 import org.jetbrains.jewel.ui.component.SpeedSearchState
 import org.jetbrains.jewel.ui.component.styling.SearchMatchStyle
 
+/**
+ * Creates a selectable lazy column with integrated speed search functionality.
+ *
+ * This composable combines [SelectableLazyColumn] with speed search capabilities, providing automatic text matching,
+ * navigation between matches, and intelligent scrolling behavior. It must be used within a [SpeedSearchScope]
+ * (typically provided by [org.jetbrains.jewel.ui.component.SpeedSearchArea]).
+ *
+ * **Key features:**
+ * - **Automatic matching**: Items are automatically matched against the search query based on their text content
+ * - **Smart navigation**: Arrow keys navigate between matching items when search is active
+ * - **Auto-scrolling**: Automatically scrolls to keep matching items visible
+ * - **Selection integration**: Integrates selection state with search results
+ * - **Performance optimized**: Uses background dispatcher for search operations
+ *
+ * Example usage:
+ * ```kotlin
+ * SpeedSearchArea {
+ *     SpeedSearchableLazyColumn(
+ *         modifier = Modifier.focusable()
+ *     ) {
+ *         items(
+ *             items = myList,
+ *             textContent = { it.name },
+ *             key = { it.id }
+ *         ) { item ->
+ *             var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+ *             SimpleListItem(
+ *                 text = item.name.highlightTextSearch(),
+ *                 selected = isSelected,
+ *                 active = isActive,
+ *                 onTextLayout = { textLayoutResult = it },
+ *                 textModifier = Modifier.highlightSpeedSearchMatches(textLayoutResult)
+ *             )
+ *         }
+ *     }
+ * }
+ * ```
+ *
+ * @param modifier The modifier to apply to this layout node
+ * @param selectionMode The selection mode (single or multiple). Defaults to [SelectionMode.Multiple]
+ * @param state The state object controlling selection and scroll position
+ * @param contentPadding Padding around the entire list content
+ * @param reverseLayout When true, items are laid out in reverse order (bottom to top)
+ * @param onSelectedIndexesChange Called when the selected item indexes change
+ * @param verticalArrangement The vertical arrangement of items. Defaults to Top (or Bottom if reverseLayout is true)
+ * @param horizontalAlignment The horizontal alignment of items
+ * @param flingBehavior The fling behavior for scrolling
+ * @param keyActions Custom keyboard action handlers. Defaults to [DefaultSelectableLazyColumnKeyActions]
+ * @param pointerEventActions Custom pointer event handlers. Defaults to [DefaultSelectableLazyColumnEventAction]
+ * @param dispatcher The coroutine dispatcher for search operations. Defaults to [Dispatchers.Default]
+ * @param content The DSL content defining the list items. Use [SpeedSearchableLazyColumnScope.items] to add items
+ * @see SpeedSearchableLazyColumnScope for available DSL methods
+ * @see SelectableLazyColumn for the underlying list component
+ * @see org.jetbrains.jewel.ui.component.SpeedSearchArea for the search container
+ * @see highlightTextSearch for highlighting search matches
+ * @see highlightSpeedSearchMatches for applying match styles
+ */
 @Composable
 @ExperimentalJewelApi
 @ApiStatus.Experimental
@@ -94,7 +155,12 @@ public fun SpeedSearchScope.SpeedSearchableLazyColumn(
         content = { SpeedSearchableLazyColumnScopeImpl(speedSearchState, this, searchMatchStyle).content() },
     )
 
-    SpeedSearchableLazyColumnScrollEffect(state, speedSearchState, currentStateToList.value.second, dispatcher)
+    SpeedSearchableLazyColumnScrollEffect(
+        selectableLazyListState = state,
+        speedSearchState = speedSearchState,
+        keys = currentStateToList.value.second,
+        dispatcher = dispatcher,
+    )
 
     LaunchedEffect(state, dispatcher) {
         val entriesState = MutableStateFlow(emptyList<String?>())
@@ -125,16 +191,24 @@ internal class SpeedSearchableLazyColumnKeyActions(
                     }
                     return@lambda true
                 }
-                isSelectNextItem && speedSearchState.isVisible -> {
-                    onSelectNextItem(keys, state, speedSearchState.matchingIndexes.filter { it > initialIndex })
+                isSelectNextItem -> {
+                    if (speedSearchState.isVisible && speedSearchState.searchText.isNotEmpty()) {
+                        onSelectNextItem(keys, state, speedSearchState.matchingIndexes.filter { it > initialIndex })
+                    } else {
+                        onSelectNextItem(keys, state)
+                    }
                     return@lambda true
                 }
-                isSelectPreviousItem && speedSearchState.isVisible -> {
-                    onSelectPreviousItem(
-                        keys,
-                        state,
-                        speedSearchState.matchingIndexes.filter { it < initialIndex }.asReversed(),
-                    )
+                isSelectPreviousItem -> {
+                    if (speedSearchState.isVisible && speedSearchState.searchText.isNotEmpty()) {
+                        onSelectPreviousItem(
+                            keys,
+                            state,
+                            speedSearchState.matchingIndexes.filter { it < initialIndex }.asReversed(),
+                        )
+                    } else {
+                        onSelectPreviousItem(keys, state)
+                    }
                     return@lambda true
                 }
                 else -> Unit
@@ -145,9 +219,25 @@ internal class SpeedSearchableLazyColumnKeyActions(
     }
 }
 
+/**
+ * Defines the DSL scope for adding items to a [SpeedSearchableLazyColumn], associating each entry with its searchable
+ * text content.
+ */
 @ExperimentalJewelApi
 @ApiStatus.Experimental
 public interface SpeedSearchableLazyColumnScope {
+    /**
+     * Adds a list of items to the column, associating each item with its searchable text content.
+     *
+     * @param T The type of items in the list.
+     * @param items The list of items to display.
+     * @param textContent A function that returns the searchable text for a given item, or `null` if the item should not
+     *   be matched.
+     * @param key A function that returns a stable, unique key for a given item.
+     * @param contentType A function that returns the content type for a given item, used for composition reuse.
+     * @param selectable A function that returns whether a given item is selectable.
+     * @param itemContent The composable content for each item.
+     */
     public fun <T : Any> items(
         items: List<T>,
         textContent: (item: T) -> String?,
@@ -157,6 +247,16 @@ public interface SpeedSearchableLazyColumnScope {
         itemContent: @Composable SelectableLazyItemScope.(item: T) -> Unit,
     )
 
+    /**
+     * Adds a single item to the column, associating it with its searchable text content.
+     *
+     * @param key A stable, unique key for this item.
+     * @param textContent A function that returns the searchable text for this item, or `null` if the item should not be
+     *   matched.
+     * @param contentType The content type for this item, used for composition reuse.
+     * @param selectable Whether this item is selectable.
+     * @param content The composable content for this item.
+     */
     public fun item(
         key: Any,
         textContent: () -> String?,
@@ -165,6 +265,16 @@ public interface SpeedSearchableLazyColumnScope {
         content: @Composable (SelectableLazyItemScope.() -> Unit),
     )
 
+    /**
+     * Adds a sticky header item to the column, associating it with its searchable text content.
+     *
+     * @param key A stable, unique key for this header.
+     * @param textContent A function that returns the searchable text for this header, or `null` if the header should
+     *   not be matched.
+     * @param contentType The content type for this header, used for composition reuse.
+     * @param selectable Whether this header is selectable.
+     * @param content The composable content for this header.
+     */
     public fun stickyHeader(
         key: Any,
         textContent: () -> String?,
@@ -215,6 +325,22 @@ internal class SpeedSearchableLazyColumnScopeImpl(
     }
 }
 
+/**
+ * Keeps the list selection in sync with the speed-search matches.
+ *
+ * Whenever [SpeedSearchState.matchingIndexes] changes while the search is active, the selection is decided as follows:
+ * 1. If a currently selected item still matches, keep it selected (scrolling to it if it is offscreen).
+ * 2. Otherwise, if a selection exists, select the visible match closest to it.
+ * 3. Otherwise, select the topmost visible match.
+ * 4. If no match is visible, select the first match after the viewport.
+ * 5. Failing that, select the first match before the viewport, i.e., the first match from the top of the list.
+ *
+ * Steps 3–5 amount to a single rule: a forward scan starting at the top of the viewport that wraps around to the top of
+ * the list. This deliberately preserves the user's rough position instead of always jumping to the first match, and
+ * mirrors Swing's `SpeedSearchBase.findElement` (forward from the current position, wrap to the top — including
+ * wrapping to the *first* match from the top rather than the nearest one above) rather than `ListWithFilter`'s
+ * always-select-row-0 behavior.
+ */
 @Composable
 internal fun SpeedSearchableLazyColumnScrollEffect(
     selectableLazyListState: SelectableLazyListState,
@@ -223,15 +349,48 @@ internal fun SpeedSearchableLazyColumnScrollEffect(
     dispatcher: CoroutineDispatcher,
 ) {
     val currentKeys = rememberUpdatedState(keys)
+
     LaunchedEffect(selectableLazyListState, speedSearchState, dispatcher) {
+        val currentSelection = snapshotFlow { selectableLazyListState.selectedKeys }
+        val currentKeysValue = snapshotFlow { currentKeys.value }
+        val indicesForKeys =
+            currentSelection
+                .combine(currentKeysValue) { selectedKeys, currentKeys ->
+                    currentKeys.indicesForKeys(selectedKeys) to currentKeys
+                }
+                .distinctUntilChanged()
+
+        // Sync lastActiveItemIndex back to the selected item when search is dismissed
+        launch {
+            snapshotFlow { speedSearchState.isVisible }
+                .distinctUntilChanged()
+                .filter { !it }
+                .flowOn(dispatcher)
+                .onEach {
+                    val keyValues = currentKeys.value
+                    val indexesForSelectedKeys = keyValues.indicesForKeys(selectableLazyListState.selectedKeys)
+                    if (indexesForSelectedKeys.isNotEmpty()) {
+                        selectableLazyListState.lastActiveItemIndex = indexesForSelectedKeys.first()
+                    }
+                }
+                .collect()
+        }
+
         snapshotFlow { speedSearchState.matchingIndexes }
             .distinctUntilChanged()
-            .filter { it.isNotEmpty() }
             .flowOn(dispatcher)
-            .onEach { indexesMatchingSearchText ->
-                val keyValues = currentKeys.value
+            .combine(indicesForKeys) { indexesMatchingSearchText, (indexesForSelectedKeys, keyValues) ->
+                // Guard against stale cached data firing after search is dismissed
+                if (!speedSearchState.isVisible) return@combine
+
+                if (indexesMatchingSearchText.isEmpty()) {
+                    if (indexesForSelectedKeys.isNotEmpty()) {
+                        selectableLazyListState.lastActiveItemIndex = indexesForSelectedKeys.first()
+                    }
+                    return@combine
+                }
+
                 val visibleItemIndexes = selectableLazyListState.visibleItemsRange
-                val indexesForSelectedKeys = keyValues.indicesForKeys(selectableLazyListState.selectedKeys)
 
                 val matchingSelectionIndex =
                     indexesForSelectedKeys.firstOrNull { indexesMatchingSearchText.binarySearch(it) >= 0 }
@@ -243,11 +402,12 @@ internal fun SpeedSearchableLazyColumnScrollEffect(
                         selectableLazyListState.scrollToItem(matchingSelectionIndex)
                     }
 
-                    return@onEach
+                    return@combine
                 }
 
-                // If any of the visible items match the filter, just select the one closest to any of the selected
-                // items
+                // If any of the visible items match the filter, select the one closest to any of the currently
+                // selected items. When there is no selection left to anchor to (e.g. the previously selected item
+                // was filtered out), fall back to the first visible match so the first result is always selected.
                 val indexOfVisibleMatches =
                     visibleItemIndexes.filter { indexesMatchingSearchText.binarySearch(it) >= 0 }
 
@@ -259,12 +419,12 @@ internal fun SpeedSearchableLazyColumnScrollEffect(
                                 ?.let { visibleMatchIndex to it }
                         }
                         .minByOrNull { (it.first - it.second).absoluteValue }
-                        ?.first
+                        ?.first ?: indexOfVisibleMatches.firstOrNull()
 
                 if (bestVisibleMatch != null) {
                     selectableLazyListState.selectedKeys = setOfNotNull(keyValues.getOrNull(bestVisibleMatch))
                     selectableLazyListState.lastActiveItemIndex = bestVisibleMatch
-                    return@onEach
+                    return@combine
                 }
 
                 // If no items are visible or selected, scroll to the best match after the last visible item

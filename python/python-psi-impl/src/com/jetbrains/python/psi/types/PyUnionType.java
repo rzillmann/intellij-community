@@ -1,12 +1,13 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
-import com.intellij.openapi.util.registry.Registry;
+import com.intellij.openapi.options.advanced.AdvancedSettings;
 import com.intellij.psi.PsiElement;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ProcessingContext;
 import com.intellij.util.SmartList;
 import com.intellij.util.containers.ContainerUtil;
+import com.jetbrains.python.PyNames;
 import com.jetbrains.python.psi.AccessDirection;
 import com.jetbrains.python.psi.PyExpression;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
@@ -30,17 +31,30 @@ import java.util.stream.Collectors;
 import static com.jetbrains.python.psi.types.PyTypeUtilKt.isUnknown;
 
 
-public class PyUnionType implements PyCompositeType {
+public class PyUnionType extends PyCompositeTypeBase {
+
+  /**
+   * The advanced setting for the strict semantics of union types.
+   * A user can turn it off to go back to the lenient checks of the earlier releases.
+   */
+  @ApiStatus.Internal
+  public static final String STRICT_UNIONS_SETTING = "python.typing.strict.unions";
 
   @ApiStatus.Internal
   public static boolean isStrictSemanticsEnabled() {
-    return Registry.is("python.typing.strict.unions", true);
+    return AdvancedSettings.getBoolean(STRICT_UNIONS_SETTING);
   }
 
   private final @NotNull LinkedHashSet<@Nullable PyType> myMembers;
 
   PyUnionType(@NotNull LinkedHashSet<@Nullable PyType> members) {
+    members.forEach(PyAnyType::validate);
     myMembers = new LinkedHashSet<>(members);
+  }
+
+  @Override
+  protected @NotNull Set<@Nullable PyType> getMemberSet() {
+    return Collections.unmodifiableSet(myMembers);
   }
 
   @Override
@@ -51,7 +65,7 @@ public class PyUnionType implements PyCompositeType {
     SmartList<RatedResolveResult> ret = new SmartList<>();
     boolean allNulls = true;
     for (PyType member : myMembers) {
-      if (member != null) {
+      if (!isUnknown(member)) {
         List<? extends RatedResolveResult> result = member.resolveMember(name, location, direction, resolveContext);
         if (result != null) {
           allNulls = false;
@@ -63,7 +77,9 @@ public class PyUnionType implements PyCompositeType {
   }
 
   @Override
-  public Object[] getCompletionVariants(String completionPrefix, PsiElement location, ProcessingContext context) {
+  public Object @NotNull [] getCompletionVariants(String completionPrefix,
+                                                  @NotNull PsiElement location,
+                                                  @NotNull ProcessingContext context) {
     Set<Object> variants = new HashSet<>();
     for (PyType member : myMembers) {
       if (member != null) {
@@ -76,8 +92,8 @@ public class PyUnionType implements PyCompositeType {
   @Override
   public String getName() {
     return myMembers.stream()
-      .sorted(Comparator.comparing(t -> t == null ? "Any" : t.getName(), Comparator.nullsFirst(Comparator.naturalOrder())))
-      .map(t -> t == null ? "Any" : t.getName())
+      .sorted(Comparator.comparing(t -> t == null ? PyNames.ANY_TYPE : t.getName(), Comparator.nullsFirst(Comparator.naturalOrder())))
+      .map(t -> t == null ? PyNames.ANY_TYPE : t.getName())
       .collect(Collectors.joining(" | "));
   }
 
@@ -101,31 +117,51 @@ public class PyUnionType implements PyCompositeType {
     }
   }
 
-  public static @Nullable PyType union(@Nullable PyType type1, @Nullable PyType type2) {
-    return union(Arrays.asList(type1, type2));
+  public static @Nullable PyType unionOrUnknown(@Nullable PyType type1, @Nullable PyType type2) {
+    return unionOrUnknown(Arrays.asList(type1, type2));
+  }
+
+  /**
+   * Constructs a union of the given types, but collapses an empty result to Unknown.
+   * <p>
+   * {@link #unionOrNever} is the natural collapse of a union. Most call sites here mean that one, so each of
+   * them still has to be audited and moved.
+   *
+   * @param members a collection of types to union
+   * @return a PyType representing the union, or Unknown if no valid members
+   */
+  public static @Nullable PyType unionOrUnknown(@NotNull Collection<@Nullable PyType> members) {
+    return unionOrDefault(members, PyAnyType.getUnknown());
   }
 
   /**
    * Constructs a union of the given types.
    * <p>
-   * If the resulting union would be empty, returns {@code null} (representing Any type).
-   * Consider using {@link #unionOrNever} instead, which falls back to {@link PyNeverType#NEVER}.
-   *
-   * @param members a collection of types to union
-   * @return a PyType representing the union, or null if no valid members
-   */
-  public static @Nullable PyType union(@NotNull Collection<@Nullable PyType> members) {
-    return unionOrDefault(members, PyAnyType.getUnknown());
-  }
-
-  /**
-   * Constructs a union of the given types, falling back to {@link PyNeverType#NEVER} instead of null (Any).
+   * A union of no types holds no value, so an empty result collapses to {@link PyNeverType#NEVER}.
    *
    * @param members a collection of types to union
    * @return a PyType representing the union, or {@link PyNeverType#NEVER} if no valid members
    */
   public static @Nullable PyType unionOrNever(@NotNull Collection<@Nullable PyType> members) {
     return unionOrDefault(members, PyNeverType.NEVER);
+  }
+
+  /**
+   * @deprecated the name does not say which type an empty result collapses to.
+   * Use {@link #unionOrUnknown} to keep the same behaviour, or {@link #unionOrNever}.
+   */
+  @Deprecated
+  public static @Nullable PyType union(@Nullable PyType type1, @Nullable PyType type2) {
+    return unionOrUnknown(type1, type2);
+  }
+
+  /**
+   * @deprecated the name does not say which type an empty result collapses to.
+   * Use {@link #unionOrUnknown} to keep the same behaviour, or {@link #unionOrNever}.
+   */
+  @Deprecated
+  public static @Nullable PyType union(@NotNull Collection<@Nullable PyType> members) {
+    return unionOrUnknown(members);
   }
 
   private static @Nullable PyType unionOrDefault(@NotNull Collection<@Nullable PyType> members, @Nullable PyType defaultResult) {
@@ -168,7 +204,7 @@ public class PyUnionType implements PyCompositeType {
     if (isStrictSemanticsEnabled()) {
       return PyUnsafeUnionType.unsafeUnion(type, PyAnyType.getUnknown());
     }
-    return union(type, PyAnyType.getUnknown());
+    return unionOrUnknown(type, PyAnyType.getUnknown());
   }
 
   /**
@@ -181,7 +217,7 @@ public class PyUnionType implements PyCompositeType {
   public static @Nullable PyType toNonWeakType(@Nullable PyType type) {
     if (isStrictSemanticsEnabled()) {
       if (type instanceof PyUnsafeUnionType unsafeUnionType) {
-        return PyUnsafeUnionType.unsafeUnion(ContainerUtil.skipNulls(unsafeUnionType.getMembers()));
+        return PyUnsafeUnionType.unsafeUnion(ContainerUtil.filter(unsafeUnionType.getMembers(), it -> !isUnknown(it)));
       }
     }
     else if (type instanceof PyUnionType unionType) {
@@ -211,7 +247,7 @@ public class PyUnionType implements PyCompositeType {
   }
 
   public @Nullable PyType map(@NotNull Function<@Nullable PyType, @Nullable PyType> mapper) {
-    return union(ContainerUtil.map(getMembers(), t -> mapper.apply(t)));
+    return unionOrUnknown(ContainerUtil.map(getMembers(), t -> mapper.apply(t)));
   }
 
   /**
@@ -230,7 +266,7 @@ public class PyUnionType implements PyCompositeType {
         members.add(m);
       }
     }
-    return union(members);
+    return unionOrUnknown(members);
   }
 
   /**
@@ -240,22 +276,9 @@ public class PyUnionType implements PyCompositeType {
    */
   public @Nullable PyType excludeNull() {
     if (!isStrictSemanticsEnabled()) {
-      return !isWeak() ? this : union(ContainerUtil.skipNulls(getMembers()));
+      return !isWeak() ? this : unionOrUnknown(ContainerUtil.filter(getMembers(), it -> !isUnknown(it)));
     }
-    return union(ContainerUtil.skipNulls(getMembers()));
-  }
-
-  @Override
-  public boolean equals(Object other) {
-    if (other instanceof PyUnionType otherType) {
-      return myMembers.equals(otherType.myMembers);
-    }
-    return false;
-  }
-
-  @Override
-  public int hashCode() {
-    return myMembers.hashCode();
+    return unionOrUnknown(ContainerUtil.filter(getMembers(), it -> !isUnknown(it)));
   }
 
   @Override

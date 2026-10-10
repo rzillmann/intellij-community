@@ -8,7 +8,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileVisitor;
@@ -16,6 +16,7 @@ import com.intellij.patterns.ElementPattern;
 import com.intellij.util.containers.MultiMap;
 import com.intellij.util.indexing.FileContent;
 import com.intellij.util.indexing.FileContentImpl;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
@@ -26,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+@ApiStatus.Internal
 public final class FrameworkDetectionProcessor {
   public static final Set<String> SKIPPED_DIRECTORIES = Collections.singleton("node_modules");
 
@@ -48,7 +50,7 @@ public final class FrameworkDetectionProcessor {
   public List<? extends DetectedFrameworkDescription> processRoots(List<? extends File> roots) {
     myProcessedFiles = new HashSet<>();
     for (File root : roots) {
-      VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(root);
+      VirtualFile virtualFile = StandardFileSystems.local().refreshAndFindFileByPath(root.getAbsolutePath());
       if (virtualFile == null) continue;
       collectSuitableFiles(virtualFile);
     }

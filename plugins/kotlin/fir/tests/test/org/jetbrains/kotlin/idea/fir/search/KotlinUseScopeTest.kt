@@ -18,20 +18,14 @@ import com.intellij.testFramework.fixtures.JavaCodeInsightFixtureTestCase
 import junit.framework.TestCase
 import org.jetbrains.kotlin.asJava.unwrapped
 import org.jetbrains.kotlin.idea.KotlinFileType
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
 import org.jetbrains.kotlin.idea.base.psi.kotlinFqName
 import org.jetbrains.kotlin.idea.base.util.useScope
-import org.jetbrains.kotlin.idea.test.ExpectedPluginModeProvider
-import org.jetbrains.kotlin.idea.test.setUpWithKotlinPlugin
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.junit.Assert.assertNotEquals
 
-class KotlinUseScopeTest : JavaCodeInsightFixtureTestCase(), ExpectedPluginModeProvider {
-    override val pluginMode: KotlinPluginMode = KotlinPluginMode.K2
+class KotlinUseScopeTest : JavaCodeInsightFixtureTestCase() {
 
-    override fun setUp() {
-        setUpWithKotlinPlugin { super.setUp() }
-    }
+    
 
     fun `test all`() {
         val moduleA = PsiTestUtil.addModule(
@@ -59,6 +53,10 @@ class KotlinUseScopeTest : JavaCodeInsightFixtureTestCase(), ExpectedPluginModeP
                 private var privateProperty = 42
                 fun publicFunction() = Unit
                 var publicProperty = 42
+                private interface PrivateInterfaceWithNonPrivateImpl {
+                  fun publicMemberFunctionFromPrivateInterface() = 42
+                }
+                class NonPrivateImplOfPrivateInterface : PrivateInterfaceWithNonPrivateImpl
             """.trimIndent()
         )
 
@@ -135,6 +133,10 @@ class KotlinUseScopeTest : JavaCodeInsightFixtureTestCase(), ExpectedPluginModeP
         assertLightAndOriginalScope(findMethod("one.PrivateKKt", "publicFunction"), moduleAScope)
         assertLightAndOriginalScope(findMethod("one.PrivateKKt", "getPublicProperty"), moduleAScope)
         assertLightAndOriginalScope(findMethod("one.PrivateKKt", "setPublicProperty"), moduleAScope)
+        assertLightAndOriginalScope(
+            findMethod("one.PrivateInterfaceWithNonPrivateImpl", "publicMemberFunctionFromPrivateInterface"),
+            moduleAScope,
+        )
 
         val moduleBScope = """
             global:

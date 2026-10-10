@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi;
 
 import com.google.common.collect.Maps;
@@ -60,6 +60,7 @@ import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.PyNames;
 import com.jetbrains.python.PyTokenTypes;
 import com.jetbrains.python.PythonCodeStyleService;
+import com.jetbrains.python.ast.PyAstElement;
 import com.jetbrains.python.ast.impl.PyUtilCore;
 import com.jetbrains.python.codeInsight.completion.OverwriteEqualsInsertHandler;
 import com.jetbrains.python.codeInsight.controlflow.ScopeOwner;
@@ -74,6 +75,7 @@ import com.jetbrains.python.psi.resolve.QualifiedNameFinder;
 import com.jetbrains.python.psi.resolve.RatedResolveResult;
 import com.jetbrains.python.psi.stubs.PyLiteralKind;
 import com.jetbrains.python.psi.stubs.PySetuptoolsNamespaceIndex;
+import com.jetbrains.python.psi.types.PyAnyType;
 import com.jetbrains.python.psi.types.PyCallableType;
 import com.jetbrains.python.psi.types.PyClassLikeType;
 import com.jetbrains.python.psi.types.PyClassType;
@@ -111,6 +113,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static com.intellij.psi.util.PsiTreeUtil.getStubOrPsiParent;
 import static com.jetbrains.python.ast.PyAstFunction.Modifier.CLASSMETHOD;
 import static com.jetbrains.python.ast.PyAstFunction.Modifier.STATICMETHOD;
 
@@ -125,6 +128,8 @@ import static com.jetbrains.python.ast.PyAstFunction.Modifier.STATICMETHOD;
 public final class PyUtil {
 
   private static final boolean VERBOSE_MODE = System.getenv("_PYCHARM_VERBOSE_MODE") != null;
+
+  private static final Pattern SUPPRESS_PATTERN = Pattern.compile(SuppressionUtil.COMMON_SUPPRESS_REGEXP);
 
   private PyUtil() {
   }
@@ -548,7 +553,14 @@ public final class PyUtil {
    * @return expression casted to appropriate type (if could be casted). Null otherwise.
    */
   public static @Nullable <T> T as(final @Nullable Object expression, final @NotNull Class<T> clazz) {
-    return ObjectUtils.tryCast(expression, clazz);
+    //noinspection unchecked
+    return ObjectUtils.tryCast(
+      expression,
+      (Class<T>)switch (clazz) {
+        case Class<?> c when c == boolean.class -> Boolean.class;
+        case Class<?> c when c == int.class -> Integer.class;
+        default -> clazz;
+      });
   }
 
   // TODO: Move to PsiElement?
@@ -731,6 +743,31 @@ public final class PyUtil {
     codeFragment.setContext(context);
     final PyExpressionStatement statement = as(codeFragment.getFirstChild(), PyExpressionStatement.class);
     return statement != null ? statement.getExpression() : null;
+  }
+
+  /**
+   * Returns the contextual PSI element if the given element is inside a {@link PyExpressionCodeFragment},
+   * created by {@link PyUtil#createExpressionFromFragment}, otherwise the element itself is returned.
+   */
+  public static @Nullable PsiElement getFragmentContext(@Nullable PsiElement element) {
+    return PsiTreeUtil.getParentOfType(element, PyExpressionCodeFragment.class) == null
+           ? element
+           : element.getContainingFile().getContext();
+  }
+
+  /**
+   * Returns the parent of the given element.
+   * Supports parent boundary transition if the given element is inside a {@link PyExpressionCodeFragment}
+   * created by {@link PyUtil#createExpressionFromFragment}.
+   */
+  public static @Nullable PsiElement getFragmentContextAwareParent(@Nullable PsiElement element) {
+    if (element == null) return null;
+    var parent = getStubOrPsiParent(element);
+    if (parent == null) return null;
+    if (parent instanceof PyExpressionStatement && getStubOrPsiParent(parent) instanceof PyExpressionCodeFragment fragment) {
+      return fragment.getContext();
+    }
+    return parent;
   }
 
   public static boolean isRoot(PsiFileSystemItem directory) {
@@ -960,7 +997,10 @@ public final class PyUtil {
 
   /**
    * @return true iff the name looks like a class-private one, starting with two underscores but not ending with two underscores.
+   *
+   * @deprecated use {@link PyAstElement#getProtectionLevel()} or {@link PyNames#isDunder(String)}
    */
+  @Deprecated
   public static boolean isClassPrivateName(@NotNull String name) {
     return name.startsWith("__") && !name.endsWith("__");
   }
@@ -1190,24 +1230,14 @@ public final class PyUtil {
 
   @ApiStatus.Internal
   public static @Nullable PyType convertToType(@NotNull PyLiteralKind literalKind, @NotNull PyBuiltinCache builtinCache) {
-    switch (literalKind) {
-      case INT -> {
-        return builtinCache.getIntType();
-      }
-      case FLOAT -> {
-        return builtinCache.getFloatType();
-      }
-      case STRING -> {
-        return builtinCache.getStrType();
-      }
-      case BOOL -> {
-        return builtinCache.getBoolType();
-      }
-      case NONE -> {
-        return builtinCache.getNoneType();
-      }
-      default -> throw new IllegalArgumentException();
-    }
+    var result = switch (literalKind) {
+      case INT -> builtinCache.getIntType();
+      case FLOAT -> builtinCache.getFloatType();
+      case STRING -> builtinCache.getStrType();
+      case BOOL -> builtinCache.getBoolType();
+      case NONE -> builtinCache.getNoneType();
+    };
+    return result != null ? result : PyAnyType.getUnknown();
   }
 
   @ApiStatus.Internal
@@ -1439,7 +1469,8 @@ public final class PyUtil {
 
   public static boolean isObjectClass(@NotNull PyClass cls) {
     String qualifiedName = cls.getQualifiedName();
-    return PyNames.OBJECT.equals(qualifiedName) || (qualifiedName == null && PyNames.OBJECT.equals(cls.getName()));
+    return PyNames.FQN.OBJECT.equals(qualifiedName) ||
+           (qualifiedName == null && PyNames.OBJECT.equals(cls.getName()));
   }
 
   public static @Nullable PyType getReturnTypeOfMember(@NotNull PyType type,
@@ -1461,7 +1492,7 @@ public final class PyUtil {
         }
       }
 
-      return PyUnionType.union(types);
+      return PyUnionType.unionOrUnknown(types);
     }
 
     return null;
@@ -1584,8 +1615,7 @@ public final class PyUtil {
   }
 
   public static boolean isNoinspectionComment(@NotNull PsiComment comment) {
-    Pattern suppressPattern = Pattern.compile(SuppressionUtil.COMMON_SUPPRESS_REGEXP);
-    return suppressPattern.matcher(comment.getText()).find();
+    return SUPPRESS_PATTERN.matcher(comment.getText()).find();
   }
 
   /**

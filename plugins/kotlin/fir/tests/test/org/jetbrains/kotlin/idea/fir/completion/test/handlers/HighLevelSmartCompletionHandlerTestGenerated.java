@@ -3,7 +3,6 @@
 package org.jetbrains.kotlin.idea.fir.completion.test.handlers;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -23,12 +22,6 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../completion/testData/handlers/smart/lambda")
     public static class Lambda extends AbstractHighLevelSmartCompletionHandlerTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -77,12 +70,6 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../completion/testData/handlers/smart/lambdaSignature")
     public static class LambdaSignature extends AbstractHighLevelSmartCompletionHandlerTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -99,14 +86,51 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
     }
 
     @RunWith(JUnit3RunnerWithInners.class)
-    @TestMetadata("../../completion/testData/handlers/smart/suspendLambdaSignature")
-    public static class SuspendLambdaSignature extends AbstractHighLevelSmartCompletionHandlerTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
+    @TestMetadata("../../completion/testData/handlers/smart/SAM")
+    public static class SAM extends AbstractHighLevelSmartCompletionHandlerTest {
+        private void runTest(String testDataFilePath) throws Exception {
+            KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
 
+        @TestMetadata("KotlinFunInterface.kt")
+        public void testKotlinFunInterface() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/KotlinFunInterface.kt");
+        }
+
+        @TestMetadata("KotlinFunInterfaceMultiParam.kt")
+        public void testKotlinFunInterfaceMultiParam() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/KotlinFunInterfaceMultiParam.kt");
+        }
+
+        @TestMetadata("KotlinSamInheritedKotlin.kt")
+        public void testKotlinSamInheritedKotlin() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/KotlinSamInheritedKotlin.kt");
+        }
+
+        @TestMetadata("KotlinSamNullableExpected.kt")
+        public void testKotlinSamNullableExpected() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/KotlinSamNullableExpected.kt");
+        }
+
+        @TestMetadata("KotlinSamVararg.kt")
+        public void testKotlinSamVararg() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/KotlinSamVararg.kt");
+        }
+
+        @TestMetadata("SAMExpected1.kt")
+        public void testSAMExpected1() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/SAMExpected1.kt");
+        }
+
+        @TestMetadata("SAMExpected2.kt")
+        public void testSAMExpected2() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SAM/SAMExpected2.kt");
+        }
+    }
+
+    @RunWith(JUnit3RunnerWithInners.class)
+    @TestMetadata("../../completion/testData/handlers/smart/suspendLambdaSignature")
+    public static class SuspendLambdaSignature extends AbstractHighLevelSmartCompletionHandlerTest {
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -123,14 +147,31 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
     }
 
     @RunWith(JUnit3RunnerWithInners.class)
-    @TestMetadata("../../completion/testData/handlers/smart")
-    public static class Uncategorized extends AbstractHighLevelSmartCompletionHandlerTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
+    @TestMetadata("../../completion/testData/handlers/smart/throwables")
+    public static class Throwables extends AbstractHighLevelSmartCompletionHandlerTest {
+        private void runTest(String testDataFilePath) throws Exception {
+            KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
 
+        @TestMetadata("ThrowableFromJava.kt")
+        public void testThrowableFromJava() throws Exception {
+            runTest("../../completion/testData/handlers/smart/throwables/ThrowableFromJava.kt");
+        }
+
+        @TestMetadata("ThrowableFromStdlib.kt")
+        public void testThrowableFromStdlib() throws Exception {
+            runTest("../../completion/testData/handlers/smart/throwables/ThrowableFromStdlib.kt");
+        }
+
+        @TestMetadata("ThrowableWithoutArguments.kt")
+        public void testThrowableWithoutArguments() throws Exception {
+            runTest("../../completion/testData/handlers/smart/throwables/ThrowableWithoutArguments.kt");
+        }
+    }
+
+    @RunWith(JUnit3RunnerWithInners.class)
+    @TestMetadata("../../completion/testData/handlers/smart")
+    public static class Uncategorized extends AbstractHighLevelSmartCompletionHandlerTest {
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -253,6 +294,31 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
         @TestMetadata("AnonymousObjectWhen.kt")
         public void testAnonymousObjectWhen() throws Exception {
             runTest("../../completion/testData/handlers/smart/AnonymousObjectWhen.kt");
+        }
+
+        @TestMetadata("ArrayAccessTrailingComma.kt")
+        public void testArrayAccessTrailingComma() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ArrayAccessTrailingComma.kt");
+        }
+
+        @TestMetadata("ArrayAccessTrailingComma2.kt")
+        public void testArrayAccessTrailingComma2() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ArrayAccessTrailingComma2.kt");
+        }
+
+        @TestMetadata("ArrayAccessTrailingComma3.kt")
+        public void testArrayAccessTrailingComma3() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ArrayAccessTrailingComma3.kt");
+        }
+
+        @TestMetadata("ArrayAccessTrailingComma4.kt")
+        public void testArrayAccessTrailingComma4() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ArrayAccessTrailingComma4.kt");
+        }
+
+        @TestMetadata("ArrayAccessTwoIndices.kt")
+        public void testArrayAccessTwoIndices() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ArrayAccessTwoIndices.kt");
         }
 
         @TestMetadata("ArrayClassLiteral.kt")
@@ -445,6 +511,11 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
             runTest("../../completion/testData/handlers/smart/ConstructorForNullable.kt");
         }
 
+        @TestMetadata("ConstructorInArgWithCommentInLambda2.kt")
+        public void testConstructorInArgWithCommentInLambda2() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ConstructorInArgWithCommentInLambda2.kt");
+        }
+
         @TestMetadata("ConstructorInsertsImport.kt")
         public void testConstructorInsertsImport() throws Exception {
             runTest("../../completion/testData/handlers/smart/ConstructorInsertsImport.kt");
@@ -473,6 +544,11 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
         @TestMetadata("ConstructorWithParameters.kt")
         public void testConstructorWithParameters() throws Exception {
             runTest("../../completion/testData/handlers/smart/ConstructorWithParameters.kt");
+        }
+
+        @TestMetadata("ConstructorWithParamsInArgWithComment.kt")
+        public void testConstructorWithParamsInArgWithComment() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ConstructorWithParamsInArgWithComment.kt");
         }
 
         @TestMetadata("DefaultParams.kt")
@@ -523,6 +599,26 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
         @TestMetadata("ForLoopRange2.kt")
         public void testForLoopRange2() throws Exception {
             runTest("../../completion/testData/handlers/smart/ForLoopRange2.kt");
+        }
+
+        @TestMetadata("FunParametersTrailingComma.kt")
+        public void testFunParametersTrailingComma() throws Exception {
+            runTest("../../completion/testData/handlers/smart/FunParametersTrailingComma.kt");
+        }
+
+        @TestMetadata("FunParametersTrailingCommaPositional.kt")
+        public void testFunParametersTrailingCommaPositional() throws Exception {
+            runTest("../../completion/testData/handlers/smart/FunParametersTrailingCommaPositional.kt");
+        }
+
+        @TestMetadata("FunParametersTrailingCommaWithComment.kt")
+        public void testFunParametersTrailingCommaWithComment() throws Exception {
+            runTest("../../completion/testData/handlers/smart/FunParametersTrailingCommaWithComment.kt");
+        }
+
+        @TestMetadata("FunParametersTrailingCommaWithComment3.kt")
+        public void testFunParametersTrailingCommaWithComment3() throws Exception {
+            runTest("../../completion/testData/handlers/smart/FunParametersTrailingCommaWithComment3.kt");
         }
 
         @TestMetadata("FunctionLiteralParamAlreadyExist.kt")
@@ -633,6 +729,16 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
         @TestMetadata("LambdaValue2.kt")
         public void testLambdaValue2() throws Exception {
             runTest("../../completion/testData/handlers/smart/LambdaValue2.kt");
+        }
+
+        @TestMetadata("LambdaWithComment.kt")
+        public void testLambdaWithComment() throws Exception {
+            runTest("../../completion/testData/handlers/smart/LambdaWithComment.kt");
+        }
+
+        @TestMetadata("LambdaWithComment2.kt")
+        public void testLambdaWithComment2() throws Exception {
+            runTest("../../completion/testData/handlers/smart/LambdaWithComment2.kt");
         }
 
         @TestMetadata("LastNonOptionalParamIsFunction.kt")
@@ -775,6 +881,21 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
             runTest("../../completion/testData/handlers/smart/ObjectFromType.kt");
         }
 
+        @TestMetadata("ParameterWithComment.kt")
+        public void testParameterWithComment() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ParameterWithComment.kt");
+        }
+
+        @TestMetadata("ParameterWithComment2.kt")
+        public void testParameterWithComment2() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ParameterWithComment2.kt");
+        }
+
+        @TestMetadata("ParameterWithKDoc.kt")
+        public void testParameterWithKDoc() throws Exception {
+            runTest("../../completion/testData/handlers/smart/ParameterWithKDoc.kt");
+        }
+
         @TestMetadata("QualifiedCallReplacementBug.kt")
         public void testQualifiedCallReplacementBug() throws Exception {
             runTest("../../completion/testData/handlers/smart/QualifiedCallReplacementBug.kt");
@@ -795,16 +916,6 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
             runTest("../../completion/testData/handlers/smart/ReplaceArgument.kt");
         }
 
-        @TestMetadata("SAMExpected1.kt")
-        public void testSAMExpected1() throws Exception {
-            runTest("../../completion/testData/handlers/smart/SAMExpected1.kt");
-        }
-
-        @TestMetadata("SAMExpected2.kt")
-        public void testSAMExpected2() throws Exception {
-            runTest("../../completion/testData/handlers/smart/SAMExpected2.kt");
-        }
-
         @TestMetadata("SecondVararg.kt")
         public void testSecondVararg() throws Exception {
             runTest("../../completion/testData/handlers/smart/SecondVararg.kt");
@@ -813,6 +924,11 @@ public abstract class HighLevelSmartCompletionHandlerTestGenerated extends Abstr
         @TestMetadata("SetWithBrackets.kt")
         public void testSetWithBrackets() throws Exception {
             runTest("../../completion/testData/handlers/smart/SetWithBrackets.kt");
+        }
+
+        @TestMetadata("SetWithBracketsGetAndSetLastIndex.kt")
+        public void testSetWithBracketsGetAndSetLastIndex() throws Exception {
+            runTest("../../completion/testData/handlers/smart/SetWithBracketsGetAndSetLastIndex.kt");
         }
 
         @TestMetadata("TabReplaceComma1.kt")

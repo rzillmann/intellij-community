@@ -4,27 +4,16 @@ package org.jetbrains.kotlin.idea.k2.refactoring.suggested
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.fileTypes.LanguageFileType
 import com.intellij.refactoring.suggested.BaseSuggestedRefactoringAvailabilityTest
+import com.intellij.refactoring.suggested.SuggestedRefactoringProviderImpl
 import org.jetbrains.kotlin.idea.KotlinFileType
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
-import org.jetbrains.kotlin.idea.test.ExpectedPluginModeProvider
 import org.jetbrains.kotlin.idea.test.KotlinWithJdkAndRuntimeLightProjectDescriptor
-import org.jetbrains.kotlin.idea.test.setUpWithKotlinPlugin
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.resolve.ImportPath
 
-class KotlinSuggestedRefactoringAvailabilityTest : BaseSuggestedRefactoringAvailabilityTest(), ExpectedPluginModeProvider {
+class KotlinSuggestedRefactoringAvailabilityTest : BaseSuggestedRefactoringAvailabilityTest() {
     override val fileType: LanguageFileType
         get() = KotlinFileType.INSTANCE
-
-    override val pluginMode: KotlinPluginMode
-        get() = KotlinPluginMode.K2
-
-    override fun setUp() {
-        setUpWithKotlinPlugin {
-            super.setUp()
-        }
-    }
 
     override fun getProjectDescriptor() = KotlinWithJdkAndRuntimeLightProjectDescriptor.getInstance()
 
@@ -615,6 +604,38 @@ class KotlinSuggestedRefactoringAvailabilityTest : BaseSuggestedRefactoringAvail
             expectedAvailability = Availability.Available(changeSignatureAvailableTooltip("foo", "actual declarations")),
         ) {
             type(": Int")
+        }
+    }
+
+    fun testRefineSignaturesOfStaleState() {
+        myFixture.configureByText(
+            fileType,
+            """
+                interface I {
+                    fun foo(p1: Int<caret>)
+                }
+            """.trimIndent()
+        )
+
+        val provider = SuggestedRefactoringProviderImpl.getInstance(project)
+        val amendStateInBackgroundSaved = provider._amendStateInBackgroundEnabled
+        try {
+            provider._amendStateInBackgroundEnabled = false
+
+            executeEditingActions { type(", p2: Int") }
+
+            val state = provider.state!!
+
+            // the signature is edited further while the state still holds the previously recorded signatures
+            deleteTextBeforeCaret("p1: Int, p2: Int")
+
+            val refined = state.refactoringSupport.availability.refineSignaturesWithResolve(state)
+
+            assertEquals(state.oldSignature.parameters.map { it.name }, refined.oldSignature.parameters.map { it.name })
+            assertEquals(state.newSignature.parameters.map { it.name }, refined.newSignature.parameters.map { it.name })
+        }
+        finally {
+            provider._amendStateInBackgroundEnabled = amendStateInBackgroundSaved
         }
     }
 

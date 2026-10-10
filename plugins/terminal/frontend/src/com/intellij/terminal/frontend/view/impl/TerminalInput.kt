@@ -3,32 +3,25 @@ package com.intellij.terminal.frontend.view.impl
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
-import com.intellij.openapi.editor.event.EditorMouseEvent
 import com.intellij.openapi.util.Key
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.launch
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.block.reworked.TerminalSessionModel
 import org.jetbrains.plugins.terminal.block.ui.sanitizeLineSeparators
-import org.jetbrains.plugins.terminal.fus.BatchLatencyReporter
 import org.jetbrains.plugins.terminal.fus.ReworkedTerminalUsageCollector
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
-import org.jetbrains.plugins.terminal.fus.percentile
-import org.jetbrains.plugins.terminal.fus.secondLargest
-import org.jetbrains.plugins.terminal.fus.totalDuration
+import org.jetbrains.plugins.terminal.fus.TerminalTabOpeningWay
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.impl.TerminalClearBufferEvent
-import org.jetbrains.plugins.terminal.session.impl.TerminalHyperlinkClickedEvent
-import org.jetbrains.plugins.terminal.session.impl.TerminalHyperlinkId
 import org.jetbrains.plugins.terminal.session.impl.TerminalInputEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalResizeEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
@@ -39,8 +32,8 @@ import java.awt.event.KeyEvent
 import java.nio.charset.StandardCharsets
 import kotlin.time.TimeMark
 
-@OptIn(ExperimentalCoroutinesApi::class)
-internal class TerminalInput(
+@ApiStatus.Internal
+class TerminalInput(
   private val terminalSessionDeferred: Deferred<TerminalSession>,
   private val sessionModel: TerminalSessionModel,
   startupFusInfo: TerminalStartupFusInfo?,
@@ -57,7 +50,7 @@ internal class TerminalInput(
   /**
    * Use this channel to buffer the input events before we get the actual channel from the backend.
    */
-  private val bufferChannel = Channel<InputEventSubmission>(
+  private val bufferChannel = Channel<TerminalInputEvent>(
     capacity = 10000,
     onBufferOverflow = BufferOverflow.DROP_OLDEST
   )
@@ -67,33 +60,19 @@ internal class TerminalInput(
       terminalSessionDeferred.await().getInputChannel()
     }
 
-  private val typingLatencyReporter = BatchLatencyReporter(batchSize = 50) { samples ->
-    ReworkedTerminalUsageCollector.logFrontendTypingLatency(
-      totalDuration = samples.totalDuration(),
-      duration90 = samples.percentile(90),
-      secondLargestDuration = samples.secondLargest(),
-    )
-  }
-
   init {
     val job = coroutineScope.launch {
       val targetChannel = inputChannelDeferred.await()
 
-      if (startupFusInfo != null) {
+      if (startupFusInfo?.triggerTime != null) {
         // Report it only after receiving the input channel.
         // Only now we can consider that the shell is fully started, se we can send the input to it.
-        reportShellStartingLatency(startupFusInfo)
+        reportShellStartingLatency(startupFusInfo.triggerTime!!, startupFusInfo.way)
       }
 
       try {
-        for (submission in bufferChannel) {
-          val event = submission.event
+        for (event in bufferChannel) {
           targetChannel.send(event)
-
-          val latency = submission.eventTime?.elapsedNow()
-          if (latency != null) {
-            typingLatencyReporter.update(latency)
-          }
 
           LOG.trace { "Input event sent: $event" }
         }
@@ -113,14 +92,23 @@ internal class TerminalInput(
     }
   }
 
-  fun sendText(options: TerminalSendTextOptions) {
+  fun sendText(options: TerminalSendTextOptions): Boolean {
     var text = options.text
     if (text.isEmpty()) {
-      return
+      return false
     }
+    val terminalState = sessionModel.terminalState.value
+    if (options.requireBracketedPasteMode && !terminalState.isBracketedPasteMode) {
+      return false
+    }
+    val endBytes = if (options.sendEndKeyBeforeText) encodingManager.getCode(KeyEvent.VK_END, 0) ?: return false else null
+    if (endBytes != null) {
+      sendBytes(endBytes)
+    }
+
     text = sanitizeLineSeparators(text)
 
-    if (options.useBracketedPasteMode && sessionModel.terminalState.value.isBracketedPasteMode) {
+    if (options.useBracketedPasteMode && terminalState.isBracketedPasteMode) {
       text = "\u001b[200~$text\u001b[201~"
     }
 
@@ -129,24 +117,16 @@ internal class TerminalInput(
     }
 
     sendString(text)
+    return true
   }
 
   fun sendString(data: String) {
     // TODO: should there always be UTF8?
-    doSendBytes(data.toByteArray(StandardCharsets.UTF_8), eventTime = null)
-  }
-
-  /**
-   * Sends the provided [data] and reports the typing latency from the moment of [eventTime].
-   * This method should be used only for events triggered by the user.
-   * For these events, we track the latency.
-   */
-  fun sendTrackedString(data: String, eventTime: TimeMark) {
-    doSendBytes(data.toByteArray(StandardCharsets.UTF_8), eventTime)
+    doSendBytes(data.toByteArray(StandardCharsets.UTF_8))
   }
 
   fun sendBytes(data: ByteArray) {
-    doSendBytes(data, eventTime = null)
+    doSendBytes(data)
   }
 
   fun sendEnter() {
@@ -154,23 +134,37 @@ internal class TerminalInput(
     sendBytes(enterBytes)
   }
 
-  fun sendLeft() {
+  fun sendLeft(times: Int = 1) {
     val leftBytes = encodingManager.getCode(KeyEvent.VK_LEFT, 0)!!
-    sendBytes(leftBytes)
+    sendBytesMultiple(leftBytes, times)
   }
 
-  fun sendRight() {
+  fun sendRight(times: Int = 1) {
     val rightBytes = encodingManager.getCode(KeyEvent.VK_RIGHT, 0)!!
-    sendBytes(rightBytes)
+    sendBytesMultiple(rightBytes, times)
   }
 
-  private fun doSendBytes(data: ByteArray, eventTime: TimeMark?) {
+  private fun sendBytesMultiple(sequence: ByteArray, times: Int) {
+    // Zero is possible: a move over zero-width code points only needs no key press.
+    if (times <= 0) return
+    if (times == 1) {
+      sendBytes(sequence)
+    }
+    else {
+      val bytes = ByteArray(times * sequence.size) {
+        sequence[it % sequence.size]
+      }
+      sendBytes(bytes)
+    }
+  }
+
+  private fun doSendBytes(data: ByteArray) {
     val writeBytesEvent = TerminalWriteBytesEvent(bytes = data)
-    sendEvent(InputEventSubmission(writeBytesEvent, eventTime))
+    sendEvent(writeBytesEvent)
   }
 
   fun sendClearBuffer() {
-    sendEvent(InputEventSubmission(TerminalClearBufferEvent()))
+    sendEvent(TerminalClearBufferEvent())
   }
 
   /**
@@ -179,15 +173,11 @@ internal class TerminalInput(
   fun sendResize(newSize: TerminalGridSize) {
     terminalSessionDeferred.getNow() ?: return
     val event = TerminalResizeEvent(newSize)
-    sendEvent(InputEventSubmission(event))
-  }
-  
-  fun sendLinkClicked(isInAlternateBuffer: Boolean, hyperlinkId: TerminalHyperlinkId, event: EditorMouseEvent) {
-    sendEvent(InputEventSubmission(TerminalHyperlinkClickedEvent(isInAlternateBuffer, hyperlinkId, event)))
+    sendEvent(event)
   }
 
-  private fun sendEvent(event: InputEventSubmission) {
-    LOG.trace { "Input event received: ${event.event}" }
+  fun sendEvent(event: TerminalInputEvent) {
+    LOG.trace { "Input event received: ${event}" }
 
     val result = bufferChannel.trySend(event)
 
@@ -199,14 +189,9 @@ internal class TerminalInput(
     }
   }
 
-  private fun reportShellStartingLatency(startupFusInfo: TerminalStartupFusInfo) {
-    val latency = startupFusInfo.triggerTime.elapsedNow()
-    ReworkedTerminalUsageCollector.logStartupShellStartingLatency(startupFusInfo.way, latency)
+  private fun reportShellStartingLatency(triggerTime: TimeMark, openingWay: TerminalTabOpeningWay) {
+    val latency = triggerTime.elapsedNow()
+    ReworkedTerminalUsageCollector.logStartupShellStartingLatency(openingWay, latency)
     LOG.info("Reworked terminal startup shell starting latency: ${latency.inWholeMilliseconds} ms")
   }
-
-  private data class InputEventSubmission(
-    val event: TerminalInputEvent,
-    val eventTime: TimeMark? = null,
-  )
 }

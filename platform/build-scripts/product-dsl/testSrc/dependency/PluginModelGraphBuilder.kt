@@ -10,18 +10,23 @@ import com.intellij.platform.pluginGraph.EDGE_BUNDLES
 import com.intellij.platform.pluginGraph.EDGE_BUNDLES_TEST
 import com.intellij.platform.pluginGraph.EDGE_CONTAINS_CONTENT
 import com.intellij.platform.pluginGraph.EDGE_CONTAINS_CONTENT_TEST
+import com.intellij.platform.pluginGraph.EDGE_CONTAINS_CONTENT_TEST_WITH_NAMESPACE
+import com.intellij.platform.pluginGraph.EDGE_CONTAINS_CONTENT_WITH_NAMESPACE
 import com.intellij.platform.pluginGraph.EDGE_CONTAINS_MODULE
 import com.intellij.platform.pluginGraph.EDGE_CONTENT_MODULE_DEPENDS_ON
 import com.intellij.platform.pluginGraph.EDGE_CONTENT_MODULE_DEPENDS_ON_TEST
 import com.intellij.platform.pluginGraph.EDGE_INCLUDES_MODULE_SET
 import com.intellij.platform.pluginGraph.EDGE_MAIN_TARGET
 import com.intellij.platform.pluginGraph.EDGE_NESTED_SET
+import com.intellij.platform.pluginGraph.EDGE_PLUGIN_DECLARES_ALIAS
 import com.intellij.platform.pluginGraph.EDGE_PLUGIN_XML_DEPENDS_ON_CONTENT_MODULE
+import com.intellij.platform.pluginGraph.EDGE_PRODUCT_IMPLEMENTATION_TARGET
 import com.intellij.platform.pluginGraph.EDGE_TARGET_DEPENDS_ON
 import com.intellij.platform.pluginGraph.PLUGIN_DEP_LEGACY_MASK
 import com.intellij.platform.pluginGraph.PLUGIN_DEP_MODERN_MASK
 import com.intellij.platform.pluginGraph.PluginGraph
 import com.intellij.platform.pluginGraph.PluginId
+import com.intellij.platform.pluginGraph.PluginModuleId
 import com.intellij.platform.pluginGraph.TargetDependencyScope
 import com.intellij.platform.pluginGraph.TargetName
 import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue
@@ -71,11 +76,22 @@ internal class TestPluginGraphBuilder {
 
   internal fun getOrCreateTarget(name: TargetName): Int = delegate.addTarget(name)
 
-  internal fun getOrCreatePlugin(name: TargetName, isTest: Boolean = false, isDslDefined: Boolean = false): Int {
-    return delegate.addPlugin(name, isTest, isDslDefined, pluginId = PluginId(name.value))
+  internal fun getOrCreatePlugin(
+    name: TargetName,
+    isTest: Boolean = false,
+    isDslDefined: Boolean = false,
+  ): Int {
+    return delegate.addPlugin(
+      name = name,
+      isTest = isTest,
+      isDslDefined = isDslDefined,
+      pluginId = PluginId(name.value),
+    )
   }
 
   internal fun getOrCreateModule(name: ContentModuleName): Int = delegate.markContentModuleHasDescriptor(name)
+
+  internal fun getOrCreateModule(moduleId: PluginModuleId): Int = delegate.markContentModuleHasDescriptor(moduleId)
 
   internal fun getOrCreateProduct(name: String): Int = delegate.addProduct(name)
 
@@ -107,7 +123,7 @@ internal class TestPluginGraphBuilder {
     delegate.addPluginDependencyEdgeForTest(sourcePluginId, depId, isOptional, formatMask, hasConfigFile)
   }
 
-  internal suspend fun markDescriptorModules(descriptorCache: ModuleDescriptorCache) {
+  internal fun markDescriptorModules(descriptorCache: ModuleDescriptorCache) {
     delegate.markDescriptorModules(descriptorCache)
   }
 
@@ -250,6 +266,23 @@ internal class TestPluginGraphBuilder {
   }
 
   /**
+   * Declare a plugin alias in the shape that the production model builds.
+   *
+   * A plugin declares an alias with `<module value="..."/>` in its `plugin.xml`. Production keeps the
+   * alias ID on a separate alias node, the product bundles that node, and the declaring plugin links
+   * to it. A `<plugin id="the-alias"/>` dependency lands on the alias node, so a walk that must find
+   * the declaring plugin takes the alias edge as an extra hop.
+   *
+   * Call this after [product] and [plugin] declare the two nodes, so that no placeholder is made.
+   */
+  fun pluginAlias(productName: String, pluginName: String, alias: String) {
+    val pluginNodeId = getOrCreatePlugin(TargetName(pluginName))
+    val aliasNodeId = delegate.addAliasPlugin(PluginId(alias))
+    addEdge(getOrCreateProduct(productName), aliasNodeId, EDGE_BUNDLES)
+    addEdge(pluginNodeId, aliasNodeId, EDGE_PLUGIN_DECLARES_ALIAS)
+  }
+
+  /**
    * Build the final [PluginGraph].
    */
   fun build(): PluginGraph = delegate.build()
@@ -288,11 +321,36 @@ internal class GraphProductBuilder(
   }
 
   /**
+   * Include a content module directly in this product.
+   */
+  fun content(name: String, loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.REQUIRED) {
+    val moduleId = builder.getOrCreateModule(ContentModuleName(name))
+    builder.addEdgeWithLoadingMode(productId, moduleId, EDGE_CONTAINS_CONTENT, loading)
+    builder.addEdgeWithLoadingMode(
+      productId,
+      builder.getOrCreateModule(PluginModuleId(name, PluginModuleId.DEFAULT_NAMESPACE)),
+      EDGE_CONTAINS_CONTENT_WITH_NAMESPACE,
+      loading,
+    )
+    val targetId = builder.getOrCreateTarget(TargetName(name))
+    builder.addEdge(moduleId, targetId, EDGE_BACKED_BY)
+  }
+
+  /**
    * Allow a module to be missing in validation.
    */
   fun allowsMissing(moduleName: String) {
     val moduleId = builder.getOrCreateModule(ContentModuleName(moduleName))
     builder.addEdge(productId, moduleId, EDGE_ALLOWS_MISSING)
+  }
+
+  /**
+   * Declare a product implementation module: a JPS module the product main jar packs, so the core classloader
+   * loads it. It has no descriptor, so it is a target and not a content module.
+   */
+  fun implementationTarget(name: String) {
+    val targetId = builder.getOrCreateTarget(TargetName(name))
+    builder.addEdge(productId, targetId, EDGE_PRODUCT_IMPLEMENTATION_TARGET)
   }
 }
 
@@ -321,17 +379,21 @@ internal class GraphPluginBuilder(
   /**
    * Add a content module to this plugin.
    */
-  fun content(module: String, loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.OPTIONAL) {
+  fun content(module: String, namespace: String? = PluginModuleId.DEFAULT_NAMESPACE, loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.OPTIONAL) {
     val moduleId = builder.getOrCreateModule(ContentModuleName(module))
     builder.addEdgeWithLoadingMode(pluginId, moduleId, EDGE_CONTAINS_CONTENT, loading)
+    val moduleIdWithNamespace = builder.getOrCreateModule(PluginModuleId(module, namespace))
+    builder.addEdgeWithLoadingMode(pluginId, moduleIdWithNamespace, EDGE_CONTAINS_CONTENT_WITH_NAMESPACE, loading)
   }
 
   /**
    * Add a test content module to this plugin.
    */
-  fun testContent(module: String, loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.OPTIONAL) {
+  fun testContent(module: String, namespace: String? = PluginModuleId.DEFAULT_NAMESPACE, loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.OPTIONAL) {
     val moduleId = builder.getOrCreateModule(ContentModuleName(module))
     builder.addEdgeWithLoadingMode(pluginId, moduleId, EDGE_CONTAINS_CONTENT_TEST, loading)
+    val moduleIdWithNamespace = builder.getOrCreateModule(PluginModuleId(module, namespace))
+    builder.addEdgeWithLoadingMode(pluginId, moduleIdWithNamespace, EDGE_CONTAINS_CONTENT_TEST_WITH_NAMESPACE, loading)
   }
 
   /**
@@ -423,6 +485,11 @@ internal class GraphTargetBuilder(
     val depId = builder.getOrCreateTarget(TargetName(name))
     builder.addTargetDependencyEdge(targetId, depId, null)
   }
+
+  fun dependsOn(name: String, scope: TargetDependencyScope) {
+    val depId = builder.getOrCreateTarget(TargetName(name))
+    builder.addTargetDependencyEdge(targetId, depId, scope)
+  }
 }
 
 /**
@@ -438,7 +505,7 @@ internal class GraphTargetBuilder(
  */
 internal inline fun pluginGraph(block: TestPluginGraphBuilder.() -> Unit): PluginGraph = TestPluginGraphBuilder().apply(block).build()
 
-internal suspend fun pluginGraphWithDescriptors(
+internal fun pluginGraphWithDescriptors(
   descriptorCache: ModuleDescriptorCache,
   block: TestPluginGraphBuilder.() -> Unit,
 ): PluginGraph {

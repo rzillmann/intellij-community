@@ -35,6 +35,6 @@ fun interface BlockingDocumentationContentFlow {
    * must be called regularly.
    */
   @RequiresReadLockAbsence
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun collectBlocking(consumer: Consumer<in DocumentationContent>)
 }

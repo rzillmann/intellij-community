@@ -2,22 +2,32 @@
 package org.jetbrains.kotlin.idea.k2.refactoring
 
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiField
+import com.intellij.psi.PsiMethod
+import com.intellij.psi.PsiModifier
 import com.intellij.psi.util.parentOfType
 import com.intellij.util.IncorrectOperationException
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
-import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
+import org.jetbrains.kotlin.analysis.api.session.analyze
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.receiverType
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.shortenReferences
 import org.jetbrains.kotlin.idea.base.analysis.withRootPrefixIfNeeded
 import org.jetbrains.kotlin.idea.base.codeInsight.KotlinNameSuggester
 import org.jetbrains.kotlin.idea.base.psi.imports.addImport
 import org.jetbrains.kotlin.idea.base.psi.kotlinFqName
+import org.jetbrains.kotlin.idea.base.psi.removeQualifier
 import org.jetbrains.kotlin.idea.base.psi.replaced
 import org.jetbrains.kotlin.idea.base.util.quoteIfNeeded
 import org.jetbrains.kotlin.idea.kdoc.KDocElementFactory
@@ -32,7 +42,6 @@ import org.jetbrains.kotlin.idea.references.KtInvokeFunctionReference
 import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.idea.references.KtReferenceMutateService
 import org.jetbrains.kotlin.idea.references.KtSimpleNameReference
-import org.jetbrains.kotlin.idea.references.KtSimpleReference
 import org.jetbrains.kotlin.lexer.KtSingleValueToken
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.FqName
@@ -40,12 +49,17 @@ import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.tail
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassBody
+import org.jetbrains.kotlin.psi.KtCompanionBlock
+import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtImportDirective
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
@@ -55,10 +69,13 @@ import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtUnaryExpression
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.psiUtil.containingClass
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 import org.jetbrains.kotlin.psi.psiUtil.contains
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedElementOrCallableRef
 import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.isTopLevelKtOrJavaMember
+import org.jetbrains.kotlin.resolution.KtResolvable
 import org.jetbrains.kotlin.resolve.ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE
 import org.jetbrains.kotlin.types.expressions.OperatorConventions
 import org.jetbrains.kotlin.util.OperatorNameConventions
@@ -67,7 +84,6 @@ import org.jetbrains.kotlin.util.OperatorNameConventions
  * At the moment, this implementation of [KtReferenceMutateService] is not able to do some of the
  * required operations. It is OK and on purpose - this functionality will be added later.
  */
-@Suppress("UNCHECKED_CAST")
 internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
     companion object {
         private val ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE_NAME: Name = Name.identifier(ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE)
@@ -101,7 +117,7 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         return expression.containingKtFile.addImport(fqName)
     }
 
-    @RequiresWriteLock
+    @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
     private fun bindToElement(
         docReference: KDocReference,
         targetElement: PsiElement,
@@ -150,7 +166,7 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         val qualifier = qualifier
 
         if (qualifier != null && qualifier.qualifier == null && qualifier.text == ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE) {
-            deleteQualifier()
+            removeQualifier()
         } else {
             qualifier?.removeRootPrefix()
         }
@@ -167,7 +183,7 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
     }
 
     @OptIn(KaAllowAnalysisOnEdt::class, KaAllowAnalysisFromWriteAction::class)
-    @RequiresWriteLock
+    @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
     override fun bindToFqName(
         simpleNameReference: KtSimpleNameReference,
         fqName: FqName,
@@ -185,16 +201,25 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
                 // Here we assume that the passed fqName uniquely identifies the new target element
                 val oldTarget = simpleNameReference.resolve()
                 if (oldTarget?.kotlinFqName == fqName) return expression
+                if (oldTarget is KtConstructor<*> && oldTarget.containingClass()?.fqName == fqName) return expression
             }
             if (fqName.isRoot) return expression
             val elementToReplace = expression.getQualifiedElementOrCallableRef()
+            val callFqName = if (expression.parentOfType<KtImportDirective>() == null) {
+                targetElement.companionExtensionReceiverFqName()?.let {
+                    expression.containingKtFile.addImport(fqName.withoutRootPrefix())
+                    it.child(fqName.shortName())
+                } ?: fqName
+            } else {
+                fqName
+            }
             // If we allow for shortening the references after, we want to add the ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE,
             // which avoids local variables capturing package names of the FQN.
             // Note: When adding an import, we never want to add the root prefix, so we need to drop it before importing.
             val fqNameWithRootPrefix = if (shorteningMode != KtSimpleNameReference.ShorteningMode.NO_SHORTENING) {
-                fqName.withRootPrefixIfNeeded()
+                callFqName.withRootPrefixIfNeeded()
             } else {
-                fqName
+                callFqName
             }
             val result = when (elementToReplace) {
                 is KtUserType -> elementToReplace.replaceWith(fqNameWithRootPrefix, targetElement)
@@ -231,7 +256,7 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         } else {
             val parentFqn = fqName.parent()
             if (parentFqn.isRoot) {
-                deleteQualifier()
+                removeQualifier()
             } else {
                 qualifier?.replaceWith(parentFqn, targetElement) // do recursive short name replacement to preserve type arguments
             }
@@ -240,7 +265,11 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         return ReplaceResult(replacedElement, false)
     }
 
+    /**
+     * Checks whether [this] is an extension function/property or a property with a functional type with a receiver (instance to be called on)
+     */
     private fun PsiElement.isCallableAsExtensionFunction(): Boolean {
+        if (this is KtCallableDeclaration && hasModifier(KtTokens.COMPANION_KEYWORD)) return false
         if (isExtensionDeclaration()) return true
         return if (this is KtProperty) {
             analyze(this) {
@@ -248,6 +277,13 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
                 returnType is KaFunctionType && returnType.receiverType != null
             }
         } else false
+    }
+
+    private fun PsiElement?.companionExtensionReceiverFqName(): FqName? {
+        if (this !is KtCallableDeclaration || !hasModifier(KtTokens.COMPANION_KEYWORD)) return null
+        return analyze(this) {
+            (symbol as? KaCallableSymbol)?.receiverType?.expandedSymbol?.classId?.asSingleFqName()
+        }
     }
 
     private fun KtQualifiedExpression.replaceWith(fqName: FqName, targetElement: PsiElement?): ReplaceResult? {
@@ -282,6 +318,13 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
 
     private fun KtCallableReferenceExpression.replaceWith(fqName: FqName, targetElement: PsiElement?): ReplaceResult? {
         if (targetElement == null) return null
+        val companionExtensionReceiver = targetElement.companionExtensionReceiverFqName()
+        if (companionExtensionReceiver != null) {
+            val callableReference = KtPsiFactory(project).createCallableReferenceExpression(
+                "${companionExtensionReceiver.quoteIfNeeded().asString()}::${fqName.quoteIfNeeded().shortName()}"
+            ) ?: return null
+            return ReplaceResult(replaced(callableReference), false)
+        }
         val isUnQualifiable = targetElement.nameDeterminant().isTopLevelKtOrJavaMember()
         val callableReference = if (isUnQualifiable || fqName.withoutRootPrefix().parent() == FqName.ROOT) {
             containingKtFile.addImport(fqName.withoutRootPrefix())
@@ -302,9 +345,11 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         val psiFactory = KtPsiFactory(project)
         val newName = psiFactory.createSimpleName(fqName.quoteIfNeeded().shortName().asString())
         val newCall = calleeExpression?.replaced(newName)?.parent as? KtCallExpression ?: return null
-        val isUnQualifiable = targetElement?.isCallableAsExtensionFunction() == true
+        val isUnQualifiable = targetElement.isQualifiedCallImpossible()
         return if (isUnQualifiable || fqName.withoutRootPrefix().parent() == FqName.ROOT) {
-            newCall.containingKtFile.addImport(fqName.withoutRootPrefix())
+            if (!targetElement.isMemberScopeElement()) {
+                newCall.containingKtFile.addImport(fqName.withoutRootPrefix())
+            }
             ReplaceResult(newCall, isUnQualifiable)
         } else ReplaceResult(newCall, false)
     }
@@ -322,11 +367,42 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
 
     private fun KtSimpleNameExpression.replaceShortNameOrImport(fqName: FqName, targetElement: PsiElement?): ReplaceResult {
         val replacedExpr = replaceShortName(fqName)
-        val isUnQualifiable = targetElement?.isCallableAsExtensionFunction() == true
+        val isUnQualifiable = targetElement.isQualifiedCallImpossible()
         return if (isUnQualifiable || fqName.withoutRootPrefix().parent() == FqName.ROOT) {
-            replacedExpr.containingKtFile.addImport(fqName.withoutRootPrefix())
+            if (!targetElement.isMemberScopeElement()) {
+                replacedExpr.containingKtFile.addImport(fqName.withoutRootPrefix())
+            }
             ReplaceResult(replacedExpr, isUnQualifiable)
         } else ReplaceResult(replacedExpr, false)
+    }
+
+    /**
+     * Checks if [this] is an extension or a member scope element that requires an instance to be called.
+     * Both of these types cannot be called by a qualified name.
+     */
+    private fun PsiElement?.isQualifiedCallImpossible(): Boolean {
+        return this != null && (isCallableAsExtensionFunction() || isMemberScopeElement())
+    }
+
+    /**
+     * Checks whether [this] target is a member scope declaration that requires an instance to be called.
+     */
+    // KtCompanionBlock
+    private fun PsiElement?.isMemberScopeElement(): Boolean = when (this) {
+        is KtNamedFunction, is KtProperty -> {
+            val container = this.containingClassOrObject
+            val isInCompanionBlock = parent is KtClassBody && parent.parent is KtCompanionBlock
+            container is KtClass && container !is KtEnumEntry && !isInCompanionBlock
+        }
+
+        is PsiMethod -> !this.isConstructor
+                && !this.hasModifierProperty(PsiModifier.STATIC)
+                && this.containingClass != null
+
+        is PsiField -> !this.hasModifierProperty(PsiModifier.STATIC)
+                && this.containingClass != null
+
+        else -> false
     }
 
     private fun KtSimpleNameExpression.replaceShortName(fqName: FqName): KtElement {
@@ -388,7 +464,7 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
         return replaced(newOperator)
     }
 
-    override fun KtSimpleReference<KtNameReferenceExpression>.suggestVariableName(
+    override fun KtReference.suggestVariableName(
         expr: KtExpression,
         context: PsiElement
     ): String {
@@ -406,11 +482,11 @@ internal class K2ReferenceMutateService : KtReferenceMutateServiceBase() {
             @OptIn(KaAllowAnalysisOnEdt::class)
             allowAnalysisOnEdt {
                 analyze(ktReference.element) {
-                    val symbol = ktReference.resolveToSymbol()
+                    val symbol = (ktReference.element as? KtResolvable)?.resolveSuccessfulSymbol()
                     if (symbol is KaSyntheticJavaPropertySymbol) {
-                        val newName = (ktReference as? KtSimpleReference<KtNameReferenceExpression>)?.getAdjustedNewName(newElementName)
+                        val newName = ktReference.getAdjustedNewName(newElementName)
                         if (newName == null) {
-                            return (ktReference as? KtSimpleReference<KtNameReferenceExpression>)?.renameToOrdinaryMethod(newElementName)
+                            return ktReference.renameToOrdinaryMethod(newElementName)
                         } else {
                             return super.handleElementRename(ktReference, newName.asString())
                         }

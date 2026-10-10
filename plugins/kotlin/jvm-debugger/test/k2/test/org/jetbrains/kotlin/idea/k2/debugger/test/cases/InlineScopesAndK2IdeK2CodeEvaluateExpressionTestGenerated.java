@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.kotlin.idea.k2.debugger.test.cases;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -29,12 +28,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/compilingEvaluator/inaccessibleMembers")
             public static class InaccessibleMembers extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -123,12 +116,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/compilingEvaluator")
             public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -183,12 +170,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/contextParameters")
         public static class ContextParameters extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -228,88 +209,29 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 runTest("../testData/evaluation/singleBreakpoint/contextParameters/unnamedContextParameters.kt");
             }
 
+            @TestMetadata("unnamedContextParametersInContextCall.kt")
+            public void testUnnamedContextParametersInContextCall() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/contextParameters/unnamedContextParametersInContextCall.kt");
+            }
+
+            @TestMetadata("unnamedContextParametersInLambda.kt")
+            public void testUnnamedContextParametersInLambda() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/contextParameters/unnamedContextParametersInLambda.kt");
+            }
+
+            @TestMetadata("unnamedContextParametersInNestedContextCall.kt")
+            public void testUnnamedContextParametersInNestedContextCall() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/contextParameters/unnamedContextParametersInNestedContextCall.kt");
+            }
+
+            @TestMetadata("unnamedContextParametersInNestedLambda.kt")
+            public void testUnnamedContextParametersInNestedLambda() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/contextParameters/unnamedContextParametersInNestedLambda.kt");
+            }
+
             @TestMetadata("valContextParameter.kt")
             public void testValContextParameter() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/contextParameters/valContextParameter.kt");
-            }
-        }
-
-        @RunWith(JUnit3RunnerWithInners.class)
-        @TestMetadata("../testData/evaluation/singleBreakpoint/contextReceivers")
-        public static class ContextReceivers extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
-            private void runTest(String testDataFilePath) throws Exception {
-                KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
-            }
-
-            @TestMetadata("contextClassAndContextReceiversInMethod.kt")
-            public void testContextClassAndContextReceiversInMethod() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextClassAndContextReceiversInMethod.kt");
-            }
-
-            @TestMetadata("contextClassAndContextReceiversInSuspendMethod.kt")
-            public void testContextClassAndContextReceiversInSuspendMethod() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextClassAndContextReceiversInSuspendMethod.kt");
-            }
-
-            @TestMetadata("contextClassReceiversInMethod.kt")
-            public void testContextClassReceiversInMethod() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextClassReceiversInMethod.kt");
-            }
-
-            @TestMetadata("contextReceiverInsideWithLambda.kt")
-            public void testContextReceiverInsideWithLambda() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiverInsideWithLambda.kt");
-            }
-
-            @TestMetadata("contextReceiversInFunction.kt")
-            public void testContextReceiversInFunction() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiversInFunction.kt");
-            }
-
-            @TestMetadata("contextReceiversInInlineFunction.kt")
-            public void testContextReceiversInInlineFunction() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiversInInlineFunction.kt");
-            }
-
-            @TestMetadata("contextReceiversInLambdas.kt")
-            public void testContextReceiversInLambdas() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiversInLambdas.kt");
-            }
-
-            @TestMetadata("contextReceiversInSamLambdas.kt")
-            public void testContextReceiversInSamLambdas() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiversInSamLambdas.kt");
-            }
-
-            @TestMetadata("contextReceiversInSuspendFunction.kt")
-            public void testContextReceiversInSuspendFunction() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/contextReceiversInSuspendFunction.kt");
-            }
-
-            @TestMetadata("functionCallWithImplicitContextClassReceiverCapturing.kt")
-            public void testFunctionCallWithImplicitContextClassReceiverCapturing() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/functionCallWithImplicitContextClassReceiverCapturing.kt");
-            }
-
-            @TestMetadata("functionCallWithImplicitContextReceiverCapturing.kt")
-            public void testFunctionCallWithImplicitContextReceiverCapturing() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/functionCallWithImplicitContextReceiverCapturing.kt");
-            }
-
-            @TestMetadata("nestedContextClassReceivers.kt")
-            public void testNestedContextClassReceivers() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/nestedContextClassReceivers.kt");
-            }
-
-            @TestMetadata("valContextReceiver.kt")
-            public void testValContextReceiver() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/contextReceivers/valContextReceiver.kt");
             }
         }
 
@@ -319,12 +241,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines/runToCursor")
             public static class RunToCursor extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -373,12 +289,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines/stepInto")
             public static class StepInto extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -427,12 +337,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines/stepOut")
             public static class StepOut extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -499,12 +403,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 @RunWith(JUnit3RunnerWithInners.class)
                 @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines/stepOver")
                 public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                    @java.lang.Override
-                    @org.jetbrains.annotations.NotNull
-                    public final KotlinPluginMode getPluginMode() {
-                        return KotlinPluginMode.K2;
-                    }
-
                     private void runTest(String testDataFilePath) throws Exception {
                         KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                     }
@@ -613,12 +511,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 @RunWith(JUnit3RunnerWithInners.class)
                 @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines/stepOver/unsupported")
                 public static class Unsupported extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                    @java.lang.Override
-                    @org.jetbrains.annotations.NotNull
-                    public final KotlinPluginMode getPluginMode() {
-                        return KotlinPluginMode.K2;
-                    }
-
                     private void runTest(String testDataFilePath) throws Exception {
                         KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                     }
@@ -638,12 +530,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/coroutines")
             public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -763,12 +649,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/createExpression")
         public static class CreateExpression extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -792,12 +672,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/extraVariables")
         public static class ExtraVariables extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -861,12 +735,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/frame")
         public static class Frame extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1061,11 +929,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 runTest("../testData/evaluation/singleBreakpoint/frame/gettersAreNotDuplicated.kt");
             }
 
-            @TestMetadata("hideContinuationThis.kt")
-            public void testHideContinuationThis() throws Exception {
-                runTest("../testData/evaluation/singleBreakpoint/frame/hideContinuationThis.kt");
-            }
-
             @TestMetadata("hideSyntheticThis.kt")
             public void testHideSyntheticThis() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/frame/hideSyntheticThis.kt");
@@ -1185,12 +1048,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/funWithDefaultParam")
         public static class FunWithDefaultParam extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1219,12 +1076,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/implicitClassReceiver")
         public static class ImplicitClassReceiver extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1268,12 +1119,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/javaContext")
         public static class JavaContext extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1312,12 +1157,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/labels")
         public static class Labels extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1351,12 +1190,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/lambdas")
         public static class Lambdas extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1473,12 +1306,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/reflectiveAccess")
             public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -1492,12 +1319,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/singleBreakpoint/reflectiveAccess/valueClasses")
             public static class ValueClasses extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -1537,12 +1358,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/reifiedTypeParameters")
         public static class ReifiedTypeParameters extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1576,12 +1391,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/renderer")
         public static class Renderer extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1605,12 +1414,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/simpleConstructors")
         public static class SimpleConstructors extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1624,12 +1427,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/simpleLocals")
         public static class SimpleLocals extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1733,12 +1530,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint/simpleSmartcasts")
         public static class SimpleSmartcasts extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -1777,12 +1568,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/singleBreakpoint")
         public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -2603,12 +2388,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/capturing")
             public static class Capturing extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -2682,12 +2461,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/defaultValues")
             public static class DefaultValues extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -2714,12 +2487,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 @RunWith(JUnit3RunnerWithInners.class)
                 @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/functionTypeArgs/funReferences")
                 public static class FunReferences extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                    @java.lang.Override
-                    @org.jetbrains.annotations.NotNull
-                    public final KotlinPluginMode getPluginMode() {
-                        return KotlinPluginMode.K2;
-                    }
-
                     private void runTest(String testDataFilePath) throws Exception {
                         KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                     }
@@ -2768,12 +2535,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 @RunWith(JUnit3RunnerWithInners.class)
                 @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/functionTypeArgs")
                 public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                    @java.lang.Override
-                    @org.jetbrains.annotations.NotNull
-                    public final KotlinPluginMode getPluginMode() {
-                        return KotlinPluginMode.K2;
-                    }
-
                     private void runTest(String testDataFilePath) throws Exception {
                         KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                     }
@@ -2798,12 +2559,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/lambdaContent")
             public static class LambdaContent extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -2842,12 +2597,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda/returns")
             public static class Returns extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -2871,12 +2620,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @RunWith(JUnit3RunnerWithInners.class)
             @TestMetadata("../testData/evaluation/multipleBreakpoints/inlineLambda")
             public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-                @java.lang.Override
-                @org.jetbrains.annotations.NotNull
-                public final KotlinPluginMode getPluginMode() {
-                    return KotlinPluginMode.K2;
-                }
-
                 private void runTest(String testDataFilePath) throws Exception {
                     KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
                 }
@@ -2891,12 +2634,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/multipleBreakpoints/library")
         public static class Library extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -2915,12 +2652,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/multipleBreakpoints/reifiedParamEvaluation")
         public static class ReifiedParamEvaluation extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
             }
@@ -2949,12 +2680,6 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../testData/evaluation/multipleBreakpoints")
         public static class Uncategorized extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doMultipleBreakpointsTest, this, TargetBackend.JVM, testDataFilePath);
             }

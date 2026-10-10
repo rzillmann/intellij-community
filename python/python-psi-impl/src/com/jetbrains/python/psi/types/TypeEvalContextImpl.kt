@@ -1,10 +1,13 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.JdkOrderEntry
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.RecursionManager
 import com.intellij.openapi.util.registry.Registry
@@ -14,6 +17,8 @@ import com.intellij.util.ArrayUtil
 import com.intellij.util.ProcessingContext
 import com.intellij.util.containers.CollectionFactory
 import com.intellij.util.containers.HashingStrategy
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters.Counter
 import com.jetbrains.python.psi.AccessDirection
 import com.jetbrains.python.psi.PyCallable
 import com.jetbrains.python.psi.PyExpression
@@ -27,10 +32,10 @@ import com.jetbrains.python.psi.types.engine.PyTypeEngine
 import com.jetbrains.python.psi.types.engine.PyTypeEngineProvider
 import com.jetbrains.python.pyi.PyiLanguageDialect
 import org.jetbrains.annotations.ApiStatus
+import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 import kotlin.concurrent.Volatile
-import kotlin.time.measureTimedValue
 
 @ApiStatus.Internal
 open class TypeEvalContextImpl internal constructor(
@@ -46,15 +51,52 @@ open class TypeEvalContextImpl internal constructor(
 
   private val myProcessingContext = ThreadLocal.withInitial { ProcessingContext() }
 
-  private val typeEngine: PyTypeEngine? = constraints.myOrigin?.let {
-    ModuleUtilCore.findModuleForFile(it) }?.let { module ->
-    PyTypeEngineProvider.createTypeResolver(module)
-  }
-  protected val myEvaluated: MutableMap<PyTypedElement?, PyType?> = getConcurrentMapForCaching()
-  protected val myEvaluatedReturn: MutableMap<PyCallable?, PyType?> = getConcurrentMapForCaching()
-  protected val contextTypeCache: ConcurrentMap<Pair<Any, Any>, PyType> = getConcurrentMapForCaching()
+  private val myModuleTypeEngines: MutableMap<Module, Optional<PyTypeEngine>> = ConcurrentHashMap()
 
-  internal constructor(allowDataFlow: Boolean, allowStubToAST: Boolean, allowCallContext: Boolean, isExternal: Boolean, origin: PsiFile?) : this(
+  @ApiStatus.Internal
+  val typeEngine: PyTypeEngine? = constraints.myOrigin?.let {
+    if (isNotebookExternalTypeEngineDisabled(it)) {
+      return@let null
+    }
+    getOrCreateTypeEngine(it.originalFile)
+  }
+
+  private fun getTypeEngine(element: PyTypedElement): PyTypeEngine? {
+    val containingFile = element.containingFile ?: return null
+    if (isNotebookExternalTypeEngineDisabled(containingFile)) {
+      return null
+    }
+    return getOrCreateTypeEngine(containingFile)
+  }
+
+  private fun getOrCreateTypeEngine(file: PsiFile): PyTypeEngine? {
+    val module = file.getUserData(ModuleUtilCore.KEY_MODULE) ?: ModuleUtilCore.findModuleForFile(file.originalFile)
+    if (module != null) {
+      return moduleTypeEngine(module)
+    }
+    return findTypeEngineWithoutModule(file.originalFile)
+  }
+
+  private fun moduleTypeEngine(module: Module): PyTypeEngine? =
+    myModuleTypeEngines.computeIfAbsent(module) { Optional.ofNullable(PyTypeEngineProvider.createTypeEngine(it)) }.orElse(null)
+
+  protected val myEvaluated: MutableMap<PyTypedElement?, PyType?> = getConcurrentMapForCachingTypes()
+  protected val myEvaluatedReturn: MutableMap<PyCallable?, PyType?> = getConcurrentMapForCachingTypes()
+  protected val contextTypeCache: ConcurrentMap<Pair<Any, Any>, PyType> = getConcurrentMapForCachingTypes()
+  protected val myVarianceCache: MutableMap<PyTypeParameterType, PyVariance> = getConcurrentMapForCaching()
+  protected val mySubstitutionsCache: MutableMap<SubstitutionsIdentifier, PyTypeChecker.GenericSubstitutions> = getConcurrentMapForCaching()
+
+  init {
+    PyCodeInsightCounters.inc(Counter.CONTEXTS_CONSTRUCTED)
+  }
+
+  internal constructor(
+    allowDataFlow: Boolean,
+    allowStubToAST: Boolean,
+    allowCallContext: Boolean,
+    isExternal: Boolean,
+    origin: PsiFile?,
+  ) : this(
     TypeEvalConstraints(allowDataFlow, allowStubToAST, allowCallContext, isExternal, origin)
   )
 
@@ -79,6 +121,22 @@ open class TypeEvalContextImpl internal constructor(
     return constraints.myAllowStubToAST && !element.inPyiFile() || inOrigin(element)
   }
 
+  private fun isNotebookExternalTypeEngineDisabled(origin: PsiFile): Boolean {
+    val realFile = origin.originalFile.virtualFile ?: return false
+    return realFile.extension.equals("ipynb", ignoreCase = true) &&
+           !Registry.`is`("python.lsp.type.engine.notebooks", false)
+  }
+
+  private fun findTypeEngineWithoutModule(origin: PsiFile): PyTypeEngine? {
+    val virtualFile = origin.virtualFile ?: return null
+    return ProjectFileIndex.getInstance(origin.project).getOrderEntriesForFile(virtualFile)
+      .asSequence()
+      .filterIsInstance<JdkOrderEntry>()
+      .map { it.ownerModule }
+      .distinct()
+      .firstNotNullOfOrNull(::moduleTypeEngine)
+  }
+
   @ApiStatus.Internal
   override fun isExternal(): Boolean = constraints.myIsExternal
 
@@ -90,9 +148,7 @@ open class TypeEvalContextImpl internal constructor(
   }
 
   override fun trace(message: String, vararg args: Any?) {
-    if (myTrace != null) {
-      myTrace!!.add(myTraceIndent + String.format(message, *args))
-    }
+    myTrace?.add(myTraceIndent + String.format(message, *args))
   }
 
   override fun traceIndent() {
@@ -115,11 +171,34 @@ open class TypeEvalContextImpl internal constructor(
     return myTrace != null
   }
 
+  override fun traceWithIndent(message: String, block: () -> Unit) {
+    trace(message)
+    traceIndent()
+    try {
+      block()
+    }
+    finally {
+      traceUnindent()
+    }
+  }
+
   @ApiStatus.Internal
   override fun <R> assumeType(element: PyTypedElement, type: PyType?, func: (TypeEvalContext?) -> R): R? {
     if (!Registry.`is`("python.use.better.control.flow.type.inference")) {
       return func(this)
     }
+    // PY-89956: if this exact (element, type) assumption is already in effect, don't nest another context.
+    if (this is AssumptionContext && isAlreadyAssumed(element, type)) {
+      return func(this)
+    }
+    // Bound assumption nesting: pathological def-use/operator chains (esp. in library code) can nest
+    // hundreds of levels, overflowing the stack / exhausting the heap. Past the cap fall back to the
+    // un-narrowed context — less precise narrowing, still sound.
+    val currentDepth = (this as? AssumptionContext)?.assumptionDepth ?: 0
+    if (currentDepth >= Registry.intValue("python.control.flow.assumption.max.depth", 8)) {
+      return func(this)
+    }
+    PyCodeInsightCounters.inc(Counter.ASSUME_TYPE_CALLS)
     val context = AssumptionContext(this, element, type)
     return try {
       func(context)
@@ -132,11 +211,6 @@ open class TypeEvalContextImpl internal constructor(
   @ApiStatus.Internal
   override fun hasAssumptions(): Boolean {
     return this is AssumptionContext
-  }
-
-  @ApiStatus.Internal
-  override fun isKnown(element: PyTypedElement): Boolean {
-    return getKnownType(element) != null
   }
 
   override fun getKnownType(element: PyTypedElement): PyType? {
@@ -152,6 +226,18 @@ open class TypeEvalContextImpl internal constructor(
     return myEvaluatedReturn[callable]?.also {
       assertValid(it, callable)
     }
+  }
+
+  fun putSubstitutions(si: SubstitutionsIdentifier, substitutions: PyTypeChecker.GenericSubstitutions) {
+    mySubstitutionsCache.putIfAbsent(si, substitutions)
+  }
+
+  fun removeSubstitutions(si: SubstitutionsIdentifier) {
+    mySubstitutionsCache.remove(si)
+  }
+
+  open fun getKnownSubstitutions(si: SubstitutionsIdentifier): PyTypeChecker.GenericSubstitutions? {
+    return mySubstitutionsCache[si]
   }
 
   private fun getLibraryContext(project: Project): TypeEvalContext {
@@ -172,10 +258,11 @@ open class TypeEvalContextImpl internal constructor(
    * If true the element's type will be calculated and stored in the long-life context bounded to the PyLibraryModificationTracker.
    */
   protected open fun canDelegateToLibraryContext(element: PyTypedElement): Boolean {
-    return Registry.Companion.`is`("python.use.separated.libraries.type.cache") && element.isLibraryElement()
+    return Registry.`is`("python.use.separated.libraries.type.cache") && element.isLibraryElement()
   }
 
   override fun getType(element: PyTypedElement): PyType? {
+    PyCodeInsightCounters.inc(Counter.GET_TYPE_CALLS)
     if (canDelegateToLibraryContext(element)) {
       val context = getLibraryContext(element.project)
       return context.getType(element)
@@ -183,32 +270,42 @@ open class TypeEvalContextImpl internal constructor(
 
     val knownType = getKnownType(element)
     if (knownType != null) {
-      return if (knownType === PyNullType) null else knownType
+      PyCodeInsightCounters.inc(Counter.GET_TYPE_CACHE_HITS)
+      return if (knownType === PyNullType) PyAnyType.unknown else knownType
     }
 
     return RecursionManager.doPreventingRecursion(element to this, false) {
-      val type = if (typeEngine != null && typeEngine.isSupportedForResolve(element)) {
-        val (result, duration) = measureTimedValue {
+      PyCodeInsightCounters.inc(Counter.GET_TYPE_EVALUATIONS)
+      val engine = getTypeEngine(element)?.takeIf { it.isSupportedForResolve(element) }
+      val type = if (engine == null) {
+        evaluateWithBuiltInEngine(element)
+      }
+      else if (engine.isReady) {
+        PyTypeEvaluationAggregatesCollector.recordHybridTypeEngineTime(engine) {
           val isUserInitiated = constraints.myAllowStubToAST && constraints.myAllowDataFlow
-          typeEngine.resolveType(element, this is LibraryTypeEvalContext, isUserInitiated)?.get()
+          val resolvedType = engine.resolveType(element, this is LibraryTypeEvalContext, isUserInitiated)
+          // resolvedType is null when the engine could not evaluate at all, in contrast to Ref(null) which means the type is legitimately null
+          if (resolvedType == null) evaluateWithBuiltInEngine(element) else resolvedType.get()
         }
-        PyTypeEvaluationAggregatesCollector.recordHybridTypeEngineTime(typeEngine.name, duration.inWholeMilliseconds)
-        result
+      }
+      else if (engine.allowsBuiltInTypeEngineFallbackWhenUnavailable) {
+        evaluateWithBuiltInEngine(element)
       }
       else {
-        val (result, duration) = measureTimedValue {
-          element.getType(this, KeyImpl)
-        }
-        PyTypeEvaluationAggregatesCollector.recordPyCharmTypeEngineTime(duration.inWholeMilliseconds)
-        result
+        // The engine answers after its server starts, and the start drops this context. Do not cache the gap.
+        return@doPreventingRecursion PyAnyType.unknown
       }
 
       assertValid(type, element)
-      PyAnyType.validate(type)
-      myEvaluated[element] = type ?: PyNullType
-      type
+      PyAnyType.validate(type, element)
+      publish(myEvaluated, element, type)
     } ?: PyAnyType.unknown
   }
+
+  private fun evaluateWithBuiltInEngine(element: PyTypedElement): PyType? =
+    PyTypeEvaluationAggregatesCollector.recordPyCharmTypeEngineTime {
+      element.getType(this, KeyImpl)
+    }
 
   override fun getReturnType(callable: PyCallable): PyType? {
     if (canDelegateToLibraryContext(callable)) {
@@ -218,15 +315,23 @@ open class TypeEvalContextImpl internal constructor(
 
     val knownReturnType = getKnownReturnType(callable)
     if (knownReturnType != null) {
-      return if (knownReturnType is PyNullType) null else knownReturnType
+      return if (knownReturnType is PyNullType) PyAnyType.unknown else knownReturnType
     }
     return RecursionManager.doPreventingRecursion(callable to this, false) {
       val type = callable.getReturnType(this, KeyImpl)
       assertValid(type, callable)
-      PyAnyType.validate(type)
-      myEvaluatedReturn[callable] = type ?: PyNullType
-      type
-    }
+      PyAnyType.validate(type, callable)
+      publish(myEvaluatedReturn, callable, type)
+    } ?: PyAnyType.unknown
+  }
+
+  /**
+   * Stores [type] for [key] unless another thread stored a type first, and returns the stored type.
+   * All threads that share this context then see the same type for [key].
+   */
+  private fun <K : Any> publish(cache: MutableMap<K?, PyType?>, key: K, type: PyType?): PyType? {
+    val stored = cache.putIfAbsent(key, type ?: PyNullType) ?: return type
+    return if (stored === PyNullType) PyAnyType.unknown else stored
   }
 
   @get:ApiStatus.Experimental
@@ -250,6 +355,11 @@ open class TypeEvalContextImpl internal constructor(
   @ApiStatus.Internal
   override fun getContextTypeCache(): MutableMap<Pair<Any, Any>, PyType?> {
     return contextTypeCache
+  }
+
+  @ApiStatus.Internal
+  override fun getVarianceCache(): MutableMap<PyTypeParameterType, PyVariance> {
+    return myVarianceCache
   }
 
   override fun equals(other: Any?): Boolean {
@@ -296,14 +406,15 @@ open class TypeEvalContextImpl internal constructor(
     }
   }
 
-  class AssumptionContext(val myParent: TypeEvalContextImpl, element: PyTypedElement, type: PyType?) :
+  /**
+   * Use a temporary context to avoid that during computations, intermediate type results pollute the parent context's cache.
+   * A temporary context is stacked on top of the parent context and will first check its own cache and then delegate to the parent
+   * context's cache. New results will be stored in the temporary context's cache but eventually will be dropped when the temporary
+   * context is disposed.
+   */
+  @ApiStatus.Experimental
+  open class TemporaryContext(val myParent: TypeEvalContextImpl, val keepUncapturedTypeParameters: Boolean = false) :
     TypeEvalContextImpl(myParent.constraints) {
-    
-    val myInstructionCache: MutableMap<List<Any>, PyType> = ConcurrentHashMap()
-    
-    init {
-      myEvaluated[element] = type ?: PyNullType
-    }
 
     override fun getKnownType(element: PyTypedElement): PyType? {
       return super.getKnownType(element) ?: myParent.getKnownType(element)
@@ -313,42 +424,102 @@ open class TypeEvalContextImpl internal constructor(
       return super.getKnownReturnType(callable) ?: myParent.getKnownReturnType(callable)
     }
 
+    override fun getKnownSubstitutions(si: SubstitutionsIdentifier): PyTypeChecker.GenericSubstitutions? {
+      return super.getKnownSubstitutions(si) ?: myParent.getKnownSubstitutions(si)
+    }
+  }
+
+  class AssumptionContext(myParent: TypeEvalContextImpl, element: PyTypedElement, type: PyType?) :
+    TemporaryContext(myParent) {
+
+    val myInstructionCache: MutableMap<List<Any>, PyType> = ConcurrentHashMap()
+
+    private val topAssumption: AssumptionContext =
+      if (myParent is AssumptionContext) myParent.topAssumption else this
+
+    private val assumedElement: PyTypedElement = element
+    private val assumedType: PyType? = type
+
+    /** 1 for the outermost assumption, incremented for each nested one. Used to bound assumption nesting. */
+    val assumptionDepth: Int =
+      if (myParent is AssumptionContext) myParent.assumptionDepth + 1 else 1
+
+    init {
+      PyAnyType.validate(type, element)
+      myEvaluated[element] = type ?: PyNullType
+    }
+
+    /** Whether the same `(element, type)` assumption is already in effect somewhere in this assumption chain. */
+    fun isAlreadyAssumed(element: PyTypedElement, type: PyType?): Boolean {
+      var current: TypeEvalContextImpl = this
+      while (current is AssumptionContext) {
+        if (current.assumedElement === element && current.assumedType == type) return true
+        current = current.myParent
+      }
+      return false
+    }
+
+    override fun getKnownType(element: PyTypedElement): PyType? {
+      var current: TypeEvalContext = this
+      while (current is AssumptionContext) {
+        val knownType = current.getOwnKnownType(element)
+        if (knownType != null) {
+          return knownType
+        }
+        current = current.myParent
+      }
+      return current.getKnownType(element)
+    }
+
+    // Helper to call super.getKnownType without recursion loops
+    private fun getOwnKnownType(element: PyTypedElement): PyType? {
+      return super.getKnownType(element)
+    }
+
+    override fun getKnownReturnType(callable: PyCallable): PyType? {
+      var current: TypeEvalContextImpl = this
+      while (current is AssumptionContext) {
+        val knownType = current.getOwnKnownReturnType(callable)
+        if (knownType != null) {
+          return knownType
+        }
+        current = current.myParent
+      }
+      return current.getKnownReturnType(callable)
+    }
+
+    private fun getOwnKnownReturnType(callable: PyCallable): PyType? {
+      return super.getKnownReturnType(callable)
+    }
+
     override fun trace(message: String, vararg args: Any?) {
-      myParent.trace(message, *args)
+      topAssumption.myParent.trace(message, *args)
     }
 
     override fun traceIndent() {
-      myParent.traceIndent()
+      topAssumption.myParent.traceIndent()
     }
 
     override fun traceUnindent() {
-      myParent.traceUnindent()
+      topAssumption.myParent.traceUnindent()
     }
 
     override fun equals(other: Any?): Boolean {
       // Otherwise, it can be equal to other AssumptionContext with same constraints
       return this === other
     }
-    
+
     fun getKnownTypeForInstruction(anchor: PyExpression, deducedType: PyType, num: Int): PyType? {
-      if (myParent is AssumptionContext) {
-        return myParent.getKnownTypeForInstruction(anchor, deducedType, num)
-      }
-      return myInstructionCache.get(listOf(anchor, deducedType, num))
+      return topAssumption.myInstructionCache[listOf(anchor, deducedType, num)]
     }
-    
+
     fun setKnownTypeForInstruction(anchor: PyExpression, deducedType: PyType, num: Int, type: PyType) {
-      if (myParent is AssumptionContext) {
-        myParent.setKnownTypeForInstruction(anchor, deducedType, num, type)
-      }
-      else {
-        myInstructionCache.put(listOf(anchor, deducedType, num), type);
-      }
+      topAssumption.myInstructionCache[listOf(anchor, deducedType, num)] = type
     }
 
     @ApiStatus.Internal
     override fun getContextTypeCache(): MutableMap<Pair<Any, Any>, PyType?> {
-      return myParent.getContextTypeCache()
+      return topAssumption.myParent.getContextTypeCache()
     }
   }
 
@@ -417,12 +588,16 @@ open class TypeEvalContextImpl internal constructor(
 
   @ApiStatus.Internal
   companion object {
-    private fun <T> getConcurrentMapForCaching(): ConcurrentMap<T & Any, PyType> {
+    private fun <T> getConcurrentMapForCachingTypes(): ConcurrentMap<T & Any, PyType> {
+      return getConcurrentMapForCaching()
+    }
+
+    private fun <T, V> getConcurrentMapForCaching(): ConcurrentMap<T & Any, V & Any> {
       // In the current implementation, this value is only used to initialize the map and is basically ignored
       // Just in case, set it to a reasonable value
       // `Runtime.availableProcessors` shouldn't be called here, as that is a potentially expensive operation
       val concurrencyLevel = 4
-      if (Registry.Companion.`is`("python.typing.weak.keys.type.eval.context")) {
+      if (Registry.`is`("python.typing.weak.keys.type.eval.context")) {
         return CollectionFactory.createConcurrentWeakKeySoftValueMap(
           10,
           0.75f,
@@ -430,7 +605,7 @@ open class TypeEvalContextImpl internal constructor(
           HashingStrategy.canonical<T>()
         )
       }
-      else if (Registry.Companion.`is`("python.typing.soft.keys.type.eval.context")) {
+      else if (Registry.`is`("python.typing.soft.keys.type.eval.context")) {
         return CollectionFactory.createConcurrentSoftKeySoftValueMap(10, 0.75f, concurrencyLevel)
       }
       else {
@@ -475,3 +650,6 @@ open class TypeEvalContextImpl internal constructor(
       get() = this.language == PyiLanguageDialect.getInstance()
   }
 }
+
+data class SubstitutionsIdentifier(val expression: PyExpression, val callableType: PyCallableType? = null)
+

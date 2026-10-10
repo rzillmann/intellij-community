@@ -1,7 +1,10 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.codeInspection;
 
 import com.intellij.JavaTestUtil;
+import com.intellij.codeInspection.dataFlow.ConstantValueInspection;
+import com.intellij.codeInspection.dataFlow.DataFlowInspection;
+import com.intellij.idea.TestFor;
 import com.intellij.pom.java.LanguageLevel;
 import com.intellij.testFramework.IdeaTestUtil;
 import com.intellij.testFramework.LightProjectDescriptor;
@@ -110,6 +113,9 @@ public class DataFlowInspection21Test extends DataFlowInspectionTestCase {
   public void testRecordPatternAndWhen() {
     doTest();
   }
+  public void testRecordPatternWildcardComponent() {
+    doTest();
+  }
   public void testNestedRecordPatterns() {
     doTest();
   }
@@ -212,9 +218,20 @@ public class DataFlowInspection21Test extends DataFlowInspectionTestCase {
     doTest();
   }
 
+  public void testJSpecifyIntersectionTernary() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
   public void testJSpecifyIntersectionBound() {
     addJSpecifyNullMarked(myFixture);
     setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    myFixture.addClass("""
+                         package org.jspecify.annotations;
+                         import java.lang.annotation.*;
+
+                         @Target(ElementType.TYPE_USE) public @interface NullnessUnspecified { }""");
     doTest();
   }
   
@@ -260,7 +277,7 @@ public class DataFlowInspection21Test extends DataFlowInspectionTestCase {
   public void testMatchExceptionSealedClass() { doTest(); }
 
   public void testMatchExceptionSealedClassOnlyNull() {
-    doTestWith((insp, __) -> insp.REPORT_UNSOUND_WARNINGS = false);
+    doTestWith((insp, _) -> insp.REPORT_UNSOUND_WARNINGS = false);
   }
 
   public void testNoMatchExceptionSealedClassDataFlow() { doTest(); }
@@ -281,5 +298,126 @@ public class DataFlowInspection21Test extends DataFlowInspectionTestCase {
 
   public void testOptionalInference() {
     doTestWith((dfi, cvi) -> dfi.SUGGEST_NULLABLE_ANNOTATIONS = false);
+  }
+  
+  public void testJSpecifyNullableFieldInLambda() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest(); 
+  }
+  
+  public void testJSpecifyNullableTypeParameterInheritance() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyNullLiteralToTypeVariable() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyNullLiteralToMethodTypeVariable() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyPlainTypeVariableReturnOptionOff() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyPlainTypeVariableReturnOptionOn() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTestWith((insp, _) -> insp.REPORT_UNSPECIFIED_PARAMETRIC_NULLNESS = true);
+  }
+
+  public void testJSpecifyParametricNullableField() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyPlainTypeVariableFieldOptionOn() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTestWith((insp, _) -> insp.REPORT_UNSPECIFIED_PARAMETRIC_NULLNESS = true);
+  }
+
+  public void testJSpecifyUnboundedWildcardBoundFromUnmarkedScope() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  private void addNullnessUnspecified() {
+    myFixture.addClass("""
+                         package org.jspecify.annotations;
+                         import java.lang.annotation.*;
+
+                         @Target(ElementType.TYPE_USE) public @interface NullnessUnspecified { }""");
+  }
+
+  public void testFlowMethodTests() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+
+  public void testNullableArrayLocalVariable() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
+  }
+  
+  @TestFor(issues = "IDEA-389723")
+  public void testOptionalInsideLambda() {
+    doTest();
+  }
+  
+  @TestFor(issues = "IDEA-389893")
+  public void testUnboxedMethodReferenceVoidType() {
+    doTest();
+  }
+
+  public void testNullMarkedPutIfAbsent() {
+    addJSpecifyNullMarked(myFixture);
+    doTest();
+  }
+
+  public void testJSpecifyNullableReturnInference() {
+    addJSpecifyNullMarked(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    myFixture.addClass("""
+                         package org.assertj.core.api;
+                         public class AbstractAssert {}""");
+    myFixture.addClass("""
+                         package org.assertj.core.api;
+                         public class ObjectAssert<T> extends AbstractAssert {
+                           public ObjectAssert(T obj) {}
+                           public ObjectAssert<T> isNull() { return this; }
+                           public ObjectAssert<T> isNotNull() { return this; }
+                         }""");
+    myFixture.addClass("""
+                         package org.assertj.core.api;
+                         public class Assertions {
+                           public static <T> ObjectAssert<T> assertThat(T actual) { return new ObjectAssert<>(actual); }
+                         }""");
+    // The stub above is source, so the suggestion would report every nullable argument of assertThat
+    doTestWith((dfi, cvi) -> {
+      dfi.SUGGEST_NULLABLE_ANNOTATIONS = false;
+      cvi.REPORT_CONSTANT_REFERENCE_VALUES = false;
+    });
+  }
+
+  public void testJSpecifyDeconstructionTypeArgument() {
+    addJSpecifyNullMarked(myFixture);
+    addJSpecifyNonNull(myFixture);
+    setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
+    doTest();
   }
 }

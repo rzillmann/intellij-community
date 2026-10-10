@@ -12,6 +12,7 @@ import com.intellij.ide.ui.UISettings.Companion.setupAntialiasing
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionGroupWrapper
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionToolbar
@@ -49,6 +50,7 @@ import com.intellij.openapi.ui.popup.LightweightWindowEvent
 import com.intellij.openapi.ui.popup.ListItemDescriptorAdapter
 import com.intellij.openapi.ui.popup.ListSeparator
 import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.openapi.ui.popup.StackingPopupDispatcher
 import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.ui.popup.util.PopupUtil
 import com.intellij.openapi.util.ActionCallback
@@ -201,6 +203,7 @@ private val ABC_COMPARATOR: Comparator<TabInfo> = Comparator { o1, o2 -> Natural
 private val LOG = logger<JBTabsImpl>()
 private const val SCROLL_BAR_THICKNESS = 5
 private const val LAYOUT_DONE: @NonNls String = "Layout.done"
+private const val MINIMUM_SIZE_LOG_PREFIX = "[JBTABS_MIN_SIZE]"
 
 @Internal
 data class TabListOptions(
@@ -461,7 +464,7 @@ open class JBTabsImpl internal constructor(
 
   protected open fun createTabBorder(): JBTabsBorder = JBDefaultTabsBorder(this)
 
-  protected open fun createTabPainterAdapter(): TabPainterAdapter = IslandsPainterProvider.getInstance()?.createCommonTabPainter() ?: DefaultTabPainterAdapter(DEFAULT)
+  protected open fun createTabPainterAdapter(): TabPainterAdapter = UIThemeCustomization.getInstance()?.commonTabPainterAdapter ?: DefaultTabPainterAdapter(DEFAULT)
 
   private var tabLabelAtMouse: TabLabel? = null
   private val scrollBar: JBScrollBar
@@ -705,7 +708,7 @@ open class JBTabsImpl internal constructor(
     return when (tabsPosition) {
       JBTabsPosition.left -> {
         if (ExperimentalUI.isNewUI()) {
-          val tabsRect = lastLayoutPass!!.headerRectangle
+          val tabsRect = lastLayoutPass?.headerRectangle
           if (tabsRect != null) {
             Rectangle(tabsRect.x + tabsRect.width - SCROLL_BAR_THICKNESS, 0, SCROLL_BAR_THICKNESS, height)
           }
@@ -735,6 +738,7 @@ open class JBTabsImpl internal constructor(
     for (tab in visibleInfos) {
       tab.revalidate()
       tab.tabLabel?.setTabActions(tab.tabLabelActions)
+      tab.tabLabel?.updateTabActions()
     }
     updateRowLayout()
   }
@@ -817,7 +821,7 @@ open class JBTabsImpl internal constructor(
 
   fun ignoreTabLabelLimitedWidthWhenPaint(): Boolean = effectiveLayout.isScrollable
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun resetTabsCache() {
     allTabs = null
   }
@@ -1496,7 +1500,7 @@ open class JBTabsImpl internal constructor(
   }
 
   @Internal
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun setTabs(tabs: List<TabInfo>) {
     for (tab in tabs) {
       tab.changeSupport.addPropertyChangeListener(this)
@@ -1649,7 +1653,7 @@ open class JBTabsImpl internal constructor(
   }
 
   @Internal
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun selectTabSilently(tab: TabInfo) {
     setSelectedInfo(tab)
     setComponentZOrder(tab.tabLabel!!, 0)
@@ -1733,6 +1737,12 @@ open class JBTabsImpl internal constructor(
 
   private fun requestFocusLater(inWindow: Boolean): ActionCallback {
     if (!isShowing) return ActionCallback.REJECTED
+    // On Wayland, requestFocusInWindow() will steal the focus from the popup,
+    // leading to an uncomfortable state when the popup is still showing,
+    // but the editor is focused (and receives input!).
+    // Especially annoying with the Recent Files popup, when the active editor is closed from the popup (Del / Backspace)
+    // and the focus is transferred to the next editor.
+    if (StartupUiUtil.isWaylandToolkit() && StackingPopupDispatcher.getInstance().focusedPopup != null) return ActionCallback.REJECTED
 
     val result = ActionCallback()
     ApplicationManager.getApplication().invokeLater {
@@ -2028,7 +2038,7 @@ open class JBTabsImpl internal constructor(
 
   override fun getTabAt(tabIndex: Int): TabInfo = tabs.get(tabIndex)
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   override fun getTabs(): List<TabInfo> {
     allTabs?.let {
       return it
@@ -2481,7 +2491,95 @@ open class JBTabsImpl internal constructor(
   }
 
   override fun getMinimumSize(): Dimension {
-    return computeSize({ it.minimumSize }, 1)
+    val result = computeSize({ it.minimumSize }, 1)
+    logMinimumSize(result)
+    return result
+  }
+
+  private var lastMinimumSizeLog: String? = null
+
+  private fun logMinimumSize(result: Dimension) {
+    if (!LOG.isDebugEnabled) {
+      lastMinimumSizeLog = null
+      return
+    }
+
+    val signature = buildString {
+      append(result).append(effectiveLayout.javaClass.name)
+      for (info in visibleInfos) {
+        append(System.identityHashCode(info)).append(info.text).append(info.isPinned).append(info === selectedInfo)
+        append(info.tabLabel?.minimumSize)
+        append(info.tabLabel?.preferredSize)
+        append(info.component.minimumSize)
+        append(info.component.preferredSize)
+      }
+    }
+    if (signature == lastMinimumSizeLog) return
+    lastMinimumSizeLog = signature
+
+    val contentMinimumWidth = visibleInfos.maxOfOrNull { it.component.minimumSize.width } ?: 0
+    val contentMinimumSources = visibleInfos.filter { it.component.minimumSize.width == contentMinimumWidth }
+    val headerPreferredSize = computeHeaderPreferredSize(1)
+    val firstLabel = visibleInfos.firstNotNullOfOrNull { it.tabLabel }
+    val insets = layoutInsets
+    val message = buildString {
+      append(MINIMUM_SIZE_LOG_PREFIX).append(" Tabs minimum size: tabs=")
+      append(System.identityHashCode(this@JBTabsImpl))
+      append(", minimum=").append(result)
+      append(", size=").append(size)
+      append(", layout=").append(effectiveLayout.javaClass.name)
+      append(", position=").append(tabsPosition)
+      append(", visibleTabs=").append(visibleInfos.size)
+      append(", contentMinimumWidth=").append(contentMinimumWidth)
+      append(", contentMinimumSources=").append(contentMinimumSources.joinToString { it.text.replace('\n', ' ') })
+      append(", headerPreferredSize=").append(headerPreferredSize)
+      append(", firstLabelPreferredSize=").append(firstLabel?.preferredSize)
+      append(", layoutInsets=").append(insets)
+      append(", expectedWidth=max(").append(contentMinimumWidth).append(", ").append(headerPreferredSize.width).append(") + ")
+      append(insets.left + insets.right + 1)
+      for ((index, info) in visibleInfos.withIndex()) {
+        val label = info.tabLabel
+        val component = info.component
+        append('\n').append(MINIMUM_SIZE_LOG_PREFIX).append(" tab[").append(index).append("]: text=").append(info.text.replace('\n', ' '))
+        append(", pinned=").append(info.isPinned)
+        append(", selected=").append(info === selectedInfo)
+        append(", labelClass=").append(label?.javaClass?.name)
+        append(", labelMinimum=").append(label?.minimumSize)
+        append(", labelPreferred=").append(label?.preferredSize)
+        append(", labelBounds=").append(label?.bounds)
+        append(", componentClass=").append(component.javaClass.name)
+        append(", componentMinimum=").append(component.minimumSize)
+        append(", componentPreferred=").append(component.preferredSize)
+        append(", componentBounds=").append(component.bounds)
+      }
+      if (firstLabel != null) {
+        append('\n').append(MINIMUM_SIZE_LOG_PREFIX).append(" first label component tree:")
+        appendComponentTree(firstLabel, depth = 1)
+      }
+    }
+    LOG.debug(message)
+  }
+
+  private fun StringBuilder.appendComponentTree(component: Component, depth: Int) {
+    append('\n').append(MINIMUM_SIZE_LOG_PREFIX).append(' ')
+    repeat(depth) { append("  ") }
+    append(component.javaClass.name)
+    append(": minimum=").append(component.minimumSize)
+    append(", preferred=").append(component.preferredSize)
+    append(", size=").append(component.size)
+    append(", bounds=").append(component.bounds)
+    append(", minimumSet=").append(component.isMinimumSizeSet)
+    append(", preferredSet=").append(component.isPreferredSizeSet)
+    if (component is JComponent) {
+      append(", border=").append(component.border?.javaClass?.name)
+      append(", insets=").append(component.insets)
+    }
+    if (component is Container) {
+      append(", layout=").append(component.layout?.javaClass?.name)
+      for (child in component.components) {
+        appendComponentTree(child, depth + 1)
+      }
+    }
   }
 
   override fun getPreferredSize(): Dimension {
@@ -2554,7 +2652,7 @@ open class JBTabsImpl internal constructor(
 
   override fun removeTab(info: TabInfo?): ActionCallback = removeTab(info = info, forcedSelectionTransfer = null)
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @Internal
   fun removeTab(
     info: TabInfo?,
@@ -2614,7 +2712,7 @@ open class JBTabsImpl internal constructor(
     return result
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @Internal
   fun removeTabWithoutChangingSelection(info: TabInfo) {
     if (removeNotifyInProgress) {
@@ -2777,14 +2875,9 @@ open class JBTabsImpl internal constructor(
 
     val group = if (tabActionGroup != null && entryPointActionGroup != null) {
       // check that more toolbar and entry point toolbar are in the same row
-      if (!moreToolbar!!.component.bounds.isEmpty &&
-          tabActionGroup.getChildren(null).isNotEmpty() &&
-          (!TabLayout.showPinnedTabsSeparately() || tabs.all { !it.isPinned })) {
-        DefaultActionGroup(FakeEmptyAction(), Separator.create(), tabActionGroup, Separator.create(), entryPointActionGroup)
-      }
-      else {
-        DefaultActionGroup(tabActionGroup, Separator.create(), entryPointActionGroup)
-      }
+      val showMoreToolbarSeparator = !moreToolbar!!.component.bounds.isEmpty &&
+                                     (!TabLayout.showPinnedTabsSeparately() || tabs.all { !it.isPinned })
+      DefaultActionGroup(TabActionGroupWrapper(tabActionGroup, showMoreToolbarSeparator), entryPointActionGroup)
     }
     else {
       tabActionGroup ?: entryPointActionGroup!!
@@ -3324,16 +3417,26 @@ open class JBTabsImpl internal constructor(
     return this
   }
 
-  fun reallocate(source: TabInfo?, target: TabInfo?) {
-    if (source == target || source == null || target == null) {
-      return
-    }
+  /** Reports the lifetime of a tab drag, including drag-out. */
+  @Internal
+  open fun onDragStateChanged(active: Boolean) {}
 
-    val targetIndex = visibleInfos.indexOf(target)
-    visibleInfos.remove(source)
-    visibleInfos.add(targetIndex, source)
+  open fun reallocate(source: TabInfo?, target: TabInfo?) {
+    val sourceInfo = source ?: return
+    val targetInfo = target ?: return
+    if (!canReallocateTo(sourceInfo, targetInfo)) return
+
+    val insertIndex = visibleInfos.indexOf(targetInfo)
+    visibleInfos.remove(sourceInfo)
+    visibleInfos.add(insertIndex, sourceInfo)
+    resetTabsCache()
     invalidate()
     relayout(forced = true, layoutNow = true)
+  }
+
+  open fun canReallocateTo(source: TabInfo?, target: TabInfo?): Boolean {
+    return source != target && source != null && target != null &&
+           source in visibleInfos && target in visibleInfos
   }
 
   val isHorizontalTabs: Boolean
@@ -3360,10 +3463,14 @@ open class JBTabsImpl internal constructor(
     }
   }
 
+  protected open fun isDropIndexAllowed(dropIndex: Int, draggedInfo: TabInfo): Boolean = true
+
   override fun startDropOver(tabInfo: TabInfo, point: RelativePoint): Image {
     dropInfo = tabInfo
     val pointInMySpace = point.getPoint(this)
-    val index = effectiveLayout.getDropIndexFor(pointInMySpace)
+    val rawIndex = effectiveLayout.getDropIndexFor(pointInMySpace)
+    showDropLocation = isDropIndexAllowed(rawIndex, tabInfo)
+    val index = if (showDropLocation) rawIndex else -1
     dropInfoIndex = index
     addTab(info = tabInfo, index = index, isDropTarget = true, fireEvents = true)
     val label = tabInfo.tabLabel!!
@@ -3380,7 +3487,9 @@ open class JBTabsImpl internal constructor(
 
   override fun processDropOver(over: TabInfo, point: RelativePoint) {
     val pointInMySpace = point.getPoint(this)
-    val index = effectiveLayout.getDropIndexFor(pointInMySpace)
+    val rawIndex = effectiveLayout.getDropIndexFor(pointInMySpace)
+    val showDropLocation = dropInfo?.let { isDropIndexAllowed(rawIndex, it) } ?: true
+    val index = if (showDropLocation) rawIndex else -1
     val side: Int = if (visibleInfos.isEmpty()) {
       SwingConstants.CENTER
     }
@@ -3389,6 +3498,10 @@ open class JBTabsImpl internal constructor(
     }
     if (index != dropInfoIndex) {
       dropInfoIndex = index
+      relayout(forced = true, layoutNow = false)
+    }
+    if (showDropLocation != this.showDropLocation) {
+      this.showDropLocation = showDropLocation
       relayout(forced = true, layoutNow = false)
     }
     if (side != dropSide) {
@@ -3494,6 +3607,34 @@ private fun updateToolbarIfVisibilityChanged(toolbar: ActionToolbar?, previousBo
   val bounds = toolbar.component.bounds
   if (bounds.isEmpty != previousBounds.isEmpty) {
     toolbar.updateActionsAsync()
+  }
+}
+
+private class TabActionGroupWrapper(
+  tabActionGroup: ActionGroup,
+  private val showMoreToolbarSeparator: Boolean,
+) : ActionGroupWrapper(tabActionGroup) {
+  private val fakeEmptyAction = JBTabsImpl.FakeEmptyAction()
+
+  override fun postProcessVisibleChildren(e: AnActionEvent, visibleChildren: List<AnAction>): List<AnAction> {
+    val children = super.postProcessVisibleChildren(e, visibleChildren)
+    if (children.isEmpty()) {
+      return children
+    }
+
+    val result = ArrayList<AnAction>(children.size + if (showMoreToolbarSeparator) 3 else 1)
+    if (showMoreToolbarSeparator) {
+      addSyntheticAction(e, result, fakeEmptyAction)
+      addSyntheticAction(e, result, Separator.create())
+    }
+    result.addAll(children)
+    addSyntheticAction(e, result, Separator.create())
+    return result
+  }
+
+  private fun addSyntheticAction(e: AnActionEvent, result: MutableList<AnAction>, action: AnAction) {
+    e.updateSession.presentation(action).isEnabledAndVisible = true
+    result.add(action)
   }
 }
 

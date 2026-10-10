@@ -12,7 +12,6 @@ import com.intellij.ide.plugins.marketplace.PluginModule
 import com.intellij.ide.plugins.newui.UiPluginManager.Companion.getInstance
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.FUSEventSource
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.PlatformUtils
@@ -27,7 +26,6 @@ import java.util.Locale
  * This interface contains only the subset of plugin metadata needed for display purposes.
  */
 @ApiStatus.Internal
-@IntellijInternalApi
 interface PluginUiModel {
   val pluginId: PluginId
 
@@ -154,12 +152,20 @@ interface PluginUiModel {
 
   fun addDependency(id: PluginId, optional: Boolean)
 
+  val isUpdateable: Boolean
+    get() = !isBundled || allowBundledUpdate
+
   /**
    * Java compatibility method. Going to be removed after refactoring is done.
    */
   fun getDescriptor(): IdeaPluginDescriptor = this.getPluginDescriptor()
 
   companion object {
+    @JvmStatic
+    fun areDetailsLoaded(externalPluginId: String?, externalUpdateId: String?, description: String?): Boolean {
+      return externalPluginId == null || externalUpdateId == null || description != null
+    }
+
     @JvmStatic
     fun getDescriptorOrNull(model: PluginUiModel?): IdeaPluginDescriptor? = model?.getDescriptor()
   }
@@ -209,7 +215,6 @@ fun PluginUiModel.presentableRating(): String? {
 
 @NlsSafe
 @ApiStatus.Internal
-@IntellijInternalApi
 fun PluginUiModel.presentableDownloads(): String? {
   val downloads = this.downloads ?: return null
   if (downloads.isBlank()) return null
@@ -249,8 +254,12 @@ fun PluginUiModel.calculateTags(): List<String> {
 
 @ApiStatus.Internal
 fun PluginUiModel.calculateTags(sessionId: String): List<String> {
+  return calculateTags(getInstance().isPluginRequiresUltimateButItIsDisabled(sessionId, pluginId))
+}
+
+internal fun PluginUiModel.calculateTags(requiresUltimateButDisabled: Boolean): List<String> {
   val result = this.getDescriptor().getTags()
-  if (getInstance().isPluginRequiresUltimateButItIsDisabled(sessionId, pluginId)) {
+  if (requiresUltimateButDisabled) {
     return buildList {
       addAll(result)
       if (PlatformUtils.isPyCharmPro()) {

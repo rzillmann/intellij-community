@@ -13,9 +13,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.assertj.core.configuration.ConfigurationProvider
 import org.jetbrains.intellij.build.io.AddDirEntriesMode
 import org.jetbrains.intellij.build.io.ByteBufferDataWriter
+import org.jetbrains.intellij.build.io.MANIFEST_ENTRY_NAME
 import org.jetbrains.intellij.build.io.PackageIndexBuilder
 import org.jetbrains.intellij.build.io.ZipArchiveOutputStream
 import org.jetbrains.intellij.build.io.ZipEntryProcessorResult
@@ -38,6 +40,7 @@ import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.name
 import kotlin.random.Random
@@ -602,6 +605,42 @@ class ZipTest {
   }
 
   @Test
+  fun `jdk and hash map zip file read large deflated entry equally`(@TempDir tempDir: Path) {
+    val archiveFile = tempDir.resolve("archive.zip")
+    val largeEntryName = "native/linux-x86_64/libtest.so"
+    val smallerEntryName = "native/win-x86_64/OpenConsole.exe"
+    val random = Random(42)
+    val largeData = random.nextBytes(1_464_896)
+    largeData.fill(0, 0, largeData.size / 5)
+    val smallerData = random.nextBytes(1_162_112)
+    smallerData.fill(0, 0, smallerData.size / 5)
+
+    ZipOutputStream(Files.newOutputStream(archiveFile)).use { outputStream ->
+      outputStream.putNextEntry(ZipEntry(largeEntryName))
+      outputStream.write(largeData)
+      outputStream.closeEntry()
+
+      outputStream.putNextEntry(ZipEntry(smallerEntryName))
+      outputStream.write(smallerData)
+      outputStream.closeEntry()
+    }
+
+    java.util.zip.ZipFile(archiveFile.toString()).use { jdkZipFile ->
+      val largeEntry = jdkZipFile.getEntry(largeEntryName)
+      val smallerEntry = jdkZipFile.getEntry(smallerEntryName)
+      assertThat(largeEntry).isNotNull()
+      assertThat(smallerEntry).isNotNull()
+      assertThat(jdkZipFile.getInputStream(largeEntry).readAllBytes()).isEqualTo(largeData)
+      assertThat(jdkZipFile.getInputStream(smallerEntry).readAllBytes()).isEqualTo(smallerData)
+    }
+
+    HashMapZipFile.load(archiveFile).use { zipFile ->
+      assertThat(zipFile.readEntry(largeEntryName)).isEqualTo(largeData)
+      assertThat(zipFile.readEntry(smallerEntryName)).isEqualTo(smallerData)
+    }
+  }
+
+  @Test
   fun `write all dir entries`(@TempDir tempDir: Path) {
     val dir = tempDir.resolve("dir")
     Files.createDirectories(dir)
@@ -664,6 +703,86 @@ class ZipTest {
         "4",
       )
     }
+  }
+
+  @Test
+  fun `module manifest survives a library manifest`(@TempDir tempDir: Path) {
+    val libraryDir = writeManifest(tempDir.resolve("library"), "Manifest-Version: 1.0\nCreated-By: library\n")
+    val moduleManifest = "Manifest-Version: 1.0\nPremain-Class: test.Agent\nBoot-Class-Path: agent.jar\n"
+    val moduleDir = writeManifest(tempDir.resolve("module"), moduleManifest)
+
+    val dirSourceJar = tempDir.resolve("dir-source/agent.jar")
+    buildJar(dirSourceJar, listOf(DirSource(libraryDir, moduleName = null), DirSource(moduleDir, moduleName = "test.agent")))
+    assertThat(readManifest(dirSourceJar)).isEqualTo(moduleManifest)
+
+    val moduleJar = tempDir.resolve("module.jar")
+    zipWithPackageIndex(moduleJar, moduleDir)
+    val zipSourceJar = tempDir.resolve("zip-source/agent.jar")
+    buildJar(zipSourceJar, listOf(
+      DirSource(libraryDir, moduleName = null),
+      ZipSource(file = moduleJar, distributionFileEntryProducer = null, moduleName = "test.agent", filter = { true }),
+    ))
+    assertThat(readManifest(zipSourceJar)).isEqualTo(moduleManifest)
+  }
+
+  @Test
+  fun `manifest rules of a merged jar`(@TempDir tempDir: Path) {
+    val firstModuleDir = writeManifest(tempDir.resolve("first-module"), "Manifest-Version: 1.0\n")
+    val secondModuleDir = writeManifest(tempDir.resolve("second-module"), "Manifest-Version: 1.0\n")
+    assertThatThrownBy {
+      buildJar(tempDir.resolve("two-modules/agent.jar"), listOf(
+        DirSource(firstModuleDir, moduleName = "test.first"),
+        DirSource(secondModuleDir, moduleName = "test.second"),
+      ))
+    }
+      .hasMessageContaining("agent.jar")
+      .hasMessageContaining("first-module")
+      .hasMessageContaining("second-module")
+
+    val otherJarDir = writeManifest(tempDir.resolve("other-jar"), "Manifest-Version: 1.0\nBoot-Class-Path: other.jar\n")
+    assertThatThrownBy {
+      buildJar(tempDir.resolve("other-jar-target/agent.jar"), listOf(DirSource(otherJarDir, moduleName = "test.agent")))
+    }
+      .hasMessageContaining("agent.jar")
+      .hasMessageContaining("other-jar")
+      .hasMessageContaining("other.jar")
+
+    // A jar cache writes a temporary sibling file first. The check takes the name of the jar in the distribution.
+    val agentDir = writeManifest(tempDir.resolve("agent"), "Manifest-Version: 1.0\nBoot-Class-Path: agent.jar\n")
+    val temporaryJar = tempDir.resolve("cache/agent.jar.tmp.abc-123")
+    buildJar(temporaryJar, listOf(DirSource(agentDir, moduleName = "test.agent")), jarName = "agent.jar")
+    assertThat(readManifest(temporaryJar)).isEqualTo("Manifest-Version: 1.0\nBoot-Class-Path: agent.jar\n")
+    assertThatThrownBy {
+      buildJar(tempDir.resolve("cache/unnamed.jar.tmp.abc-123"), listOf(DirSource(agentDir, moduleName = "test.agent")))
+    }
+      .hasMessageContaining("unnamed.jar.tmp.abc-123")
+
+    // The value continues on the next line.
+    val continuedManifest = "Manifest-Version: 1.0\r\nBoot-Class-Path: age\r\n nt.jar\r\n"
+    val continuedDir = writeManifest(tempDir.resolve("continued"), continuedManifest)
+    val continuedJar = tempDir.resolve("continued-target/agent.jar")
+    buildJar(continuedJar, listOf(DirSource(continuedDir, moduleName = "test.agent")))
+    assertThat(readManifest(continuedJar)).isEqualTo(continuedManifest)
+
+    val firstLibraryDir = writeManifest(tempDir.resolve("first-library"), "Manifest-Version: 1.0\n")
+    val secondLibraryDir = writeManifest(tempDir.resolve("second-library"), "Manifest-Version: 1.0\n")
+    val librariesJar = tempDir.resolve("libraries/agent.jar")
+    buildJar(librariesJar, listOf(DirSource(firstLibraryDir, moduleName = null), DirSource(secondLibraryDir, moduleName = null)))
+    assertThat(readManifest(librariesJar)).isNull()
+  }
+}
+
+private fun writeManifest(dir: Path, content: String): Path {
+  Files.createDirectories(dir.resolve("META-INF"))
+  Files.writeString(dir.resolve(MANIFEST_ENTRY_NAME), content)
+  Files.writeString(dir.resolve("${dir.name}.txt"), dir.name)
+  return dir
+}
+
+private fun readManifest(jar: Path): String? {
+  java.util.zip.ZipFile(jar.toFile()).use { zipFile ->
+    val entry = zipFile.getEntry(MANIFEST_ENTRY_NAME) ?: return null
+    return zipFile.getInputStream(entry).use { String(it.readAllBytes()) }
   }
 }
 
@@ -752,6 +871,17 @@ private fun computeZipEntryCrc32(zipFile: java.util.zip.ZipFile, entry: ZipEntry
     }
   }
   return crc.value
+}
+
+private fun HashMapZipFile.readEntry(name: String): ByteArray {
+  val byteBuffer = getByteBuffer(name)
+  assertThat(byteBuffer).describedAs("Entry $name").isNotNull()
+  try {
+    return byteBuffer!!.toByteArray()
+  }
+  finally {
+    releaseBuffer(byteBuffer!!)
+  }
 }
 
 internal class TestEntryItem(

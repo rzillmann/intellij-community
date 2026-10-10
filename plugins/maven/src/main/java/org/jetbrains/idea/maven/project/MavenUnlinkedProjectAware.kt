@@ -12,6 +12,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.containers.CollectionFactory
 import org.jetbrains.idea.maven.utils.MavenUtil
 import org.jetbrains.idea.maven.wizards.MavenOpenProjectProvider
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -24,8 +25,18 @@ class MavenUnlinkedProjectAware : ExternalSystemUnlinkedProjectAware {
 
   override fun isLinkedProject(project: Project, externalProjectPath: String): Boolean {
     val mavenProjectsManager = MavenProjectsManager.getInstance(project)
-    return mavenProjectsManager.projects.any {
-      Files.isSameFile(it.directoryPath, Path.of(externalProjectPath))
+    val projectPath = Path.of(externalProjectPath)
+    return mavenProjectsManager.state.originalFiles.any { isSameDirectory(Path.of(it).parent, projectPath) } ||
+           mavenProjectsManager.projects.any { isSameDirectory(it.directoryPath, projectPath) }
+  }
+
+  private fun isSameDirectory(directory: Path?, projectPath: Path): Boolean {
+    if (directory == null) return false
+    return try {
+      Files.isSameFile(directory, projectPath)
+    }
+    catch (_: IOException) {
+      false
     }
   }
 
@@ -33,8 +44,8 @@ class MavenUnlinkedProjectAware : ExternalSystemUnlinkedProjectAware {
     MavenProjectsManager.getInstance(project).projects.map { it.directory }.toSet()
 
   override fun subscribe(project: Project, listener: ExternalSystemProjectLinkListener, parentDisposable: Disposable) {
-    val mavenProjectsManager = MavenProjectsManager.getInstance(project)
-    mavenProjectsManager.addProjectsTreeListener(ProjectsTreeListener(project, listener), parentDisposable)
+    project.messageBus.connect(parentDisposable)
+      .subscribe(MavenProjectsTree.Listener.TOPIC, ProjectsTreeListener(project, listener))
   }
 
   override suspend fun linkAndLoadProjectAsync(project: Project, externalProjectPath: String) {

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.completion
 
 import com.intellij.codeInsight.completion.CompletionContributor
@@ -26,8 +27,6 @@ import com.jetbrains.python.psi.PyArgumentList
 import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyKeywordArgument
 import com.jetbrains.python.psi.PyListCompExpression
-import com.jetbrains.python.psi.PySingleStarParameter
-import com.jetbrains.python.psi.PySlashParameter
 import com.jetbrains.python.psi.PyStarArgument
 import com.jetbrains.python.psi.impl.PyPsiUtils
 import com.jetbrains.python.psi.resolve.PyResolveContext
@@ -41,7 +40,7 @@ class PyMultipleArgumentsCompletionContributor : CompletionContributor(), DumbAw
   private object MyCompletionProvider : CompletionProvider<CompletionParameters>() {
     override fun addCompletions(parameters: CompletionParameters, context: ProcessingContext, result: CompletionResultSet) {
       val position = parameters.position
-      val argumentExplicitIndex = getArgumentIndex(position) ?: return
+      val argumentIndex = getArgumentIndex(position) ?: return
 
       val call = PsiTreeUtil.getParentOfType(position, PyCallExpression::class.java) ?: return
       val typeEvalContext = parameters.getTypeEvalContext()
@@ -54,7 +53,6 @@ class PyMultipleArgumentsCompletionContributor : CompletionContributor(), DumbAw
 
       callableTypes.forEach { callableType ->
         val callableParameters = callableType.getParameters(typeEvalContext)
-        val argumentIndex = callableType.implicitOffset + argumentExplicitIndex
         if (callableParameters == null ||
             argumentIndex >= callableParameters.size ||
             callableParameters.any { it.isKeywordContainer || it.isPositionalContainer }
@@ -116,8 +114,8 @@ private fun collectVariablesToComplete(parameters: List<PyCallableParameter>, ar
   var keywordsOnlyFlag = false
 
   for (parameter in parameters) {
-    if (parameter.parameter is PySlashParameter) continue
-    if (parameter.parameter is PySingleStarParameter) {
+    if (parameter.isPositionOnlySeparator) continue
+    if (parameter.isKeywordOnlySeparator) {
       keywordsOnlyFlag = true
       continue
     }

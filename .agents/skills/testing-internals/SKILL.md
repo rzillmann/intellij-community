@@ -1,6 +1,6 @@
 ---
 name: testing-internals
-description: Internals of tests.cmd execution flow, test discovery, and troubleshooting. Use when debugging test discovery issues or understanding the test runner.
+description: Debug IntelliJ `bt.cmd` and `tests.cmd` runs, discovery, and runner internals.
 ---
 
 # Test Execution Internals
@@ -9,10 +9,13 @@ This document explains `tests.cmd` internals and helps troubleshoot test executi
 
 ## Overview
 
-The test execution chain:
+The test execution chains:
 ```
+bt.cmd → bazel test <jps_test label> → JUnit5BazelRunner
 tests.cmd → Bazel → IdeaUltimateRunTestsBuildTarget → TestingTasksImpl → JUnit 5
 ```
+
+A module of the migrated list or of a `bt.json` area runs through bt. Every other module runs through `tests.cmd`.
 
 Key components:
 - **tests.cmd**: Shell script that invokes Bazel with test parameters
@@ -35,7 +38,7 @@ Key components:
    ```bash
    # WRONG - simple name won't match FQN
    -Dintellij.build.test.patterns=MyTest
-   
+
    # CORRECT - use wildcard or FQN
    -Dintellij.build.test.patterns=*MyTest
    -Dintellij.build.test.patterns=com.example.MyTest
@@ -50,7 +53,8 @@ Key components:
 **Solution:** Increase heap size:
 ```bash
 ./tests.cmd \
-  -Dintellij.build.test.patterns=MyTest \
+  --module <module> \
+  --test MyTest \
   -Dintellij.build.test.jvm.memory.options=-Xmx8g
 ```
 
@@ -92,7 +96,8 @@ Key components:
 Enable debug mode to attach a debugger:
 ```bash
 ./tests.cmd \
-  -Dintellij.build.test.patterns=MyTest \
+  --module <module> \
+  --test MyTest \
   -Dintellij.build.test.debug.enabled=true \
   -Dintellij.build.test.debug.port=5005 \
   -Dintellij.build.test.debug.suspend=true
@@ -119,14 +124,14 @@ Then attach debugger to port 5005.
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  1. COMMAND LINE                                                            │
-│     ./tests.cmd -Dintellij.build.test.patterns=MyTest                       │
+│     ./tests.cmd --module <module> --test MyTest                             │
 └─────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  2. SHELL SCRIPT                                                            │
 │     tests.cmd → community/build/run_build_target.sh                         │
-│     Converts args to --jvm_flag=<arg> format                                │
+│     Maps --module/--test to -D properties, wraps as --jvm_flag=<arg>        │
 └─────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
@@ -247,24 +252,24 @@ Then attach debugger to port 5005.
 | RubyMine | `RubyRunTestsBuildTarget` | `intellij.idea.ultimate.tests.main` | `ruby/build/src/` |
 | CLion | `CLionRunTestsBuildTarget` | `intellij.idea.ultimate.tests.main` | `CIDR/clion-build/src/` |
 
-**Note:** Product entry points (RustRover, RubyMine, CLion) inherit `intellij.idea.ultimate.tests.main` as the default, but to run product-specific tests, use the dedicated test module with `-Dintellij.build.test.main.module`. See [TESTING.md](../testing/SKILL.md#known-test-modules-by-product) for the correct module per product.
+**Note:** Product entry points (RustRover, RubyMine, CLion) inherit `intellij.idea.ultimate.tests.main` as the default, but to run product-specific tests, use the dedicated test module via `--module`. See [TESTING.md](../testing/SKILL.md#known-test-modules-by-product) for the correct module per product.
 
 ### CI-Defined Test Modules
 
 From `intellij-teamcity-config/.teamcity/src/ijplatform/KnownModules.kt`:
 
-| CI Constant | Module Name |
-|-------------|-------------|
+| CI Constant | Module Name                  |
+|-------------|------------------------------|
 | `ULTIMATE_TESTS` | `intellij.idea.ultimate.tests.main` |
 | `COMMUNITY_MAIN` | `intellij.idea.community.main.tests` |
-| `GOLAND_TESTS` | `intellij.goland.tests` |
-| `PYTHON_TESTS` | `intellij.python.tests` |
+| `GOLAND_TESTS` | `intellij.goland.tests`      |
+| `PYTHON_TESTS` | `intellij.python.tests`      |
 | `PHPSTORM_MAIN` | `intellij.phpstorm.main.tests` |
-| `CLION_MAIN` | `intellij.clion.main.tests` |
+| `CLION_MAIN` | `intellij.clion.main.tests`  |
 | `RUSTROVER_MAIN` | `intellij.rustrover.main.tests` |
-| `KOTLIN_K2_TESTS` | `kotlin.fir-all-tests` |
+| `KOTLIN_TESTS` | `intellij.kotlin.tests`      |
 | `KOTLIN_ULTIMATE_ALL_TESTS` | `intellij.kotlin-ultimate.all-tests` |
-| `DATABASE_TESTS` | `intellij.database.tests` |
+| `DATABASE_TESTS` | `intellij.database.tests`    |
 | `DATABASE_SQL_TESTS` | `intellij.database.sql.tests` |
 
 ### Module Configuration
@@ -287,7 +292,7 @@ Separate hierarchies (NOT in .main):
 ├── intellij.idea.ultimate.tests.kotlin.k2
 │   └── intellij.devkit.kotlin.fir.tests
 ├── intellij.idea.ultimate.tests.devBuildTests
-└── kotlin.fir-all-tests (K2/FIR tests)
+└── intellij.kotlin.tests
 ```
 
 ## TestingOptions Properties
@@ -372,7 +377,7 @@ There are two mechanisms for passing JVM arguments to the test JVM process:
 For JVM memory settings like heap size, use the dedicated property:
 
 ```bash
-./tests.cmd -Dintellij.build.test.jvm.memory.options="-Xmx4g -Xms2g"
+./tests.cmd --module <module> --test <pattern> -Dintellij.build.test.jvm.memory.options="-Xmx4g -Xms2g"
 ```
 
 Multiple options are space-separated within quotes. These options are added to the beginning of the JVM arguments via `VmOptionsGenerator.generate()`.
@@ -395,7 +400,7 @@ jvmArgs.addAll(
 To pass arbitrary system properties to the test JVM, use the `pass.` prefix. The prefix is stripped before passing to the test process:
 
 ```bash
-./tests.cmd -Dpass.my.custom.property=value -Dpass.some.flag=true
+./tests.cmd --module <module> --test <pattern> -Dpass.my.custom.property=value -Dpass.some.flag=true
 ```
 
 Results in test JVM receiving:
@@ -418,7 +423,8 @@ This is a TeamCity convention for passing properties to nested processes.
 
 ```bash
 ./tests.cmd \
-  -Dintellij.build.test.patterns=MyTest \
+  --module <module> \
+  --test MyTest \
   -Dintellij.build.test.jvm.memory.options="-Xmx4g" \
   -Dpass.my.test.flag=enabled \
   -Dpass.debug.level=verbose
@@ -488,7 +494,7 @@ This is a TeamCity convention for passing properties to nested processes.
    - Applied to EVERY class in classpath (must be fast)
 
 4. **PostDiscoveryFilter** (JUnit 5) - Post-discovery filter
-   - Calls `TestCaseLoader.isClassIncluded(className)`  
+   - Calls `TestCaseLoader.isClassIncluded(className)`
    - Checks bucketing (which runner should execute this test)
 
 5. **TestCaseLoader.fillTestCases()** (JUnit 3/4) - Scans classpath roots
@@ -505,7 +511,7 @@ This is a TeamCity convention for passing properties to nested processes.
 // className: "org.example.MyTest"
 "MyTest".matches("org.example.MyTest")  // Returns FALSE
 
-// Pattern: "*MyTest" → Regex: ".*MyTest"  
+// Pattern: "*MyTest" → Regex: ".*MyTest"
 ".*MyTest".matches("org.example.MyTest")  // Returns TRUE
 ```
 

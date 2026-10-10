@@ -30,7 +30,7 @@ public final class MavenRunnerParameters implements Cloneable {
   private String myPomFileName;
 
   private String myMultimoduleDir;
-  private final List<String> myGoals = new ArrayList<>();
+  private final List<@NotNull String> myGoals = new ArrayList<>();
 
   private boolean myResolveToWorkspace;
 
@@ -43,17 +43,6 @@ public final class MavenRunnerParameters implements Cloneable {
 
   public MavenRunnerParameters() {
     this(true, "", null, null, null, null);
-  }
-
-  /**
-   * @deprecated use {@link MavenRunnerParameters#MavenRunnerParameters(boolean, String, String, List, Collection)}
-   */
-  @Deprecated(forRemoval = true)
-  public MavenRunnerParameters(boolean isPomExecution,
-                               @NotNull String workingDirPath,
-                               @Nullable List<String> goals,
-                               @Nullable Collection<String> explicitEnabledProfiles) {
-    this(isPomExecution, workingDirPath, null, goals, explicitEnabledProfiles, null);
   }
 
   public MavenRunnerParameters(boolean isPomExecution,
@@ -178,11 +167,11 @@ public final class MavenRunnerParameters implements Cloneable {
 
   }
 
-  public @Unmodifiable List<String> getGoals() {
+  public @Unmodifiable List<@NotNull String> getGoals() {
     return Collections.unmodifiableList(myGoals);
   }
 
-  public void setGoals(@Nullable List<String> goals) {
+  public void setGoals(@Nullable List<@NotNull String> goals) {
     if (myGoals == goals) return;  // Called from XML Serializer
     myGoals.clear();
 

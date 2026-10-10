@@ -1,5 +1,6 @@
 package com.intellij.platform.ide.nonModalWelcomeScreen.rightTab
 
+import com.intellij.icons.AllIcons
 import com.intellij.ide.actions.QuickChangeLookAndFeel
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafReference
@@ -10,15 +11,17 @@ import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.keymap.impl.KeymapManagerImpl
 import com.intellij.openapi.keymap.impl.keymapComparator
 import com.intellij.openapi.keymap.impl.ui.KeymapSchemeManager
+import com.intellij.openapi.util.NlsSafe
+import com.intellij.ui.JBColor
 
 internal abstract class WelcomeScreenRightTabComboBoxModel<T> {
   abstract val items: List<T>
 
   abstract var currentItem: T
 
-  abstract fun T.toName(): String
+  abstract fun T.toName(): @NlsSafe String
 
-  fun itemNames(): List<String> = items.map { it.toName() }
+  fun itemNames(): List<@NlsSafe String> = items.map { it.toName() }
 
   fun currentItemIndex(): Int = items.indexOf(currentItem)
 
@@ -29,7 +32,7 @@ internal abstract class WelcomeScreenRightTabComboBoxModel<T> {
     }
   }
 
-  class KeymapModel() : WelcomeScreenRightTabComboBoxModel<Keymap>() {
+  class KeymapModel : WelcomeScreenRightTabComboBoxModel<Keymap>() {
     override val items: List<Keymap> = getKeymaps()
 
     override var currentItem: Keymap
@@ -52,7 +55,11 @@ internal abstract class WelcomeScreenRightTabComboBoxModel<T> {
       get() = KeymapManager.getInstance() as KeymapManagerImpl
   }
 
-  class ThemeModel() : WelcomeScreenRightTabComboBoxModel<LafReference>() {
+  class ThemeModel : WelcomeScreenRightTabComboBoxModel<LafReference>() {
+    internal companion object {
+      fun getIcon() = if (JBColor.isBright()) AllIcons.MeetNewUi.LightTheme else AllIcons.MeetNewUi.DarkTheme
+    }
+
     override val items: List<LafReference>
       get() = getThemes()
 
@@ -73,7 +80,7 @@ internal abstract class WelcomeScreenRightTabComboBoxModel<T> {
     override fun LafReference.toName(): String = name
 
     private fun getThemes(): List<LafReference> {
-      val groupedThemes = ThemeListProvider.Companion.getInstance().getShownThemes()
+      val groupedThemes = ThemeListProvider.getInstance().getShownThemes()
       return groupedThemes.infos.flatMap { it.items }.map { LafReference(it.name, it.id) }
     }
 

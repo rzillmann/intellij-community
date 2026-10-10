@@ -2,12 +2,12 @@
 package org.jetbrains.kotlin.idea.navigation
 
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.CachedValuesManager
+import com.intellij.util.indexing.DumbModeAccessType
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
-import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisFromWriteAction
@@ -17,16 +17,21 @@ import org.jetbrains.kotlin.analysis.api.projectStructure.KaLibraryModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaLibrarySourceModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.allDirectDependencies
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.KaExpandedTypeRenderingMode
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaDeprecationLevel
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.deprecation
 import org.jetbrains.kotlin.analysis.api.symbols.receiverType
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.idea.base.projectStructure.getKaModule
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
+import org.jetbrains.kotlin.idea.stubindex.KotlinFullTypeAliasNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinTopLevelFunctionFqnNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinTopLevelPropertyFqnNameIndex
-import org.jetbrains.kotlin.idea.stubindex.KotlinTopLevelTypeAliasFqNameIndex
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.platform.TargetPlatform
@@ -58,21 +63,33 @@ import org.jetbrains.kotlin.types.Variance
 @ApiStatus.Internal
 open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclarationNavigationPolicy {
     override fun getNavigationElement(declaration: KtDeclaration): KtElement {
-        return CachedValuesManager.getProjectPsiDependentCache(declaration) { declaration ->
+        val ktFile = declaration.containingKtFile
+        if (!ktFile.isCompiled) return declaration
+
+        KotlinClsCustomNavigationPolicy.getNavigationElement(declaration)?.let {
+            return it
+        }
+
+        return CachedValuesManager.getProjectPsiDependentCache(declaration, ::calculateNavigationElement)
+    }
+
+    private fun calculateNavigationElement(declaration: KtDeclaration): KtElement =
+        DumbModeAccessType.RELIABLE_DATA_ONLY.ignoreDumbMode(ThrowableComputable {
             val ktFile = declaration.containingKtFile
-            if (!ktFile.isCompiled) return@getProjectPsiDependentCache declaration
             val project = ktFile.project
-            when (val module = ktFile.getKaModule(project, useSiteModule = null) ) {
-                is KaLibraryModule -> getCorrespondingDeclarationInLibrarySourceOrBinaryCounterpart(
-                    module.librarySources ?: return@getProjectPsiDependentCache declaration,
-                    declaration,
-                    module
-                )
+            when (val module = ktFile.getKaModule(project, useSiteModule = null)) {
+                is KaLibraryModule -> {
+                    val library = module.librarySources ?: return@ThrowableComputable declaration
+                    getCorrespondingDeclarationInLibrarySourceOrBinaryCounterpart(
+                        library,
+                        declaration,
+                        module
+                    )
+                }
 
                 else -> declaration
             }
-        }
-    }
+        })
 
     override fun getOriginalElement(declaration: KtDeclaration): KtElement {
         val ktFile = declaration.containingKtFile
@@ -105,6 +122,31 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
             if (this?.hasActualModifier() != true) return true
         }
         return bool
+    }
+
+    private fun <D: KtDeclaration> Sequence<D>.bestNonDeprecatedPlatformCandidates(platform: TargetPlatform): List<D> {
+        val platformCandidates = filter { it.matchesWithPlatform(platform) }.toList()
+        val nonDeprecated =
+            platformCandidates.filter { !it.isDeprecated(allowWarning = false) }
+        return nonDeprecated.ifEmpty {
+            val deprecatedWithWarnings = platformCandidates.filter { !it.isDeprecated(allowWarning = true) }
+            deprecatedWithWarnings.ifEmpty { platformCandidates }
+        }
+    }
+
+    private fun KtDeclaration.isDeprecated(allowWarning: Boolean): Boolean {
+        val declaration = this
+        @OptIn(KaAllowAnalysisFromWriteAction::class, KaAllowAnalysisOnEdt::class)
+        return allowAnalysisOnEdt {
+            allowAnalysisFromWriteAction {
+                analyze(declaration) {
+                    val symbol = declaration.symbol
+                    val deprecationStatus = symbol.deprecation ?: return false
+                    val deprecationLevel = deprecationStatus.level
+                    !allowWarning || deprecationLevel != KaDeprecationLevel.WARNING
+                }
+            }
+        }
     }
 
     private fun getCorrespondingDeclarationInLibrarySourceOrBinaryCounterpart(
@@ -144,12 +186,16 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
         val project = module.project
         val targetPlatform = module.targetPlatform
 
-        val targetDeclaration =
-            getClassesByClassId(classId, project, scope).firstOrNull { it.matchesWithPlatform(targetPlatform) } ?:
-            getTypeAliasesByClassId(classId, project, scope).firstOrNull { it.matchesWithPlatform(targetPlatform) }
-        return targetDeclaration
-    }
+        getClassesByClassId(classId, project, scope)
+            .bestNonDeprecatedPlatformCandidates(targetPlatform)
+            .firstOrNull()
+            ?.let { return it }
 
+        getTypeAliasesByClassId(classId, project, scope)
+            .bestNonDeprecatedPlatformCandidates(targetPlatform)
+            .firstOrNull()
+            .let { return it }
+    }
 
     private fun getCorrespondingCallableDeclaration(
         declaration: KtCallableDeclaration,
@@ -175,9 +221,10 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
                         if (declaration !is KtNamedFunction && declaration !is KtProperty) return null
                         val callableId = CallableId(declaration.containingKtFile.packageFqName, declaration.nameAsName ?: return null)
                         val project = module.project
-                        val declarations = getTopLevelCallablesByName(declaration, callableId, project, scope)
+                        val declarations =
+                            getTopLevelCallablesByName(declaration, callableId, project, scope)
                         val targetPlatform = module.targetPlatform
-                        declarations.filter { it.matchesWithPlatform(targetPlatform) }
+                        declarations.bestNonDeprecatedPlatformCandidates(targetPlatform)
                     }
 
                     else -> {
@@ -193,7 +240,7 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
                                     ?.let { return it }
                             }
                         }
-                        declarations.asSequence()
+                        declarations
                     }
                 }
                 return chooseCallableCandidate(declaration, candidates)
@@ -201,7 +248,7 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
         }
     }
 
-    private fun chooseCallableCandidate(original: KtCallableDeclaration, candidates: Sequence<KtDeclaration>): KtCallableDeclaration? {
+    private fun chooseCallableCandidate(original: KtCallableDeclaration, candidates: List<KtDeclaration>): KtCallableDeclaration? {
         return when (original) {
             is KtConstructor<*> -> chooseCallableCandidate(original, candidates) { original, candidate ->
                 constructorsMatchesByPsi(original, candidate)
@@ -243,9 +290,12 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
         return true
     }
 
-    private fun valueParameterMatches(firstValueParamOwner: KtCallableDeclaration, secondValueParameOwner: KtCallableDeclaration): Boolean {
+    private fun valueParameterMatches(
+        firstValueParamOwner: KtCallableDeclaration,
+        secondValueParameterOwner: KtCallableDeclaration
+    ): Boolean {
         val firstValueParameters = firstValueParamOwner.valueParameters
-        val secondValueParameters = secondValueParameOwner.valueParameters
+        val secondValueParameters = secondValueParameterOwner.valueParameters
 
         if (firstValueParameters.size != secondValueParameters.size) return false
         for (i in firstValueParameters.indices) {
@@ -284,14 +334,14 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
 
     private fun compareCallableTypesByResolve(first: KtCallableDeclaration, second: KtCallableDeclaration): Boolean {
         // symbols should be rendered from corresponding sessions
-        val firstRendered = renderTypesForComparasion(first)
-        val secondRendered = renderTypesForComparasion(second)
+        val firstRendered = renderTypesForComparison(first)
+        val secondRendered = renderTypesForComparison(second)
         return firstRendered == secondRendered
     }
 
-    // Maybe called from EDT by IJ Platfrom :(
-    @OptIn(KaAllowAnalysisOnEdt::class, KaExperimentalApi::class)
-    private fun renderTypesForComparasion(declaration: KtCallableDeclaration) = allowAnalysisOnEdt {
+    // Maybe called from EDT by IJ Platform :(
+    @OptIn(KaAllowAnalysisOnEdt::class)
+    private fun renderTypesForComparison(declaration: KtCallableDeclaration) = allowAnalysisOnEdt {
         @OptIn(KaAllowAnalysisFromWriteAction::class)
         allowAnalysisFromWriteAction {
             analyze(declaration) {
@@ -311,7 +361,7 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
 
     private inline fun <reified C : KtCallableDeclaration> chooseCallableCandidate(
         original: C,
-        candidates: Sequence<KtDeclaration>,
+        candidates: List<KtDeclaration>,
         crossinline matchesByPsi: (C, C) -> Boolean
     ): C? {
         val filteredCandidates = candidates.filterIsInstance<C>().filter { matchesByPsi(original, it) }
@@ -321,7 +371,6 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
             ?: filteredCandidates.firstOrNull()
     }
 
-    @OptIn(KaPlatformInterface::class)
     private fun KaModule.getContentScopeWithCommonDependencies(): Scope {
         val root = this
         if (targetPlatform.isCommon()) return Scope(listOf(root), contentScope)
@@ -347,7 +396,7 @@ open class KotlinAnalysisApiBasedDeclarationNavigationPolicyImpl : KotlinDeclara
     }.asSequence()
 
     protected open fun getTypeAliasesByClassId(classId: ClassId, project: Project, scope: Scope): Sequence<KtTypeAlias> =
-        KotlinTopLevelTypeAliasFqNameIndex[classId.asFqNameString(), project, scope.globalSearchScope].asSequence()
+        KotlinFullTypeAliasNameIndex[classId.asFqNameString(), project, scope.globalSearchScope].asSequence()
 
     protected open fun getClassesByClassId(classId: ClassId, project: Project, scope: Scope): Sequence<KtClassOrObject> =
         KotlinFullClassNameIndex[classId.asFqNameString(), project, scope.globalSearchScope].asSequence()

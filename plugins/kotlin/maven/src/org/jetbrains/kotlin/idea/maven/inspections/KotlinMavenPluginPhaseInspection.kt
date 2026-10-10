@@ -58,9 +58,12 @@ class KotlinMavenPluginPhaseInspection : DomElementsInspection<MavenDomProjectMo
         val hasJsExecution = PomFile.KotlinGoals.Js in allGoalsSet || PomFile.KotlinGoals.TestJs in allGoalsSet
 
         val pomKotlinPlugins = pom.findKotlinPlugins()
+        val isPomProject = pom.domModel.packaging.stringValue == "pom"
+        val smartDefaultsDisabled = mavenProject.properties.getProperty("kotlin.smart.defaults.enabled")?.toBoolean() == false
 
         for (kotlinPlugin in pomKotlinPlugins) {
-            if (PomFile.KotlinGoals.Compile !in allGoalsSet && PomFile.KotlinGoals.Js !in allGoalsSet) {
+            val hasSmartDefaults = !smartDefaultsDisabled && isPomProject && kotlinPlugin.extensions.value == true
+            if (!hasSmartDefaults && PomFile.KotlinGoals.Compile !in allGoalsSet && PomFile.KotlinGoals.Js !in allGoalsSet) {
                 val fixes = if (hasJavaFiles) {
                     arrayOf(AddExecutionLocalFix(domFileElement.file, module, kotlinPlugin, PomFile.KotlinGoals.Compile))
                 } else {
@@ -194,8 +197,15 @@ class KotlinMavenPluginPhaseInspection : DomElementsInspection<MavenDomProjectMo
 
         override fun applyFix(project: Project, descriptor: ProblemDescriptor) {
             val file = pointer.element ?: return
-            PomFile.forFileOrNull(file)
-                ?.addKotlinExecution(module, kotlinPlugin, goal, PomFile.getPhase(module.hasJavaFiles(), false), false, listOf(goal))
+            PomFile.forFileOrNull(file)?.addKotlinExecution(
+                module,
+                kotlinPlugin,
+                goal,
+                PomFile.getPhase(module.hasJavaFiles(), false),
+                false,
+                listOf(goal),
+                kotlinPlugin.version.value
+            )
         }
     }
 
@@ -252,7 +262,15 @@ class KotlinMavenPluginPhaseInspection : DomElementsInspection<MavenDomProjectMo
             val file = pointer.element ?: return
             PomFile.forFileOrNull(file)?.let { pom ->
                 val plugin = pom.addKotlinPlugin(version)
-                pom.addKotlinExecution(module, plugin, "compile", PomFile.getPhase(module.hasJavaFiles(), false), false, listOf(goal))
+                pom.addKotlinExecution(
+                    module,
+                    plugin,
+                    "compile",
+                    PomFile.getPhase(module.hasJavaFiles(), false),
+                    false,
+                    listOf(goal),
+                    version
+                )
             }
         }
     }

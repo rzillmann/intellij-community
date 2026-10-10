@@ -2,6 +2,7 @@
 package com.intellij.util.concurrency
 
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
 import org.jetbrains.annotations.ApiStatus
 
@@ -9,7 +10,7 @@ import org.jetbrains.annotations.ApiStatus
 interface TransferredWriteActionService {
 
   /**
-   * Executes [action] on EDT under write action.
+   * Executes [action] synchronously on EDT under write action.
    * This function is semantically equivalent to [javax.swing.SwingUtilities.invokeAndWait]
    *
    * The difference is that raw `invokeAndWait` is prone to deadlocks:
@@ -29,7 +30,20 @@ interface TransferredWriteActionService {
    * It is used for invocation of EDT-dependent code synchronously from a background write action.
    * Its use should be limited to background write action only.
    */
-  @RequiresWriteLock
-  @RequiresBackgroundThread
-  fun runOnEdtWithTransferredWriteActionAndWait(action: Runnable)
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  fun runOnEdtWithTransferredWriteActionAndWait(@RequiresEdt @RequiresWriteLock action: Runnable)
+
+  /**
+   * Executes [action] synchronously on a background thread under write action.
+   * This function is semantically equivalent to [com.intellij.openapi.application.Application.executeOnPooledThread] with waiting.
+   *
+   * This function allows transferring write access to a background thread,
+   * hence it is possible to use functions that require background threads inside it.
+   * This is useful for invocation of backgroundable listeners (such as [com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable])
+   * from EDT write actions.
+   */
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  fun runOnBackgroundThreadWithTransferredWriteActionAndWait(@RequiresBackgroundThread @RequiresWriteLock action: Runnable)
 }

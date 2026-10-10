@@ -1,4 +1,4 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.intentions
 
 import com.intellij.codeInsight.controlflow.ControlFlowUtil
@@ -129,11 +129,12 @@ class PyInvertIfConditionIntention : PsiUpdateModCommandAction<PsiElement>(PsiEl
         return
       }
 
-      if (ifIsTerminated && ifStatement.parentStatementListContainer.let {
-          !it.isTerminableStatement && !it.statementList.isTerminated
-        }) {
-        invertIfStatementIncomplete(context.project, updater, context.file, ifStatement)
-        return
+      if (ifIsTerminated) {
+        val container = ifStatement.parentStatementListContainer
+        if (!container.isTerminableStatement && !container.statementList.isTerminated) {
+          invertIfStatementIncomplete(context.project, updater, context.file, ifStatement)
+          return
+        }
       }
 
       invertIfStatementFollowup(context.project, context.file, ifStatement, terminableStatement)

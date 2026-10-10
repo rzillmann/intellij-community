@@ -1,6 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.unscramble;
 
+import com.intellij.execution.impl.ThreadDumpConsoleFactory;
 import com.intellij.execution.ui.RunContentDescriptor;
 import com.intellij.icons.AllIcons;
 import com.intellij.java.JavaBundle;
@@ -11,6 +12,7 @@ import com.intellij.threadDumpParser.ThreadDumpParser;
 import com.intellij.threadDumpParser.ThreadState;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.Icon;
@@ -139,5 +141,14 @@ public final class UnscrambleUtils {
       if (linesCount > 2) return true;
     }
     return false;
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull ThreadDumpState parseThreadDump(@NotNull String text) {
+    ThreadDumpState threadDumpState = JcmdJsonThreadDumpParserKt.parseJcmdJsonThreadDump(text);
+    if (threadDumpState != null) {
+      return threadDumpState;
+    }
+    return IntelliJThreadDumpParserKt.parseIntelliJThreadDump(text);
   }
 }

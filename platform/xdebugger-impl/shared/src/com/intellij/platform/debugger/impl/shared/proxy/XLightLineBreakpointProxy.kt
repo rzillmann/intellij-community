@@ -1,12 +1,11 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.shared.proxy
 
 import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
@@ -19,16 +18,14 @@ interface XLightLineBreakpointProxy {
 
   fun getFile(): VirtualFile?
   fun getLine(): Int
-  fun getPlacement(): XLineBreakpointPlacement
+  fun getPlacement(): XLineBreakpointVerticalPlacement
   fun getHighlightRange(): XLineBreakpointHighlighterRange
   suspend fun getHighlightRangeSuspend(): XLineBreakpointHighlighterRange = getHighlightRange()
 
   fun isEnabled(): Boolean
   fun updateIcon()
-  fun createGutterIconRenderer(): GutterIconRenderer?
+  fun getGutterIconRenderer(): GutterIconRenderer?
 
-  @RequiresBackgroundThread
-  fun doUpdateUI(callOnUpdate: () -> Unit = {})
 }
 
 @ApiStatus.Internal

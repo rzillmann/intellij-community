@@ -29,6 +29,8 @@ abstract class AbstractKotlinMultiplatformTestClassGradleConfigurationProducer :
     override val forceGradleRunner: Boolean get() = true
     override val hasTestFramework: Boolean get() = true
 
+    override fun usesBaseTestTasksChooser(): Boolean = false
+
     private val mppTestTasksChooser = MultiplatformTestTasksChooser()
 
     abstract fun isApplicable(module: Module, platform: TargetPlatform): Boolean
@@ -38,7 +40,7 @@ abstract class AbstractKotlinMultiplatformTestClassGradleConfigurationProducer :
             return false
         }
 
-        val platform = module.platform ?: return false
+        val platform = module.platform
         return isApplicable(module, platform)
     }
 
@@ -60,23 +62,23 @@ abstract class AbstractKotlinMultiplatformTestClassGradleConfigurationProducer :
         return tasks.map { TestTasksToRun(it, wildcardFilter) }
     }
 
-    override fun onFirstRun(fromContext: ConfigurationFromContext, context: ConfigurationContext, performRunnable: Runnable) {
+    override fun onFirstRun(configuration: ConfigurationFromContext, context: ConfigurationContext, startRunnable: Runnable) {
         val inheritorChooser: InheritorChooser = object : InheritorChooser() {
             override fun runForClasses(classes: List<PsiClass>, method: PsiMethod?, context: ConfigurationContext, runnable: Runnable) {
-                chooseTestClassConfiguration(fromContext, context, runnable, classes)
+                chooseTestClassConfiguration(configuration, context, runnable, classes)
             }
 
             override fun runForClass(aClass: PsiClass, psiMethod: PsiMethod?, context: ConfigurationContext, runnable: Runnable) {
-                chooseTestClassConfiguration(fromContext, context, runnable, listOf(aClass))
+                chooseTestClassConfiguration(configuration, context, runnable, listOf(aClass))
             }
         }
 
-        val sourceElement = fromContext.sourceElement as PsiClass
-        if (inheritorChooser.runMethodInAbstractClass(context, performRunnable, null, sourceElement)) {
+        val sourceElement = configuration.sourceElement as PsiClass
+        if (inheritorChooser.runMethodInAbstractClass(context, startRunnable, null, sourceElement)) {
             return
         }
 
-        chooseTestClassConfiguration(fromContext, context, performRunnable, listOf(sourceElement))
+        chooseTestClassConfiguration(configuration, context, startRunnable, listOf(sourceElement))
     }
 
     private fun chooseTestClassConfiguration(
@@ -87,6 +89,7 @@ abstract class AbstractKotlinMultiplatformTestClassGradleConfigurationProducer :
     ) {
         val locationName = classes.singleOrNull()?.name
         val dataContext = MultiplatformTestTasksChooser.createContext(context.dataContext, locationName)
+        val availableTestTaskNames = mppTestTasksChooser.listAvailableTasks(classes).map { it.testName }.distinct()
 
         mppTestTasksChooser.multiplatformChooseTasks(context.project, dataContext, classes) { tasks ->
             val configuration = fromContext.configuration as GradleRunConfiguration
@@ -99,7 +102,12 @@ abstract class AbstractKotlinMultiplatformTestClassGradleConfigurationProducer :
                 performRunnable.run()
             }
             settings.externalProjectPath = ExternalSystemApiUtil.getExternalProjectPath(module)
-            configuration.name = classes.joinToString("|") { it.name ?: "<error>" }
+            val selectedTestTaskNames = tasks.flatMap { it.values }.map { it.testName }.distinct()
+            configuration.name = if (availableTestTaskNames.size > 1) {
+                createTaskFirstConfigurationNameFor(selectedTestTaskNames, classes.map { it.name ?: "<error>" })
+            } else {
+                classes.joinToString("|") { it.name ?: "<error>" }
+            }
             performRunnable.run()
         }
     }

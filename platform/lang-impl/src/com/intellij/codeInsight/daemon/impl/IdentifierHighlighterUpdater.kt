@@ -14,6 +14,7 @@ import com.intellij.openapi.util.ProperTextRange
 import com.intellij.openapi.util.Segment
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiFile
+import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import org.jetbrains.annotations.ApiStatus
@@ -31,10 +32,10 @@ class IdentifierHighlighterUpdater(
   val context: CodeInsightContext,
   val hostPsiFile: PsiFile,
 ) {
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @ApiStatus.Internal
   suspend fun doCollectInformation(project: Project, visibleRange: ProperTextRange): IdentifierHighlightingResult {
-    ApplicationManager.getApplication().assertIsNonDispatchThread()
+    ThreadingAssertions.assertBackgroundThread()
     return IdentifierHighlightingManager.getInstance(project).getMarkupData(myEditor, visibleRange)
   }
 
@@ -46,7 +47,7 @@ class IdentifierHighlighterUpdater(
    *
    * In brace matching case this is done from [com.intellij.codeInsight.highlighting.BraceHighlightingHandler.highlightBraces]
    */
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @ApiStatus.Internal
   fun doAdditionalCodeBlockHighlighting(result: IdentifierHighlightingResult) {
     val myCodeBlockMarkerRanges = getCodeBlockMarkerRanges(result)
@@ -73,7 +74,7 @@ class IdentifierHighlighterUpdater(
     val existingMarkupTooltips: MutableSet<Pair<String, Segment>> = HashSet()
     for (highlighter in myEditor.getMarkupModel().getAllHighlighters()) {
       val tooltip = highlighter.getErrorStripeTooltip()
-      if (tooltip is String) {
+      if (tooltip is String && highlighter.isValid) {
         existingMarkupTooltips.add(Pair.create(tooltip, highlighter.textRange))
       }
     }
@@ -104,12 +105,12 @@ class IdentifierHighlighterUpdater(
     return info
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @ApiStatus.Internal
   @TestOnly
   fun doCollectInformationForTestsSynchronously(): IdentifierHighlightingResult {
-    ApplicationManager.getApplication().assertIsNonDispatchThread()
-    ApplicationManager.getApplication().assertReadAccessAllowed()
+    ThreadingAssertions.assertBackgroundThread()
+    ThreadingAssertions.assertReadAccess()
     assert(ApplicationManager.getApplication().isUnitTestMode())
     return IdentifierHighlightingComputer(myPsiFile, myEditor, ProperTextRange.create(myPsiFile.textRange), myEditor.caretModel.offset).computeRanges()
   }

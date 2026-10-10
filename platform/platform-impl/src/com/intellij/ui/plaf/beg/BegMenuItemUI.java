@@ -8,12 +8,16 @@ import com.intellij.openapi.actionSystem.impl.ActionMenuItem;
 import com.intellij.openapi.actionSystem.impl.Utils;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.client.ClientSystemInfo;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.keymap.MacKeymapUtil;
 import com.intellij.openapi.options.advanced.AdvancedSettings;
+import com.intellij.openapi.ui.JBPopupMenuDragSupportKt;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.NlsSafe;
+import com.intellij.openapi.util.SystemInfo;
 import com.intellij.ui.ExperimentalUI;
 import com.intellij.ui.JBColor;
+import com.intellij.ui.RealClickDetector;
 import com.intellij.util.IconUtil;
 import com.intellij.util.ui.JBInsets;
 import com.intellij.util.ui.UIUtil;
@@ -61,6 +65,7 @@ import java.util.function.Consumer;
  */
 @ApiStatus.Internal
 public final class BegMenuItemUI extends BasicMenuItemUI {
+  private static final @NotNull Logger LOG = Logger.getInstance(BegMenuItemUI.class);
   private static final String KEEP_MENU_OPEN_PROP = "BegMenuItemUI.keep-menu-open";
 
   private static final Rectangle ourEmptyRect = new Rectangle(0, 0, 0, 0);
@@ -568,18 +573,25 @@ public final class BegMenuItemUI extends BasicMenuItemUI {
   }
 
   private final class MyMouseInputHandler extends MouseInputHandler {
+    private final RealClickDetector realClickDetector = new RealClickDetector();
+
+    @Override
+    public void mousePressed(MouseEvent e) {
+      realClickDetector.mousePressed();
+      super.mousePressed(e);
+    }
+
     @Override
     public void mouseReleased(MouseEvent e){
+      if (!realClickDetector.isRealClick()) {
+        return;
+      }
       MenuSelectionManager manager=MenuSelectionManager.defaultManager();
-      Point p = e.getPoint();
-      if (p.x >= 0 && p.x < menuItem.getWidth() && p.y >= 0 && p.y < menuItem.getHeight()) {
-        if (e.getButton() == MouseEvent.BUTTON1) {
-          doClick(manager, e);
-        }
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Handling a regular MOUSE_RELEASED event: " + e);
       }
-      else {
-        manager.processMouseEvent(e);
-      }
+      if (handleReleaseOnMenuItem(e, manager)) return;
+      manager.processMouseEvent(e);
     }
   }
 
@@ -597,22 +609,53 @@ public final class BegMenuItemUI extends BasicMenuItemUI {
       MenuSelectionManager manager=e.getMenuSelectionManager();
       MenuElement[] path = e.getPath();
       manager.setSelectedPath(path);
+      var dragSession = JBPopupMenuDragSupportKt.getCurrentMenuDragSession();
+      if (dragSession != null) dragSession.onMenuDragged(e);
     }
 
     @Override
     public void menuDragMouseExited(MenuDragMouseEvent e){}
 
     @Override
-    public void menuDragMouseReleased(MenuDragMouseEvent e){
-      if (!AdvancedSettings.getBoolean("ide.trigger.menu.actions.on.rmb.release")) return;
+    public void menuDragMouseReleased(MenuDragMouseEvent e) {
+      if (e.getButton() != MouseEvent.BUTTON1 && !triggerMenuActionsOnRmbRelease()) return;
       MenuSelectionManager manager=e.getMenuSelectionManager();
-      Point p=e.getPoint();
-      if(p.x>=0&&p.x<menuItem.getWidth()&&
-         p.y>=0&&p.y<menuItem.getHeight()){
-        doClick(manager,e);
-      } else{
-        manager.clearSelectedPath();
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Handling a drag MOUSE_RELEASED event: " + e);
       }
+      if (handleReleaseOnMenuItem(e, manager)) return;
+      manager.clearSelectedPath();
     }
+  }
+
+  private static boolean triggerMenuActionsOnRmbRelease() {
+    return !SystemInfo.isWindows && AdvancedSettings.getBoolean("ide.trigger.menu.actions.on.rmb.release");
+  }
+
+  private boolean handleReleaseOnMenuItem(@NotNull MouseEvent e, @NotNull MenuSelectionManager manager) {
+    Point p = e.getPoint();
+    if (p.x >= 0 && p.x < menuItem.getWidth() && p.y >= 0 && p.y < menuItem.getHeight()) {
+      if (
+        e.getButton() == MouseEvent.BUTTON1 ||
+        (triggerMenuActionsOnRmbRelease() && isClickOrNoticeableDrag())
+      ) {
+        if (LOG.isDebugEnabled()) {
+          LOG.debug(
+            "Clicking the menu item: " +
+            "button = " + e.getButton() + ", " +
+            "triggerMenuActionsOnRmbRelease = " + triggerMenuActionsOnRmbRelease()
+          );
+        }
+        doClick(manager, e);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private static boolean isClickOrNoticeableDrag() {
+    var dragSession = JBPopupMenuDragSupportKt.getCurrentMenuDragSession();
+    if (dragSession == null) return true; // We don't know the reason, so the safe bet is to handle normally.
+    return dragSession.isClickOrNoticeableDrag();
   }
 }

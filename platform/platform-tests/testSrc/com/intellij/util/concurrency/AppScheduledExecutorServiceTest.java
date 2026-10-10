@@ -3,6 +3,7 @@ package com.intellij.util.concurrency;
 
 import com.intellij.diagnostic.ThreadDumper;
 import com.intellij.openapi.util.Pair;
+import com.intellij.testFramework.JUnit38AssumeSupportRunner;
 import com.intellij.testFramework.LoggedErrorProcessor;
 import com.intellij.testFramework.UsefulTestCase;
 import com.intellij.util.ConcurrencyUtil;
@@ -12,6 +13,7 @@ import com.intellij.util.TimeoutUtil;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Assume;
+import org.junit.runner.RunWith;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +35,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+@RunWith(JUnit38AssumeSupportRunner.class)
 public class AppScheduledExecutorServiceTest extends CatchLogErrorsInAllThreadsTestCase {
   private record LogInfo(int runnable, @NotNull Thread currentThread) {
     private LogInfo(int runnable) {
@@ -58,7 +61,7 @@ public class AppScheduledExecutorServiceTest extends CatchLogErrorsInAllThreadsT
     int N = 3;
     CountDownLatch c = new CountDownLatch(1);
     // pre-start all threads
-    List<Future<Boolean>> futures = ContainerUtil.map(Collections.nCopies(N, null), __ -> service.submit(() -> c.await(1, TimeUnit.MINUTES)));
+    List<Future<Boolean>> futures = ContainerUtil.map(Collections.nCopies(N, null), _ -> service.submit(() -> c.await(1, TimeUnit.MINUTES)));
     c.countDown();
     for (Future<Boolean> future : futures) {
       future.get();
@@ -234,7 +237,7 @@ public class AppScheduledExecutorServiceTest extends CatchLogErrorsInAllThreadsT
 
     int N = 20;
     List<? extends Future<?>> futures =
-      ContainerUtil.map(Collections.nCopies(N, ""), __ -> service.schedule(()-> {
+      ContainerUtil.map(Collections.nCopies(N, ""), _ -> service.schedule(()-> {
         log.add(new LogInfo(0));
         TimeoutUtil.sleep(10 * 1000);
       }

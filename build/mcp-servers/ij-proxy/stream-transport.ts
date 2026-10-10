@@ -1,34 +1,28 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
-import isPortReachable from 'is-port-reachable'
+import type {IncomingHttpHeaders, IncomingMessage} from 'node:http'
+import {request as httpRequest} from 'node:http'
+import {request as httpsRequest} from 'node:https'
+import {Readable} from 'node:stream'
 import pRetry from 'p-retry'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
 type TransportMessage = unknown
 type TransportSendOptions = Record<string, unknown> | undefined
+type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>
 
 const SESSION_NOT_FOUND_RE = /session not found/i
 
-interface PortCandidate {
-  port: number
-  kind: 'preferred' | 'scan'
-}
-
 export interface StreamTransportOptions {
-  explicitUrl?: string
-  preferredPorts?: number[]
-  portScanStart: number
-  portScanLimit: number
-  connectTimeoutMs: number
-  scanTimeoutMs: number
+  /** Full stream endpoint, e.g. `http://127.0.0.1:64342/stream`. Port discovery is `discovery.ts`' job. */
+  url: string
+  requestHeaders?: HeadersInit
   queueLimit: number
   queueWaitTimeoutMs: number
   retryAttempts: number
   retryBaseDelayMs: number
-  buildUrl: (port: number) => string
   note?: (message: string) => void
   warn?: (message: string) => void
-  probeHost?: string
 }
 
 export interface McpStreamTransport {
@@ -51,11 +45,6 @@ interface QueueEntry {
   timeout: NodeJS.Timeout | null
 }
 
-function resolveTimeout(timeoutMs: number | null | undefined): number | undefined {
-  if (timeoutMs === undefined || timeoutMs === null) return undefined
-  return timeoutMs > 0 ? timeoutMs : undefined
-}
-
 function isSessionNotFoundError(error: unknown): boolean {
   if (!error) return false
   const message = error instanceof Error ? error.message : String(error)
@@ -67,39 +56,103 @@ function isSessionNotFoundError(error: unknown): boolean {
   return true
 }
 
-function normalizePortList(
-  preferredPorts: number[] | undefined,
-  portScanStart: number,
-  portScanLimit: number
-): PortCandidate[] {
-  const seen = new Set()
-  const candidates: PortCandidate[] = []
-
-  for (const port of preferredPorts || []) {
-    if (!Number.isFinite(port) || port <= 0) continue
-    if (seen.has(port)) continue
-    seen.add(port)
-    candidates.push({port, kind: 'preferred'})
-  }
-
-  const limit = Number.isFinite(portScanLimit) && portScanLimit > 0 ? portScanLimit : 0
-  const start = Number.isFinite(portScanStart) && portScanStart > 0 ? portScanStart : 0
-  for (let i = 0; i < limit; i += 1) {
-    const port = start + i
-    if (port <= 0 || seen.has(port)) continue
-    seen.add(port)
-    candidates.push({port, kind: 'scan'})
-  }
-
-  return candidates
+// Convert Fetch API headers into the plain object shape accepted by node:http.
+function headersToObject(headers: HeadersInit | undefined): Record<string, string> {
+  const result: Record<string, string> = {}
+  new Headers(headers).forEach((value, key) => {
+    result[key] = value
+  })
+  return result
 }
 
-function formatProbedPortList(candidates: PortCandidate[]): string {
-  return candidates.map((candidate) => String(candidate.port)).join(', ')
+// Preserve repeated response headers when adapting node:http responses back to Fetch API Response.
+function headersFromIncoming(headers: IncomingHttpHeaders): Headers {
+  const result = new Headers()
+  for (const [key, value] of Object.entries(headers)) {
+    if (Array.isArray(value)) {
+      for (const item of value) result.append(key, item)
+    } else if (value !== undefined) {
+      result.set(key, String(value))
+    }
+  }
+  return result
 }
 
-function buildEndpointNotFoundMessage(candidates: PortCandidate[]): string {
-  return `Failed to locate MCP stream endpoint. Probed ports: ${formatProbedPortList(candidates)}. Install the "MCP Server" plugin and ensure it is enabled in Settings | Tools | MCP Server.`
+// The MCP SDK sends JSON bodies, but support the common Fetch body shapes used by RequestInit.
+function bodyToNodeBody(body: BodyInit | null | undefined): string | Buffer | undefined {
+  if (body == null) return undefined
+  if (typeof body === 'string') return body
+  if (body instanceof URLSearchParams) return body.toString()
+  if (body instanceof ArrayBuffer) return Buffer.from(body)
+  if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+  throw new Error(`Unsupported MCP upstream fetch body type: ${Object.prototype.toString.call(body)}`)
+}
+
+// Fetch rejects with the signal's abort reason; mirror that behavior for the node:http adapter.
+function signalReasonToError(signal: AbortSignal | null | undefined): Error {
+  const reason = signal?.reason
+  if (reason instanceof Error) return reason
+  return new Error(reason === undefined ? 'Request aborted' : String(reason))
+}
+
+// Fetch-compatible adapter over node:http/node:https.
+// Bun's standard fetch path times out long-running silent MCP POST responses after a few minutes,
+// before the SDK/tool-call timeout can fire. Supplying this adapter to StreamableHTTPClientTransport
+// bypasses that runtime limit while still giving the MCP SDK a standard Response object and
+// RequestInit.signal cancellation.
+export function createNodeHttpFetch(): FetchLike {
+  return async (url, init) => {
+    const target = url instanceof URL ? url : new URL(url)
+    const request = target.protocol === 'https:' ? httpsRequest : httpRequest
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+      throw new Error(`Unsupported MCP upstream fetch protocol: ${target.protocol}`)
+    }
+
+    const body = bodyToNodeBody(init?.body)
+    const signal = init?.signal
+
+    return await new Promise<Response>((resolve, reject) => {
+      let response: IncomingMessage | undefined
+      const req = request(target, {
+        method: init?.method ?? 'GET',
+        headers: headersToObject(init?.headers)
+      }, (res) => {
+        response = res
+        res.on('close', cleanup)
+        resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
+          status: res.statusCode ?? 500,
+          statusText: res.statusMessage,
+          headers: headersFromIncoming(res.headers)
+        }))
+      })
+
+      function cleanup(): void {
+        signal?.removeEventListener('abort', abort)
+      }
+
+      function abort(): void {
+        const error = signalReasonToError(signal)
+        cleanup()
+        req.destroy(error)
+        response?.destroy(error)
+        reject(error)
+      }
+
+      req.on('error', (error) => {
+        cleanup()
+        reject(error)
+      })
+
+      if (signal?.aborted) {
+        abort()
+        return
+      }
+      signal?.addEventListener('abort', abort, {once: true})
+
+      if (body !== undefined) req.write(body)
+      req.end()
+    })
+  }
 }
 
 class StreamTransportImpl implements McpStreamTransport {
@@ -240,39 +293,13 @@ class StreamTransportImpl implements McpStreamTransport {
 
     this._connectPromise = pRetry(
       async () => {
-        const {explicitUrl, note, warn, preferredPorts, portScanStart, portScanLimit, buildUrl, probeHost} = this._options
-
-        let targetUrl = explicitUrl
-        if (!targetUrl) {
-          const candidates = normalizePortList(preferredPorts, portScanStart, portScanLimit)
-          if (candidates.length === 0) {
-            throw new Error('No MCP stream ports configured')
-          }
-
-          for (const candidate of candidates) {
-            const timeoutMs = candidate.kind === 'preferred'
-              ? this._options.connectTimeoutMs
-              : this._options.scanTimeoutMs
-            const reachable = await isPortReachable(candidate.port, {
-              host: probeHost,
-              timeout: resolveTimeout(timeoutMs)
-            })
-            if (reachable) {
-              targetUrl = buildUrl(candidate.port)
-              break
-            }
-          }
-
-          if (!targetUrl) {
-            if (warn) {
-              warn(`No reachable MCP stream ports found during scan. Probed ports: ${formatProbedPortList(candidates)}`)
-            }
-            throw new Error(buildEndpointNotFoundMessage(candidates))
-          }
-        }
+        const {url: targetUrl, note} = this._options
 
         if (note) note(`Connecting to MCP stream ${targetUrl}`)
-        const transport = new StreamableHTTPClientTransport(targetUrl)
+        const transport = new StreamableHTTPClientTransport(targetUrl, {
+          fetch: createNodeHttpFetch(),
+          requestInit: {headers: this._options.requestHeaders}
+        })
         transport.onmessage = (message, extra) => {
           if (this.onmessage) this.onmessage(message, extra)
         }
@@ -359,36 +386,6 @@ class StreamTransportImpl implements McpStreamTransport {
   }
 }
 
-export function createStreamTransport({
-  explicitUrl,
-  preferredPorts,
-  portScanStart,
-  portScanLimit,
-  connectTimeoutMs,
-  scanTimeoutMs,
-  queueLimit,
-  queueWaitTimeoutMs,
-  retryAttempts,
-  retryBaseDelayMs,
-  buildUrl,
-  note,
-  warn,
-  probeHost = '127.0.0.1'
-}: StreamTransportOptions): McpStreamTransport {
-  return new StreamTransportImpl({
-    explicitUrl,
-    preferredPorts,
-    portScanStart,
-    portScanLimit,
-    connectTimeoutMs,
-    scanTimeoutMs,
-    queueLimit,
-    queueWaitTimeoutMs,
-    retryAttempts,
-    retryBaseDelayMs,
-    buildUrl,
-    note,
-    warn,
-    probeHost
-  })
+export function createStreamTransport(options: StreamTransportOptions): McpStreamTransport {
+  return new StreamTransportImpl(options)
 }

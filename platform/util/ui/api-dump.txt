@@ -97,10 +97,6 @@ f:com.intellij.icons.AllIcons$Actions
 - sf:MenuOpen:javax.swing.Icon
 - sf:MenuPaste:javax.swing.Icon
 - sf:MenuSaveall:javax.swing.Icon
-- sf:Menu_cut:javax.swing.Icon
-- sf:Menu_open:javax.swing.Icon
-- sf:Menu_paste:javax.swing.Icon
-- sf:Menu_saveall:javax.swing.Icon
 - sf:Minimap:javax.swing.Icon
 - sf:ModuleDirectory:javax.swing.Icon
 - sf:More:javax.swing.Icon
@@ -110,9 +106,13 @@ f:com.intellij.icons.AllIcons$Actions
 - sf:MoveToBottomLeft:javax.swing.Icon
 - sf:MoveToBottomRight:javax.swing.Icon
 - sf:MoveToButton:javax.swing.Icon
+- sf:MoveToLeft:javax.swing.Icon
 - sf:MoveToLeftBottom:javax.swing.Icon
+- sf:MoveToLeftSideBySide:javax.swing.Icon
 - sf:MoveToLeftTop:javax.swing.Icon
+- sf:MoveToRight:javax.swing.Icon
 - sf:MoveToRightBottom:javax.swing.Icon
+- sf:MoveToRightSideBySide:javax.swing.Icon
 - sf:MoveToRightTop:javax.swing.Icon
 - sf:MoveToTopLeft:javax.swing.Icon
 - sf:MoveToTopRight:javax.swing.Icon
@@ -121,6 +121,10 @@ f:com.intellij.icons.AllIcons$Actions
 - sf:New:javax.swing.Icon
 - sf:NewFolder:javax.swing.Icon
 - sf:NextOccurence:javax.swing.Icon
+- sf:NotificationsBottomLeft:javax.swing.Icon
+- sf:NotificationsBottomRight:javax.swing.Icon
+- sf:NotificationsTopLeft:javax.swing.Icon
+- sf:NotificationsTopRight:javax.swing.Icon
 - sf:OfflineMode:javax.swing.Icon
 - sf:OpenNewTab:javax.swing.Icon
 - sf:Pause:javax.swing.Icon
@@ -174,7 +178,6 @@ f:com.intellij.icons.AllIcons$Actions
 - sf:RunAll:javax.swing.Icon
 - sf:RunAnything:javax.swing.Icon
 - sf:RunToCursor:javax.swing.Icon
-- sf:Run_anything:javax.swing.Icon
 - sf:Scratch:javax.swing.Icon
 - sf:Search:javax.swing.Icon
 - sf:SearchNewLine:javax.swing.Icon
@@ -189,7 +192,6 @@ f:com.intellij.icons.AllIcons$Actions
 - sf:ShowCode:javax.swing.Icon
 - sf:ShowImportStatements:javax.swing.Icon
 - sf:ShowReadAccess:javax.swing.Icon
-- sf:ShowViewer:javax.swing.Icon
 - sf:ShowWriteAccess:javax.swing.Icon
 - sf:SplitHorizontally:javax.swing.Icon
 - sf:SplitVertically:javax.swing.Icon
@@ -228,6 +230,10 @@ f:com.intellij.icons.AllIcons$Breakpoints
 - sf:LoggingInstrumentation:javax.swing.Icon
 - sf:MultipleBreakpointsDisabled:javax.swing.Icon
 - sf:MultipleBreakpointsMuted:javax.swing.Icon
+- <init>():V
+f:com.intellij.icons.AllIcons$Build
+- sf:CompletionCloud:javax.swing.Icon
+- sf:CompletionLocalCache:javax.swing.Icon
 - <init>():V
 f:com.intellij.icons.AllIcons$Chooser
 - sf:Bottom:javax.swing.Icon
@@ -334,6 +340,7 @@ f:com.intellij.icons.AllIcons$Debugger
 - sf:Frame:javax.swing.Icon
 - sf:Freeze:javax.swing.Icon
 - sf:FreezeAll:javax.swing.Icon
+- sf:InspectionSeverity:javax.swing.Icon
 - sf:KillProcess:javax.swing.Icon
 - sf:LambdaBreakpoint:javax.swing.Icon
 - sf:MultipleBreakpoints:javax.swing.Icon
@@ -405,6 +412,8 @@ f:com.intellij.icons.AllIcons$Diff
 - sf:MagicResolveToolbar:javax.swing.Icon
 - sf:Remove:javax.swing.Icon
 - sf:Revert:javax.swing.Icon
+- sf:SideBySide:javax.swing.Icon
+- sf:Unified:javax.swing.Icon
 - <init>():V
 f:com.intellij.icons.AllIcons$Duplicates
 - sf:SendToTheLeft:javax.swing.Icon
@@ -418,17 +427,26 @@ f:com.intellij.icons.AllIcons$FileTypes
 - sf:Any_type:javax.swing.Icon
 - sf:Archive:javax.swing.Icon
 - sf:Aspectj:javax.swing.Icon
+- sf:Bazel:javax.swing.Icon
 - sf:BinaryData:javax.swing.Icon
+- sf:C:javax.swing.Icon
 - sf:Config:javax.swing.Icon
 - sf:Contexts:javax.swing.Icon
 - sf:ContextsModifier:javax.swing.Icon
+- sf:Cpp:javax.swing.Icon
+- sf:Csharp:javax.swing.Icon
 - sf:Css:javax.swing.Icon
 - sf:Csv:javax.swing.Icon
 - sf:Custom:javax.swing.Icon
 - sf:Diagram:javax.swing.Icon
+- sf:Docker:javax.swing.Icon
 - sf:Dtd:javax.swing.Icon
 - sf:Font:javax.swing.Icon
 - sf:Gitignore:javax.swing.Icon
+- sf:Gradle:javax.swing.Icon
+- sf:Graphql:javax.swing.Icon
+- sf:Groovy:javax.swing.Icon
+- sf:H:javax.swing.Icon
 - sf:Hprof:javax.swing.Icon
 - sf:Htaccess:javax.swing.Icon
 - sf:Html:javax.swing.Icon
@@ -440,20 +458,30 @@ f:com.intellij.icons.AllIcons$FileTypes
 - sf:JavaClass:javax.swing.Icon
 - sf:JavaOutsideSource:javax.swing.Icon
 - sf:JavaScript:javax.swing.Icon
+- sf:Jenkins:javax.swing.Icon
 - sf:Jfr:javax.swing.Icon
 - sf:Json:javax.swing.Icon
 - sf:JsonSchema:javax.swing.Icon
 - sf:Jsp:javax.swing.Icon
 - sf:Jspx:javax.swing.Icon
+- sf:Jupyter:javax.swing.Icon
 - sf:Manifest:javax.swing.Icon
+- sf:Markdown:javax.swing.Icon
 - sf:MicrosoftWindows:javax.swing.Icon
 - sf:Perl:javax.swing.Icon
 - sf:Properties:javax.swing.Icon
 - sf:Regexp:javax.swing.Icon
+- sf:Rst:javax.swing.Icon
 - sf:SourceMap:javax.swing.Icon
+- sf:Sql:javax.swing.Icon
+- sf:SwiftLang:javax.swing.Icon
+- sf:Terraform:javax.swing.Icon
 - sf:Text:javax.swing.Icon
+- sf:Toml:javax.swing.Icon
+- sf:TypeScript:javax.swing.Icon
 - sf:UiForm:javax.swing.Icon
 - sf:Unknown:javax.swing.Icon
+- sf:Vue:javax.swing.Icon
 - sf:WsdlFile:javax.swing.Icon
 - sf:Xhtml:javax.swing.Icon
 - sf:Xml:javax.swing.Icon
@@ -559,7 +587,6 @@ f:com.intellij.icons.AllIcons$General
 - sf:LayoutPreviewOnly:javax.swing.Icon
 - sf:Learn:javax.swing.Icon
 - sf:LinkDropTriangle:javax.swing.Icon
-- sf:LocalizationSettings:javax.swing.Icon
 - sf:Locate:javax.swing.Icon
 - sf:LockedUltimate:javax.swing.Icon
 - sf:Menu:javax.swing.Icon
@@ -601,6 +628,7 @@ f:com.intellij.icons.AllIcons$General
 - sf:ShowInfos:javax.swing.Icon
 - sf:ShowWarning:javax.swing.Icon
 - sf:Show_to_implement:javax.swing.Icon
+- sf:SortBy:javax.swing.Icon
 - sf:SuccessDialog:javax.swing.Icon
 - sf:SuccessLogin:javax.swing.Icon
 - sf:TbHidden:javax.swing.Icon
@@ -707,7 +735,6 @@ f:com.intellij.icons.AllIcons$Ide
 - sf:OutgoingChangesOn:javax.swing.Icon
 - sf:Pipette:javax.swing.Icon
 - sf:PipetteRollover:javax.swing.Icon
-- sf:Pipette_rollover:javax.swing.Icon
 - sf:PowerSaveMode:javax.swing.Icon
 - sf:Rating:javax.swing.Icon
 - sf:Rating1:javax.swing.Icon
@@ -836,6 +863,77 @@ f:com.intellij.icons.AllIcons$MeetNewUi
 - sf:DarkTheme:javax.swing.Icon
 - sf:LightTheme:javax.swing.Icon
 - <init>():V
+f:com.intellij.icons.AllIcons$Modifiers
+- sf:Arrow:javax.swing.Icon
+- sf:Arrowright:javax.swing.Icon
+- sf:Asterisk:javax.swing.Icon
+- sf:Bean:javax.swing.Icon
+- sf:Bench:javax.swing.Icon
+- sf:Blocked:javax.swing.Icon
+- sf:Braces:javax.swing.Icon
+- sf:Build:javax.swing.Icon
+- sf:Chat:javax.swing.Icon
+- sf:Check:javax.swing.Icon
+- sf:Client:javax.swing.Icon
+- sf:Clock:javax.swing.Icon
+- sf:Cloud:javax.swing.Icon
+- sf:Code:javax.swing.Icon
+- sf:Config:javax.swing.Icon
+- sf:Console:javax.swing.Icon
+- sf:Contexts:javax.swing.Icon
+- sf:Cross:javax.swing.Icon
+- sf:Cup:javax.swing.Icon
+- sf:DB:javax.swing.Icon
+- sf:Data:javax.swing.Icon
+- sf:Debug:javax.swing.Icon
+- sf:Dot:javax.swing.Icon
+- sf:Down:javax.swing.Icon
+- sf:Edit:javax.swing.Icon
+- sf:Embeddable:javax.swing.Icon
+- sf:Factory:javax.swing.Icon
+- sf:Failed:javax.swing.Icon
+- sf:Flow:javax.swing.Icon
+- sf:Gear:javax.swing.Icon
+- sf:Generated:javax.swing.Icon
+- sf:Git:javax.swing.Icon
+- sf:Github:javax.swing.Icon
+- sf:GoTo:javax.swing.Icon
+- sf:Group:javax.swing.Icon
+- sf:Inside:javax.swing.Icon
+- sf:Items:javax.swing.Icon
+- sf:JS:javax.swing.Icon
+- sf:Jetbrains:javax.swing.Icon
+- sf:Key:javax.swing.Icon
+- sf:Kotlin:javax.swing.Icon
+- sf:Library:javax.swing.Icon
+- sf:List:javax.swing.Icon
+- sf:Locked:javax.swing.Icon
+- sf:Memory:javax.swing.Icon
+- sf:Module:javax.swing.Icon
+- sf:Package:javax.swing.Icon
+- sf:Plug:javax.swing.Icon
+- sf:Plus:javax.swing.Icon
+- sf:Record:javax.swing.Icon
+- sf:Ref:javax.swing.Icon
+- sf:Refresh:javax.swing.Icon
+- sf:Replay:javax.swing.Icon
+- sf:Resources:javax.swing.Icon
+- sf:Run:javax.swing.Icon
+- sf:Save:javax.swing.Icon
+- sf:Schema:javax.swing.Icon
+- sf:Search:javax.swing.Icon
+- sf:Share:javax.swing.Icon
+- sf:Snapshot:javax.swing.Icon
+- sf:Spring:javax.swing.Icon
+- sf:Star:javax.swing.Icon
+- sf:Stop:javax.swing.Icon
+- sf:Suspend:javax.swing.Icon
+- sf:Table:javax.swing.Icon
+- sf:Test:javax.swing.Icon
+- sf:Watch:javax.swing.Icon
+- sf:Web:javax.swing.Icon
+- sf:Zip:javax.swing.Icon
+- <init>():V
 f:com.intellij.icons.AllIcons$Modules
 - sf:AddExcludedRoot:javax.swing.Icon
 - sf:Annotation:javax.swing.Icon
@@ -908,7 +1006,6 @@ f:com.intellij.icons.AllIcons$Nodes
 - sf:IdeaModule:javax.swing.Icon
 - sf:IdeaProject:javax.swing.Icon
 - sf:Include:javax.swing.Icon
-- sf:InspectionResults:javax.swing.Icon
 - sf:Interface:javax.swing.Icon
 - sf:JarDirectory:javax.swing.Icon
 - sf:JavaDocFolder:javax.swing.Icon
@@ -923,6 +1020,8 @@ f:com.intellij.icons.AllIcons$Nodes
 - sf:Library:javax.swing.Icon
 - sf:Locked:javax.swing.Icon
 - sf:LogFolder:javax.swing.Icon
+- sf:McpServer:javax.swing.Icon
+- sf:McpServerWidget:javax.swing.Icon
 - sf:Method:javax.swing.Icon
 - sf:MethodReference:javax.swing.Icon
 - sf:Mnemonic:javax.swing.Icon
@@ -970,7 +1069,6 @@ f:com.intellij.icons.AllIcons$Nodes
 - sf:ResourceBundle:javax.swing.Icon
 - sf:RunnableMark:javax.swing.Icon
 - sf:RwAccess:javax.swing.Icon
-- sf:Rw_access:javax.swing.Icon
 - sf:SecurityRole:javax.swing.Icon
 - sf:Services:javax.swing.Icon
 - sf:Servlet:javax.swing.Icon
@@ -1003,7 +1101,6 @@ f:com.intellij.icons.AllIcons$Nodes
 - sf:WarningIntroduction:javax.swing.Icon
 - sf:WarningMark:javax.swing.Icon
 - sf:WebFolder:javax.swing.Icon
-- sf:Weblistener:javax.swing.Icon
 - sf:Word:javax.swing.Icon
 - sf:Workspace:javax.swing.Icon
 - sf:WriteAccess:javax.swing.Icon
@@ -1100,7 +1197,6 @@ f:com.intellij.icons.AllIcons$Providers
 - sf:ApacheIgnite:javax.swing.Icon
 - sf:ApachePhoenix:javax.swing.Icon
 - sf:Athena:javax.swing.Icon
-- sf:Aws:javax.swing.Icon
 - sf:Azure:javax.swing.Icon
 - sf:BigQuery:javax.swing.Icon
 - sf:Cassandra:javax.swing.Icon
@@ -1279,7 +1375,6 @@ f:com.intellij.icons.AllIcons$Toolwindows
 - sf:ErrorEvents:javax.swing.Icon
 - sf:InfoEvents:javax.swing.Icon
 - sf:Learn:javax.swing.Icon
-- sf:MeetNewUi:javax.swing.Icon
 - sf:NoEvents:javax.swing.Icon
 - sf:Notifications:javax.swing.Icon
 - sf:NotificationsNew:javax.swing.Icon
@@ -1303,7 +1398,6 @@ f:com.intellij.icons.AllIcons$Toolwindows
 - sf:ToolWindowDebugger:javax.swing.Icon
 - sf:ToolWindowDevMode:javax.swing.Icon
 - sf:ToolWindowDuplicates:javax.swing.Icon
-- sf:ToolWindowFavorites:javax.swing.Icon
 - sf:ToolWindowFind:javax.swing.Icon
 - sf:ToolWindowHierarchy:javax.swing.Icon
 - sf:ToolWindowInspection:javax.swing.Icon
@@ -1437,6 +1531,7 @@ f:com.intellij.icons.AllIcons$Xml
 - sf:Html_id:javax.swing.Icon
 - <init>():V
 f:com.intellij.icons.AllIcons$Xml$Browsers
+- sf:Brave:javax.swing.Icon
 - sf:Canary:javax.swing.Icon
 - sf:Chrome:javax.swing.Icon
 - sf:Chromium:javax.swing.Icon
@@ -1447,16 +1542,13 @@ f:com.intellij.icons.AllIcons$Xml$Browsers
 - sf:Nwjs:javax.swing.Icon
 - sf:Opera:javax.swing.Icon
 - sf:Safari:javax.swing.Icon
+- sf:Vivaldi:javax.swing.Icon
 - sf:Yandex:javax.swing.Icon
 - <init>():V
 f:com.intellij.openapi.ui.CheckBoxWithDescription
 - javax.swing.JPanel
 - <init>(javax.swing.JCheckBox,java.lang.String):V
 - f:getCheckBox():javax.swing.JCheckBox
-f:com.intellij.openapi.ui.DescriptionLabel
-- javax.swing.JLabel
-- <init>(java.lang.String):V
-- updateUI():V
 a:com.intellij.openapi.ui.Divider
 - javax.swing.JPanel
 - <init>(java.awt.LayoutManager):V
@@ -1629,6 +1721,7 @@ c:com.intellij.openapi.util.IconLoader$CachedImageIcon
 - com.intellij.ui.icons.CopyableIcon
 - com.intellij.ui.icons.DarkIconProvider
 - com.intellij.ui.icons.IconPathProvider
+- com.intellij.ui.icons.IconWithShape
 - com.intellij.ui.icons.IconWithToolTip
 f:com.intellij.openapi.util.text.TextWithMnemonic
 - sf:EMPTY:com.intellij.openapi.util.text.TextWithMnemonic
@@ -2642,6 +2735,7 @@ Fc:com.intellij.ui.RoundedLineBorder
 f:com.intellij.ui.ScreenUtil
 - sf:DISPOSE_TEMPORARY:java.lang.String
 - s:cropRectangleToFitTheScreen(java.awt.Rectangle):V
+- s:cropRectangleToFitTheScreen(java.awt.Rectangle,java.awt.Rectangle):V
 - s:findNearestPointOnBorder(java.awt.Rectangle,java.awt.Point):java.awt.Point
 - s:fitToScreen(java.awt.Rectangle):V
 - s:fitToScreenVertical(java.awt.Rectangle,I,I,Z):V
@@ -2963,57 +3057,50 @@ com.intellij.ui.icons.UpdatableIcon
 - javax.swing.Icon
 - a:notifyPaint(java.awt.Component,I,I):V
 f:com.intellij.ui.mac.foundation.CoreGraphics
-- s:cgWindowListCreateImage(com.intellij.ui.mac.foundation.CoreGraphics$CGRect,I,com.intellij.ui.mac.foundation.ID,I):com.intellij.ui.mac.foundation.ID
+- s:cgWindowListCreateImage(com.intellij.ui.mac.foundation.CoreGraphics$CGRect,I,I,I):com.intellij.ui.mac.foundation.ID
 f:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
-- com.sun.jna.NativeMapped
+- java.lang.Number
 - <init>():V
 - <init>(D):V
-- fromNative(java.lang.Object,com.sun.jna.FromNativeContext):java.lang.Object
-- nativeType():java.lang.Class
-- toNative():java.lang.Object
+- doubleValue():D
+- floatValue():F
+- intValue():I
+- longValue():J
 f:com.intellij.ui.mac.foundation.CoreGraphics$CGPoint
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - x:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - y:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - <init>():V
 - <init>(D,D):V
 f:com.intellij.ui.mac.foundation.CoreGraphics$CGRect
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - origin:com.intellij.ui.mac.foundation.CoreGraphics$CGPoint
 - size:com.intellij.ui.mac.foundation.CoreGraphics$CGSize
 - <init>(D,D,D,D):V
 f:com.intellij.ui.mac.foundation.CoreGraphics$CGSize
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - height:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - width:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - <init>():V
 - <init>(D,D):V
-com.intellij.ui.mac.foundation.CoreGraphicsLibrary
-- com.sun.jna.Library
-- a:CGWindowListCreateImage(com.intellij.ui.mac.foundation.CoreGraphics$CGRect,I,com.intellij.ui.mac.foundation.ID,I):com.intellij.ui.mac.foundation.ID
-- a:objc_getClass(java.lang.String):com.intellij.ui.mac.foundation.ID
-- a:sel_registerName(java.lang.String):com.sun.jna.Pointer
 f:com.intellij.ui.mac.foundation.Foundation
-- s:addMethod(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.sun.jna.Callback,java.lang.String):Z
-- s:addMethodByID(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.intellij.ui.mac.foundation.ID,java.lang.String):Z
+- s:addMethod(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector,java.lang.invoke.MethodHandle,java.lang.String):Z
+- s:addMethodByID(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector,com.intellij.ui.mac.foundation.ID,java.lang.String):Z
 - s:addProtocol(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.ID):Z
 - s:allocateObjcClassPair(com.intellij.ui.mac.foundation.ID,java.lang.String):com.intellij.ui.mac.foundation.ID
 - s:autorelease(com.intellij.ui.mac.foundation.ID):com.intellij.ui.mac.foundation.ID
-- s:castPointerToNSError(com.sun.jna.PointerType):com.intellij.ui.mac.foundation.ID
+- s:callback(java.lang.Object,java.lang.String,java.lang.Class[]):java.lang.invoke.MethodHandle
+- s:castPointerToNSError(java.lang.foreign.MemorySegment):com.intellij.ui.mac.foundation.ID
 - s:cfRelease(com.intellij.ui.mac.foundation.ID[]):V
 - s:cfRetain(com.intellij.ui.mac.foundation.ID):V
-- s:class_replaceMethod(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.sun.jna.Callback,java.lang.String):com.intellij.ui.mac.foundation.ID
+- s:class_replaceMethod(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector,java.lang.invoke.MethodHandle,java.lang.String):com.intellij.ui.mac.foundation.ID
 - s:convertTypes(java.lang.Object[]):java.lang.Object[]
+- s:createArray(java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:createDict(java.lang.String[],java.lang.Object[]):com.intellij.ui.mac.foundation.ID
-- s:createPointerReference():com.sun.jna.PointerType
-- s:createSelector(java.lang.String):com.sun.jna.Pointer
+- s:createNativeCallback(java.lang.invoke.MethodHandle,java.lang.String,java.lang.foreign.Arena):java.lang.foreign.MemorySegment
+- s:createPointerReference(java.lang.foreign.Arena):java.lang.foreign.MemorySegment
+- s:createSelector(java.lang.String):com.intellij.ui.mac.foundation.Selector
 - s:executeOnMainThread(Z,Z,java.lang.Runnable):V
 - s:fillArray(java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:fullUserName():java.lang.String
-- s:getClass(com.sun.jna.Pointer):com.sun.jna.Pointer
+- s:getClass(java.lang.foreign.MemorySegment):java.lang.foreign.MemorySegment
 - s:getEncodingCode(java.lang.String):J
 - s:getEncodingName(J):java.lang.String
 - s:getMetaClass(java.lang.String):com.intellij.ui.mac.foundation.ID
@@ -3021,14 +3108,13 @@ f:com.intellij.ui.mac.foundation.Foundation
 - s:getObjcClass(java.lang.String):com.intellij.ui.mac.foundation.ID
 - s:getProtocol(java.lang.String):com.intellij.ui.mac.foundation.ID
 - s:init():V
-- s:invoke(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
+- s:invoke(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:invoke(com.intellij.ui.mac.foundation.ID,java.lang.String,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:invoke(java.lang.String,java.lang.String,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
-- s:invokeVarArg(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
-- s:invokeVarArg(java.lang.String,java.lang.String,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
-- s:invoke_fpret(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,java.lang.Object[]):D
+- s:invoke_fpret(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector,java.lang.Object[]):D
 - s:invoke_fpret(com.intellij.ui.mac.foundation.ID,java.lang.String,java.lang.Object[]):D
-- s:isClassRespondsToSelector(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer):Z
+- s:isAvailable():Z
+- s:isClassRespondsToSelector(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.Selector):Z
 - s:isMainThread():Z
 - s:isMetaClass(com.intellij.ui.mac.foundation.ID):Z
 - s:isNil(com.intellij.ui.mac.foundation.ID):Z
@@ -3042,7 +3128,7 @@ f:com.intellij.ui.mac.foundation.Foundation
 - s:safeInvoke(com.intellij.ui.mac.foundation.ID,java.lang.String,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:safeInvoke(java.lang.String,java.lang.String,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
 - s:stringFromClass(com.intellij.ui.mac.foundation.ID):java.lang.String
-- s:stringFromSelector(com.sun.jna.Pointer):java.lang.String
+- s:stringFromSelector(com.intellij.ui.mac.foundation.Selector):java.lang.String
 - s:toStringViaUTF8(com.intellij.ui.mac.foundation.ID):java.lang.String
 f:com.intellij.ui.mac.foundation.Foundation$NSArray
 - <init>(com.intellij.ui.mac.foundation.ID):V
@@ -3066,27 +3152,20 @@ f:com.intellij.ui.mac.foundation.Foundation$NSDictionary
 - s:toStringDictionary(java.util.Map):com.intellij.ui.mac.foundation.ID
 - s:toStringMap(com.intellij.ui.mac.foundation.ID):java.util.Map
 f:com.intellij.ui.mac.foundation.Foundation$NSPoint
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - x:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - y:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - <init>():V
 - <init>(D,D):V
 f:com.intellij.ui.mac.foundation.Foundation$NSRect
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - origin:com.intellij.ui.mac.foundation.Foundation$NSPoint
 - size:com.intellij.ui.mac.foundation.Foundation$NSSize
 - <init>(D,D,D,D):V
 f:com.intellij.ui.mac.foundation.Foundation$NSSize
-- com.sun.jna.Structure
-- com.sun.jna.Structure$ByValue
 - height:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - width:com.intellij.ui.mac.foundation.CoreGraphics$CGFloat
 - <init>():V
 - <init>(D,D):V
 com.intellij.ui.mac.foundation.FoundationLibrary
-- com.sun.jna.Library
 - sf:NSBitmapImageFileTypeBMP:I
 - sf:NSBitmapImageFileTypeGIF:I
 - sf:NSBitmapImageFileTypeJPEG:I
@@ -3119,41 +3198,19 @@ com.intellij.ui.mac.foundation.FoundationLibrary
 - sf:kCGWindowListOptionOnScreenAboveWindow:I
 - sf:kCGWindowListOptionOnScreenBelowWindow:I
 - sf:kCGWindowListOptionOnScreenOnly:I
-- a:CFGetRetainCount(com.sun.jna.Pointer):I
-- a:CFRelease(com.intellij.ui.mac.foundation.ID):V
-- a:CFRetain(com.intellij.ui.mac.foundation.ID):V
-- a:CFStringConvertEncodingToIANACharSetName(J):com.intellij.ui.mac.foundation.ID
-- a:CFStringConvertEncodingToNSStringEncoding(J):J
-- a:CFStringConvertIANACharSetNameToEncoding(com.intellij.ui.mac.foundation.ID):J
-- a:CFStringConvertNSStringEncodingToEncoding(J):J
-- a:CFStringCreateWithBytes(com.sun.jna.Pointer,B[],I,I,B):com.intellij.ui.mac.foundation.ID
-- a:CFStringGetCString(com.intellij.ui.mac.foundation.ID,B[],I,I):B
-- a:CFStringGetLength(com.intellij.ui.mac.foundation.ID):I
-- a:NSFullUserName():com.intellij.ui.mac.foundation.ID
-- a:NSLog(com.sun.jna.Pointer,java.lang.Object):V
-- a:NSStringFromClass(com.intellij.ui.mac.foundation.ID):com.intellij.ui.mac.foundation.ID
-- a:NSStringFromSelector(com.sun.jna.Pointer):com.intellij.ui.mac.foundation.ID
-- a:class_addMethod(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.intellij.ui.mac.foundation.ID,java.lang.String):Z
-- a:class_addMethod(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.sun.jna.Callback,java.lang.String):Z
-- a:class_addProtocol(com.intellij.ui.mac.foundation.ID,com.intellij.ui.mac.foundation.ID):Z
-- a:class_createInstance(com.intellij.ui.mac.foundation.ID,I):com.intellij.ui.mac.foundation.ID
-- a:class_isMetaClass(com.intellij.ui.mac.foundation.ID):Z
-- a:class_replaceMethod(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,com.sun.jna.Callback,java.lang.String):com.intellij.ui.mac.foundation.ID
-- a:class_respondsToSelector(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer):Z
-- a:objc_allocateClassPair(com.intellij.ui.mac.foundation.ID,java.lang.String,I):com.intellij.ui.mac.foundation.ID
-- a:objc_getClass(com.sun.jna.Pointer):com.sun.jna.Pointer
-- a:objc_getClass(java.lang.String):com.intellij.ui.mac.foundation.ID
-- a:objc_getMetaClass(java.lang.String):com.intellij.ui.mac.foundation.ID
-- a:objc_getProtocol(java.lang.String):com.intellij.ui.mac.foundation.ID
-- a:objc_msgSend(com.intellij.ui.mac.foundation.ID,com.sun.jna.Pointer,java.lang.Object,java.lang.Object[]):com.intellij.ui.mac.foundation.ID
-- a:objc_registerClassPair(com.intellij.ui.mac.foundation.ID):V
-- a:sel_registerName(java.lang.String):com.sun.jna.Pointer
 f:com.intellij.ui.mac.foundation.ID
-- com.sun.jna.NativeLong
+- java.lang.Number
 - sf:NIL:com.intellij.ui.mac.foundation.ID
 - <init>():V
 - <init>(J):V
+- asMemorySegment():java.lang.foreign.MemorySegment
 - booleanValue():Z
+- doubleValue():D
+- equals(java.lang.Object):Z
+- floatValue():F
+- hashCode():I
+- intValue():I
+- longValue():J
 f:com.intellij.ui.mac.foundation.MacUtil
 - s:adjustFocusTraversal(com.intellij.openapi.Disposable):V
 - s:findWindowForTitle(java.lang.String):com.intellij.ui.mac.foundation.ID
@@ -3185,11 +3242,14 @@ f:com.intellij.ui.mac.foundation.NSWorkspace
 - s:absolutePathForAppBundleWithIdentifier(java.lang.String):java.lang.String
 - s:getInstance():com.intellij.ui.mac.foundation.ID
 f:com.intellij.ui.mac.foundation.Selector
-- com.sun.jna.NativeLong
 - <init>():V
 - <init>(java.lang.String,J):V
+- asMemorySegment():java.lang.foreign.MemorySegment
+- equals(java.lang.Object):Z
 - getName():java.lang.String
+- hashCode():I
 - initName(java.lang.String):com.intellij.ui.mac.foundation.Selector
+- longValue():J
 f:com.intellij.ui.paint.LinePainter2D
 - <init>():V
 - s:align(java.awt.Graphics2D,java.util.EnumSet,D,D,D,Z,com.intellij.ui.paint.LinePainter2D$StrokeType,D):java.awt.geom.Line2D
@@ -3230,11 +3290,13 @@ f:com.intellij.ui.paint.PaintUtil
 - s:getFractOffsetInRootPane(javax.swing.JComponent):java.awt.geom.Point2D
 - s:getParityMode(D,com.intellij.ui.scale.ScaleContext,com.intellij.ui.paint.PaintUtil$RoundingMode):com.intellij.ui.paint.PaintUtil$ParityMode
 - s:getParityMode(D,java.awt.Graphics2D):com.intellij.ui.paint.PaintUtil$ParityMode
-- s:getStringWidth(java.lang.String,java.awt.Graphics,java.awt.FontMetrics):I
+- s:getUserSpacePixelOffset(java.awt.Graphics2D):java.awt.geom.Point2D
 - s:insets2offset(java.awt.Insets):java.awt.geom.Point2D
 - s:isFractionalScale(java.awt.geom.AffineTransform):Z
 - s:negate(java.awt.geom.Point2D):java.awt.geom.Point2D
 - s:paintWithAA(java.awt.Graphics2D,java.lang.Object,java.lang.Runnable):V
+- s:use(java.awt.Graphics,java.util.function.Consumer):V
+- s:useCopy(java.awt.Graphics,java.util.function.Consumer):V
 e:com.intellij.ui.paint.PaintUtil$ParityMode
 - java.lang.Enum
 - sf:EVEN:com.intellij.ui.paint.PaintUtil$ParityMode
@@ -3255,6 +3317,8 @@ e:com.intellij.ui.paint.PaintUtil$RoundingMode
 - s:values():com.intellij.ui.paint.PaintUtil$RoundingMode[]
 f:com.intellij.ui.paint.PaintUtilKt
 - sf:alignToInt(java.awt.Graphics):V
+- bsf:use(java.awt.Graphics,kotlin.jvm.functions.Function1):java.lang.Object
+- bsf:useCopy(java.awt.Graphics,kotlin.jvm.functions.Function1):java.lang.Object
 - sf:withTxAndClipAligned(java.awt.Graphics,I,I,I,I,kotlin.jvm.functions.Function1):V
 e:com.intellij.ui.paint.RectanglePainter
 - java.lang.Enum
@@ -3283,6 +3347,9 @@ f:com.intellij.ui.progress.ProgressUIUtil
 - sf:INSTANCE:com.intellij.ui.progress.ProgressUIUtil
 f:com.intellij.ui.render.RenderingUtil
 - sf:ALWAYS_PAINT_SELECTION_AS_FOCUSED:com.intellij.openapi.util.Key
+- sf:CUSTOM_SELECTION_BACKGROUND:com.intellij.openapi.util.Key
+- sf:CUSTOM_SELECTION_FOREGROUND:com.intellij.openapi.util.Key
+- sf:PAINT_HOVERED_BACKGROUND:com.intellij.openapi.util.Key
 - <init>():V
 - s:getBackground(javax.swing.JList):java.awt.Color
 - s:getBackground(javax.swing.JList,Z):java.awt.Color
@@ -3307,6 +3374,8 @@ f:com.intellij.ui.render.RenderingUtil
 - s:getSelectionForeground(javax.swing.JTable):java.awt.Color
 - s:getSelectionForeground(javax.swing.JTree):java.awt.Color
 - s:isFocused(javax.swing.JComponent):Z
+- s:isHoverPaintingDisabled(javax.swing.JComponent):Z
+- s:setHoverPaintingDisabled(javax.swing.JComponent,Z):V
 a:com.intellij.ui.scale.AbstractScaleContextAware
 - com.intellij.ui.scale.ScaleContextAware
 - p:<init>(com.intellij.ui.scale.UserScaleContext):V
@@ -3443,6 +3512,8 @@ c:com.intellij.ui.scale.UserScaleContext
 - p:updateAll(com.intellij.ui.scale.UserScaleContext):Z
 com.intellij.ui.scale.UserScaleContext$UpdateListener
 - a:contextUpdated():V
+f:com.intellij.ui.svg.JsvgKt
+- sf:computeIntrinsicSize(java.lang.String,java.lang.String,F,F):kotlin.Pair
 com.intellij.ui.svg.SvgAttributePatcher
 - patchColors(java.util.Map):V
 f:com.intellij.ui.svg.SvgKt
@@ -3770,6 +3841,7 @@ f:com.intellij.util.ui.GraphicsUtil
 - s:charWidth(I,java.awt.Font):I
 - s:createAATextInfo(java.lang.Object):com.intellij.util.ui.AATextInfo
 - s:disableAAPainting(java.awt.Graphics):com.intellij.openapi.ui.GraphicsConfig
+- s:fontMetrics(java.awt.Font):java.awt.FontMetrics
 - s:isRemoteEnvironment():Z
 - s:paintWithAlpha(java.awt.Graphics,F):com.intellij.openapi.ui.GraphicsConfig
 - s:paintWithAlpha(java.awt.Graphics,F,java.lang.Runnable):V
@@ -4165,6 +4237,10 @@ f:com.intellij.util.ui.JBUI$CurrentTheme$Banner
 - sf:FOREGROUND:java.awt.Color
 - sf:INFO_BACKGROUND:java.awt.Color
 - sf:INFO_BORDER_COLOR:java.awt.Color
+- sf:INFO_MUTED_BACKGROUND:java.awt.Color
+- sf:INFO_MUTED_BORDER_COLOR:java.awt.Color
+- sf:NEUTRAL_MUTED_BACKGROUND:java.awt.Color
+- sf:NEUTRAL_MUTED_BORDER_COLOR:java.awt.Color
 - sf:SUCCESS_BACKGROUND:java.awt.Color
 - sf:SUCCESS_BORDER_COLOR:java.awt.Color
 - sf:WARNING_BACKGROUND:java.awt.Color
@@ -4272,7 +4348,6 @@ f:com.intellij.util.ui.JBUI$CurrentTheme$DefaultTabs
 - s:inactiveColoredTabBackground():java.awt.Color
 - s:inactiveUnderlineColor():java.awt.Color
 - s:underlineColor():java.awt.Color
-- s:underlineHeight():I
 - s:underlinedTabBackground():java.awt.Color
 - s:underlinedTabForeground():java.awt.Color
 com.intellij.util.ui.JBUI$CurrentTheme$DragAndDrop
@@ -4743,7 +4818,7 @@ f:com.intellij.util.ui.JBUI$CurrentTheme$Toolbar
 - s:recentProjectAvatarIconSize():I
 - s:recentProjectAvatarIconSizeKey():java.lang.String
 - s:stripeButtonArc(Z):com.intellij.util.ui.JBValue
-- s:stripeToolbarButtonIconPadding(Z,Z):java.awt.Insets
+- s:stripeToolbarButtonIconPadding(Z,Z):com.intellij.util.ui.JBInsets
 - s:stripeToolbarButtonIconSize():I
 - s:stripeToolbarButtonIconSizeKey():java.lang.String
 - s:stripeToolbarButtonSize():java.awt.Dimension
@@ -5174,11 +5249,6 @@ f:com.intellij.util.ui.TimerUtil
 - <init>():V
 - s:createNamedTimer(java.lang.String,I):javax.swing.Timer
 - s:createNamedTimer(java.lang.String,I,java.awt.event.ActionListener):javax.swing.Timer
-c:com.intellij.util.ui.TwoColorsIcon
-- com.intellij.util.ui.ColorsIcon
-- <init>(I,java.awt.Color,java.awt.Color):V
-- p:<init>(com.intellij.util.ui.TwoColorsIcon):V
-- copy():com.intellij.util.ui.TwoColorsIcon
 f:com.intellij.util.ui.UIUtil
 - sf:AQUA_SEPARATOR_BACKGROUND_COLOR:java.awt.Color
 - sf:BORDER_LINE:java.lang.String
@@ -5214,7 +5284,6 @@ f:com.intellij.util.ui.UIUtil
 - s:addUndoRedoActions(javax.swing.text.JTextComponent):V
 - s:appendColor(java.awt.Color,java.lang.StringBuilder):V
 - s:applyDeprecatedBackground(javax.swing.JComponent):V
-- s:applyRenderingHints(java.awt.Graphics):V
 - s:applyStyle(com.intellij.util.ui.UIUtil$ComponentStyle,java.awt.Component):V
 - s:assignMnemonic(java.lang.String,javax.swing.Action):V
 - s:canDisplayFocusedState(java.awt.Component):Z
@@ -5224,6 +5293,7 @@ f:com.intellij.util.ui.UIUtil
 - s:computeStringWidth(javax.swing.JComponent,java.lang.String):I
 - s:computeTextComponentMinimumSize(I,java.lang.String,java.awt.FontMetrics):I
 - s:computeTextComponentMinimumSize(I,java.lang.String,java.awt.FontMetrics,I):I
+- s:computeTextComponentMinimumSize(I,java.lang.String,java.awt.FontMetrics,I,I,java.lang.String):I
 - s:configureNumericFormattedTextField(javax.swing.JFormattedTextField):V
 - s:convertToLabel(javax.swing.JEditorPane):V
 - s:createImage(I,I,I):java.awt.image.BufferedImage
@@ -5655,6 +5725,7 @@ f:com.intellij.util.ui.accessibility.AccessibleContextUtil
 - sf:combineAccessibleStrings(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String):java.lang.String
 - sf:getCombinedDescription(java.awt.Component,java.lang.String,java.awt.Component):java.lang.String
 - sf:getCombinedDescription(java.awt.Component,java.lang.String,java.awt.Component,java.lang.String,java.awt.Component):java.lang.String
+- sf:getCombinedDescription(java.lang.String,java.awt.Component[]):java.lang.String
 - sf:getCombinedName(java.awt.Component,java.lang.String,java.awt.Component):java.lang.String
 - sf:getCombinedName(java.awt.Component,java.lang.String,java.awt.Component,java.lang.String,java.awt.Component):java.lang.String
 - sf:getCombinedName(java.lang.String,java.awt.Component[]):java.lang.String
@@ -5672,6 +5743,7 @@ f:com.intellij.util.ui.accessibility.AccessibleContextUtil
 - sf:setParent(java.awt.Component,java.awt.Component):V
 f:com.intellij.util.ui.accessibility.ScreenReader
 - sf:ACCESS_BRIDGE:java.lang.String
+- sf:ASSISTIVE_TECHNOLOGIES_PROPERTY:java.lang.String
 - sf:ATK_WRAPPER:java.lang.String
 - sf:SCREEN_READER_ACTIVE_PROPERTY:java.lang.String
 - <init>():V

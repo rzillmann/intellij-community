@@ -1,10 +1,11 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins;
 
 import com.intellij.ide.plugins.marketplace.ModuleDependency;
 import com.intellij.ide.plugins.marketplace.PluginContentModule;
 import com.intellij.ide.plugins.marketplace.PluginModule;
 import com.intellij.ide.plugins.marketplace.PluginReviewComment;
+import com.intellij.ide.plugins.newui.PluginUiModel;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.FUSEventSource;
 import com.intellij.openapi.util.NlsSafe;
@@ -27,6 +28,7 @@ public final class PluginNode implements IdeaPluginDescriptor {
   private static final DecimalFormat K_FORMAT = new DecimalFormat("###.#K");
   private static final DecimalFormat M_FORMAT = new DecimalFormat("###.#M");
 
+  @ApiStatus.Internal
   public enum Status {
     UNKNOWN, INSTALLED, DOWNLOADED, DELETED
   }
@@ -68,7 +70,6 @@ public final class PluginNode implements IdeaPluginDescriptor {
   private @NlsSafe String myRepositoryName;
   private String myInstalledVersion;
   private String myRating;
-  private boolean myIncomplete;
   private List<String> myTags;
   private String externalUpdateId;
   private String externalPluginId;
@@ -285,10 +286,12 @@ public final class PluginNode implements IdeaPluginDescriptor {
     this.sinceBuild = sinceBuild;
   }
 
+  @ApiStatus.Internal
   public Status getStatus() {
     return myStatus;
   }
 
+  @ApiStatus.Internal
   public void setStatus(Status status) {
     myStatus = status;
   }
@@ -440,22 +443,6 @@ public final class PluginNode implements IdeaPluginDescriptor {
            null;
   }
 
-  /**
-   * @deprecated Use {@link #setDependencies(List)} instead
-   */
-  @Deprecated(forRemoval = true)
-  public void setDepends(@NotNull List<PluginId> depends, PluginId @Nullable [] optionalDependencies) {
-    myDependencies = new ArrayList<>();
-    for (PluginId id : depends) {
-      myDependencies.add(new PluginNodeDependency(id, false));
-    }
-    if (optionalDependencies != null) {
-      for (PluginId dependency : optionalDependencies) {
-        myDependencies.add(new PluginNodeDependency(dependency, true));
-      }
-    }
-  }
-
   public void setDependencies(@NotNull List<? extends IdeaPluginDependency> dependencies) {
     myDependencies = new ArrayList<>(dependencies);
   }
@@ -589,16 +576,19 @@ public final class PluginNode implements IdeaPluginDescriptor {
     return null;
   }
 
+  /// @deprecated obsolete; always `false`
+  @Deprecated(forRemoval = true)
+  @ApiStatus.Internal
   public boolean isIncomplete() {
-    return myIncomplete;
+    return false;
   }
 
-  public void setIncomplete(boolean incomplete) {
-    myIncomplete = incomplete;
-  }
+  /// @deprecated obsolete; no-op
+  @Deprecated(forRemoval = true)
+  public void setIncomplete(boolean ignored) { }
 
   public boolean detailsLoaded() {
-    return externalPluginId == null || externalUpdateId == null || description != null;
+    return PluginUiModel.areDetailsLoaded(externalPluginId, externalUpdateId, description);
   }
 
   @ApiStatus.Internal

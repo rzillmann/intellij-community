@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.SpecifyExplicitLambdaSignatureIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.SpecifyExplicitLambdaSignatureIntention

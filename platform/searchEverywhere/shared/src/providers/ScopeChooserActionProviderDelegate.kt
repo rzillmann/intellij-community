@@ -2,20 +2,24 @@
 package com.intellij.platform.searchEverywhere.providers
 
 import com.intellij.ide.actions.searcheverywhere.AbstractGotoSEContributor
-import com.intellij.ide.actions.searcheverywhere.FilesTabSEContributor
 import com.intellij.ide.actions.searcheverywhere.FilesTabSEContributor.Companion.unwrapFilesTabContributorIfPossible
 import com.intellij.ide.actions.searcheverywhere.ScopeChooserAction
 import com.intellij.ide.util.scopeChooser.ScopeDescriptor
 import com.intellij.ide.util.scopeChooser.ScopeIdMapper
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.project.Project
 import com.intellij.platform.scopes.SearchScopeData
 import com.intellij.platform.scopes.SearchScopesInfo
+import com.intellij.platform.searchEverywhere.providers.target.SeScopeById
+import com.intellij.platform.searchEverywhere.providers.target.SeScopeByIdMap
 import com.intellij.platform.searchEverywhere.utils.SuspendLazyProperty
 import com.intellij.platform.searchEverywhere.utils.suspendLazy
+import com.intellij.psi.PsiElement
+import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.search.GlobalSearchScope
 import org.jetbrains.annotations.ApiStatus
-import java.util.UUID
+import org.jetbrains.annotations.Nls
 
 @ApiStatus.Internal
 class ScopeChooserActionProviderDelegate private constructor(private val contributorWrapper: SeAsyncContributorWrapper<Any>) {
@@ -29,7 +33,7 @@ class ScopeChooserActionProviderDelegate private constructor(private val contrib
   private val scopeById: SuspendLazyProperty<SeScopeById> =
     suspendLazy {
       contributorWrapper.contributor.unwrapFilesTabContributorIfPossible()?.let { filesTabContributor ->
-        SeScopeByIdFiles(filesTabContributor)
+        SeScopeByIdFiles(filesTabContributor.project, filesTabContributor.psiContext)
       }
       ?: searchScopesInfoWithIds.getValue()?.second
       ?: SeScopeByIdMap(emptyMap(), null, null)
@@ -47,7 +51,7 @@ class ScopeChooserActionProviderDelegate private constructor(private val contrib
       scopeChooserAction.scopesWithSeparators
     }.mapNotNull { scope ->
       val key = scope.displayName?.let {
-        "${UUID.randomUUID()}$SCOPE_ID_SEPARATOR${ScopeIdMapper.instance.getScopeSerializationId(it)}"
+        SeScopeById.generateScopeId(it)
       } ?: return@mapNotNull null
 
       val data = SearchScopeData.from(scope, key)
@@ -85,6 +89,11 @@ class ScopeChooserActionProviderDelegate private constructor(private val contrib
     applyScope(scope, isAutoTogglePossible)
   }
 
+  suspend fun applyScopeByName(scopeName: @Nls String, isAutoTogglePossible: Boolean) {
+    val scopeId = searchScopesInfo.getValue()?.scopes?.firstOrNull { it.name == scopeName }?.scopeId ?: return
+    applyScope(scopeId, isAutoTogglePossible)
+  }
+
   suspend fun applyScope(scopeId: String?, isAutoTogglePossible: Boolean) {
     if (scopeId == null) return
     val scope = scopeById.getValue()[scopeId] ?: return
@@ -108,40 +117,23 @@ class ScopeChooserActionProviderDelegate private constructor(private val contrib
   }
 }
 
-private const val SCOPE_ID_SEPARATOR = '_'
-
-private interface SeScopeById {
-  operator fun get(isEverywhere: Boolean): ScopeDescriptor?
-  operator fun get(scopeId: String): ScopeDescriptor?
-}
-
-private class SeScopeByIdMap(
-  private val scopeIdToScope: Map<String, ScopeDescriptor>,
-  private val everywhereScopeId: String?,
-  private val projectScopeId: String?,
-) : SeScopeById {
-  override fun get(isEverywhere: Boolean): ScopeDescriptor? =
-    (if (isEverywhere) everywhereScopeId else projectScopeId)?.let { scopeIdToScope[it] }
-
-  override fun get(scopeId: String): ScopeDescriptor? = scopeIdToScope[scopeId]
-}
-
-private class SeScopeByIdFiles(filesContributor: FilesTabSEContributor): SeScopeById {
+@ApiStatus.Internal
+class SeScopeByIdFiles(val project: Project, val psiContext: SmartPsiElementPointer<PsiElement?>?): SeScopeById {
   private val scopes = runReadActionBlocking {
-    AbstractGotoSEContributor.createScopes(filesContributor.project, filesContributor.psiContext).mapNotNull {
+    AbstractGotoSEContributor.createScopes(project, psiContext).mapNotNull {
       val name = it.displayName ?: return@mapNotNull null
       ScopeIdMapper.instance.getScopeSerializationId(name) to it
     }.toMap()
   }
 
-  private val projectScopeId: String = GlobalSearchScope.projectScope(filesContributor.project).displayName.let {
+  private val projectScopeId: String = GlobalSearchScope.projectScope(project).displayName.let {
     ScopeIdMapper.instance.getScopeSerializationId(it)
   }
 
-  private val everywhereScopeId: String = GlobalSearchScope.everythingScope(filesContributor.project).displayName.let {
+  private val everywhereScopeId: String = GlobalSearchScope.everythingScope(project).displayName.let {
     ScopeIdMapper.instance.getScopeSerializationId(it)
   }
 
   override fun get(isEverywhere: Boolean): ScopeDescriptor? = (if (isEverywhere) everywhereScopeId else projectScopeId).let { scopes[it] }
-  override fun get(scopeId: String): ScopeDescriptor? = scopes[scopeId.substringAfter(SCOPE_ID_SEPARATOR)]
+  override fun get(scopeId: String): ScopeDescriptor? = scopes[SeScopeById.extractSerializationId(scopeId)]
 }

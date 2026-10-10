@@ -10,7 +10,7 @@ import java.io.File
 
 abstract class AbstractMultiModuleRenameTest : KotlinMultiFileTestCase() {
 
-    override fun getTestRoot(): String = "/refactoring/renameMultiModule/"
+    override fun getTestRoot(): String = "/renameMultiModule/"
     override fun getTestDataDirectory() = IDEA_TEST_DATA_DIR
 
     fun doTest(path: String) {
@@ -18,7 +18,7 @@ abstract class AbstractMultiModuleRenameTest : KotlinMultiFileTestCase() {
 
         val file = renameParamsObject.getString("file")
         val newName = renameParamsObject.getString("newName")
-        val isEnabled = renameParamsObject.get("enabledIn${pluginMode.name}")?.asBoolean != false
+        val isEnabled = renameParamsObject.get("enabledInK2")?.asBoolean != false
 
         isMultiModule = true
 

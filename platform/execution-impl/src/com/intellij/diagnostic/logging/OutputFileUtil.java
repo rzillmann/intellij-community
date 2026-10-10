@@ -8,10 +8,11 @@ import com.intellij.execution.filters.HyperlinkInfo;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.process.ProcessListener;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.execution.process.ProcessOutputTypes;
 import com.intellij.execution.ui.ConsoleView;
 import com.intellij.execution.ui.ExecutionConsole;
-import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
@@ -19,7 +20,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -62,7 +63,7 @@ public final class OutputFileUtil {
         private PrintStream myOutput;
         @Override
         public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
-          if (configuration.collectOutputFromProcessHandler() && myOutput != null && outputType != ProcessOutputTypes.SYSTEM) {
+          if (configuration.collectOutputFromProcessHandler() && myOutput != null && !ProcessOutputType.isSystem(outputType)) {
             myOutput.print(event.getText());
           }
         }
@@ -102,11 +103,11 @@ public final class OutputFileUtil {
           public void navigate(@NotNull Project project) {
             final VirtualFile file =
               WriteAction
-                .compute(() -> LocalFileSystem.getInstance().refreshAndFindFileByPath(FileUtil.toSystemIndependentName(filePath)));
+                .compute(() -> StandardFileSystems.local().refreshAndFindFileByPath(FileUtil.toSystemIndependentName(filePath)));
 
             if (file != null) {
               file.refresh(false, false);
-              ApplicationManager.getApplication().runReadAction(() -> {
+              ReadAction.runBlocking(() -> {
                 FileEditorManager.getInstance(project).openTextEditor(new OpenFileDescriptor(project, file), true);
               });
             }

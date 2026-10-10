@@ -16,7 +16,10 @@ class McpToolFilterSettingsTest {
   @AfterEach
   fun tearDown() {
     // Reset filter to default after each test
-    McpToolFilterSettings.getInstance().toolsFilter = McpToolFilterSettings.DEFAULT_FILTER
+    McpToolFilterSettings.getInstance().apply {
+      toolsFilter = McpToolFilterSettings.DEFAULT_FILTER
+      invocationMode = McpSessionInvocationMode.DIRECT
+    }
   }
 
   @Test
@@ -26,8 +29,8 @@ class McpToolFilterSettingsTest {
     val tools = McpServerService.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
-    assertThat(tools).anyMatch { it.descriptor.name == "get_file_text_by_path" }
-    assertThat(tools).anyMatch { it.descriptor.name == "replace_text_in_file" }
+    assertThat(tools).anyMatch { it.descriptor.name == "read_file" }
+    assertThat(tools).anyMatch { it.descriptor.name == "apply_patch" }
   }
 
   @Test
@@ -47,19 +50,19 @@ class McpToolFilterSettingsTest {
   @Test
   fun `filter excludes specific tool`() {
     // Allow all, then exclude specific tool
-    McpToolFilterSettings.getInstance().toolsFilter = "*,-*.get_file_text_by_path"
+    McpToolFilterSettings.getInstance().toolsFilter = "*,-*.read_file"
 
     val tools = McpServerService.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
-    assertThat(tools).noneMatch { it.descriptor.name == "get_file_text_by_path" }
-    assertThat(tools).anyMatch { it.descriptor.name == "replace_text_in_file" }
+    assertThat(tools).noneMatch { it.descriptor.name == "read_file" }
+    assertThat(tools).anyMatch { it.descriptor.name == "apply_patch" }
   }
 
   @Test
   fun `complex filter excludes all then includes package then excludes specific tool`() {
-    // Exclude all, include general package, then exclude get_file_text_by_path
-    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.get_file_text_by_path"
+    // Exclude all, include general package, then exclude read_file
+    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.read_file"
 
     val tools = McpServerService.getInstance().getMcpTools()
 
@@ -68,9 +71,9 @@ class McpToolFilterSettingsTest {
     tools.forEach { tool ->
       assertThat(tool.descriptor.fullyQualifiedName).startsWith("com.intellij.mcpserver.toolsets.general.")
     }
-    // But not get_file_text_by_path
-    assertThat(tools).noneMatch { it.descriptor.name == "get_file_text_by_path" }
-    assertThat(tools).anyMatch { it.descriptor.name == "replace_text_in_file" }
+    // But not read_file
+    assertThat(tools).noneMatch { it.descriptor.name == "read_file" }
+    assertThat(tools).anyMatch { it.descriptor.name == "apply_patch" }
   }
 
   @Test
@@ -79,20 +82,27 @@ class McpToolFilterSettingsTest {
 
     val tools = McpServerService.getInstance().getMcpTools()
 
-    assertThat(tools).isEmpty()
+    // Router tool (execute_tool) is always available
+    assertThat(tools).hasSize(1)
+    assertThat(tools).allMatch { it.descriptor.name == "execute_tool" }
   }
 
   @Test
-  fun `filter includes only TextToolset tools`() {
-    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.TextToolset.*"
+  fun `filter includes only PatchToolset tools`() {
+    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.PatchToolset.*"
 
     val tools = McpServerService.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     tools.forEach { tool ->
-      assertThat(tool.descriptor.fullyQualifiedName).startsWith("com.intellij.mcpserver.toolsets.general.TextToolset.")
+      val isRouterTool = tool.descriptor.name == "execute_tool"
+      val isPatchToolsetTool = tool.descriptor.fullyQualifiedName.startsWith("com.intellij.mcpserver.toolsets.general.PatchToolset.")
+      assertThat(isRouterTool || isPatchToolsetTool).isTrue()
     }
-    assertThat(tools).anyMatch { it.descriptor.name == "get_file_text_by_path" }
+    // Router tool (execute_tool) is always available, plus PatchToolset tool
+    assertThat(tools).hasSize(2)
+    assertThat(tools).anyMatch { it.descriptor.name == "execute_tool" }
+    assertThat(tools).anyMatch { it.descriptor.name == "apply_patch" }
   }
 
   @Test
@@ -101,26 +111,41 @@ class McpToolFilterSettingsTest {
     // 1. Start with all tools allowed
     // 2. Exclude all
     // 3. Include general package
-    // 4. Exclude get_file_text_by_path
-    // 5. Include get_file_text_by_path again (should be present in final result)
-    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.get_file_text_by_path,+*.get_file_text_by_path"
+    // 4. Exclude read_file
+    // 5. Include read_file again (should be present in final result)
+    McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.read_file,+*.read_file"
 
     val tools = McpServerService.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
-    assertThat(tools).anyMatch { it.descriptor.name == "get_file_text_by_path" }
+    assertThat(tools).anyMatch { it.descriptor.name == "read_file" }
   }
 
   @Test
   fun `filter with spaces is trimmed correctly`() {
     // Test that spaces around commas are handled correctly
-    McpToolFilterSettings.getInstance().toolsFilter = "-*, +com.intellij.mcpserver.toolsets.general.TextToolset.*"
+    McpToolFilterSettings.getInstance().toolsFilter = "-*, +com.intellij.mcpserver.toolsets.general.PatchToolset.*"
 
     val tools = McpServerService.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     tools.forEach { tool ->
-      assertThat(tool.descriptor.fullyQualifiedName).startsWith("com.intellij.mcpserver.toolsets.general.TextToolset.")
+      val isRouterTool = tool.descriptor.name == "execute_tool"
+      val isPatchToolsetTool = tool.descriptor.fullyQualifiedName.startsWith("com.intellij.mcpserver.toolsets.general.PatchToolset.")
+      assertThat(isRouterTool || isPatchToolsetTool).isTrue()
     }
   }
+
+  @Test
+  fun `invocation mode defaults to direct`() {
+    assertThat(McpToolFilterSettings.getInstance().invocationMode).isEqualTo(McpSessionInvocationMode.DIRECT)
+  }
+
+  @Test
+  fun `invocation mode can be switched to router`() {
+    McpToolFilterSettings.getInstance().invocationMode = McpSessionInvocationMode.VIA_ROUTER
+
+    assertThat(McpToolFilterSettings.getInstance().invocationMode).isEqualTo(McpSessionInvocationMode.VIA_ROUTER)
+  }
+
 }

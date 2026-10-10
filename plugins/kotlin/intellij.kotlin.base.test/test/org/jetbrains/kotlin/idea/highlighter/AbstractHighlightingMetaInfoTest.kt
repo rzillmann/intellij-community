@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.idea.base.test.InTextDirectivesUtils
 import org.jetbrains.kotlin.idea.base.test.ensureFilesResolved
 import org.jetbrains.kotlin.idea.test.Directives
 import org.jetbrains.kotlin.idea.test.KotlinMultiFileLightCodeInsightFixtureTestCase
+import org.jetbrains.kotlin.idea.test.configureRegistryAndRun
 import org.jetbrains.kotlin.idea.test.kmp.KMPProjectDescriptorTestUtilities
 import org.jetbrains.kotlin.idea.test.kmp.KMPTest
 import org.jetbrains.kotlin.idea.test.withCustomCompilerOptions
@@ -23,10 +24,6 @@ abstract class AbstractHighlightingMetaInfoTest : KotlinMultiFileLightCodeInsigh
     override fun doMultiFileTest(files: List<PsiFile>, globalDirectives: Directives) {
         val expectedHighlighting = dataFile().getExpectedHighlightingFile()
         val psiFile = files.first()
-
-        if (!isFirPlugin && psiFile is KtFile && psiFile.isScript()) {
-            updateScriptDependencies(psiFile)
-        }
 
         if (this is KMPTest) {
             runReadAction { KMPProjectDescriptorTestUtilities.validateTest(files, testPlatform) }
@@ -47,21 +44,23 @@ abstract class AbstractHighlightingMetaInfoTest : KotlinMultiFileLightCodeInsigh
 
         runInEdtAndWait {
             withCustomCompilerOptions(psiFile.text, project, module) {
-                val directory = psiFile.parent!!
-                directory.withImplicitPackagePrefix(implicitPackagePrefix) {
-                    if (psiFile is KtFile) {
-                        ensureFilesResolved(psiFile)
+                configureRegistryAndRun(project, psiFile.text) {
+                    val directory = psiFile.parent!!
+                    directory.withImplicitPackagePrefix(implicitPackagePrefix) {
+                        if (psiFile is KtFile) {
+                            ensureFilesResolved(psiFile)
+                        }
+                        checkHighlighting(psiFile, expectedHighlighting, globalDirectives, project)
                     }
-                    checkHighlighting(psiFile, expectedHighlighting, globalDirectives, project)
                 }
             }
         }
     }
 
-    protected open fun updateScriptDependencies(psiFile: KtFile) {}
-
     protected fun File.getExpectedHighlightingFile(suffix: String = highlightingFileNameSuffix(this)): File {
-        return resolveSibling("$name.$suffix")
+        val expectedFile = resolveSibling("$name.$suffix")
+        val testPlatform = (this@AbstractHighlightingMetaInfoTest as? KMPTest)?.testPlatform ?: return expectedFile
+        return KMPTest.withPlatformExtension(expectedFile.toPath(), testPlatform).toFile()
     }
 
     protected open fun highlightingFileNameSuffix(ktFilePath: File): String = HIGHLIGHTING_EXTENSION

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.util.registry.Registry
@@ -9,15 +10,25 @@ import org.jetbrains.annotations.ApiStatus
 @ApiStatus.Experimental
 object PyNumericTowerUtil {
 
-  private val ALLOWED_CLASSES: List<String> = listOf(PyNames.TYPE_FLOAT, PyNames.TYPE_COMPLEX)
+  private val ALLOWED_CLASSES: List<String> = listOf(PyNames.FQN.FLOAT, PyNames.FQN.COMPLEX)
 
   @JvmStatic
   val isEnabled: Boolean get() = Registry.`is`("python.numeric.tower.type")
 
   @JvmStatic
   fun enrich(type: PyType?): PyType? {
+    PyAnyType.validate(type)
     if (!isEnabled) return type
-    return type.toStream().map(::expand).collect(PyTypeUtil.toUnion(type))
+    if (type is PyCompositeType) {
+      val mappedMembers = type.members.map { typeArg -> expand(typeArg) }
+      return when (type) {
+        is PyUnionType -> PyUnionType.unionOrUnknown(mappedMembers)
+        is PyIntersectionType -> PyIntersectionType.intersectionOrTop(mappedMembers)
+        is PyUnsafeUnionType -> PyUnsafeUnionType.unsafeUnion(mappedMembers)
+        else -> throw IllegalStateException("Unknown type: ${type.name}")
+      }
+    }
+    return expand(type)
   }
 
 
@@ -32,10 +43,10 @@ object PyNumericTowerUtil {
     val intType = PyBuiltinCache.getInstance(source).intType
 
     val members = when (classQName) {
-      PyNames.TYPE_FLOAT -> listOf(floatType, intType)
-      PyNames.TYPE_COMPLEX -> listOf(PyBuiltinCache.getInstance(source).complexType, floatType, intType)
+      PyNames.FQN.FLOAT -> listOf(floatType, intType)
+      PyNames.FQN.COMPLEX -> listOf(PyBuiltinCache.getInstance(source).complexType, floatType, intType)
       else -> throw IllegalStateException("Not a numeric tower type: $classQName")
     }
-    return PyUnionType.union(members)
+    return PyUnionType.unionOrUnknown(members)
   }
 }

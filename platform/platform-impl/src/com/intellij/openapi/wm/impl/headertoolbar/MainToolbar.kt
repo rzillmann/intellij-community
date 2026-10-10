@@ -22,7 +22,6 @@ import com.intellij.openapi.actionSystem.ActionGroupWrapper
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionToolbar
-import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.AnActionWrapper
@@ -39,17 +38,16 @@ import com.intellij.openapi.actionSystem.impl.PresentationFactory
 import com.intellij.openapi.actionSystem.toolbarLayout.CompressingLayoutStrategy
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.application.impl.InternalUICustomization
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.keymap.impl.ui.ActionsTreeUtil
-import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.util.SystemInfoRt
-import com.intellij.openapi.wm.ex.ProjectFrameActionExclusionService
+import com.intellij.openapi.wm.ex.ProjectFrameTypeService
 import com.intellij.openapi.wm.impl.IdeBackgroundUtil
 import com.intellij.openapi.wm.impl.ToolbarComboButton
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil
@@ -69,6 +67,8 @@ import com.intellij.ui.UIBundle
 import com.intellij.ui.WindowMoveListener
 import com.intellij.ui.components.panels.HorizontalLayout
 import com.intellij.ui.mac.touchbar.TouchbarSupport
+import com.intellij.util.asDisposable
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.ui.JBInsets
 import com.intellij.util.ui.JBUI
@@ -145,6 +145,7 @@ class MainToolbar(
   private val flavor: MainToolbarFlavor
   private val widthCalculationListeners = mutableSetOf<ToolbarWidthCalculationListener>()
   private val cachedWidths by lazy { ConcurrentHashMap<String, Int>() }
+  private val focusSupport = MainToolbarFocusSupport(toolbar = this, parentDisposable = coroutineScope.asDisposable())
 
   init {
     this.background = background
@@ -155,6 +156,7 @@ class MainToolbar(
     else {
       DefaultMainToolbarFlavor
     }
+    focusSupport.install()
     showingScope("Main toolbar update") {
       ApplicationManager.getApplication().messageBus.connect(this).subscribe(LafManagerListener.TOPIC, LafManagerListener {
         updateToolbarActions()
@@ -193,6 +195,12 @@ class MainToolbar(
     return components.filterIsInstance<ActionToolbar>().sumOf { it.component.preferredSize.width} + 4 * JBUI.scale(layoutGap)
   }
 
+  internal fun focusFirstItem() = focusSupport.focusFirstItem()
+
+  internal fun getFocusableItems(): List<Component> = focusSupport.getFocusableAndEnabledItems()
+
+  internal fun restoreFocusToPreviousComponent() = focusSupport.restoreFocusToPreviousComponent()
+
   private fun updateToolbarActions() {
     for (component in components) {
       if (component is ActionToolbarImpl) {
@@ -213,7 +221,7 @@ class MainToolbar(
       CustomizationUtil.createToolbarCustomizationHandler(it, MAIN_TOOLBAR_ID, this, ActionPlaces.MAIN_TOOLBAR)
     }
 
-    val widgets = withContext(Dispatchers.EDT) {
+    val widgets = withContext(Dispatchers.UiWithModelAccess) {
       removeAll()
 
       flavor.addWidget()
@@ -224,6 +232,7 @@ class MainToolbar(
       for ((widget, position) in widgets) {
         addWidget(widget = widget.component, parent = this@MainToolbar, position = position)
       }
+      focusSupport.registerComponent(this@MainToolbar)
 
       customizationGroupPopupHandler?.let { installClickListener(popupHandler = it, customTitleBar = customTitleBar) }
       widgets
@@ -377,18 +386,22 @@ class MainToolbar(
     if (accessibleContext == null) {
       accessibleContext = AccessibleMainToolbar()
     }
-    accessibleContext.accessibleName = if (ExperimentalUI.isNewUI() && UISettings.getInstance().mainMenuDisplayMode == MainMenuDisplayMode.SEPARATE_TOOLBAR) {
-      UIBundle.message("main.toolbar.accessible.group.name")
-    }
-    else {
-      ""
-    }
     return accessibleContext
   }
 
   @Suppress("RedundantInnerClassModifier")
   private inner class AccessibleMainToolbar : AccessibleJPanel() {
     override fun getAccessibleRole(): AccessibleRole = AccessibilityUtils.GROUPED_ELEMENTS
+
+    override fun getAccessibleName(): String {
+      if (!ExperimentalUI.isNewUI()) {
+        return ""
+      }
+
+      val shortcut = KeymapUtil.getFirstKeyboardShortcutText("FocusMainToolbar")
+      return if (shortcut.isNotEmpty()) UIBundle.message("main.toolbar.accessible.group.name.with.shortcut", shortcut)
+      else UIBundle.message("main.toolbar.accessible.group.name")
+    }
   }
 }
 
@@ -548,7 +561,7 @@ private suspend fun computeMainActionGroups(
   customActionSchema: CustomActionsSchema,
   projectFrameTypeId: String? = null,
 ): List<Pair<ActionGroup, HorizontalLayout.Group>> {
-  val excludedActionIds = serviceAsync<ProjectFrameActionExclusionService>().getExcludedActionIds(projectFrameTypeId, ActionPlaces.MAIN_TOOLBAR)
+  val excludedActionIds = serviceAsync<ProjectFrameTypeService>().getExcludedActionIds(projectFrameTypeId, ActionPlaces.MAIN_TOOLBAR)
   val result = ArrayList<Pair<ActionGroup, HorizontalLayout.Group>>(3)
   for (info in getMainToolbarGroups()) {
     customActionSchema.getCorrectedActionAsync(info.id, info.name)?.let { actionGroup ->
@@ -566,7 +579,7 @@ internal fun blockingComputeMainActionGroups(
   customActionSchema: CustomActionsSchema,
   projectFrameTypeId: String? = null,
 ): List<Pair<ActionGroup, HorizontalLayout.Group>> {
-  val excludedActionIds = service<ProjectFrameActionExclusionService>().getExcludedActionIds(projectFrameTypeId, ActionPlaces.MAIN_TOOLBAR)
+  val excludedActionIds = service<ProjectFrameTypeService>().getExcludedActionIds(projectFrameTypeId, ActionPlaces.MAIN_TOOLBAR)
   return getMainToolbarGroups()
     .mapNotNull { info ->
       customActionSchema.getCorrectedAction(info.id, info.name)?.let { actionGroup ->
@@ -614,7 +627,8 @@ private fun getMainToolbarGroups(): Sequence<GroupInfo> {
   )
 }
 
-internal fun isDarkHeader(): Boolean = ColorUtil.isDark(JBColor.namedColor("MainToolbar.background"))
+@Internal
+fun isDarkHeader(): Boolean = ColorUtil.isDark(JBColor.namedColor("MainToolbar.background"))
 
 private fun adjustIconForHeader(icon: Icon): Icon = IconLoader.getDarkIcon(icon = icon, dark = isDarkHeader())
 
@@ -642,31 +656,31 @@ private class HeaderIconUpdater {
 
 private data class GroupInfo(@JvmField val id: String, @JvmField val name: String, @JvmField val align: HorizontalLayout.Group)
 
-@Suppress("HardCodedStringLiteral", "ActionPresentationInstantiatedInCtor")
-internal class RemoveMainToolbarActionsAction private constructor() : DumbAwareAction("Remove Actions From Main Toolbar") {
-  override fun actionPerformed(e: AnActionEvent) {
-    val schema = CustomActionsSchema.getInstance()
-    val groups = blockingComputeMainActionGroups(schema)
+/**
+ * Removes all actions from the groups of the main toolbar in the customization schema.
+ */
+@Internal
+@RequiresEdt
+fun removeAllMainToolbarActions() {
+  val schema = CustomActionsSchema.getInstance()
+  val groups = blockingComputeMainActionGroups(schema)
 
-    val mainToolbarName = schema.getDisplayName(MAIN_TOOLBAR_ID)!!
-    val mainToolbarPath = listOf("root", mainToolbarName)
+  val mainToolbarName = schema.getDisplayName(MAIN_TOOLBAR_ID)!!
+  val mainToolbarPath = listOf("root", mainToolbarName)
 
-    for (group in groups) {
-      val actionsToRemove = group.first.getChildren(null)
-      if (actionsToRemove.isNotEmpty()) {
-        val actionManager = ActionManager.getInstance()
-        val fromPath = ArrayList(mainToolbarPath + group.first.templatePresentation.text)
-        for (action in actionsToRemove) {
-          val actionId = actionManager.getId(action)
-          schema.addAction(ActionUrl(fromPath, actionId, ActionUrl.DELETED, 0))
-        }
+  for (group in groups) {
+    val actionsToRemove = group.first.getChildren(null)
+    if (actionsToRemove.isNotEmpty()) {
+      val actionManager = ActionManager.getInstance()
+      val fromPath = ArrayList(mainToolbarPath + group.first.templatePresentation.text)
+      for (action in actionsToRemove) {
+        val actionId = actionManager.getId(action)
+        schema.addAction(ActionUrl(fromPath, actionId, ActionUrl.DELETED, 0))
       }
     }
-
-    schemaChanged()
   }
 
-  override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+  schemaChanged()
 }
 
 private fun schemaChanged() {

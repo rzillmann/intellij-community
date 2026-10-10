@@ -10,8 +10,11 @@ import org.jetbrains.annotations.ApiStatus
  * disposed when the breakpoint is disposed (via coroutine scope cancellation).
  *
  * The [breakpointChanged] method is called whenever the breakpoint's state changes,
- * allowing the attachment to react to changes (e.g., create/dispose UI components
- * based on breakpoint traits).
+ * including breakpoint creation, allowing the attachment to react to changes
+ * (e.g., create/dispose UI components based on breakpoint traits).
+ *
+ * NOTE: attachments react to existing breakpoint changes only after "Done" is pressed
+ * in the breakpoint settings dialog.
  */
 @ApiStatus.Internal
 interface XBreakpointAttachment {
@@ -21,7 +24,23 @@ interface XBreakpointAttachment {
   val breakpoint: XBreakpointProxy
 
   /**
-   * Called when the breakpoint's state changes (including creation).
+   * Called when the breakpoint's state changes:
+   * - Breakpoint changes via the "Edit Breakpoint" popup
+   * - State-changing interactions via gutter (drag-and-drop, enable, disable)
    */
   fun breakpointChanged()
+
+  /**
+   * Called before the breakpoint proxy is disposed because the breakpoint was removed.
+   * This is not called when the frontend model is cleared during state reset.
+   */
+  fun breakpointRemoved() {}
+}
+
+/**
+ * Optional capability for breakpoint proxies that own attachments.
+ */
+@ApiStatus.Internal
+interface XBreakpointAttachmentNotifier {
+  fun notifyBreakpointAttachments()
 }

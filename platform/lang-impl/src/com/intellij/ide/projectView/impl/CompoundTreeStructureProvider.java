@@ -11,7 +11,7 @@ import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.util.containers.ContainerUtil;
-import one.util.streamex.StreamEx;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -21,6 +21,7 @@ import java.util.Objects;
 /**
  * This class is intended to combine all providers for batch usages.
  */
+@ApiStatus.Internal
 public final class CompoundTreeStructureProvider implements TreeStructureProvider {
   private static final Key<TreeStructureProvider> KEY = Key.create("TreeStructureProvider");
   private static final Logger LOG = Logger.getInstance(CompoundTreeStructureProvider.class);
@@ -52,7 +53,7 @@ public final class CompoundTreeStructureProvider implements TreeStructureProvide
         children = provider.modify(parent, children, settings);
         if (ContainerUtil.exists(children, Objects::isNull)) {
           LOG.warn("null child provided by " + provider);
-          children = StreamEx.of(children).nonNull().toImmutableList();
+          children = children.stream().filter(Objects::nonNull).toList();
         }
       }
       catch (IndexNotReadyException exception) {

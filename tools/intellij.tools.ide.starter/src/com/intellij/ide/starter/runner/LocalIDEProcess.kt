@@ -5,12 +5,13 @@ import com.intellij.ide.starter.ci.teamcity.TeamCityCIServer
 import com.intellij.ide.starter.models.IDEStartResult
 import com.intellij.ide.starter.models.VMOptions
 import com.intellij.ide.starter.process.ProcessInfo.Companion.toProcessInfo
+import com.intellij.ide.starter.process.exec.ExecOutputRedirect
 import com.intellij.ide.starter.process.exec.ExecTimeoutException
 import com.intellij.ide.starter.process.exec.ProcessExecutor
 import com.intellij.ide.starter.process.getIdeProcessIdWithRetry
 import com.intellij.ide.starter.profiler.ProfilerType
 import com.intellij.ide.starter.report.ErrorReporter
-import com.intellij.ide.starter.report.FailureDetailsOnCI
+import com.intellij.ide.starter.report.DetailsOnCI
 import com.intellij.ide.starter.report.TimeoutAnalyzer
 import com.intellij.ide.starter.runner.events.IdeAfterLaunchEvent
 import com.intellij.ide.starter.runner.events.IdeBeforeKillEvent
@@ -30,7 +31,10 @@ import kotlinx.coroutines.runInterruptible
 import java.io.Closeable
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.measureTime
+import kotlin.io.path.writeText
+import kotlin.time.measureTimedValue
+
+private const val IDE_PROCESS_STDERR_FILE_NAME = "ide-process-stderr.log"
 
 class LocalIDEProcess : IDEProcess {
   override suspend fun run(runContext: IDERunContext): IDEStartResult {
@@ -44,13 +48,14 @@ class LocalIDEProcess : IDEProcess {
       val stderr = getStderr()
       var ideProcessId: Long? = null
       var isRunSuccessful = true
-      val ciFailureDetails = FailureDetailsOnCI.instance.getLinkToCIArtifacts(this)?.let { "Link on CI artifacts ${it}" }
+      fun ciFailureDetails(ideReportingData: IDEReportingData): String? =
+        DetailsOnCI.instance.getLinkToCIArtifacts(ideReportingData)?.let { "Link on CI artifacts $it" }
 
       try {
         testContext.setProviderMemoryOnlyOnLinux()
-        @Suppress("SSBasedInspection")
+        @Suppress("SSBasedInspection", "RunBlockingInSuspendFunction")
         val jdkHome = runBlocking(Dispatchers.Default) {
-          resolveAndDownloadSameJDK()
+          testContext.ide.resolveAndDownloadTheSameJDKOrFallback()
         }
 
         val vmOptions: VMOptions = calculateVmOptions()
@@ -75,7 +80,7 @@ class LocalIDEProcess : IDEProcess {
         val span = TestTelemetryService.spanBuilder("ide process").startSpan()
         EventsBus.postAndWaitProcessing(IdeBeforeRunIdeProcessEvent(runContext = this))
         val processPresentableName = "run-ide-$contextName"
-        val executionTime = measureTime {
+        val (exitCode, executionTime) = measureTimedValue {
           ProcessExecutor(
             presentableName = processPresentableName,
             workDir = startConfig.workDir,
@@ -85,15 +90,20 @@ class LocalIDEProcess : IDEProcess {
             errorDiagnosticFiles = startConfig.errorDiagnosticFiles,
             stdoutRedirect = stdout,
             stderrRedirect = stderr,
-            onProcessCreated = { process, pid ->
+            onProcessCreated = { process, _ ->
               span.addEvent("process created")
+              val handle = IDEProcessHandle(process)
               runInterruptible {
-                EventsBus.postAndWaitProcessing(IdeLaunchEvent(runContext = this, ideProcess = IDEProcessHandle(process.toHandle())))
+                EventsBus.postAndWaitProcessing(IdeLaunchEvent(runContext = this, ideProcess = handle))
               }
               getIdeProcessIdWithRetry(process.toProcessInfo(), runContext)?.let {
                 ideProcessId = it
-                startCollectThreadDumpsLoop(logsDir, IDEProcessHandle(process.toHandle()), jdkHome,
-                                            startConfig.workDir, it, "ide")
+                startCollectThreadDumpsLoop(
+                  process = handle,
+                  jdkHome = jdkHome,
+                  collectingProcessId = it,
+                  processName = "ide",
+                )
               }
             },
             onBeforeKilled = { process, pid ->
@@ -102,7 +112,8 @@ class LocalIDEProcess : IDEProcess {
                 logOutput("BeforeKilled: $processPresentableName")
                 (ideProcessId ?: getIdeProcessIdWithRetry(process.toProcessInfo(), runContext))?.let {
                   ideProcessId = it
-                  captureDiagnosticOnKill(logsDir, jdkHome, startConfig, it, snapshotsDir, runContext = this)
+                  val artifactsForDiagnostics = lastIdeReportingData
+                  captureDiagnosticOnKill(artifactsForDiagnostics.logsDir, jdkHome, startConfig, it, artifactsForDiagnostics.snapshotsDir)
                 }
                 EventsBus.postAndWaitProcessing(IdeBeforeKillEvent(this, process, pid))
                 if (testContext.profilerType != ProfilerType.NONE) {
@@ -111,12 +122,16 @@ class LocalIDEProcess : IDEProcess {
               }
             },
             expectedExitCode = expectedExitCode,
+            analyzeProcessExit = analyzeProcessExit,
           ).startCancellable()
         }
         span.end()
         logOutput("IDE run $contextName completed in $executionTime")
 
-        return IDEStartResult(runContext = this, executionTime = executionTime, vmOptionsDiff = startConfig.vmOptionsDiff())
+        return IDEStartResult(runContext = this,
+                              executionTime = executionTime,
+                              exitCode = exitCode,
+                              vmOptionsDiff = startConfig.vmOptionsDiff())
       }
       catch (_: ExecTimeoutException) {
         if (expectedKill) {
@@ -131,11 +146,11 @@ class LocalIDEProcess : IDEProcess {
             throw ExecTimeoutException(
               error.messageText + System.lineSeparator() +
               error.stackTraceContent + System.lineSeparator() +
-              (ciFailureDetails ?: ""))
+              (ciFailureDetails(lastIdeReportingData) ?: ""))
           }
           else {
-            throw ExecTimeoutException("Timeout of IDE run '$contextName' for $runTimeout" + System.lineSeparator() + (ciFailureDetails
-                                                                                                                       ?: ""))
+            throw ExecTimeoutException("Timeout of IDE run '$contextName' for $runTimeout" + System.lineSeparator() +
+                                       (ciFailureDetails(lastIdeReportingData) ?: ""))
           }
         }
       }
@@ -146,7 +161,8 @@ class LocalIDEProcess : IDEProcess {
       }
       catch (exception: Throwable) {
         isRunSuccessful = false
-        throw Exception(getErrorMessage(exception, ciFailureDetails), exception)
+        saveProcessStderr(stderr)
+        throw Exception(getErrorMessage(exception, ciFailureDetails(lastIdeReportingData)), exception)
       }
       finally {
         try {
@@ -156,10 +172,8 @@ class LocalIDEProcess : IDEProcess {
             if (isRunSuccessful) {
               validateVMOptionsWereSet(this)
             }
-            ideProcessId?.let { testContext.collectJBRDiagnosticFiles(it) }
+            ideProcessId?.let { lastIdeReportingData.collectJBRDiagnosticFiles(it) }
 
-            val link = FailureDetailsOnCI.instance.getLinkToCIArtifacts(this)
-            TeamCityCIServer.addTestMetadata(testName = null, TeamCityCIServer.TeamCityMetadataType.LINK, flowId = null, name = "Link to Logs and artifacts", value = link.toString())
             (CIServer.instance as? TeamCityCIServer)?.addBisectMetadata()
             ErrorReporter.instance.reportErrorsAsFailedTests(this)
           }
@@ -170,16 +184,20 @@ class LocalIDEProcess : IDEProcess {
         }
         finally {
           computeWithSpan("runIde post-processing and artifacts publishing") {
-            kotlin.runCatching {
-              publishArtifacts()
-            }.onFailure {
-              logError("Fail to execute publishArtifacts run for $contextName", it)
-            }.onSuccess {
-              logOutput("Successfully finished publishArtifacts run for $contextName")
-            }
+            publishArtifacts()
           }
         }
       }
+    }
+  }
+
+  private fun IDERunContext.saveProcessStderr(stderr: ExecOutputRedirect) {
+    if (stderr !is ExecOutputRedirect.ToStdOutAndTail) return
+    val content = stderr.read().takeIf { it.isNotBlank() } ?: return
+    runCatching {
+      lastIdeReportingData.logsDir.resolve(IDE_PROCESS_STDERR_FILE_NAME).writeText(content)
+    }.onFailure {
+      logError("Failed to save IDE process stderr", it)
     }
   }
 }

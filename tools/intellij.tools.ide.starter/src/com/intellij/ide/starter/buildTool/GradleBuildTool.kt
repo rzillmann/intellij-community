@@ -9,6 +9,7 @@ import com.intellij.ide.starter.process.exec.ProcessExecutor
 import com.intellij.ide.starter.process.findAndKillProcesses
 import com.intellij.ide.starter.process.getProcessesIdByProcessName
 import com.intellij.ide.starter.runner.events.IdeLaunchEvent
+import com.intellij.ide.starter.utils.FileSystem.deleteRecursivelyQuietly
 import com.intellij.ide.starter.utils.HttpClient
 import com.intellij.ide.starter.utils.XmlBuilder
 import com.intellij.openapi.diagnostic.LogLevel
@@ -54,23 +55,22 @@ open class GradleBuildTool(testContext: IDETestContext) : BuildTool(BuildToolTyp
     private const val GRADLE_DAEMON_NAME = "GradleDaemon"
     suspend fun destroyGradleDaemonProcessIfExists() {
       findAndKillProcesses("Killing java processes ending with $GRADLE_DAEMON_NAME",
-                           { p -> p.name == "java" && p.arguments.any { it.endsWith(GRADLE_DAEMON_NAME) } })
+                           processName = "java",
+                           { p -> p.arguments.any { it.endsWith(GRADLE_DAEMON_NAME) } })
     }
   }
 
   init {
-    EventsBus.subscribe(GradleBuildTool::javaClass) { event: IdeLaunchEvent ->
+    EventsBus.subscribe(GradleBuildTool::class.java) { event: IdeLaunchEvent ->
       val existingProcesses = mutableSetOf<Long>()
       if (event.runContext.testContext === testContext) {
-        EventsBus.subscribe(GradleBuildTool::javaClass) { gradleEvent: GradleDaemonEvent ->
+        EventsBus.subscribe(GradleBuildTool::class.java) { gradleEvent: GradleDaemonEvent ->
           println(gradleEvent.data.state)
           CoroutineScope(Dispatchers.Default).launch {
             getProcessesIdByProcessName(GRADLE_DAEMON_NAME).filter { !existingProcesses.contains(it) }.forEach {
               existingProcesses.add(it)
-              event.runContext.startCollectThreadDumpsLoop(event.runContext.logsDir,
-                                                           event.ideProcess,
-                                                           testContext.ide.resolveAndDownloadTheSameJDK(),
-                                                           testContext.ide.installationPath,
+              event.runContext.startCollectThreadDumpsLoop(event.ideProcess,
+                                                           testContext.ide.resolveAndDownloadTheSameJDKOrFallback(),
                                                            it,
                                                            "$GRADLE_DAEMON_NAME-$it")
             }
@@ -81,7 +81,7 @@ open class GradleBuildTool(testContext: IDETestContext) : BuildTool(BuildToolTyp
   }
 
   private val localGradleRepoPath: Path
-    get() = testContext.paths.tempDir.resolve(".gradle")
+    get() = testContext.resolvedProjectHome.parent.resolve("localGradleRepoPath").resolve(".gradle")
 
   private val gradleXmlPath: Path
     get() = testContext.resolvedProjectHome.resolve(".idea").resolve("gradle.xml")
@@ -107,8 +107,11 @@ open class GradleBuildTool(testContext: IDETestContext) : BuildTool(BuildToolTyp
   }
 
   fun useNewGradleLocalCache(): GradleBuildTool {
+    localGradleRepoPath.deleteRecursivelyQuietly()
     localGradleRepoPath.createDirectories()
-    testContext.applyVMOptionsPatch { addSystemProperty("gradle.user.home", localGradleRepoPath.toString()) }
+    testContext.applyVMOptionsPatch {
+      withEnv("GRADLE_USER_HOME", localGradleRepoPath.toString(), wslenvParameters = "/p")
+    }
     return this
   }
 

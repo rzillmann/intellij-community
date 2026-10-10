@@ -3,7 +3,9 @@ package com.intellij.unscramble;
 
 import com.intellij.CommonBundle;
 import com.intellij.codeInsight.highlighting.HighlightManager;
+import com.intellij.execution.impl.AnalyzeStacktraceConsoleUtil;
 import com.intellij.execution.ui.ConsoleView;
+import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.execution.ui.NoStackTraceFoldingPanel;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.DataManager;
@@ -46,12 +48,11 @@ import com.intellij.ui.SpeedSearchComparator;
 import com.intellij.ui.TreeSpeedSearch;
 import com.intellij.ui.treeStructure.Tree;
 import com.intellij.util.PlatformIcons;
-import com.intellij.util.ui.UIUtil;
-import com.intellij.util.ui.tree.TreeUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -94,7 +95,7 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
   }
 
   @ApiStatus.Internal
-  public static ThreadDumpPanel createFromDumpItems(Project project, ConsoleView consoleView, DefaultActionGroup toolbarActions, List<MergeableDumpItem> dumpItems) {
+  public static ThreadDumpPanel createFromDumpItems(Project project, ConsoleView consoleView, DefaultActionGroup toolbarActions, List<DumpItem> dumpItems) {
     return new ThreadDumpPanel(project, consoleView, toolbarActions, dumpItems, true);
   }
 
@@ -110,7 +111,7 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
     sortAndUpdateThreadDumpItemList();
   }
 
-  private ThreadDumpPanel(Project project, ConsoleView consoleView, DefaultActionGroup toolbarActions, List<MergeableDumpItem> dumpItems, boolean fromDumpItems) {
+  private ThreadDumpPanel(Project project, ConsoleView consoleView, DefaultActionGroup toolbarActions, List<DumpItem> dumpItems, boolean fromDumpItems) {
     super(new BorderLayout());
     myThreadDump = new ArrayList<>(dumpItems);
     myMergedThreadDump = CompoundDumpItem.mergeThreadDumpItems(dumpItems);
@@ -122,7 +123,7 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
 
     configureToolbar(project, consoleView, toolbarActions);
 
-    updateThreadsTree();
+    sortAndUpdateThreadDumpItemList();
 
     Editor editor = CommonDataKeys.EDITOR.getData(DataManager.getInstance().getDataContext(consoleView.getPreferredFocusableComponent()));
     if (editor != null) {
@@ -177,11 +178,11 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
         if (threadTree.isPathSelected(path)) {
           DefaultMutableTreeNode node = (DefaultMutableTreeNode)path.getLastPathComponent();
           if (node.getUserObject() instanceof DumpItem selection && selection != currentlySelectedItem) {
-            AnalyzeStacktraceUtil.printStacktrace(consoleView, selection.getStackTrace());
+            AnalyzeStacktraceConsoleUtil.printStacktrace(consoleView, selection.getStackTrace(), ConsoleViewContentType.NORMAL_OUTPUT);
             currentlySelectedItem = selection;
           }
         } else {
-          AnalyzeStacktraceUtil.printStacktrace(consoleView, "");
+          AnalyzeStacktraceConsoleUtil.printStacktrace(consoleView, "", ConsoleViewContentType.NORMAL_OUTPUT);
           currentlySelectedItem = null;
         }
         threadTree.repaint();
@@ -189,8 +190,8 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
     });
     TreeSpeedSearch
       .installOn(threadTree, true, path -> {
-      var node = (DefaultMutableTreeNode)path.getLastPathComponent();
-      return node.getUserObject() instanceof DumpItem item ? item.getName() : "";
+        var node = (DefaultMutableTreeNode)path.getLastPathComponent();
+        return node.getUserObject() instanceof DumpItem item ? item.getName() : "";
       })
       .setComparator(new SpeedSearchComparator(false, true));
     return threadTree;
@@ -372,10 +373,11 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
       if (node.getUserObject() instanceof DumpItem dumpItem) {
         setIcon((dumpItem).getIcon());
         iconToolTip = dumpItem.getIconToolTip();
-        if (selected) {
+        if (!selected) {
           var selectedNode = (DefaultMutableTreeNode)tree.getLastSelectedPathComponent();
-          var selectedThread = (DumpItem)selectedNode.getUserObject();
-          setBackground(getBackgroundColor(dumpItem, selectedThread));
+          var selectedThread = selectedNode != null && selectedNode.getUserObject() instanceof DumpItem item ? item : null;
+          Color backgroundColor = getBackgroundColor(dumpItem, selectedThread);
+          if (backgroundColor != null) setBackground(backgroundColor);
         }
         SimpleTextAttributes attrs = dumpItem.getAttributes();
         append(dumpItem.getName(), attrs);
@@ -388,7 +390,12 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
       return iconToolTip;
     }
 
-    private static @NotNull Color getBackgroundColor(DumpItem threadState, DumpItem selectedThread) {
+    @Override
+    protected boolean shouldDrawBackground() {
+      return true;
+    }
+
+    private static @Nullable Color getBackgroundColor(DumpItem threadState, DumpItem selectedThread) {
       if (threadState.isDeadLocked()) {
         return LightColors.RED;
       }
@@ -396,7 +403,7 @@ public final class ThreadDumpPanel extends JPanel implements NoStackTraceFolding
         return LightColors.YELLOW;
       }
       else {
-        return UIUtil.getListBackground();
+        return null;
       }
     }
   }

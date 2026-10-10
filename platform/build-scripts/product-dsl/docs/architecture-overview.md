@@ -44,8 +44,9 @@ The product-dsl module provides a **Kotlin DSL for defining product module compo
 ### 1. Input: Kotlin Definitions
 
 ```
-CommunityModuleSets.kt   ──┐
-CoreModuleSets.kt        ──┼──▶  Module Set Definitions
+LibraryModuleSets.kt     ──┐
+CoreModuleSets.kt        ──┤
+CommunityModuleSets.kt   ──┼──▶  Module Set Definitions
 UltimateModuleSets.kt    ──┘
 
 *Properties.kt files     ──────▶  Product Content Specs
@@ -77,10 +78,8 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 │  STAGE 3: GENERATE (Parallel ComputeNodes)                       │
 │     Nodes execute in topological order based on slot deps:      │
 │     ├─ ModuleSetXmlNode             - Module set XML files      │
-│     ├─ ModuleSetPluginNode          - Wrapper plugin artifacts  │
 │     ├─ ProductModuleDependencyNode  - Module descriptors        │
 │     ├─ ContentModuleDependencyNode  - moduleName.xml deps       │
-│     ├─ TestDescriptorNode           - moduleName._test.xml      │
 │     ├─ PluginXmlDependencyNode      - plugin.xml deps           │
 │     ├─ PluginValidationNode         - validates plugin deps     │
 │     ├─ SuppressionConfigNode        - suppressions.json         │
@@ -92,13 +91,11 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 │     ├─ Collect errors from all generators                       │
 │     ├─ Collect diffs from file updater                          │
 │     └─ Merge tracking maps for orphan cleanup                   │
-│     → AggregatedResult { errors, diffs, trackingMaps, wrappers }│
+│     → AggregatedResult { errors, diffs, trackingMaps }          │
 │                                                                  │
 │  STAGE 5: OUTPUT                                                 │
 │     ├─ Cleanup orphaned module set files                        │
-│     ├─ Cleanup orphaned module-set plugin artifacts             │
 │     ├─ Commit deferred writes (if commitChanges=true)           │
-│     ├─ Remove empty generated directories after commit          │
 │     └─ Build GenerationStats from generator results             │
 │     → GenerationResult { errors, diffs, stats }                 │
 │                                                                  │
@@ -112,7 +109,6 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 | Output Type | Location | Purpose |
 |-------------|----------|---------|
 | Module Set XML | `*/generated/META-INF/intellij.moduleSets.*.xml` | Module set definitions for xi:include |
-| Module-Set Plugin Wrappers | `community/module-set-plugins/generated/` and `module-set-plugins/generated/` | Generated wrapper `.iml`, `plugin.xml`, `plugin-content.yaml`, and `modules.xml` entries |
 | Module Descriptor XML | `<module>/resources/META-INF/<module>.xml` | Module dependencies |
 | Test Plugin XML | `<module>/testResources/META-INF/plugin.xml` | Test plugin definitions |
 
@@ -124,8 +120,10 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 ┌─────────────────────────────────────────────────┐
 │              Module Sets                         │
 ├─────────────────────────────────────────────────┤
+│  LibraryModuleSets                               │
+│  └─ libraries*() - Library wrapper modules      │
+│                                                  │
 │  CoreModuleSets                                  │
-│  ├─ libraries() - Library wrapper modules       │
 │  ├─ corePlatform() - Core platform modules      │
 │  ├─ coreLang() - Language support               │
 │  └─ rpc*() - RPC infrastructure                 │
@@ -140,7 +138,7 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 │  UltimateModuleSets                              │
 │  ├─ ideUltimate() - Ultimate IDE base           │
 │  ├─ commercialIdeBase() - Commercial products   │
-│  └─ ssh() - SSH support                         │
+│  └─ identifiersUltimate() - Identifier support  │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -195,9 +193,26 @@ The generation uses a **5-stage pipeline architecture** with pluggable generator
 
 For running the generator and common commands, see [quick-start.md](quick-start.md#run-commands).
 
+- **Bazel (preferred):** `bazel run //platform/buildScripts:plugin-model-tool`
 - **IDE:** Run configuration `Generate Product Layouts`
-- **Bazel:** `bazel run //platform/buildScripts:plugin-model-tool`
 - **JSON Analysis:** See [programmatic-content.md#json-analysis-endpoint](programmatic-content.md#json-analysis-endpoint)
+- **Trace:** `--trace=<file>` writes an OpenTelemetry trace of the run in the Jaeger JSON format
+
+## Trace
+
+The generator traces itself. Each stage, each model building step and each pipeline node opens a span, and a worker
+span nests under the task that forked it.
+
+```bash
+bazel run //platform/buildScripts:plugin-model-tool -- --check --trace=/tmp/plugin-model-tool.json
+```
+
+Open the file in the Jaeger UI. A run without `--trace` installs a tracer that records nothing, so it opens no span
+and writes no file.
+
+The pipeline reaches the tracer through `BuildTracer` in `intellij.platform.buildScripts.api`. The entry point
+installs the real tracer, because the pipeline must not depend on the telemetry module. Call `buildSpan("name")` to
+add a span.
 
 ## File Organization
 
@@ -229,7 +244,6 @@ community/platform/build-scripts/product-dsl/
 │   │   │   └── ModelBuildingStage.kt
 │   │   └── generators/               # ComputeNode implementations
 │   │       ├── ModuleSetXmlGenerator.kt         # ModuleSetXmlNode
-│   │       ├── ModuleSetPluginGenerator.kt      # ModuleSetPluginNode
 │   │       ├── ProductModuleDependencyGenerator.kt  # ProductModuleDependencyNode
 │   │       ├── ContentModuleDependencyGenerator.kt  # ContentModuleDependencyPlanNode
 │   │       ├── ContentModuleXmlWriter.kt        # ContentModuleXmlWriteNode

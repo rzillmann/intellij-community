@@ -1,4 +1,4 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.refactoring;
 
 import com.intellij.openapi.util.text.StringUtil;
@@ -12,12 +12,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class NameSuggesterUtil {
+  private static final Pattern NON_LETTER_PATTERN = Pattern.compile("[^a-zA-Z_]+");
+
   private NameSuggesterUtil() {
   }
 
   private static @NotNull String deleteNonLetterFromString(final @NotNull String string) {
-    Pattern pattern = Pattern.compile("[^a-zA-Z_]+");
-    Matcher matcher = pattern.matcher(string);
+    Matcher matcher = NON_LETTER_PATTERN.matcher(string);
     return matcher.replaceAll("_");
   }
 

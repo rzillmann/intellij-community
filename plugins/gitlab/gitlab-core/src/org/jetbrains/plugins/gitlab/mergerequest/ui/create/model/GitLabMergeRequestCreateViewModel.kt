@@ -168,7 +168,7 @@ internal class GitLabMergeRequestCreateViewModelImpl(
     val targetBranch = state.baseBranch.nameForRemoteOperations
 
     runCatching {
-      projectData.mergeRequests.findByBranches(GitLabMergeRequestState.OPENED, sourceBranch, targetBranch).find {
+      projectData.mergeRequests.findByBranches(GitLabMergeRequestState.OPENED, listOf(sourceBranch), targetBranch).find {
         it.targetProject.fullPath == targetProject.repository.projectPath.fullPath() &&
         it.sourceProject?.fullPath == sourceProject.repository.projectPath.fullPath()
       }?.iid
@@ -393,6 +393,7 @@ internal class GitLabMergeRequestCreateViewModelImpl(
       }
       catch (e: Throwable) {
         _reviewCreatingError.value = e
+        LOG.warn("Failed to create merge request", e)
         val errorCode = (e as? HttpStatusErrorException)?.statusCode ?: -1
         GitLabStatistics.logMrCreationFailed(project, errorCode)
       }

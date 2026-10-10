@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.psi.formatter.java;
 
 import com.intellij.ide.highlighter.JavaFileType;
@@ -31,6 +31,20 @@ public class JavaFormatterAlignmentTest extends AbstractJavaFormatterTest {
       "                .foo();",
       "Holder.INSTANCE\n" +
       "        .foo();"
+    );
+  }
+
+  public void testDanglingDotInAlignedMethodCallChain() {
+    getSettings().ALIGN_MULTILINE_CHAINED_METHODS = true;
+    doMethodTest(
+      """
+        foo.bar()
+        .
+        baz();""",
+      """
+        foo.bar()
+           .
+           baz();"""
     );
   }
 
@@ -1139,6 +1153,41 @@ public class JavaFormatterAlignmentTest extends AbstractJavaFormatterTest {
             }
 
         }"""
+    );
+  }
+
+  public void testChainedMethodCallsInTernaryExpression_AlignMethodChain() {
+    getSettings().ALIGN_MULTILINE_CHAINED_METHODS = true;
+    getSettings().METHOD_CALL_CHAIN_WRAP = CommonCodeStyleSettings.WRAP_ALWAYS;
+    doMethodTest(
+      """
+        boolean unknown = true;
+        final var someVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryLongVariableName = unknown ? "string".chars().map(integer -> integer + 1).map(integer -> integer - 1).sorted().peek(System.out::println).count() : 0;""",
+      """
+        boolean unknown = true;
+        final var someVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryLongVariableName = unknown ? "string".chars()
+                                                                                                               .map(integer -> integer + 1)
+                                                                                                               .map(integer -> integer - 1)
+                                                                                                               .sorted()
+                                                                                                               .peek(System.out::println)
+                                                                                                               .count() : 0;"""
+    );
+  }
+
+  public void testChainedMethodCallsInTernaryExpression_NoAlignment() {
+    getSettings().METHOD_CALL_CHAIN_WRAP = CommonCodeStyleSettings.WRAP_ALWAYS;
+    doMethodTest(
+      """
+        boolean unknown = true;
+        final var someVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryLongVariableName = unknown ? "string".chars().map(integer -> integer + 1).map(integer -> integer - 1).sorted().peek(System.out::println).count() : 0;""",
+      """
+        boolean unknown = true;
+        final var someVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryVeryLongVariableName = unknown ? "string".chars()
+                .map(integer -> integer + 1)
+                .map(integer -> integer - 1)
+                .sorted()
+                .peek(System.out::println)
+                .count() : 0;"""
     );
   }
 }

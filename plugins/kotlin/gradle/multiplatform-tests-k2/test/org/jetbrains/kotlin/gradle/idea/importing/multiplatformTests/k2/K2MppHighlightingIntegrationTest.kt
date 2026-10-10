@@ -31,6 +31,24 @@ class K2MppHighlightingIntegrationTest : AbstractKotlinMppGradleImportingTest() 
         doTest()
     }
 
+    @Test
+    @PluginTargetVersions(pluginVersion = "2.0.0+")
+    fun testJavaCallingNonPureJvmCommonDeclarations() {
+        doTest()
+    }
+
+    @Test
+    @PluginTargetVersions(pluginVersion = "2.0.0+")
+    fun testJavaCallingPureJvmCommonDeclarations() {
+        doTest()
+    }
+
+    @Test
+    @PluginTargetVersions(pluginVersion = "2.0.0+")
+    fun testJavaTestSourcesCallingCommonTestSources() {
+        doTest()
+    }
+
     // Adopted from the K1 tier 1 tests
     @Test
     @PluginTargetVersions(pluginVersion = "1.9.30-dev-0+")
@@ -66,5 +84,13 @@ class K2MppHighlightingIntegrationTest : AbstractKotlinMppGradleImportingTest() 
         doTest {
             publish("lib")
         }
+    }
+
+    // KT-65417: an 'expect'/'actual' enum class against a standard library that predates
+    // 'expect'/'actual' builtins (KT-65526), i.e. one where non-JVM 'kotlin.Enum' has no 'clone()'
+    @Test
+    @PluginTargetVersions(pluginVersion = "2.0.0+")
+    fun testExpectActualEnumWithOldStdlib() {
+        doTest()
     }
 }

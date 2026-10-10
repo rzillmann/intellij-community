@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.devkit.workspaceModel
 
+import com.intellij.configurationStore.StoreReloadManager
 import com.intellij.copyright.CopyrightManager
 import com.intellij.copyright.IdeCopyrightManager
 import com.intellij.devkit.workspaceModel.WorkspaceModelGenerator.Companion.RIDER_MODULES_PREFIX
@@ -10,7 +11,7 @@ import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.java.workspace.entities.JavaSourceRootPropertiesEntity
 import com.intellij.java.workspace.entities.javaSourceRoots
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.writeAction
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.IntelliJProjectUtil
 import com.intellij.openapi.project.Project
@@ -33,6 +34,7 @@ import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.platform.workspace.jps.entities.modifyContentRootEntity
+import com.intellij.platform.workspace.jps.entities.sourceRoots
 import com.intellij.platform.workspace.jps.serialization.impl.ErrorReporter
 import com.intellij.platform.workspace.jps.serialization.impl.JpsProjectEntitiesLoader
 import com.intellij.platform.workspace.jps.serialization.impl.JpsProjectSerializers
@@ -46,6 +48,8 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.pom.PomManager
 import com.intellij.testFramework.IdeaTestUtil
 import com.intellij.testFramework.IndexingTestUtil.Companion.suspendUntilIndexesAreReady
+import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.IdeaTestExecutionPolicy
 import com.intellij.testFramework.junit5.fixture.disposableFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
@@ -67,6 +71,8 @@ import kotlinx.coroutines.runBlocking
 import org.editorconfig.Utils
 import org.editorconfig.configmanagement.extended.EditorConfigCodeStyleSettingsModifier
 import org.jetbrains.jps.model.serialization.PathMacroUtil
+import org.jetbrains.kotlin.config.ExplicitApiMode
+import org.jetbrains.kotlin.idea.workspaceModel.kotlinSettings
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
@@ -77,6 +83,7 @@ import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Path
 import java.nio.file.Paths
+import kotlin.time.Duration.Companion.minutes
 
 abstract class AbstractAllIntellijEntitiesGenerationTest {
   private val virtualFileManager = IdeVirtualFileUrlManagerImpl()
@@ -107,7 +114,7 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     CodeGeneratorVersions.checkImplInImpl = false
 
     val jdk = IdeaTestUtil.getMockJdk21()
-    writeAction {
+    edtWriteAction {
       ProjectJdkTable.getInstance().addJdk(jdk, disposable.get())
     }
 
@@ -133,7 +140,7 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     LibrariesRequiredForWorkspace.workspaceJpsEntities.add(model)
     LibrariesRequiredForWorkspace.jetbrainsAnnotations.add(model)
 
-    writeAction {
+    edtWriteAction {
       model.sdk = jdk
       model.commit()
     }
@@ -211,23 +218,23 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     ultimateStorage: MutableEntityStorage,
     jpsProjectSerializer: JpsProjectSerializers,
     processGenerated: suspend (MutableEntityStorage, SourceRootEntity, VirtualFile, VirtualFile) -> Boolean,
-  ): Unit = runBlocking {
+  ): Unit = timeoutRunBlocking(5.minutes) {
     println("Generating workspace code for module ${ultimateModuleEntity.name} [${ultimateSourceRoot.url.presentableUrl}]")
     val ultimateSourceRootPath =
       VirtualFileManager.getInstance().refreshAndFindFileByNioPath(Path.of(ultimateSourceRoot.url.presentableUrl))!!
 
-    writeAction {
+    edtWriteAction {
       VfsUtil.copyDirectory(this, ultimateSourceRootPath, actualSrcRoot, null)
     }
 
     configureFormatting(ultimateSourceRoot)
 
-    val isTestModule = ultimateSourceRoot.rootTypeId == JAVA_TEST_ROOT_ENTITY_TYPE_ID
+    val isTestModule = ultimateModuleEntity.name == WorkspaceModelGenerator.WORKSPACE_TESTS_MODULE
     val libraries = LibrariesRequiredForWorkspace.getRelatedLibraries(ultimateModuleEntity.name)
 
     val testProjectModule = project.modules[0]
     if (libraries.isNotEmpty()) {
-      writeAction {
+      edtWriteAction {
         ModuleRootModificationUtil.updateModel(testProjectModule) { model ->
           for (library in libraries) {
             library.add(model)
@@ -242,7 +249,7 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
                         module = testProjectModule,
                         actualSrcRoot,
                         processAbstractTypes = ultimateModuleEntity.withAbstractTypes,
-                        explicitApiEnabled = false,
+                        explicitApiEnabled = ultimateModuleEntity.explicitApiEnabled,
                         isTestSourceFolder = false,
                         isTestModule = isTestModule,
                         targetFolderGenerator = { actualGenRoot },
@@ -262,7 +269,7 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     EditorConfigCodeStyleSettingsModifier.Handler.setEnabledInTests(true)
     Utils.isEnabledInTests = true
 
-    writeAction {
+    edtWriteAction {
       // .idea/codeStyles contains default code style that is used for parameters not defined in editorconfig
       val ultimateRoot = VfsUtil.findFile(Path.of(IdeaTestExecutionPolicy.getHomePathWithPolicy()), true)!!
       VfsUtil.copyDirectory(this, ultimateRoot.findDirectory(".idea/codeStyles")!!, projectRoot.findOrCreateDirectory(".idea/codeStyles"), null)
@@ -272,6 +279,8 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
       val editorconfigFile = projectRoot.findOrCreateChildData(this@AbstractAllIntellijEntitiesGenerationTest, ".editorconfig")
       VfsUtil.saveText(editorconfigFile, mergedEditorconfigContent)
     }
+    // wait until copied .idea/codeStyles are reloaded
+    StoreReloadManager.getInstance(project).reloadChangedStorageFiles()
   }
 
   private suspend fun updateIntellijWorkspaceCode(
@@ -280,7 +289,7 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     newSrcRoot: VirtualFile,
     newGenRoot: VirtualFile,
   ): Boolean {
-    return writeAction {
+    return edtWriteAction {
       var storageChanged = false
 
       val ultimateGenSourceRoot = findGenSourceRoot(ultimateSourceRoot)
@@ -305,9 +314,8 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     val moduleEntity = ultimateSourceRoot.contentRoot.module
 
     val ultimateSrcPath = Path.of(ultimateSourceRoot.url.presentableUrl)
-    val ultimateGenPath = ultimateSourceRoot.contentRoot.sourceRoots.flatMap { it.javaSourceRoots }.firstOrNull { it.generated }?.let {
-      Path.of(it.sourceRoot.url.presentableUrl)
-    } ?: error("No generated source root for ${moduleEntity.name} ${ultimateSourceRoot.url.presentableUrl}")
+    val ultimateGenPath = findGenSourceRoot(ultimateSourceRoot)?.let { Path.of(it.url.presentableUrl) }
+                          ?: error("No generated source root for ${moduleEntity.name} ${ultimateSourceRoot.url.presentableUrl}")
     val genIsInsideSrc = ultimateGenPath.startsWith(ultimateSrcPath) && ultimateGenPath != ultimateSrcPath
 
     //val expectedSrcDir = FileUtil.createTempDirectory(CodeGenerationTestBase::class.java.simpleName, "${testDirectoryName}_api", true)
@@ -316,7 +324,13 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     //  VfsUtil.copyDirectory(this, newSrcRoot, vfExpectedSrcDir, null)
     //}
 
-    val filePathFilter: (String) -> Boolean = { it.endsWith(".kt") && !it.endsWith("GradleJvmSupportDefaultData.kt") }
+    //transition from VFS to Path API: need to force VFS to flush pending updates
+    PlatformTestUtil.flushAllPendingVFSUpdates()
+    val filePathFilter: (String) -> Boolean = {
+      it.endsWith(".kt") &&
+      !it.endsWith("GradleJvmSupportDefaultData.kt") &&
+      "lang/typescript/tsc/gen" !in it
+    }
     if (genIsInsideSrc) {
       Path.of(newSrcRoot.presentableUrl)
         .assertMatches(directoryContentOf(dir = ultimateSrcPath), filePathFilter = filePathFilter, ignoreEmptyDirectories = true)
@@ -347,7 +361,12 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     if (inContentRoot != null) {
       return inContentRoot.sourceRoot
     }
-    return null
+    if (sourceRoot.rootTypeId != JAVA_TEST_ROOT_ENTITY_TYPE_ID)
+      return null
+    val testGenSourceRoot = sourceRoot.contentRoot.module.sourceRoots.flatMap { it.javaSourceRoots }.firstOrNull { it.generated }?.takeIf {
+      it.sourceRoot.url.presentableUrl.endsWith("/testGen")
+    }
+    return testGenSourceRoot?.sourceRoot
   }
 
   private fun createGenSourceRoot(storage: MutableEntityStorage, sourceRoot: SourceRootEntity): SourceRootEntity {
@@ -372,6 +391,14 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
 
   companion object {
     private const val UPDATE_PROPERTY_KEY = "intellij.workspace.model.update.entities"
+
+    /**
+     * Optional comma-separated list of module names to scope generation to. When set, only the
+     * listed modules are generated/compared (headless scoped regeneration, e.g. via a JUnit run
+     * configuration VM option or a Bazel `--jvmopt`); when unset, every module that requires
+     * workspace code is processed (the default behaviour).
+     */
+    private const val GENERATION_MODULES_PROPERTY_KEY = "intellij.workspace.model.generation.modules"
 
     @JvmStatic
     fun modules(): List<Arguments> = runBlocking {
@@ -402,16 +429,6 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     private val ModuleEntity.withAbstractTypes: Boolean
       get() = name in modulesWithAbstractTypes || name.startsWith(RIDER_MODULES_PREFIX)
 
-    private val skippedModules: Set<String> = setOf(
-      "intellij.platform.workspace.storage.tests",
-      "intellij.platform.workspace.storage.testEntities",
-      "intellij.java.compiler.tests", // IJPL-178663
-      "intellij.graphql",
-      "intellij.gradle.tests",
-      "intellij.platform.lang.tests",
-      "intellij.java.impl" // IJPL-196541
-    )
-
     private fun processFileIfMatch(file: File, regex: Regex, function: (File) -> Unit) {
       if (regex.containsMatchIn(file.readText())) {
         function.invoke(file)
@@ -421,11 +438,16 @@ abstract class AbstractAllIntellijEntitiesGenerationTest {
     private fun findModulesWhichRequireWorkspace(storage: EntityStorage): List<Pair<ModuleEntity, SourceRootEntity>> {
       val modulesToCheck = mutableListOf<Pair<ModuleEntity, SourceRootEntity>>()
 
+      val moduleScope: Set<String>? = System.getProperty(GENERATION_MODULES_PROPERTY_KEY)
+        ?.split(',')
+        ?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        ?.toSet()
+        ?.takeIf { it.isNotEmpty() }
+
       srcRoots@ for (sourceRoot in storage.entities<SourceRootEntity>()) {
         val moduleEntity = sourceRoot.contentRoot.module
 
-        if (moduleEntity.name in skippedModules) continue
-        //if (moduleEntity.name != "intellij.platform.externalSystem") continue
+        if (moduleScope != null && moduleEntity.name !in moduleScope) continue
         if (sourceRoot.javaSourceRoots.none { !it.generated }) continue
 
         var toCheck = false
@@ -506,3 +528,11 @@ private fun createProjectConfigLocation(): JpsProjectConfigLocation {
 private fun VirtualFileUrl.toVirtualFile(): VirtualFile? {
   return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(Path.of(presentableUrl))
 }
+
+private val ModuleEntity.explicitApiEnabled: Boolean
+  get() {
+    val additionalArgs = this.kotlinSettings.mapNotNull { settings ->
+      settings.compilerSettings?.additionalArguments
+    }
+    return additionalArgs.any {  it.contains("-Xexplicit-api=${ExplicitApiMode.STRICT.state}") }
+  }

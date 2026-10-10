@@ -4,7 +4,7 @@ package com.jetbrains.python.debugger;
 import com.intellij.execution.configurations.RunProfile;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DataContext;
-import com.intellij.openapi.actionSystem.LangDataKeys;
+import com.intellij.openapi.actionSystem.ExecutionDataKeys;
 import com.intellij.openapi.actionSystem.ex.TooltipDescriptionProvider;
 import com.intellij.openapi.actionSystem.ex.TooltipLinkProvider;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
@@ -60,7 +60,7 @@ public class PyStepIntoMyCodeAction extends XDebuggerActionBase
     if (session != null) {
       return !(session.getDebugProcess() instanceof PyStepIntoSupport);
     }
-    RunProfile runProfile = event.getData(LangDataKeys.RUN_PROFILE);
+    RunProfile runProfile = event.getData(ExecutionDataKeys.RUN_PROFILE);
     return !(runProfile instanceof AbstractPythonRunConfiguration);
   }
 
@@ -79,7 +79,7 @@ public class PyStepIntoMyCodeAction extends XDebuggerActionBase
       return;
     }
     if (session.getDebugProcess() instanceof PyStepIntoSupport support) {
-      String reason = support.getCanApplyJustMyCodeChange() ? support.getStepIntoMyCodeUnavailableReason() : null;
+      String reason = support.getStepIntoMyCodeUnavailableReason();
       event.getPresentation().setDescription(reason != null ? reason : "");
     }
   }
@@ -99,6 +99,9 @@ public class PyStepIntoMyCodeAction extends XDebuggerActionBase
     if (!(session.getDebugProcess() instanceof PyStepIntoSupport support)) return null;
     if (support.isStepIntoMyCodeAvailable()) return null;
     if (!support.getCanApplyJustMyCodeChange()) return null;
-    return new TooltipLink(PyBundle.message("debugger.step.into.my.code.switch.link"), () -> support.applyJustMyCodeChange(true));
+    String messageKey = support.getWillRestartOnJustMyCodeChange()
+      ? "debugger.step.into.my.code.switch.link"
+      : "debugger.step.into.my.code.switch.link.no.restart";
+    return new TooltipLink(PyBundle.message(messageKey), () -> support.applyJustMyCodeChange(true));
   }
 }

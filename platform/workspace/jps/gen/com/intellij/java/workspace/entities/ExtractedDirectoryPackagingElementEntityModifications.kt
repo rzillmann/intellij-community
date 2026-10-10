@@ -3,6 +3,7 @@
 
 package com.intellij.java.workspace.entities
 
+import com.intellij.java.workspace.entities.impl.ExtractedDirectoryPackagingElementEntityImpl
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
@@ -21,7 +22,8 @@ interface ExtractedDirectoryPackagingElementEntityBuilder : WorkspaceEntityBuild
 
 internal object ExtractedDirectoryPackagingElementEntityType :
   EntityType<ExtractedDirectoryPackagingElementEntity, ExtractedDirectoryPackagingElementEntityBuilder>() {
-  override val entityClass: Class<ExtractedDirectoryPackagingElementEntity> get() = ExtractedDirectoryPackagingElementEntity::class.java
+  override val entityImplClass: Class<*> get() = ExtractedDirectoryPackagingElementEntityImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = ExtractedDirectoryPackagingElementEntityImpl.Builder::class.java
   operator fun invoke(
     filePath: VirtualFileUrl,
     pathInArchive: String,

@@ -398,8 +398,7 @@ public final class FormatterImpl extends FormatterEx
     FormatProcessor processor = new FormatProcessor(
       docModel, rootBlock, options, FormattingProgressCallback.EMPTY
     );
-    //noinspection StatementWithEmptyBody
-    while (!processor.iteration()) ;
+    processor.doIterationsSynchronously();
     return processor;
   }
 
@@ -745,16 +744,5 @@ public final class FormatterImpl extends FormatterEx
   @Override
   public @NotNull FormattingModel createDummyFormattingModel(@NotNull PsiElement element) {
     return new DummyFormattingModel(element);
-  }
-
-  @Override
-  public boolean isEligibleForVirtualFormatting(@NotNull PsiElement context) {
-    return VirtualFormattingImplKt.isEligibleForVirtualFormatting(context);
-  }
-
-  @Override
-  public @Nullable FormattingModelBuilder wrapForVirtualFormatting(@NotNull PsiElement context,
-                                                                   @Nullable FormattingModelBuilder originalModel) {
-    return VirtualFormattingImplKt.wrapForVirtualFormatting(context, originalModel);
   }
 }

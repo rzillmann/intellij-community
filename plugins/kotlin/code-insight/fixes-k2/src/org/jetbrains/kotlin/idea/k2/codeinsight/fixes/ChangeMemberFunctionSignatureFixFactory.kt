@@ -1,6 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.k2.codeinsight.fixes
 
+import com.intellij.codeInsight.generation.OverrideImplementsAnnotationsFilter
 import com.intellij.codeInspection.util.IntentionFamilyName
 import com.intellij.modcommand.ActionContext
 import com.intellij.modcommand.ModChooseAction
@@ -10,13 +11,15 @@ import com.intellij.modcommand.ModPsiUpdater
 import com.intellij.modcommand.Presentation
 import com.intellij.openapi.util.NlsSafe
 import org.jetbrains.annotations.Nls
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.semanticallyEquals
+import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotation
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
+import org.jetbrains.kotlin.analysis.api.renderer.base.annotations.KaRendererAnnotationsFilter
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.KaDeclarationRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.impl.KaDeclarationRendererForSource
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.renderers.classifiers.KaSingleTypeParameterSymbolRenderer
+import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.scopes.memberScope
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
@@ -24,26 +27,42 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.containingSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.findClass
 import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.symbols.receiverType
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaSubstitutor
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.approximateToDenotableSubtypeOrSelf
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.createInheritanceTypeSubstitutor
+import org.jetbrains.kotlin.analysis.api.types.semanticallyEquals
 import org.jetbrains.kotlin.analysis.api.types.symbol
+import org.jetbrains.kotlin.analysis.utils.printer.PrettyPrinter
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.shortenReferences
+import org.jetbrains.kotlin.idea.base.psi.addModifierKeyword
+import org.jetbrains.kotlin.idea.base.psi.setCallableReceiverTypeReference
+import org.jetbrains.kotlin.idea.base.psi.setFunctionTypeReference
+import org.jetbrains.kotlin.idea.base.psi.setModifierList
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
+import org.jetbrains.kotlin.idea.base.util.names.FqNames.OptInFqNames.isRequiresOptInFqName
 import org.jetbrains.kotlin.idea.codeinsight.api.applicable.intentions.KotlinPsiUpdateModCommandAction
 import org.jetbrains.kotlin.idea.codeinsight.api.applicators.fixes.KotlinQuickFixFactory
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.load.java.NOT_NULL_ANNOTATIONS
 import org.jetbrains.kotlin.load.java.NULLABLE_ANNOTATIONS
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.render
+import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameterList
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtTypeParameterList
-import org.jetbrains.kotlin.psi.typeRefHelpers.setReceiverTypeReference
 import org.jetbrains.kotlin.types.Variance
 import java.util.BitSet
 
@@ -74,7 +93,8 @@ internal object ChangeMemberFunctionSignatureFixFactory {
     /**
      * Computes all the signatures a 'functionElement' could be changed to in order to remove NOTHING_TO_OVERRIDE error.
      */
-    private fun KaSession.computePossibleSignatures(functionElement: KtNamedFunction): List<Signature> {
+    context(session: KaSession)
+    private fun computePossibleSignatures(functionElement: KtNamedFunction): List<Signature> {
         if (functionElement.valueParameterList == null) { // we won't be able to modify its signature
             return emptyList()
         }
@@ -85,21 +105,21 @@ internal object ChangeMemberFunctionSignatureFixFactory {
         return superFunctions.asSequence().map { signatureToMatch(functionSymbol, it) }.distinctBy { it.sourceCode }.toList()
     }
 
-    private class Signature(@NlsSafe val preview: String, val sourceCode: String)
+    private class Signature(@param:NlsSafe val preview: String, val sourceCode: String)
 
 
     /**
      * Changes function's signature to match superFunction's signature. Returns new descriptor.
      */
-    @OptIn(KaExperimentalApi::class)
-    private fun KaSession.signatureToMatch(function: KaFunctionSymbol, superFunction: KaNamedFunctionSymbol): Signature {
+    context(session: KaSession)
+    private fun signatureToMatch(function: KaFunctionSymbol, superFunction: KaNamedFunctionSymbol): Signature {
         val superParameters = superFunction.valueParameters
         val parameters = function.valueParameters
         val subClass = function.containingSymbol
         val superClass = superFunction.containingSymbol
         val substitutor = if (subClass is KaClassSymbol && superClass is KaClassSymbol) createInheritanceTypeSubstitutor(subClass, superClass) else null
 
-        val names = superParameters.map { it.name.asString() }.toMutableList()
+        val names = superParameters.map { it.name.render() }.toMutableList()
         val substitutedTypes = superParameters.map { superParam ->
             val returnType = superParam.returnType
             (substitutor?.substitute(returnType) ?: returnType).approximateToDenotableSubtypeOrSelf()
@@ -112,8 +132,9 @@ internal object ChangeMemberFunctionSignatureFixFactory {
         matchParameters(ParameterChooser.MatchNames, superParameters, parameters, substitutedTypes, names, matched, used)
         matchParameters(ParameterChooser.MatchTypes, superParameters, parameters, substitutedTypes, names, matched, used)
 
-        val preview = getSignature(substitutor, substitutedTypes, names, superFunction, KaDeclarationRendererForSource.WITH_SHORT_NAMES)
-        val sourceCode = getSignature(substitutor, substitutedTypes, names, superFunction, KaDeclarationRendererForSource.WITH_QUALIFIED_NAMES)
+        val targetFile = (function.psi as? KtElement)?.containingKtFile
+        val preview = getSignature(substitutor, substitutedTypes, names, superFunction, targetFile, isPreview = true)
+        val sourceCode = getSignature(substitutor, substitutedTypes, names, superFunction, targetFile, isPreview = false)
 
         return Signature(preview, sourceCode)
     }
@@ -137,15 +158,33 @@ internal object ChangeMemberFunctionSignatureFixFactory {
         }
     }
 
-    @OptIn(KaExperimentalApi::class)
-    private fun KaSession.getSignature(
+    context(session: KaSession)
+    private fun getSignature(
         substitutor: KaSubstitutor?,
         types: List<KaType>,
         names: List<String>,
         superFunction: KaNamedFunctionSymbol,
-        declarationRenderer: KaDeclarationRenderer
+        targetFile: KtFile?,
+        isPreview: Boolean
     ): String {
         return buildString {
+            val declarationRenderer = if (isPreview) {
+                KaDeclarationRendererForSource.WITH_SHORT_NAMES
+            } else {
+                KaDeclarationRendererForSource.WITH_QUALIFIED_NAMES.with {
+                    annotationRenderer = annotationRenderer.with {
+                        annotationFilter = KaRendererAnnotationsFilter { annotation, _ -> targetFile != null && keepAnnotation(annotation, targetFile) }
+                    }
+                }
+            }
+
+            if (superFunction.contextParameters.isNotEmpty()) {
+                append(superFunction.contextParameters.joinToString(", ", "context(", ") ") { contextParameterSymbol ->
+                    (contextParameterSymbol.name.takeUnless { it.isSpecial }?.render() ?: "_") +
+                            ": " +
+                            contextParameterSymbol.returnType.render(declarationRenderer.typeRenderer, Variance.INVARIANT)
+                })
+            }
             if (superFunction.isSuspend) {
                 append("suspend ")
             }
@@ -166,6 +205,7 @@ internal object ChangeMemberFunctionSignatureFixFactory {
             }
 
             append("fun ")
+
             if (superFunction.typeParameters.isNotEmpty()) {
                 append(superFunction.typeParameters.joinToString(prefix = "<", postfix = "> ") {
                     it.render(declarationRenderer.with {
@@ -183,18 +223,54 @@ internal object ChangeMemberFunctionSignatureFixFactory {
             }
 
 
-            append(superFunction.name.asString())
-            append(names.zip(types).joinToString(prefix = "(", postfix = ")") { (name, type) ->
-               name + ": " + type.render(declarationRenderer.typeRenderer, Variance.INVARIANT)
+            val superParameters = superFunction.valueParameters
+            append(superFunction.name.render())
+            append(names.indices.joinToString(prefix = "(", postfix = ")") { index ->
+                val name = names[index]
+                val type = types[index]
+                val annotations = if (!isPreview) {
+                    renderParameterAnnotations(superParameters[index], declarationRenderer)
+                } else {
+                    null
+                }
+                (if (annotations.isNullOrEmpty()) "" else "$annotations ") + (if (superParameters[index].isVararg) "${KtTokens.VARARG_KEYWORD} " else "") + name + ": " + type.render(
+                    declarationRenderer.typeRenderer,
+                    Variance.INVARIANT
+                )
             })
-            superFunction.returnType.takeUnless { it.isUnitType }?.let {
+            superFunction.returnType.takeUnless { it.classId == KaStandardTypeClassIds.UNIT }?.let {
                 append(": ")
                 append((substitutor?.substitute(it) ?: it).render(declarationRenderer.typeRenderer, Variance.INVARIANT))
             }
         }
     }
 
-    private fun KaSession.matchParameters(
+    context(session: KaSession)
+    private fun renderParameterAnnotations(
+        parameter: KaValueParameterSymbol,
+        declarationRenderer: KaDeclarationRenderer
+    ): String {
+        val printer = PrettyPrinter()
+        declarationRenderer.annotationRenderer.renderAnnotations(session, parameter, printer)
+        return printer.toString()
+    }
+
+    context(session: KaSession)
+    private fun keepAnnotation(annotation: KaAnnotation, targetFile: KtFile): Boolean {
+        val classId = annotation.classId ?: return false
+        val symbol = findClass(classId)
+
+        if (symbol != null && hasRequiresOptInAnnotation(symbol)) return true
+
+        return OverrideImplementsAnnotationsFilter.keepAnnotationOnOverrideMember(classId.asFqNameString(), targetFile)
+    }
+
+    private fun hasRequiresOptInAnnotation(symbol: KaClassSymbol): Boolean = symbol.annotations.any { annotation ->
+        isRequiresOptInFqName(annotation.classId?.asSingleFqName())
+    }
+
+    context(session: KaSession)
+    private fun matchParameters(
         parameterChooser: ParameterChooser,
         superParameters: List<KaValueParameterSymbol>,
         parameters: List<KaValueParameterSymbol>,
@@ -210,7 +286,7 @@ internal object ChangeMemberFunctionSignatureFixFactory {
                     if (parameterChooser.accept(parameter, superParameter, substitutedType) && !used[index1]) {
                         used[index1] = true
                         matched[index] = true
-                        names[index] = parameter.name.asString()
+                        names[index] = parameter.name.render()
                         return@forEachIndexed
                     }
                 }
@@ -218,7 +294,8 @@ internal object ChangeMemberFunctionSignatureFixFactory {
         }
     }
 
-    private fun KaSession.getPossibleSuperFunctions(functionSymbol: KaFunctionSymbol): List<KaNamedFunctionSymbol> {
+    context(session: KaSession)
+    private fun getPossibleSuperFunctions(functionSymbol: KaFunctionSymbol): List<KaNamedFunctionSymbol> {
         val containingClass = functionSymbol.containingSymbol as? KaClassSymbol ?: return emptyList()
 
         val name = functionSymbol.name ?: return emptyList()
@@ -229,10 +306,10 @@ internal object ChangeMemberFunctionSignatureFixFactory {
         }
     }
 
-    private class ChangeMemberFunctionSignatureFix(function: KtNamedFunction, signature: Signature, @Nls val text: String) :
+    private class ChangeMemberFunctionSignatureFix(function: KtNamedFunction, signature: Signature, @param:Nls val text: String) :
         KotlinPsiUpdateModCommandAction.ElementBased<KtNamedFunction, Signature>(function, signature) {
 
-        override fun getPresentation(
+        override fun getActionPresentation(
             context: ActionContext, element: KtNamedFunction
         ): Presentation {
             return Presentation.of(text)
@@ -251,10 +328,34 @@ internal object ChangeMemberFunctionSignatureFixFactory {
             val patternFunction = KtPsiFactory(function.project).createFunction(signature.sourceCode)
 
             if (patternFunction.hasModifier(KtTokens.SUSPEND_KEYWORD)) {
-                function.addModifier(KtTokens.SUSPEND_KEYWORD)
+                function.addModifierKeyword(KtTokens.SUSPEND_KEYWORD)
             }
 
-            val newTypeRef = function.setTypeReference(patternFunction.typeReference)
+            val modifierList = function.modifierList
+            val newModifierList = patternFunction.modifierList
+            if (newModifierList != null) {
+                if (modifierList != null) {
+                    val contextParameterList = modifierList.contextParameterList
+                    val newContextParameterList = newModifierList.contextParameterList
+                    if (newContextParameterList != null) {
+                        val contextParameters = if (contextParameterList == null) {
+                            modifierList.addBefore(newContextParameterList, modifierList.firstChild)
+                        } else {
+                            contextParameterList.replace(newContextParameterList)
+                        }
+                        shortenReferences(contextParameters as KtElement)
+                    } else {
+                        contextParameterList?.delete()
+                    }
+                } else {
+                    function.setModifierList(newModifierList)
+                    shortenReferences(function.modifierList!!)
+                }
+            } else {
+                modifierList?.contextParameterList?.delete()
+            }
+
+            val newTypeRef = function.setFunctionTypeReference(patternFunction.typeReference)
             if (newTypeRef != null) {
                 shortenReferences(newTypeRef)
             }
@@ -276,10 +377,10 @@ internal object ChangeMemberFunctionSignatureFixFactory {
             val patternFunctionReceiver = patternFunction.receiverTypeReference
             if (patternFunctionReceiver == null) {
                 if (function.receiverTypeReference != null) {
-                    function.setReceiverTypeReference(null)
+                    function.setCallableReceiverTypeReference(null)
                 }
             } else {
-                function.setReceiverTypeReference(patternFunction.receiverTypeReference)?.let {
+                function.setCallableReceiverTypeReference(patternFunction.receiverTypeReference)?.let {
                     shortenReferences(it)
                 }
             }

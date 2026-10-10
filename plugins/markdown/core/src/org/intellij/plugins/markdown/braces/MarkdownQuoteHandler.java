@@ -19,7 +19,7 @@ public final class MarkdownQuoteHandler implements QuoteHandler {
                                                               MarkdownTokenTypes.CODE_FENCE_START);
 
   @Override
-  public boolean isClosingQuote(HighlighterIterator iterator, int offset) {
+  public boolean isClosingQuote(@NotNull HighlighterIterator iterator, int offset) {
     final CharSequence charsSequence = iterator.getDocument().getCharsSequence();
     final TextRange current = getRangeOfThisType(charsSequence, offset);
 
@@ -38,7 +38,7 @@ public final class MarkdownQuoteHandler implements QuoteHandler {
   }
 
   @Override
-  public boolean isOpeningQuote(HighlighterIterator iterator, int offset) {
+  public boolean isOpeningQuote(@NotNull HighlighterIterator iterator, int offset) {
     final IElementType tokenType = iterator.getTokenType();
 
     if (!QUOTE_TYPES.contains(tokenType)) {
@@ -53,12 +53,11 @@ public final class MarkdownQuoteHandler implements QuoteHandler {
     }
 
     return getRangeOfThisType(chars, offset).getLength() != 1 ||
-           ((offset <= 0 || Character.isWhitespace(chars.charAt(offset - 1)))
-            && (offset + 1 >= chars.length() || Character.isWhitespace(chars.charAt(offset + 1))));
+           (!isWordPart(chars, offset - 1) && !isWordPart(chars, offset + 1));
   }
 
   @Override
-  public boolean hasNonClosedLiteral(Editor editor, HighlighterIterator iterator, int offset) {
+  public boolean hasNonClosedLiteral(@NotNull Editor editor, @NotNull HighlighterIterator iterator, int offset) {
     final CharSequence charsSequence = editor.getDocument().getCharsSequence();
     final TextRange current = getRangeOfThisType(charsSequence, offset);
 
@@ -67,7 +66,7 @@ public final class MarkdownQuoteHandler implements QuoteHandler {
   }
 
   @Override
-  public boolean isInsideLiteral(HighlighterIterator iterator) {
+  public boolean isInsideLiteral(@NotNull HighlighterIterator iterator) {
     return false;
   }
 
@@ -83,6 +82,10 @@ public final class MarkdownQuoteHandler implements QuoteHandler {
       r++;
     }
     return TextRange.create(l, r + 1);
+  }
+
+  private static boolean isWordPart(@NotNull CharSequence chars, int offset) {
+    return offset >= 0 && offset < chars.length() && Character.isUnicodeIdentifierPart(chars.charAt(offset));
   }
 
   private static int locateNextPosition(@NotNull CharSequence haystack, char needle, int from, int dx) {

@@ -3,6 +3,7 @@ package com.intellij.platform.locking.impl
 
 import com.intellij.concurrency.currentThreadContext
 import com.intellij.concurrency.installThreadContext
+import com.intellij.concurrency.withThreadLocal
 import com.intellij.core.rwmutex.Permit
 import com.intellij.core.rwmutex.RWMutexIdea
 import com.intellij.core.rwmutex.ReadPermit
@@ -15,8 +16,10 @@ import com.intellij.openapi.application.ThreadingSupport
 import com.intellij.openapi.application.WriteActionListener
 import com.intellij.openapi.application.WriteIntentReadActionListener
 import com.intellij.openapi.application.WriteLockReacquisitionListener
+import com.intellij.openapi.application.getComputationClassForListener
 import com.intellij.openapi.application.readLockCompensationTimeout
 import com.intellij.openapi.application.reportInvalidActionChains
+import com.intellij.openapi.application.stallReadActionsIfThereIsPendingWrite
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.Cancellation
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -25,6 +28,7 @@ import com.intellij.platform.locking.impl.listeners.LegacyProgressIndicatorProvi
 import com.intellij.platform.locking.impl.listeners.LockAcquisitionListener
 import com.intellij.util.IntelliJCoroutinesFacade
 import com.intellij.util.ReflectionUtil
+import com.intellij.util.containers.forEachGuaranteed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -33,8 +37,13 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.future.asCompletableFuture
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
+import java.lang.ref.WeakReference
 import java.util.Arrays
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
@@ -216,10 +225,27 @@ class NestedLocksThreadingSupport : ThreadingSupport {
 
   private val readActionListeners: CopyOnWriteArrayList<ReadActionListener> = CopyOnWriteArrayList()
   private val myWriteActionListeners: CopyOnWriteArrayList<WriteActionListener> = CopyOnWriteArrayList()
+
+  /**
+   * This field serves to solve the problem of write action listeners that get registered while a write action is pending.
+   * Consider the following case:
+   * 1. Write action captures listeners
+   * 2. Write action becomes pending
+   * 3. Write action listeners invoke beforeWriteActionStarted
+   * 4. New write action listener arrives
+   * 5. Some activity that needs to be canceled on write action starts running
+   * 6. The activity does not end, despite that write action is technically pending.
+   *
+   * It is possible to solve these problems on the client side by checking `isWriteActionPending`, but we argue that these fixes are needed for all clients,
+   * hence we provide them in the platform.
+   */
+  private val newlyArrivedWriteActionListeners: AtomicReference<List<WriteActionListener>> = AtomicReference(emptyList())
   private val myWriteIntentActionListeners: CopyOnWriteArrayList<WriteIntentReadActionListener> = CopyOnWriteArrayList()
   private var myLockAcquisitionListener: LockAcquisitionListener<*>? = null
-  private var myWriteLockReacquisitionListener: WriteLockReacquisitionListener? = null
+  private val myWriteLockReacquisitionListener: CopyOnWriteArrayList<WriteLockReacquisitionListener<*>> = CopyOnWriteArrayList()
   private var myLegacyProgressIndicatorProvider: LegacyProgressIndicatorProvider? = null
+  @Volatile
+  private var allowPrioritizationOfReadActionsHere: (() -> Boolean)? = null
 
   @Volatile
   private var errorHandler: ErrorHandler? = null
@@ -246,10 +272,10 @@ class NestedLocksThreadingSupport : ThreadingSupport {
    */
   @Suppress("RemoveExplicitTypeArguments")
   private val myWriteActionPending = AtomicReference<Array<AtomicInteger>>(Array(1) { AtomicInteger(0) })
-  private val myNoWriteActionCounter = ThreadLocal<Int>.withInitial { 0 }
+  private val myNoWriteActionCounter = ThreadLocal.withInitial { 0 }
 
   private val myReadActionsInThread = ThreadLocal.withInitial { 0 }
-  private val myLockingProhibited: ThreadLocal<String?> = ThreadLocal.withInitial { null }
+  private val myLockingProhibited: ThreadLocal<LockingProhibition?> = ThreadLocal.withInitial { null }
 
   // todo: reimplement with listeners in IJPL-177760
   private val myTopmostReadAction = ThreadLocal.withInitial { false }
@@ -410,6 +436,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
         @Suppress("UNCHECKED_CAST")
         return ExposedWritePermitData(lowerLevelPermits, writePermits as Array<WritePermit>, finalPermit, permit, permit)
       } catch (e: Throwable) {
+
         finalPermit.release()
         var releasePermitsIndex = 0
         while (releasePermitsIndex < acquiredPermits) {
@@ -420,8 +447,8 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
     }
 
-    fun releaseWritePermit() {
-      val currentPublishedPermits = checkNotNull(hack_getPublishedWriteData()) {
+    fun releaseWritePermit(exposedData: ExposedWritePermitData?) {
+      val currentPublishedPermits = exposedData ?: checkNotNull(hack_getPublishedWriteData()) {
         "'releaseWrite' must be called only after 'acquireWritePermit' or 'upgradeWritePermit'"
       }
       thisLevelPermit.set(currentPublishedPermits.oldPermit)
@@ -543,7 +570,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     }
   }
 
-  override fun parallelizeLock(): Pair<CoroutineContext, CleanupAction> {
+  override fun parallelizeLock(checkTopmostReadAction: Boolean): Pair<CoroutineContext, CleanupAction> {
     val baseContext = currentThreadContext()
     val currentComputationStateElement = baseContext[ComputationStateContextElement]
     // we suppose that the caller passes `baseContext` that is actually correct
@@ -554,7 +581,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     // now we need to parallelize the existing permit
     val currentPermit = currentComputationState.getThisThreadPermit()
 
-    if (isInTopmostReadAction()) {
+    if (checkTopmostReadAction && isInTopmostReadAction()) {
       // this case is identical to the branch of parallelization of read lock. Regardless of what permit is currently being held by this thread,
       // the caller requested parallelization while being in a read action, hence we need to parallelize a read.
       val (newComputationState, cleanup) = currentComputationState.parallelizeRead()
@@ -608,12 +635,15 @@ class NestedLocksThreadingSupport : ThreadingSupport {
           }
           while (!myWriteActionPending.compareAndSet(currentPendingWaArray, newArray))
 
-          /**
-           * We need to cancel read actions because after the change of level we might get a pending WA which needs to run asap.
-           * See the comment in [isWriteActionPending]
-           */
-          if (isWriteActionPendingOnCurrentLevel) {
-            myWriteLockReacquisitionListener?.beforeWriteLockReacquired()
+          try {
+            myWriteIntentActionListeners.forEachGuaranteed { it.beforeWriteLockParallelizationEnds(isWriteActionPendingOnCurrentLevel) }
+          } catch (e: Throwable) {
+            try {
+              errorHandler?.handleError(e)
+            }
+            catch (e: Throwable) {
+              // swallowing error :(
+            }
           }
           statesOfWIThread.get()?.removeLast()
           cleanup.finish()
@@ -742,13 +772,14 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     myTopmostReadAction.set(false)
     val currentWriteIntentState = myWriteIntentAcquired.get()
     myWriteIntentAcquired.set(true)
-    fireWriteIntentActionStarted(frozenListeners, Any::class.java)
+    val clazz = getComputationClassForListener(action)
+    fireWriteIntentActionStarted(frozenListeners, clazz)
     try {
       action()
       return true
     }
     finally {
-      fireWriteIntentActionFinished(frozenListeners, Any::class.java)
+      fireWriteIntentActionFinished(frozenListeners, clazz)
       if (permitToRelease != null) {
         /**
          * The permit to release can be changed because of [releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack] inside
@@ -785,8 +816,29 @@ class NestedLocksThreadingSupport : ThreadingSupport {
   }
 
   private fun smartAcquireReadPermit(state: ComputationState): ReadPermit {
-    var permit = state.tryAcquireReadPermit()
-    if (permit != null) {
+    var permit: ReadPermit?
+
+    while (true) {
+      permit = state.tryAcquireReadPermit()
+      if (permit == null) {
+        // acquisition failed, which means there is a running write action. We will continue with slow path
+        break
+      }
+      val allowance = allowPrioritizationOfReadActionsHere
+      if (stallReadActionsIfThereIsPendingWrite
+          // We should not abort read actions that are pending on EDT -- they are prioritized
+          && allowance != null && allowance()
+          // Some write action listeners launch read actions.
+          // Write action is naturally pending when listeners are running, so such read actions should not be aborted
+          && !isWaListenerRunning()
+          // the main check -- if write action is pending, we need to retry the read acquisition
+          && isWriteActionPending()) {
+        // acquisition succeeded, but there is a pending write action. Let's give it priority while it is not too late
+        state.releaseReadPermit(permit)
+        unblockThisThreadWhenWriteActionIsNotPending()
+        continue
+      }
+      // acquisition succeeded and there is no pending write action. We can freely proceed with our read action
       return permit
     }
 
@@ -818,21 +870,36 @@ class NestedLocksThreadingSupport : ThreadingSupport {
   }
 
   private fun handleLockAccess(culprit: String) {
-    val lockProhibition = myLockingProhibited.get()
-    if (lockProhibition != null) {
-      val exception = ThreadingSupport.LockAccessDisallowed("Attempt to take $culprit was prevented\n${lockProhibition}")
+    val lockProhibition = myLockingProhibited.get() ?: return
+    val logger = lockProhibition.logger
+    val action = if (logger != null) "reported" else "prevented"
+    val exception = ThreadingSupport.LockAccessDisallowed("Attempt to take $culprit was $action\n${lockProhibition.advice}")
+    if (logger != null) {
+      logger(exception)
+    }
+    else {
       throw exception
     }
+  }
+
+  private fun unblockThisThreadWhenWriteActionIsNotPending() {
+    val job = Job(currentThreadContext()[Job])
+    runWhenWriteActionIsCompleted {
+      job.complete()
+    }
+    job.asCompletableFuture().join()
+  }
+
+  override fun setAllowanceForReadActions(provider: () -> Boolean) {
+    allowPrioritizationOfReadActionsHere = provider
   }
 
   override fun <T> runReadAction(computation: () -> T): T {
     handleLockAccess("read lock")
 
     val frozenListeners = readActionListeners.doClone()
-    fireBeforeReadActionStart(frozenListeners, Any::class.java)
-
-    val currentReadState = myTopmostReadAction.get()
-    myTopmostReadAction.set(true)
+    val clazz = getComputationClassForListener(computation)
+    fireBeforeReadActionStart(frozenListeners, clazz)
 
     try {
       val computationState = getComputationState()
@@ -849,13 +916,18 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       // For diagnostic purposes register that we in read action, even if we use stronger lock
       myReadActionsInThread.set(myReadActionsInThread.get() + 1)
 
+      val currentReadState = myTopmostReadAction.get()
+      myTopmostReadAction.set(true)
       try {
-        fireReadActionStarted(frozenListeners, Any::class.java)
+
+        fireReadActionStarted(frozenListeners, clazz)
         val rv = computation()
         return rv
       }
       finally {
-        fireReadActionFinished(frozenListeners, Any::class.java)
+        myTopmostReadAction.set(currentReadState)
+
+        fireReadActionFinished(frozenListeners, clazz)
 
         myReadActionsInThread.set(myReadActionsInThread.get() - 1)
         if (readPermitToRelease != null) {
@@ -864,8 +936,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
     }
     finally {
-      myTopmostReadAction.set(currentReadState)
-      fireAfterReadActionFinished(frozenListeners, Any::class.java)
+      fireAfterReadActionFinished(frozenListeners, clazz)
     }
 
   }
@@ -876,8 +947,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     val frozenListeners = readActionListeners.doClone()
     fireBeforeReadActionStart(frozenListeners, action.javaClass)
 
-    val currentReadState = myTopmostReadAction.get()
-    myTopmostReadAction.set(true)
+
     val computationState = getComputationState()
     val currentPermit = computationState.getThisThreadPermit()
     var readPermitToRelease: ReadPermit? = null
@@ -895,12 +965,15 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       // For diagnostic purposes register that we in read action, even if we use stronger lock
       myReadActionsInThread.set(myReadActionsInThread.get() + 1)
 
+      val currentReadState = myTopmostReadAction.get()
+      myTopmostReadAction.set(true)
       try {
         fireReadActionStarted(frozenListeners, action.javaClass)
         action()
         return true
       }
       finally {
+        myTopmostReadAction.set(currentReadState)
         fireReadActionFinished(frozenListeners, action.javaClass)
 
         myReadActionsInThread.set(myReadActionsInThread.get() - 1)
@@ -910,7 +983,6 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
     }
     finally {
-      myTopmostReadAction.set(currentReadState)
       fireAfterReadActionFinished(frozenListeners, action.javaClass)
     }
 
@@ -922,7 +994,17 @@ class NestedLocksThreadingSupport : ThreadingSupport {
 
   @ApiStatus.Internal
   override fun addWriteActionListener(listener: WriteActionListener) {
+    // todo: sort out the listener and require read access here.
+    //   we need to have a specific interface for listeners that run `beforeWriteActionStarted`, to avoid race conditions
+    //   in such listeners, it is natural to require read access
+    //ThreadingAssertions.assertReadAccess()
     myWriteActionListeners.add(listener)
+    if (isWriteActionPending()) {
+      newlyArrivedWriteActionListeners.updateAndGet { existingList ->
+        existingList + listener
+      }
+      listener.beforeWriteActionStart(Any::class.java)
+    }
   }
 
   @ApiStatus.Internal
@@ -938,6 +1020,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
 
   @ApiStatus.Internal
   override fun removeWriteActionListener(listener: WriteActionListener) {
+    //ThreadingAssertions.assertReadAccess()
     check(myWriteActionListeners.remove(listener)) {
       "WriteActionListener $listener is not registered"
     }
@@ -955,17 +1038,17 @@ class NestedLocksThreadingSupport : ThreadingSupport {
   }
 
   @ApiStatus.Internal
-  override fun setWriteLockReacquisitionListener(listener: WriteLockReacquisitionListener) {
-    if (myWriteLockReacquisitionListener != null)
-      error("WriteLockReacquisitionListener already registered")
-    myWriteLockReacquisitionListener = listener
+  override fun setWriteLockReacquisitionListener(listener: WriteLockReacquisitionListener<*>) {
+    if (listener in myWriteLockReacquisitionListener)
+      error("WriteLockReacquisitionListener $listener already registered")
+    myWriteLockReacquisitionListener.add(listener)
   }
 
   @ApiStatus.Internal
-  override fun removeWriteLockReacquisitionListener(listener: WriteLockReacquisitionListener) {
-    if (myWriteLockReacquisitionListener != listener)
-      error("WriteLockReacquisitionListener is not registered")
-    myWriteLockReacquisitionListener = null
+  override fun removeWriteLockReacquisitionListener(listener: WriteLockReacquisitionListener<*>) {
+    if (listener !in myWriteLockReacquisitionListener)
+      error("WriteLockReacquisitionListener $listener is not registered")
+    myWriteLockReacquisitionListener.remove(listener)
   }
 
   @ApiStatus.Internal
@@ -990,9 +1073,11 @@ class NestedLocksThreadingSupport : ThreadingSupport {
 
   override fun <T> runWriteActionBlocking(computation: () -> T): T {
     val computationState = getComputationState()
-    val writeIntentInitResult = prepareWriteIntentAcquiredBeforeWriteBlocking(computationState, Any::class.java)
+    val clazz = getComputationClassForListener(computation)
+    val writeIntentInitResult = prepareWriteIntentAcquiredBeforeWriteBlocking(computationState, clazz)
+    val newlyArrivedListeners = AtomicReference<List<WriteActionListener>>(listOf())
     try {
-      val writeInitResult = prepareWriteFromWriteIntentBlocking(computationState, Any::class.java, writeIntentInitResult)
+      val writeInitResult = prepareWriteFromWriteIntentBlocking(computationState, clazz, writeIntentInitResult, newlyArrivedListeners)
       return writeInitResult.applyThreadLocalActions().use {
         computation()
       }
@@ -1010,96 +1095,234 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     finally {
       drainWriteActionFollowups()
       writeIntentInitResult.release()
-      if (myWriteActionsStack.isEmpty()) {
-        fireAfterWriteActionFinished(writeIntentInitResult.listeners, Any::class.java)
+      if (isOutermostWriteAction()) {
+        fireAfterWriteActionFinished(writeIntentInitResult.listeners, newlyArrivedListeners, clazz)
       }
     }
   }
 
-  override suspend fun <T> runWriteAction(computation: () -> T): T {
+  private suspend fun <T> acquireLockOrCancel(job: Job, rollback: (T) -> Unit, action: suspend () -> T): T? {
+    var permit: T? = null
+    try {
+      return withContext(job) {
+        permit = action()
+        permit
+      }
+    } catch (e: ThreadingSupport.RetryLockAcquisitionException) {
+      // if the permit was already acquired; let's release it
+      if (permit != null) {
+        rollback(permit)
+      }
+      return null
+    } catch (e: Throwable) {
+      if (permit != null) {
+        rollback(permit)
+      }
+      throw e
+    }
+  }
+
+  override suspend fun <T, R> runWriteActionWithExecutor(
+    action: () -> T,
+    onJobPublished: (Job) -> Unit,
+    onJobNotNeeded: (Job) -> Unit,
+    shouldProceedWithWriteAction: (() -> Boolean)?,
+    executor: (() -> T, Job) -> ThreadingSupport.ExecutorResult<R>,
+  ): ThreadingSupport.WriteActionResult<R> {
     val computationState = getComputationState()
-    val writeIntentInitResult = prepareWriteIntentAcquiredBeforeWriteSuspending(computationState)
-    try {
-      return proceedWithSuspendWriteLockAcquisitionFromWriteIntent(computationState, writeIntentInitResult, computation)
-    }
-    finally {
-      if (myWriteActionsStack.isEmpty()) {
-        fireAfterWriteActionFinished(writeIntentInitResult.listeners, Any::class.java)
-      }
-    }
-  }
+    val clazz = getComputationClassForListener(action)
+    val startPendingWaEarly = shouldProceedWithWriteAction == null
+    val frozenListeners = prepareWriteIntentForWriteLockAcquisition(computationState, clazz, startPendingWaEarly)
+    val newlyArrivedListeners: AtomicReference<List<WriteActionListener>> = AtomicReference(listOf())
+    val actionStartedSuccessfully = AtomicBoolean(false)
+    val pendingWriteActionInitiated = AtomicBoolean(startPendingWaEarly)
 
-  private suspend inline fun <T> proceedWithSuspendWriteLockAcquisitionFromWriteIntent(computationState: ComputationState, writeIntentInitResult: PreparatoryWriteIntent, crossinline action: () -> T): T {
     try {
-      val writeInitResult = prepareWriteFromWriteIntentSuspending(computationState, writeIntentInitResult)
-      return withContext(NonCancellable) {
-        writeInitResult.applyThreadLocalActions().use {
-          action()
+      while (true) {
+        // we are entering coroutine scope to have a new detached Job that can be canceled individually
+        val scopeResult = writeActionIteration(
+          computationState,
+          onJobPublished,
+          onJobNotNeeded,
+          actionStartedSuccessfully,
+          pendingWriteActionInitiated,
+          shouldProceedWithWriteAction,
+          frozenListeners,
+          newlyArrivedListeners,
+          clazz,
+          action,
+          executor
+        )
+        when (scopeResult) {
+          ThreadingSupport.ExecutorResult.Retry -> continue
+          ThreadingSupport.ExecutorResult.Denied -> return ThreadingSupport.WriteActionResult.Denied
+          is ThreadingSupport.ExecutorResult.Completion -> return ThreadingSupport.WriteActionResult.Completion(scopeResult.value)
         }
       }
     }
     finally {
-      // we have an assymetry with the blocking case here: `prepareWriteIntentAcquiredBeforeWriteSuspending` does not install the thread-local permit,
-      // because there are no guarantees that the thread will be preserved between suspensions.
-      // However, at the moment of `applyThreadLocalActions` we know that the thread will not change (i.e., there are no suspensions)
-      // and we safely install thread-local data.
-      // so here in release function we remove the thread-local not because it was added during the preparation of write-intent,
-      // but because it was installed just before write action
-      writeIntentInitResult.release()
-    }
-  }
-
-  override suspend fun <T : Any> runWriteActionWithCheckInWriteIntent(
-    shouldProceedWithWriteAction: () -> Boolean,
-    computation: () -> T,
-  ): T? {
-    val computationState = getComputationState()
-    val existingPermit = computationState.getThisThreadPermit()
-
-    val (actualPermit, toRelease) = when (existingPermit) {
-      null -> {
-        val writeIntent = computationState.acquireWriteIntentPermitSuspending()
-        writeIntent to true
+      if (pendingWriteActionInitiated.get() && !actionStartedSuccessfully.get()) {
+        endPendingWriteAction(computationState)
       }
-      is ParallelizablePermit.Read -> error("Cannot execute `runWriteActionWithCheckInWriteIntent` from read action")
-      is ParallelizablePermit.Write -> existingPermit.writePermit to false
-      is ParallelizablePermit.WriteIntent -> existingPermit.writeIntentPermit to false
-    }
-
-    fun cleanup() {
-      if (toRelease) {
-        hack_setThisLevelPermit(null)
-        actualPermit.release()
-      }
-    }
-
-    val previousValue = myWriteIntentAcquired.get()
-    myWriteIntentAcquired.set(true)
-    hack_setThisLevelPermit(actualPermit)
-    try {
-      if (!shouldProceedWithWriteAction()) {
-        cleanup()
-        return null
-      }
-    }
-    finally {
-      hack_setThisLevelPermit(null)
-      myWriteIntentAcquired.set(previousValue)
-    }
-
-    val frozenListeners = prepareWriteIntentForWriteLockAcquisition(computationState, Any::class.java)
-    try {
-      val writeIntentInitResult = PreparatoryWriteIntent(actualPermit, false, computationState, frozenListeners)
-      return proceedWithSuspendWriteLockAcquisitionFromWriteIntent(computationState, writeIntentInitResult, computation)
-    }
-    finally {
-      cleanup()
-      if (myWriteActionsStack.isEmpty()) {
-        fireAfterWriteActionFinished(frozenListeners, Any::class.java)
+      if (isOutermostWriteAction()) {
+        fireAfterWriteActionFinished(frozenListeners, newlyArrivedListeners, clazz)
       }
     }
   }
 
+  private suspend fun <T, R> writeActionIteration(
+    computationState: ComputationState,
+    jobConsumer: (Job) -> Unit,
+    onJobNotNeeded: (Job) -> Unit,
+    actionStartedSuccessfully: AtomicBoolean,
+    pendingWriteActionInitiated: AtomicBoolean,
+    shouldProceedWithWriteAction: (() -> Boolean)?,
+    frozenListeners: List<WriteActionListener>,
+    newlyArrivedListeners: AtomicReference<List<WriteActionListener>>,
+    clazz: Class<*>,
+    action: () -> T,
+    executor: (() -> T, Job) -> ThreadingSupport.ExecutorResult<R>,
+  ): ThreadingSupport.ExecutorResult<R> {
+
+    val acquisitionJob = Job(currentCoroutineContext().job)
+    try {
+      val permit = computationState.getThisThreadPermit()
+
+      try {
+        jobConsumer(acquisitionJob) // publish the captured job for clients who shall initiate retries
+      }
+      catch (e: Throwable) {
+        // exceptions are not expected here
+        // but we'd like to continue
+        logger.error(e)
+      }
+
+      // phase 1: acquire write-intent lock in suspending way
+      // this is needed because it would less aggressively cancel existing read actions
+      require(permit == null) {
+        "Suspending write actions must not start on a thread with acquired permit"
+      }
+      val writeIntentInitResult = run {
+        val writeIntent = acquireLockOrCancel(acquisitionJob, WriteIntentPermit::release) {
+          computationState.acquireWriteIntentPermitSuspending()
+        } ?: return ThreadingSupport.ExecutorResult.Retry
+        PreparatoryWriteIntent(AtomicReference(writeIntent), true, computationState, frozenListeners)
+      }
+
+
+      try {
+        if (shouldProceedWithWriteAction != null) {
+          val previousValue = myWriteIntentAcquired.get()
+          myWriteIntentAcquired.set(true)
+          hack_setThisLevelPermit(writeIntentInitResult.permitRef.get())
+          try {
+            if (!shouldProceedWithWriteAction()) {
+              return ThreadingSupport.ExecutorResult.Denied
+            }
+          }
+          finally {
+            hack_setThisLevelPermit(null)
+            myWriteIntentAcquired.set(previousValue)
+          }
+        }
+
+        if (!pendingWriteActionInitiated.get()) {
+          startPendingWriteAction(computationState)
+          if (isOutermostWriteAction()) {
+            fireBeforeWriteActionStart(frozenListeners, clazz)
+          }
+          pendingWriteActionInitiated.set(true)
+        }
+
+        // phase 2: promote write-intent lock to write lock
+        val writeInitResult = run inner@{
+          val writeInitResult = try {
+            when (val p = writeIntentInitResult.permitRef.get()) {
+              is WriteIntentPermit -> {
+                val exposedData = acquireLockOrCancel(acquisitionJob, WriteLockInitResult::release) {
+                  processWriteLockAcquisitionSuspending {
+                    val exposedData = computationState.upgradeWritePermitSuspending(p)
+                    WriteLockInitResult(true,
+                                        writeIntentInitResult.listeners + newlyArrivedListeners.get(),
+                                        computationState,
+                                        clazz,
+                                        exposedData,
+                                        writeIntentInitResult,
+                                        this@NestedLocksThreadingSupport)
+                  }
+                } ?: return ThreadingSupport.ExecutorResult.Retry
+                exposedData
+              }
+              else -> {
+                error("Only WriteIntentPermit or WritePermit must be passed to this function")
+              }
+            }
+          }
+          finally {
+            attachNewlyArrivedListeners(writeIntentInitResult, newlyArrivedListeners)
+          }
+          writeInitResult.copy(listeners = writeInitResult.listeners + newlyArrivedListeners.getAndSet(emptyList()))
+        }
+
+        try {
+
+          try {
+            acquisitionJob.ensureActive()
+          }
+          catch (e: ThreadingSupport.RetryLockAcquisitionException) {
+            return ThreadingSupport.ExecutorResult.Retry
+          }
+
+          // phase 3: passing control to executor that will run the write action in the necessary environment
+          val syncExecutionGuard = AtomicReference(false)
+          val runnable: () -> T = {
+            try {
+              actionStartedSuccessfully.set(true)
+              val result =
+                withThreadLocal(myWriteIntentAcquired) { true }.use {
+                  writeInitResult.applyThreadLocalActions().use {
+                    action()
+                  }
+                }
+              result
+            }
+            finally {
+              // we have an asymmetry with the blocking case here: suspending lock acquisition does not install the thread-local permit,
+              // because there are no guarantees that the thread will be preserved between suspensions.
+              // However, at the moment of `applyThreadLocalActions` we know that the thread will not change (i.e., there are no suspensions)
+              // and we safely install thread-local data.
+              // so here in release function we remove the thread-local not because it was added during the preparation of write-intent,
+              // but because it was installed just before write action
+              thisLevelPermit.set(null)
+              syncExecutionGuard.set(true)
+            }
+          }
+          val executorResult = executor(runnable, acquisitionJob)
+          when (executorResult) {
+            is ThreadingSupport.ExecutorResult.Retry, ThreadingSupport.ExecutorResult.Denied -> require(!syncExecutionGuard.get()) {
+              "Retry request should not happen with successful execution of action"
+            }
+            else -> require(syncExecutionGuard.get()) {
+              "Executor should be synchronous"
+            }
+          }
+          return executorResult
+        }
+        finally {
+          if (!actionStartedSuccessfully.get()) {
+            writeInitResult.release()
+          }
+        }
+      }
+      finally {
+        writeIntentInitResult.release()
+      }
+    }
+    finally {
+      acquisitionJob.cancel()
+      onJobNotNeeded(acquisitionJob)
+    }
+  }
 
   /**
    * The process of obtaining pure WA happens in two steps:
@@ -1108,33 +1331,21 @@ class NestedLocksThreadingSupport : ThreadingSupport {
    * This is needed for code that temporarily releases the write lock.
    * Since we still want to preserve the atomicity of write action, we pre-acquire the write-intent lock before write.
    */
-  private data class PreparatoryWriteIntent(val permit: Permit, val needRelease: Boolean, val state: ComputationState, val listeners: List<WriteActionListener>) {
+  private data class PreparatoryWriteIntent(
+    // unfortunately, the permit can change due to `releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack`
+    val permitRef: AtomicReference<Permit>,
+    val needRelease: Boolean,
+    val state: ComputationState,
+    val listeners: List<WriteActionListener>,
+    ) {
     fun release() {
+      val permit = permitRef.get()
       if (!(needRelease && permit is WriteIntentPermit)) {
         return
       }
       state.releaseWriteIntentPermit(permit)
     }
   }
-
-  private suspend fun prepareWriteIntentAcquiredBeforeWriteSuspending(computationState: ComputationState): PreparatoryWriteIntent {
-    val frozenListeners = prepareWriteIntentForWriteLockAcquisition(computationState, Any::class.java)
-    val permit = computationState.getThisThreadPermit()
-
-    try {
-      when (permit) {
-        null -> {
-          val writeIntent = computationState.acquireWriteIntentPermitSuspending()
-          return PreparatoryWriteIntent(writeIntent, true, computationState, frozenListeners)
-        }
-        else -> return gatherPreparatoryData(permit, computationState, frozenListeners)
-      }
-    } catch (e : Throwable) {
-      endPendingWriteAction(computationState)
-      throw e
-    }
-  }
-
 
   private fun prepareWriteIntentAcquiredBeforeWriteBlocking(computationState: ComputationState, clazz: Class<*>): PreparatoryWriteIntent {
 
@@ -1146,7 +1357,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       when (permit) {
         null -> {
           val writeIntent = computationState.acquireWriteIntentPermit()
-          return PreparatoryWriteIntent(writeIntent, true, computationState, frozenListeners)
+          return PreparatoryWriteIntent(AtomicReference(writeIntent), true, computationState, frozenListeners.toMutableList())
         }
         else -> return gatherPreparatoryData(permit, computationState, frozenListeners)
       }
@@ -1163,16 +1374,16 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
       is ParallelizablePermit.WriteIntent -> {
         checkWriteFromRead("Write", "Write Intent")
-        return PreparatoryWriteIntent(parallelizablePermit.writeIntentPermit, false, state, frozenListeners)
+        return PreparatoryWriteIntent(AtomicReference(parallelizablePermit.writeIntentPermit), false, state, frozenListeners)
       }
       is ParallelizablePermit.Write -> {
         checkWriteFromRead("Write", "Write")
-        return PreparatoryWriteIntent(parallelizablePermit.writePermit, false, state, frozenListeners)
+        return PreparatoryWriteIntent(AtomicReference(parallelizablePermit.writePermit), false, state, frozenListeners)
       }
     }
   }
 
-  private fun prepareWriteIntentForWriteLockAcquisition(state: ComputationState, clazz: Class<*>): List<WriteActionListener> {
+  private fun prepareWriteIntentForWriteLockAcquisition(state: ComputationState, clazz: Class<*>, startPendingWa: Boolean = true): List<WriteActionListener> {
     val frozenListeners = myWriteActionListeners.doClone()
     // Read permit is incompatible
     check(state.getThisThreadPermit() !is ParallelizablePermit.Read) { "WriteAction can not be called from ReadAction" }
@@ -1186,21 +1397,29 @@ class NestedLocksThreadingSupport : ThreadingSupport {
 
     handleLockAccess("write lock")
 
-    startPendingWriteAction(state)
+    if (startPendingWa) {
+      startPendingWriteAction(state)
 
-    if (myWriteActionsStack.isEmpty()) {
-      fireBeforeWriteActionStart(frozenListeners, clazz)
+      if (isOutermostWriteAction()) {
+        fireBeforeWriteActionStart(frozenListeners, clazz)
+      }
     }
+
     return frozenListeners
   }
 
 
-  private fun prepareWriteFromWriteIntentBlocking(state: ComputationState, clazz: Class<*>, preparatoryWriteIntent: PreparatoryWriteIntent): WriteLockInitResult {
+  private fun prepareWriteFromWriteIntentBlocking(
+    state: ComputationState,
+    clazz: Class<*>,
+    preparatoryWriteIntent: PreparatoryWriteIntent,
+    newlyArrivedListenersRef: AtomicReference<List<WriteActionListener>>
+  ): WriteLockInitResult {
     val (shouldRelease, exposedData) = try {
-      when (preparatoryWriteIntent.permit) {
+      when (val p = preparatoryWriteIntent.permitRef.get()) {
         is WriteIntentPermit -> {
           val exposedPermitData = processWriteLockAcquisition {
-            state.upgradeWritePermit(preparatoryWriteIntent.permit)
+            state.upgradeWritePermit(p)
           }
           true to exposedPermitData
         }
@@ -1211,28 +1430,23 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     catch (e: Throwable) {
       endPendingWriteAction(state)
       throw e
+    } finally {
+      attachNewlyArrivedListeners(preparatoryWriteIntent, newlyArrivedListenersRef)
     }
-    return WriteLockInitResult(shouldRelease, preparatoryWriteIntent.listeners, state, clazz, exposedData, this)
+    val newlyArrivedListeners = newlyArrivedListenersRef.get()
+    // avoid allocation of a new array list
+    val actualSetOfListeners = if (newlyArrivedListeners.isEmpty()) preparatoryWriteIntent.listeners else preparatoryWriteIntent.listeners + newlyArrivedListeners
+    return WriteLockInitResult(shouldRelease, actualSetOfListeners, state, clazz, exposedData, preparatoryWriteIntent, this)
   }
 
-  private suspend fun prepareWriteFromWriteIntentSuspending(state: ComputationState, preparatoryWriteIntent: PreparatoryWriteIntent): WriteLockInitResult {
-    val (shouldRelease, exposedData) = try {
-      when (preparatoryWriteIntent.permit) {
-        is WriteIntentPermit -> {
-          val exposedData = processWriteLockAcquisitionSuspending {
-            state.upgradeWritePermitSuspending(preparatoryWriteIntent.permit)
-          }
-          true to exposedData
-        }
-        is WritePermit -> false to null
-        else -> error("Only WriteIntentPermit or WritePermit must be passed to this function")
+  private fun attachNewlyArrivedListeners(writeIntentInitResult: PreparatoryWriteIntent, newlyArrivedListenersRef: AtomicReference<List<WriteActionListener>>) {
+    val list = newlyArrivedWriteActionListeners.getAndSet(emptyList()) - writeIntentInitResult.listeners.toSet()
+    if (list.isNotEmpty()) {
+      val existingList = newlyArrivedListenersRef.getAndSet(list)
+      require(existingList.isEmpty()) {
+        "Newly arrived listeners should not be installed before"
       }
     }
-    catch (e: Throwable) {
-      endPendingWriteAction(state)
-      throw e
-    }
-    return WriteLockInitResult(shouldRelease, preparatoryWriteIntent.listeners, state, Any::class.java, exposedData, this)
   }
 
   private fun startPendingWriteAction(state: ComputationState) {
@@ -1252,6 +1466,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     val state: ComputationState,
     val clazz: Class<*>,
     val exposedData: ExposedWritePermitData?,
+    val preparatoryWriteIntent: PreparatoryWriteIntent,
     val support: NestedLocksThreadingSupport,
   ) {
 
@@ -1263,9 +1478,18 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
     }
 
+    fun release() {
+      if (shouldRelease) {
+        support.myWriteAcquired = null
+        state.releaseWritePermit(exposedData)
+        support.drainWriteActionFollowups()
+      }
+    }
+
     // we use AccessToken here to remove some service stacktraces
     // DO NOT suspend inside the token application, as it touches some sensitive thread locals
     fun applyThreadLocalActions(): AccessToken {
+      // here write lock is already acquired; we do have read access
       if (exposedData != null) {
         support.hack_setPublishedPermitData(exposedData)
         support.thisLevelPermit.set(exposedData.finalWritePermit)
@@ -1290,7 +1514,11 @@ class NestedLocksThreadingSupport : ThreadingSupport {
           support.myWriteActionsStack.removeLast()
           if (shouldRelease) {
             support.myWriteAcquired = null
-            state.releaseWritePermit()
+            val currentPublishedData = requireNotNull(support.hack_getPublishedWriteData()) {
+              "Write action is expected to install write permit data"
+            }
+            preparatoryWriteIntent.permitRef.set(currentPublishedData.originalWriteIntentPermit)
+            state.releaseWritePermit(null)
           }
           support.myTopmostReadAction.set(currentReadState)
           support.drainWriteActionFollowups()
@@ -1299,6 +1527,18 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       }
     }
   }
+
+  /**
+   * A write action is the outermost one when the write-action stack holds no entries above [myWriteStackBase].
+   *
+   * In the common case [myWriteStackBase] is `0`, so this is equivalent to [myWriteActionsStack] being empty.
+   * During a suspending write action the outer write action is downgraded to a write-intent lock and the base is
+   * advanced past it (see [downgradeWriteLockToWriteIntent]) without popping it from the stack; a write action that
+   * starts inside that window is therefore outermost relative to the base even though the stack is not literally
+   * empty. The outermost-boundary listeners ([fireBeforeWriteActionStart]/[fireAfterWriteActionFinished]) must fire
+   * for it so that write-action-priority reads get cancelled.
+   */
+  private fun isOutermostWriteAction(): Boolean = myWriteActionsStack.size == myWriteStackBase
 
   fun downgradeWriteLockToWriteIntent(): AccessToken {
     val state = getComputationState()
@@ -1313,6 +1553,7 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       "Suspending write action was requested, but the thread did not start write action properly"
     }
     hack_setPublishedPermitData(null)
+    val listOfReacquisitionData = myWriteLockReacquisitionListener.map { it.beforeWriteLockTemporarilyReleased() }
     var writePermitIndex = exposedPermitData.writePermitStack.lastIndex
     while (writePermitIndex >= 0) {
       exposedPermitData.writePermitStack[writePermitIndex--].release()
@@ -1324,25 +1565,46 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     return object : AccessToken() {
       override fun finish() {
         myWriteActionPending.get()[state.level()].incrementAndGet()
-        val (newWritePermits, newWritePermit) = try {
-          myWriteLockReacquisitionListener?.beforeWriteLockReacquired()
-          val newWritePermit = runSuspendMaybeConsuming(false) {
-            rootWriteIntentPermit.acquireWriteActionPermit()
+        val newThisLevelPermit = state.getThisThreadPermit()
+        try {
+          require(newThisLevelPermit is ParallelizablePermit.WriteIntent) {
+            "When suspending write action is finishing, the thread must hold write-intent lock"
           }
-          hack_setThisLevelPermit(newWritePermit)
-          val newWritePermits = Array(exposedPermitData.writeIntentStack.size) {
-            runSuspendMaybeConsuming(false) {
-              exposedPermitData.writeIntentStack[it].acquireWriteActionPermit()
+          val (newWritePermits, newWritePermit) = try {
+            myWriteLockReacquisitionListener.zip(listOfReacquisitionData).forEachGuaranteed { (listener, data) ->
+              @Suppress("UNCHECKED_CAST")
+              val castedListener: WriteLockReacquisitionListener<Any> = listener as WriteLockReacquisitionListener<Any>
+              castedListener.beforeWriteLockReacquired(data)
             }
+            val newWritePermit = installThreadContext(currentThreadContext() + NonCancellable, true) {
+              runSuspendMaybeConsuming(false) {
+                newThisLevelPermit.writeIntentPermit.acquireWriteActionPermit()
+              }
+            }
+            val newWritePermits = installThreadContext(currentThreadContext() + NonCancellable, true) {
+              Array(exposedPermitData.writeIntentStack.size) {
+                runSuspendMaybeConsuming(false) {
+                  exposedPermitData.writeIntentStack[it].acquireWriteActionPermit()
+                }
+              }
+            }
+            hack_setThisLevelPermit(newWritePermit)
+            myWriteLockReacquisitionListener.zip(listOfReacquisitionData).forEachGuaranteed { (listener, data) ->
+              @Suppress("UNCHECKED_CAST")
+              val castedListener: WriteLockReacquisitionListener<Any> = listener as WriteLockReacquisitionListener<Any>
+              castedListener.afterWriteLockReacquired(data)
+            }
+
+            newWritePermits to newWritePermit
           }
-          newWritePermits to newWritePermit
+          finally {
+            myWriteActionPending.get()[state.level()].decrementAndGet()
+          }
+          hack_setPublishedPermitData(exposedPermitData.copy(writePermitStack = newWritePermits, finalWritePermit = newWritePermit, originalWriteIntentPermit = newThisLevelPermit.writeIntentPermit, oldPermit = newThisLevelPermit.writeIntentPermit))
+          myWriteAcquired = Thread.currentThread()
+        } finally {
+          myWriteStackBase = prevBase
         }
-        finally {
-          myWriteActionPending.get()[state.level()].decrementAndGet()
-        }
-        hack_setPublishedPermitData(exposedPermitData.copy(writePermitStack = newWritePermits, finalWritePermit = newWritePermit))
-        myWriteAcquired = Thread.currentThread()
-        myWriteStackBase = prevBase
       }
     }
   }
@@ -1405,19 +1667,37 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     }
   }
 
-  override fun prohibitTakingLocksInsideAndRun(action: () -> Unit, advice: String) {
+  override fun <T> withLocksProhibited(advice: String, action: () -> T): T {
+    return withLockProhibition(LockingProhibition(advice, null), action)
+  }
+
+  override fun <T> withLocksSoftlyProhibited(advice: String, logger: (Throwable) -> Unit, action: () -> T): T {
+    return withLockProhibition(LockingProhibition(advice, logger), action)
+  }
+
+  private fun <T> withLockProhibition(lockingProhibition: LockingProhibition, action: () -> T): T {
     val currentValue = myLockingProhibited.get()
-    myLockingProhibited.set(advice)
+    myLockingProhibited.set(lockingProhibition)
     try {
-      action()
+      return action()
     }
     finally {
       myLockingProhibited.set(currentValue)
     }
   }
 
+  override fun <T> withLockingProhibitionCleared(action: () -> T): T {
+    val currentValue = myLockingProhibited.get()
+    myLockingProhibited.set(null)
+    try {
+      return action()
+    } finally {
+      myLockingProhibited.set(currentValue)
+    }
+  }
+
   override fun getLockingProhibitedAdvice(): String? {
-    return myLockingProhibited.get()
+    return myLockingProhibited.get()?.advice
   }
 
 
@@ -1468,9 +1748,19 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     }
   }
 
+  private val listenerRunning: ThreadLocal<Any?> = ThreadLocal.withInitial { null }
+  private object SENTINEL_LISTENER_RUNNING : Any()
+
+  fun isWaListenerRunning(): Boolean {
+    return listenerRunning.get() != null
+  }
+
+
   private fun fireBeforeWriteActionStart(listeners: List<WriteActionListener>, clazz: Class<*>) {
-    listeners.traverse {
-      it.beforeWriteActionStart(clazz)
+    withThreadLocal(listenerRunning, { SENTINEL_LISTENER_RUNNING }).use {
+      listeners.traverse {
+        it.beforeWriteActionStart(clazz)
+      }
     }
   }
 
@@ -1486,9 +1776,14 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     }
   }
 
-  private fun fireAfterWriteActionFinished(listeners: List<WriteActionListener>, clazz: Class<*>) {
-    listeners.traverseBackwards {
-      it.afterWriteActionFinished(clazz)
+  private fun fireAfterWriteActionFinished(listeners: List<WriteActionListener>, newlyArrivedListeners: AtomicReference<List<WriteActionListener>>, clazz: Class<*>) {
+    withThreadLocal(listenerRunning) { SENTINEL_LISTENER_RUNNING }.use {
+      newlyArrivedListeners.get().traverseBackwards {
+        it.afterWriteActionFinished(clazz)
+      }
+      listeners.traverseBackwards {
+        it.afterWriteActionFinished(clazz)
+      }
     }
   }
 
@@ -1542,8 +1837,10 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     // for now, we release only the top-level WI lock.
     // There is no evidence that this method is called in deep parallelization stacks
     state.releaseWriteIntentPermit(permit.writeIntentPermit)
+    val currentTopmostReadAction = myTopmostReadAction.get()
     try {
       drainWriteActionFollowups()
+      myTopmostReadAction.set(false)
       myWriteIntentAcquired.set(false)
       return action()
     }
@@ -1553,6 +1850,18 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       // otherwise the outer release in `runWriteIntentReadAction` would fail with NPE
       installThreadContext(currentThreadContext().minusKey(Job), true) {
         state.acquireWriteIntentPermit()
+      }
+      myTopmostReadAction.set(currentTopmostReadAction)
+
+      try {
+        myWriteIntentActionListeners.forEachGuaranteed { it.beforeWriteLockParallelizationEnds(false) }
+      } catch (e: Throwable) {
+        try {
+          errorHandler?.handleError(e)
+        }
+        catch (e: Throwable) {
+          // swallowing error :(
+        }
       }
     }
   }
@@ -1573,6 +1882,12 @@ class NestedLocksThreadingSupport : ThreadingSupport {
       pendingWriteActionFollowup.add(action)
     }
     drainWriteActionFollowups()
+  }
+
+  override fun writeActionFollowupsSize(): Int {
+    return synchronized(pendingWriteActionFollowup) {
+      pendingWriteActionFollowup.size
+    }
   }
 
   private fun drainWriteActionFollowups() {
@@ -1637,6 +1952,9 @@ class NestedLocksThreadingSupport : ThreadingSupport {
         hack_setThisLevelPermit(permit.writePermit)
         val currentWriteThreadAcquired = myWriteAcquired
         myWriteAcquired = Thread.currentThread()
+        if (!isWriteAccessAllowed()) {
+          logger.error("Unexpected write state: write access is now allowed. Current thread with WA: $myWriteAcquired. This thread: ${Thread.currentThread()}")
+        }
         try {
           action.run()
         }
@@ -1650,6 +1968,22 @@ class NestedLocksThreadingSupport : ThreadingSupport {
     check(completionMarker.get()) {
       "The executor must run the action synchronously"
     }
+  }
+
+  override fun dumpSomeDiagnosticInfo(thread: Thread): List<String> {
+    val r = mutableListOf<String>()
+    val readActionsInThread = pokeThreadLocalValueWithStick(thread, myReadActionsInThread)
+    if (readActionsInThread != null && readActionsInThread.toString() != "0") {
+      r += "(nested read actions: $readActionsInThread)"
+    }
+    val topMostReadAction = pokeThreadLocalValueWithStick(thread, myTopmostReadAction)
+    if (topMostReadAction != null && topMostReadAction.toString() != "false") {
+      r += "(in top-most read action)"
+    }
+    if (myWriteAcquired == thread) {
+      r += "(write action acquired)"
+    }
+    return r
   }
 }
 
@@ -1730,6 +2064,8 @@ private class RunSuspend<T>(val job: Job?, val interceptor: PermitWaitingInterce
 
 private val logger = Logger.getInstance(NestedLocksThreadingSupport::class.java)
 
+private data class LockingProhibition(val advice: String, val logger: ((Throwable) -> Unit)?)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun <T> Deferred<T>.getOrThrow(): T {
   getCompletionExceptionOrNull()?.let { throw it }
@@ -1740,3 +2076,30 @@ private data class PermitWaitingInterceptor(
   val consumer: (Deferred<*>) -> Unit,
 )
 
+private fun pokeThreadLocalValueWithStick(targetThread: Thread, targetThreadLocal: ThreadLocal<*>): Any? {
+  try {
+    // 1. Get the 'threadLocals' field from the target Thread object
+    val threadLocalsField = Thread::class.java.getDeclaredField("threadLocals")
+    threadLocalsField.setAccessible(true)
+    val threadLocalMap = threadLocalsField.get(targetThread)
+    if (threadLocalMap == null) {
+      return null // Map hasn't been initialized yet
+    }
+    // 2. Locate the 'getEntry' method inside ThreadLocalMap
+    val getEntryMethod = Class.forName($$"java.lang.ThreadLocal$ThreadLocalMap").getDeclaredMethod("getEntry", ThreadLocal::class.java)
+    getEntryMethod.setAccessible(true)
+    // 3. Invoke 'getEntry' to extract the map entry for your ThreadLocal key
+    val entry = getEntryMethod.invoke(threadLocalMap, targetThreadLocal) as WeakReference<*>?
+    if (entry == null) {
+      return null
+    }
+    // 4. Extract the 'value' field from that Entry
+    val valueField = Class.forName($$"java.lang.ThreadLocal$ThreadLocalMap$Entry").getDeclaredField("value")
+    valueField.setAccessible(true)
+    return valueField.get(entry)
+  }
+  catch (e: Exception) {
+    e.printStackTrace()
+    return null
+  }
+}

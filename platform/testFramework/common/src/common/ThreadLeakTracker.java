@@ -1,17 +1,24 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.testFramework.common;
 
+import com.intellij.diagnostic.CoroutineDumperKt;
 import com.intellij.diagnostic.JVMResponsivenessMonitor;
 import com.intellij.diagnostic.PerformanceWatcher;
 import com.intellij.execution.process.ProcessIOExecutorService;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.impl.TestOnlyThreading;
+import com.intellij.openapi.diagnostic.AsyncLogKt;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.ShutDownTracker;
+import com.intellij.psi.stubs.StubIndex;
+import com.intellij.psi.stubs.StubIndexImpl;
 import com.intellij.util.FlushingDaemon;
 import com.intellij.util.containers.ContainerUtil;
-import com.intellij.util.io.FilePageCacheLockFree;
+import com.intellij.util.indexing.FileBasedIndex;
+import com.intellij.util.indexing.FileBasedIndexEx;
 import com.intellij.util.ui.EDT;
 import com.intellij.util.ui.UIUtil;
 import org.jetbrains.annotations.ApiStatus.Internal;
@@ -34,6 +41,8 @@ import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.prefs.Preferences;
+
+import static com.intellij.diagnostic.CoroutineDumperKt.COROUTINE_DUMP_HEADER;
 
 @TestOnly
 @Internal
@@ -63,11 +72,15 @@ public final class ThreadLeakTracker {
     return map;
   }
 
+  // The name of the single-file Rider backend host.
+  // The value must match the AssemblyName in the project of the backend host.
+  private static final String RIDER_BACKEND_HOST_NAME = "RiderStub";
+
   // contains prefixes of the thread names which are known to be long-running (and thus exempted from the leaking threads' detection)
   private static final Set<String> wellKnownOffenders;
 
   static {
-    @SuppressWarnings({"deprecation", "SpellCheckingInspection"}) List<String> offenders = List.of(
+    @SuppressWarnings("deprecation") List<String> offenders = List.of(
       "ApplicationImpl pooled thread ", // com.intellij.util.concurrency.AppScheduledExecutorService.POOLED_THREAD_PREFIX
       "AWT-EventQueue-",
       "AWT-Shutdown",
@@ -83,13 +96,14 @@ public final class ThreadLeakTracker {
       "Cleaner-0", // Thread[Cleaner-0,8,InnocuousThreadGroup], java.lang.ref.Cleaner in android layoutlib, Java9+
       "CompilerThread0",
       "Coroutines Debugger Cleaner", // kotlinx.coroutines.debug.internal.DebugProbesImpl.startWeakRefCleanerThread
+      "docker-java-stream", // com.github.dockerjava.core.DefaultInvocationBuilder.executeAndStream spawns this for every streaming command (events, logs, attach, pull, etc.)
       "dockerjava-netty",
       "embeddings-server",
       "EventQueueMonitor-ComponentEvtDispatch", // com.sun.java.accessibility.util.ComponentEvtDispatchThread
       "External compiler",
-      FilePageCacheLockFree.DEFAULT_HOUSEKEEPER_THREAD_NAME,
       "Finalizer",
       FlushingDaemon.NAME,
+      "FrontendToBackend",
       "grpc-default-worker-",  // grpc_netty_shaded
       "grpc-nio-worker-",
       "HttpClient-",  // JRE's HttpClient thread pool is not supposed to be disposed - to reuse connections
@@ -106,6 +120,10 @@ public final class ThreadLeakTracker {
       JVMResponsivenessMonitor.MONITOR_THREAD_NAME,
       "Keep-Alive-SocketCleaner", // Thread[Keep-Alive-SocketCleaner,8,InnocuousThreadGroup], JBR-11
       "Keep-Alive-Timer",
+      // com.intellij.remoteDev.tests.LambdaTestsConstants#protocolName - the rd wire to a lambda-framework IDE.
+      // That IDE is shared by every test class of a launch, so its sender and receiver outlive any one of them;
+      // the first class to run would otherwise report them as its own leak. Same case as "FrontendToBackend".
+      "LambdaTestProtocol",
       "LocalEventBusServerThread", // com.intellij.tools.ide.starter.bus.shared.server.LocalEventBusServer
       "main",
       "Monitor Ctrl-Break",
@@ -123,6 +141,8 @@ public final class ThreadLeakTracker {
       "qtp", // used in tests for mocking via WireMock in integration testing
       "rd throttler", // daemon thread created by com.jetbrains.rd.util.AdditionalApiKt.getTimer
       "Reference Handler",
+      "Rider.Backend", // ignore process + io threads because backend follows application lifecycle and can be started during the test
+      "Rider.LightweightBackend", // same as Rider.Backend, but for the lightweight backend process
       "RMI GC Daemon",
       "RMI TCP ",
       "Save classpath indexes for file loader",
@@ -137,10 +157,13 @@ public final class ThreadLeakTracker {
       "UserActivityMonitor thread",
       "VM Periodic Task Thread",
       "VM Thread",
+      "WriteAheadLogFlusher",
       "YJPAgent-Telemetry"
     );
     validateWhitelistedThreads(offenders);
     wellKnownOffenders = new HashSet<>(offenders);
+    // The value of RIDER_BACKEND_HOST_NAME can change, so the sorted list of literals does not contain it.
+    wellKnownOffenders.add(RIDER_BACKEND_HOST_NAME);
 
     try {
       // init zillions of timers in e.g., MacOSXPreferencesFile
@@ -157,11 +180,13 @@ public final class ThreadLeakTracker {
   }
 
   public static void awaitQuiescence() {
+    AsyncLogKt.awaitLogQueueProcessed();
     NettyUtil.awaitQuiescenceOfGlobalEventExecutor(100, TimeUnit.SECONDS);
     ShutDownTracker.getInstance().waitFor(100, TimeUnit.SECONDS);
   }
 
   public static void checkLeak(@NotNull Map<String, Thread> threadsBefore) throws AssertionError {
+    waitForIndexInitialization();
     // compare threads by name because BoundedTaskExecutor reuses application thread pool for different bounded pools,
     // leaks of which we want to find
     Map<String, Thread> all = getThreads();
@@ -223,12 +248,33 @@ public final class ThreadLeakTracker {
     Map<Thread, StackTraceElement[]> newStackTraces = new HashMap<>(stackTraces);
     newStackTraces.put(thread, stackTrace);
 
+    // null when kotlinx.coroutines DebugProbes is not installed (no coroutine info available)
+    String coroutineDump = CoroutineDumperKt.dumpCoroutines(null, true, true);
+    String coroutineSection = coroutineDump == null ? "" : "\n" + COROUTINE_DUMP_HEADER + "\n" + coroutineDump;
+
     throw new AssertionError(
       "Thread leaked: " + traceBefore + (trace.equals(traceBefore) ? "" : "(its trace after " + WAIT_SEC + " seconds wait:) " + trace) +
       internalDiagnostic +
       "\n\nLeaking threads dump:\n" + dumpThreadsToString(after, newStackTraces) +
-      "\n----\nAll other threads dump:\n" + dumpThreadsToString(all, otherStackTraces)
+      "\n----\nAll other threads dump:\n" + dumpThreadsToString(all, otherStackTraces) +
+      coroutineSection
     );
+  }
+
+  // index initialization belongs to the shared application, not to the finished test; let it settle before the thread comparison
+  private static void waitForIndexInitialization() {
+    Application app = ApplicationManager.getApplication();
+    if (app == null || app.isDisposed()) {
+      return;
+    }
+    FileBasedIndex fileBasedIndex = app.getServiceIfCreated(FileBasedIndex.class);
+    if (fileBasedIndex instanceof FileBasedIndexEx) {
+      ((FileBasedIndexEx)fileBasedIndex).waitUntilIndicesAreInitialized();
+    }
+    StubIndex stubIndex = app.getServiceIfCreated(StubIndex.class);
+    if (stubIndex instanceof StubIndexImpl) {
+      ((StubIndexImpl)stubIndex).waitUntilStubIndexedInitialized();
+    }
   }
 
   private static boolean shouldWaitForThread(Thread thread) {
@@ -258,6 +304,7 @@ public final class ThreadLeakTracker {
            || isJMXRemoteCall(stackTrace)
            || isBuildLogCall(stackTrace)
            || isVirtualThreadUnblocker(stackTrace)
+           || isVirtualThreadPoller(stackTrace)
            || isJfrPeriodicTasks(stackTrace)
            || isIjentMediatorThread(stackTrace)
            || windowsCompletionPortLeakForDocker(stackTrace)
@@ -436,6 +483,19 @@ public final class ThreadLeakTracker {
     // at java.base/jdk.internal.misc.InnocuousThread.run(InnocuousThread.java:148)
     return stackTrace[0].getClassName().equals("java.lang.VirtualThread") && stackTrace[0].getMethodName().equals("takeVirtualThreadListToUnblock")
       && stackTrace[1].getClassName().equals("java.lang.VirtualThread") && stackTrace[1].getMethodName().equals("unblockVirtualThreads");
+  }
+
+  /**
+   * The JDK starts the poller threads ("MasterPoller", "Read-Poller", "Write-Poller") when a virtual thread first blocks on a socket.
+   * They live until the JVM exits.
+   */
+  private static boolean isVirtualThreadPoller(StackTraceElement[] stackTrace) {
+    // at java.base/sun.nio.ch.EPoll.wait(Native Method)
+    // at java.base/sun.nio.ch.EPollPoller.poll(EPollPoller.java:74)
+    // at java.base/sun.nio.ch.Poller.pollerLoop(Poller.java:248)
+    // at java.base/java.lang.Thread.run(Thread.java:1474)
+    // at java.base/jdk.internal.misc.InnocuousThread.run(InnocuousThread.java:148)
+    return ContainerUtil.exists(stackTrace, element -> element.getClassName().equals("sun.nio.ch.Poller"));
   }
 
   /**

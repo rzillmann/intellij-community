@@ -12,12 +12,16 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.PluginPathManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl
+import com.intellij.openapi.progress.util.ProgressIndicatorUtils
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.util.text.Strings
-import com.intellij.util.progress.lockMaybeCancellable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.future.asCompletableFuture
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
 import org.jetbrains.plugins.textmate.TextMateService.LOG
@@ -50,9 +54,9 @@ import org.jetbrains.plugins.textmate.language.syntax.TextMateSyntaxTableCore
 import org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateTextAttributesAdapter
 import org.jetbrains.plugins.textmate.language.syntax.selector.TextMateSelectorWeigherImpl
 import org.jetbrains.plugins.textmate.language.syntax.selector.caching
-import org.jetbrains.plugins.textmate.plist.JsonOrXmlPlistReader
-import org.jetbrains.plugins.textmate.plist.JsonPlistReader
+import org.jetbrains.plugins.textmate.plist.JsonOrXmlOrYamlPlistReader
 import org.jetbrains.plugins.textmate.plist.XmlPlistReader
+import org.jetbrains.plugins.textmate.plist.YamlPlistReader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
@@ -68,6 +72,7 @@ class TextMateServiceImpl(private val myScope: CoroutineScope) : TextMateService
   @Volatile
   private var isInitialized = false
   private val registrationLock = ReentrantLock()
+  private val initializationJob = AtomicReference<Job?>(null)
 
   private val globalCachingSelectorWeigher = TextMateSelectorWeigherImpl().caching()
 
@@ -83,7 +88,6 @@ class TextMateServiceImpl(private val myScope: CoroutineScope) : TextMateService
     registerBundles(fireEvents = true)
   }
 
-  @OptIn(IntellijInternalApi::class)
   private fun registerBundles(fireEvents: Boolean) {
     registrationLock.lock()
     try {
@@ -244,7 +248,7 @@ class TextMateServiceImpl(private val myScope: CoroutineScope) : TextMateService
     if (directory != null) {
       val resourceReader = TextMateNioResourceReader(directory)
       val bundleType = detectBundleType(resourceReader, directory.name)
-      val plistReader = JsonOrXmlPlistReader(jsonReader = JsonPlistReader(), xmlReader = XmlPlistReader())
+      val plistReader = JsonOrXmlOrYamlPlistReader(xmlReader = XmlPlistReader(), yamlReader = YamlPlistReader())
       return when (bundleType) {
         BundleType.TEXTMATE -> readTextMateBundle(directory.name, plistReader, resourceReader)
         BundleType.SUBLIME -> readSublimeBundle(directory.name, plistReader, resourceReader)
@@ -255,21 +259,45 @@ class TextMateServiceImpl(private val myScope: CoroutineScope) : TextMateService
     return null
   }
 
+  override fun startInitialization() {
+    if (!isInitialized) {
+      startInitializationJob()
+    }
+  }
+
   private fun ensureInitialized() {
     if (!isInitialized) {
-      registrationLock.lockMaybeCancellable()
-      try {
-        if (isInitialized) return
-        registerBundles(fireEvents = false)
-        isInitialized = true
+      val job = startInitializationJob()
+      ProgressIndicatorUtils.awaitWithCheckCanceled(job.asCompletableFuture())
+    }
+  }
+
+  private fun startInitializationJob(): Job {
+    while (true) {
+      initializationJob.get()?.let { return it }
+      val job = myScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+        registrationLock.lock()
+        try {
+          if (!isInitialized) {
+            registerBundles(fireEvents = false)
+            isInitialized = true
+          }
+        }
+        finally {
+          registrationLock.unlock()
+        }
       }
-      catch (e: Throwable) {
-        LOG.debug("Initialization of textmate bundles was cancelled", e)
-        throw e
+      if (initializationJob.compareAndSet(null, job)) {
+        job.invokeOnCompletion { cause ->
+          if (cause != null && !isInitialized) {
+            LOG.debug("Initialization of textmate bundles was cancelled", cause)
+            initializationJob.compareAndSet(job, null)
+          }
+        }
+        job.start()
+        return job
       }
-      finally {
-        registrationLock.unlock()
-      }
+      job.cancel()
     }
   }
 

@@ -1,59 +1,47 @@
 """End-to-end pipeline tests for derive_library_targets().
 
 Tests call derive_library_targets() directly with real XML parsing through
-parse_iml() and _parse_library_element(), using minimal fakes for ctx and
-project_root.
+parse_iml() and _parse_library_element(), using a minimal fake ctx.
 """
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load(":jps_library_derivation.bzl", "derive_library_targets")
-load(":jps_target_derivation.bzl", "parse_iml")
+load(":jps_model.bzl", "read_project_model")
+load(
+    ":jps_target_derivation.bzl",
+    "compute_module_descriptor_target",
+    "format_dev_dist_plugin_load",
+    "format_dev_dist_plugin_wrapper",
+    "module_rule_label",
+    "parse_iml",
+)
 
 # --- Harness helpers ---
 
 def _fake_ctx(env = {}):
     return struct(getenv = lambda name: env.get(name))
 
-def _fake_path(rel, entries_by_dir):
-    return struct(
-        get_child = lambda child: _fake_path(
-            (rel + "/" + child) if rel else child,
-            entries_by_dir,
-        ),
-        readdir = lambda: entries_by_dir.get(rel, []),
-    )
-
-def _fake_root(entries_by_dir = {}):
-    return _fake_path("", entries_by_dir)
-
 # --- XML builders ---
 
 def _maven_root(group_path, artifact, version, filename):
     return "jar://$MAVEN_REPOSITORY$/%s/%s/%s/%s!/" % (group_path, artifact, version, filename)
 
-def _project_library_xml(name, maven_roots = [], local_roots = [], jar_directories = []):
+def _project_library_xml(name, maven_roots = [], local_roots = []):
     """Build a .idea/libraries/*.xml string."""
     roots = ""
     for url in maven_roots:
         roots += '      <root url="%s" />\n' % url
     for url in local_roots:
         roots += '      <root url="%s" />\n' % url
-    for url in jar_directories:
-        roots += '      <root url="%s" />\n' % url
-
-    jar_dirs = ""
-    for url in jar_directories:
-        jar_dirs += '    <jarDirectory url="%s" recursive="false" />\n' % url
 
     return (
-        '<component name="libraryTable">\n'
-        + '  <library name="%s">\n' % name
-        + "    <CLASSES>\n"
-        + roots
-        + "    </CLASSES>\n"
-        + jar_dirs
-        + "  </library>\n"
-        + "</component>"
+        '<component name="libraryTable">\n' +
+        '  <library name="%s">\n' % name +
+        "    <CLASSES>\n" +
+        roots +
+        "    </CLASSES>\n" +
+        "  </library>\n" +
+        "</component>"
     )
 
 def _library_xml_struct(name, xml_content):
@@ -74,20 +62,20 @@ def _iml_xml(project_libraries = [], module_library_roots = []):
         for url in jar_urls:
             roots += '          <root url="%s" />\n' % url
         entries += (
-            '    <orderEntry type="module-library">\n'
-            + "      <library>\n"
-            + "        <CLASSES>\n"
-            + roots
-            + "        </CLASSES>\n"
-            + "      </library>\n"
-            + "    </orderEntry>\n"
+            '    <orderEntry type="module-library">\n' +
+            "      <library>\n" +
+            "        <CLASSES>\n" +
+            roots +
+            "        </CLASSES>\n" +
+            "      </library>\n" +
+            "    </orderEntry>\n"
         )
     return (
-        '<module type="JAVA_MODULE" version="4">\n'
-        + '  <component name="NewModuleRootManager">\n'
-        + entries
-        + "  </component>\n"
-        + "</module>"
+        '<module type="JAVA_MODULE" version="4">\n' +
+        '  <component name="NewModuleRootManager">\n' +
+        entries +
+        "  </component>\n" +
+        "</module>"
     )
 
 def _iml_data(module_name, iml_rel_path, iml_xml_str, is_community = True):
@@ -100,11 +88,14 @@ def _iml_data(module_name, iml_rel_path, iml_xml_str, is_community = True):
         parsed_iml = parse_iml(iml_xml_str, iml_rel_path),
     )
 
-def _derive(library_xmls = [], iml_data_list = [], env = {}, entries_by_dir = {},
-            is_community_only = True, community_root_rel = ""):
+def _derive(
+        library_xmls = [],
+        iml_data_list = [],
+        env = {},
+        is_community_only = True,
+        community_root_rel = ""):
     return derive_library_targets(
         ctx = _fake_ctx(env),
-        project_root = _fake_root(entries_by_dir),
         library_xmls = library_xmls,
         iml_data_list = iml_data_list,
         is_community_only = is_community_only,
@@ -234,9 +225,9 @@ def _project_library_kotlin_dev_snapshot_env_test_impl(ctx):
 
 project_library_kotlin_dev_snapshot_env_test = unittest.make(_project_library_kotlin_dev_snapshot_env_test_impl)
 
-# --- Test 5: module_library_ignores_kotlin_dev_snapshot_env_test ---
+# --- Test 5: module_library_uses_kotlin_dev_snapshot_env_test ---
 
-def _module_library_ignores_kotlin_dev_snapshot_env_test_impl(ctx):
+def _module_library_uses_kotlin_dev_snapshot_env_test_impl(ctx):
     env = unittest.begin(ctx)
 
     iml = _iml_xml(module_library_roots = [
@@ -249,41 +240,13 @@ def _module_library_ignores_kotlin_dev_snapshot_env_test_impl(ctx):
         env = {"JPS_TO_BAZEL_TREAT_KOTLIN_DEV_VERSION_AS_SNAPSHOT": "2.1.20-dev-1234"},
     )
 
-    asserts.equals(env, ["@lib//:org.jetbrains.kotlin/kotlin-stdlib-2.1.20-dev-1234.jar"], result)
+    # Same as the project-level case above: module-level kotlin dev libraries are
+    # redirected to //snapshots:, matching DependencyKt#generateDeps, which applies
+    # the redirect to every JpsLibraryDependency regardless of level.
+    asserts.equals(env, ["@lib//snapshots:kotlin-stdlib-2.1.20-dev-1234.jar"], result)
     return unittest.end(env)
 
-module_library_ignores_kotlin_dev_snapshot_env_test = unittest.make(_module_library_ignores_kotlin_dev_snapshot_env_test_impl)
-
-# --- Test 6: project_library_local_and_jar_directory_test ---
-
-def _project_library_local_and_jar_directory_test_impl(ctx):
-    env = unittest.begin(ctx)
-
-    lib_xml = _project_library_xml(
-        "local-jars",
-        local_roots = ["jar://$PROJECT_DIR$/lib/direct.jar!/"],
-        jar_directories = ["file://$PROJECT_DIR$/lib/jars"],
-    )
-
-    iml = _iml_xml(project_libraries = ["local-jars"])
-    iml_data = _iml_data("intellij.test", "plugins/test/intellij.test.iml", iml)
-
-    result = _derive(
-        library_xmls = [_library_xml_struct("local_jars", lib_xml)],
-        iml_data_list = [iml_data],
-        entries_by_dir = {
-            "lib/jars": ["lib/jars/a.jar", "lib/jars/readme.txt", "lib/jars/b.jar"],
-        },
-    )
-
-    asserts.equals(env, [
-        "@lib//:direct.jar",
-        "@lib//jars:a.jar",
-        "@lib//jars:b.jar",
-    ], result)
-    return unittest.end(env)
-
-project_library_local_and_jar_directory_test = unittest.make(_project_library_local_and_jar_directory_test_impl)
+module_library_uses_kotlin_dev_snapshot_env_test = unittest.make(_module_library_uses_kotlin_dev_snapshot_env_test_impl)
 
 # --- Test 7: module_library_project_and_module_dir_resolution_test ---
 
@@ -412,15 +375,13 @@ module_library_ultimate_repo_test = unittest.make(_module_library_ultimate_repo_
 def _ultimate_mode_local_path_routing_test_impl(ctx):
     env = unittest.begin(ctx)
 
-    # Project library with local roots hitting community/lib/ and lib/ branches,
-    # plus a jarDirectory under community/lib/jars
+    # Project library with local roots hitting community/lib/ and lib/ branches
     lib_xml = _project_library_xml(
         "multi-local",
         local_roots = [
             "jar://$PROJECT_DIR$/community/lib/comm.jar!/",
             "jar://$PROJECT_DIR$/lib/ult.jar!/",
         ],
-        jar_directories = ["file://$PROJECT_DIR$/community/lib/jars"],
     )
 
     # Ultimate module with module-library local roots hitting community/... and other/
@@ -445,16 +406,12 @@ def _ultimate_mode_local_path_routing_test_impl(ctx):
         iml_data_list = [ultimate_data],
         is_community_only = False,
         community_root_rel = "community",
-        entries_by_dir = {
-            "community/lib/jars": ["community/lib/jars/x.jar"],
-        },
     )
 
     asserts.equals(env, [
         "//other:stuff.jar",
         "@community//plugins/foo:bar.jar",
         "@lib//:comm.jar",
-        "@lib//jars:x.jar",
         "@ultimate_lib//:ult.jar",
     ], result)
     return unittest.end(env)
@@ -463,16 +420,117 @@ ultimate_mode_local_path_routing_test = unittest.make(_ultimate_mode_local_path_
 
 # --- Suite ---
 
+def _descriptor_path(path, files):
+    return struct(
+        path = path,
+        exists = path in files,
+        get_child = lambda child: _descriptor_path(path + "/" + child if path else child, files),
+        readdir = lambda watch: [],
+    )
+
+def _module_descriptor_index_test_impl(ctx):
+    env = unittest.begin(ctx)
+    module_name = "intellij.test.content"
+    iml_path = "community/plugins/test/content/" + module_name + ".iml"
+    files = {
+        ".idea/modules.xml": '<project><component><modules><module filepath="$PROJECT_DIR$/%s" /></modules></component></project>' % iml_path,
+        iml_path: """<module><component name="NewModuleRootManager"><content url="file://$MODULE_DIR$">
+          <sourceFolder url="file://$MODULE_DIR$/remapped" type="java-resource" relativeOutputPath="META-INF" />
+          <sourceFolder url="file://$MODULE_DIR$/../outside" type="java-resource" />
+          <sourceFolder url="file://$MODULE_DIR$/first" type="java-resource" />
+          <sourceFolder url="file://$MODULE_DIR$/second" type="java-resource" />
+          <sourceFolder url="file://$MODULE_DIR$/tests" type="java-test-resource" />
+        </content></component></module>""",
+    }
+    for directory in ["content/remapped", "outside", "content/first", "content/second", "content/tests"]:
+        files["community/plugins/test/" + directory + "/" + module_name + ".xml"] = "<idea-plugin/>"
+    model = read_project_model(
+        struct(read = lambda path, watch: files[path.path]),
+        _descriptor_path("", files),
+    )
+    module = model.modules[0]
+    asserts.equals(env, ["META-INF", "", "", ""], [root.relative_output_path for root in module.resource_roots])
+    asserts.equals(env, ["remapped", "outside", "first", "second"], [root.path.rsplit("/", 1)[1] for root in module.resource_roots])
+    arguments = dict(
+        module_name = module_name,
+        build_dir_parts = ["community", "plugins", "test", "content"],
+        resource_roots = module.resource_roots,
+        descriptor_rel_paths = module.descriptor_rel_paths,
+        is_community = True,
+        community_root_parts = ["community"],
+    )
+    asserts.equals(env, "@community//plugins/test/content:first/" + module_name + ".xml", compute_module_descriptor_target(**arguments))
+    arguments["descriptor_rel_paths"] = [path for path in module.descriptor_rel_paths if "/first/" not in path]
+    asserts.equals(env, "@community//plugins/test/content:second/" + module_name + ".xml", compute_module_descriptor_target(**arguments))
+    arguments["descriptor_rel_paths"] = []
+    asserts.equals(env, None, compute_module_descriptor_target(**arguments))
+    arguments["descriptor_rel_paths"] = module.descriptor_rel_paths
+    arguments["build_dir_parts"] = []
+    arguments["is_community"] = False
+    asserts.equals(env, None, compute_module_descriptor_target(**arguments))
+    return unittest.end(env)
+
+_module_descriptor_index_test = unittest.make(_module_descriptor_index_test_impl)
+
+def _dev_dist_plugin_wrapper_test_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, "".join([
+        'load("@community//platform/build-scripts/bazel-rules:dev_dist_plugin.bzl", _dev_dist_plugin = "dev_dist_plugin")\n',
+        'load("@community//platform/build-scripts/bazel-rules:dev_dist_plugin_descriptor.bzl", _dev_dist_plugin_descriptor = "dev_dist_plugin_descriptor")\n',
+        'load("@community//platform/build-scripts/bazel-rules:dev_dist_product_descriptor.bzl", _dev_dist_product_descriptor = "dev_dist_product_descriptor")\n',
+        'load("@community//platform/build-scripts/bazel-rules:dev_dist_embedded_product_descriptor.bzl", _dev_dist_embedded_product_descriptor = "dev_dist_embedded_product_descriptor")\n',
+    ]), format_dev_dist_plugin_load())
+    asserts.equals(env, "\n".join([
+        "def dev_dist_plugin(module_targets = MODULE_TARGETS, descriptor_index = MODULE_DESCRIPTORS, **kwargs):",
+        '    """`dev_dist_plugin` bound to this bridge\'s module map and descriptor index."""',
+        "    _dev_dist_plugin(module_targets = module_targets, descriptor_index = descriptor_index, **kwargs)",
+        "",
+        "def dev_dist_plugin_descriptor(descriptor_index = MODULE_DESCRIPTORS, **kwargs):",
+        '    """`dev_dist_plugin_descriptor` bound to this bridge\'s descriptor index."""',
+        "    _dev_dist_plugin_descriptor(descriptor_index = descriptor_index, **kwargs)",
+        "",
+        "def dev_dist_product_descriptor(descriptor_index = MODULE_DESCRIPTORS, **kwargs):",
+        '    """`dev_dist_product_descriptor` bound to this bridge\'s descriptor index."""',
+        "    _dev_dist_product_descriptor(descriptor_index = descriptor_index, **kwargs)",
+        "",
+        "def dev_dist_embedded_product_descriptor(descriptor_index = MODULE_DESCRIPTORS, **kwargs):",
+        '    """`dev_dist_embedded_product_descriptor` bound to this bridge\'s descriptor index."""',
+        "    _dev_dist_embedded_product_descriptor(descriptor_index = descriptor_index, **kwargs)",
+        "",
+    ]), format_dev_dist_plugin_wrapper())
+    return unittest.end(env)
+
+_dev_dist_plugin_wrapper_test = unittest.make(_dev_dist_plugin_wrapper_test_impl)
+
+def _module_rule_label_test_impl(ctx):
+    env = unittest.begin(ctx)
+    modules = {
+        "community": ["@community//plugins/example:example.jar"],
+        "ultimate": ["//plugins/example:example.jar"],
+        "local": [":example.jar"],
+        "root": ["//:root-module.jar"],
+    }
+    asserts.equals(env, "@community//plugins/example:example", module_rule_label("community", modules))
+    asserts.equals(env, "//plugins/example:example", module_rule_label("ultimate", modules))
+    asserts.equals(env, ":example", module_rule_label("local", modules))
+    asserts.equals(env, "//:root-module", module_rule_label("root", modules))
+    asserts.equals(env, None, module_rule_label("removed", modules))
+    return unittest.end(env)
+
+_module_rule_label_test = unittest.make(_module_rule_label_test_impl)
+
 def jps_library_derivation_pipeline_test_suite(name):
     """Test suite for derive_library_targets() end-to-end pipeline."""
     unittest.suite(
         name,
+        _module_descriptor_index_test,
+        _dev_dist_plugin_wrapper_test,
+        _module_rule_label_test,
         project_libraries_only_include_referenced_test,
         project_library_repo_selection_test,
         project_library_mixed_snapshot_test,
         project_library_kotlin_dev_snapshot_env_test,
-        module_library_ignores_kotlin_dev_snapshot_env_test,
-        project_library_local_and_jar_directory_test,
+        module_library_uses_kotlin_dev_snapshot_env_test,
         module_library_project_and_module_dir_resolution_test,
         module_library_mixed_snapshot_test,
         dedup_and_sorting_test,

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.intellij.util.containers.ContainerUtil;
@@ -27,7 +27,7 @@ import java.util.Set;
  *       }
  *
  *       @Override
- *       public @NotNull Traversal visitPyGenericType(@NotNull PyCollectionType genericType) {
+ *       public @NotNull Traversal visitPyClassType(@NotNull PyClassType classType) {
  *         // Irrelevant, don't go deeper
  *         return Traversal.PRUNE;
  *       }
@@ -150,8 +150,8 @@ public final class PyRecursiveTypeVisitor extends PyTypeVisitorExt<PyRecursiveTy
     }
 
     @Override
-    public @NotNull List<@Nullable PyType> visitPyGenericType(@NotNull PyCollectionType genericType) {
-      return genericType.getElementTypes();
+    public @NotNull List<@Nullable PyType> visitPyClassType(@NotNull PyClassType classType) {
+      return classType.getTypeArguments();
     }
 
     @Override
@@ -161,8 +161,13 @@ public final class PyRecursiveTypeVisitor extends PyTypeVisitorExt<PyRecursiveTy
 
     @Override
     public @NotNull List<@Nullable PyType> visitPyTypedDictType(@NotNull PyTypedDictType typedDictType) {
+      // Read from the declaration, so a recursive TypedDict does not have to evaluate the item it is in the middle of.
+      List<PyType> typeArguments = typedDictType.getTypeArgumentsOrDeclaredParameters();
+      if (typeArguments != null) {
+        return typeArguments;
+      }
       // TODO this is not entirely correct. Field types of a non-generic typed dict are not used in its notation.
-      return ContainerUtil.map(typedDictType.getFields().values(), field -> field.getType());
+      return ContainerUtil.map(typedDictType.fields(myTypeEvalContext).values(), field -> field.getType());
     }
 
     @Override
@@ -201,6 +206,11 @@ public final class PyRecursiveTypeVisitor extends PyTypeVisitorExt<PyRecursiveTy
     @Override
     public @NotNull List<@Nullable PyType> visitPyNarrowedType(@NotNull PyNarrowedType narrowedType) {
       return Collections.singletonList(narrowedType.getNarrowedType());
+    }
+
+    @Override
+    public @NotNull List<@Nullable PyType> visitPyTypeFormType(@NotNull PyTypeFormType typeFormType) {
+      return Collections.singletonList(typeFormType.getRepresentedType());
     }
   }
 }

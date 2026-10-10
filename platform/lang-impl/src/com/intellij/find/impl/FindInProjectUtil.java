@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.find.impl;
 
 import com.intellij.find.EditorSearchSession;
@@ -77,8 +77,10 @@ import com.intellij.usages.ConfigurableUsageTarget;
 import com.intellij.usages.FindUsagesProcessPresentation;
 import com.intellij.usages.UsageView;
 import com.intellij.usages.UsageViewPresentation;
+import com.intellij.util.AstLoadingFilter;
 import com.intellij.util.PatternUtil;
 import com.intellij.util.Processor;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -95,6 +97,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
@@ -107,7 +110,7 @@ public final class FindInProjectUtil {
   private FindInProjectUtil() {}
 
   public static void setScope(@NotNull Project project, @NotNull FindModel model, @NotNull DataContext dataContext) {
-    if (AdvancedSettings.getBoolean("ide.remember.last.search.scope")) {
+    if (AdvancedSettings.getBoolean("ide.remember.last.search.scope") && !WelcomeScreenFindScope.isApplicable(project)) {
       FindInProjectScopeService.getInstance(project).load(model);
     }
     else {
@@ -315,7 +318,8 @@ public final class FindInProjectUtil {
       tooManyUsagesStatus.pauseProcessingIfTooManyUsages(); // wait for user out-of-read action
       before = offsetRef[0];
       boolean success = ReadAction.computeBlocking(() -> !psiFile.isValid() ||
-                                                         processSomeOccurrencesInFile(document, findModel, psiFile, offsetRef, consumer));
+                                                         processSomeOccurrencesInFile(document, findModel, psiFile, virtualFile,
+                                                                                      offsetRef, consumer));
       if (!success) {
         return false;
       }
@@ -327,32 +331,20 @@ public final class FindInProjectUtil {
   private static boolean processSomeOccurrencesInFile(@NotNull Document document,
                                                       @NotNull FindModel findModel,
                                                       @NotNull PsiFile psiFile,
+                                                      @NotNull VirtualFile virtualFile,
                                                       int @NotNull [] offsetRef,
                                                       @NotNull Processor<? super UsageInfo> consumer) {
     CharSequence text = document.getCharsSequence();
     int textLength = document.getTextLength();
-    int offset = offsetRef[0];
 
     Project project = psiFile.getProject();
 
     FindManager findManager = FindManager.getInstance(project);
+    Supplier<String> debugInfo = () -> "Find in Files scans " + virtualFile.getPath();
     int count = 0;
-    while (offset < textLength) {
-      FindResult result = findManager.findString(text, offset, findModel, psiFile.getVirtualFile());
-      if (!result.isStringFound()) break;
-
-      int prevOffset = offset;
-      offset = result.getEndOffset();
-      if (prevOffset == offset || offset == result.getStartOffset()) {
-        // for regular expr the size of the match could be zero -> could be infinite loop in finding usages!
-        ++offset;
-      }
-
-      SearchScope customScope = findModel.getCustomScope();
-      if (customScope instanceof LocalSearchScope) {
-        if (!((LocalSearchScope)customScope).containsRange(psiFile, result)) continue;
-      }
-      UsageInfo info = new FindResultUsageInfo(findManager, psiFile, prevOffset, findModel, result);
+    while (true) {
+      UsageInfo info = findNextUsage(text, textLength, findModel, psiFile, findManager, offsetRef, debugInfo);
+      if (info == null) break;
       if (!consumer.process(info)) {
         return false;
       }
@@ -362,8 +354,46 @@ public final class FindInProjectUtil {
         break;
       }
     }
-    offsetRef[0] = offset;
     return true;
+  }
+
+  /**
+   * Finds the next occurrence in the scope from {@code offsetRef[0]} and moves {@code offsetRef[0]} past it.
+   *
+   * @return the usage of the occurrence, or null when there are no more occurrences
+   */
+  private static @Nullable UsageInfo findNextUsage(@NotNull CharSequence text,
+                                                   int textLength,
+                                                   @NotNull FindModel findModel,
+                                                   @NotNull PsiFile psiFile,
+                                                   @NotNull FindManager findManager,
+                                                   int @NotNull [] offsetRef,
+                                                   @NotNull Supplier<String> debugInfo) {
+    while (offsetRef[0] < textLength) {
+      ProgressManager.checkCanceled();
+
+      int prevOffset = offsetRef[0];
+      // the text match needs the text only; a language that would build the tree here makes the search slow on large projects.
+      // The scope check and the usage run outside the guard: a LocalSearchScope element may need its tree for its range,
+      // and the consumer may need the tree of the usage's file or of any other file
+      FindResult result = AstLoadingFilter.disallowTreeLoading(
+        () -> findManager.findString(text, prevOffset, findModel, psiFile.getVirtualFile()), debugInfo);
+      if (!result.isStringFound()) break;
+
+      int offset = result.getEndOffset();
+      if (prevOffset == offset || offset == result.getStartOffset()) {
+        // for regular expr the size of the match could be zero -> could be infinite loop in finding usages!
+        ++offset;
+      }
+      offsetRef[0] = offset;
+
+      SearchScope customScope = findModel.getCustomScope();
+      if (customScope instanceof LocalSearchScope) {
+        if (!((LocalSearchScope)customScope).containsRange(psiFile, result)) continue;
+      }
+      return new FindResultUsageInfo(findManager, psiFile, prevOffset, findModel, result);
+    }
+    return null;
   }
 
   public static @NotNull @Nls String getTitleForScope(@NotNull FindModel findModel) {
@@ -449,15 +479,6 @@ public final class FindInProjectUtil {
     presentation.setReplaceMode(findModel.isReplaceState());
   }
 
-  /** @deprecated please use {@link #setupProcessPresentation(boolean, UsageViewPresentation)} instead */
-  @Deprecated(forRemoval = true)
-  @SuppressWarnings("unused")
-  public static @NotNull FindUsagesProcessPresentation setupProcessPresentation(@NotNull Project project,
-                                                                                boolean showPanelIfOnlyOneUsage,
-                                                                                @NotNull UsageViewPresentation presentation) {
-    return setupProcessPresentation(showPanelIfOnlyOneUsage, presentation);
-  }
-
   public static @NotNull FindUsagesProcessPresentation setupProcessPresentation(@NotNull UsageViewPresentation presentation) {
     return setupProcessPresentation(!FindSettings.getInstance().isSkipResultsWithOneUsage(), presentation);
   }
@@ -523,6 +544,7 @@ public final class FindInProjectUtil {
     }
   }
 
+  @ApiStatus.Internal
   public static class StringUsageTarget implements ConfigurableUsageTarget, ItemPresentation, UiDataProvider {
     protected final @NotNull Project myProject;
     protected final @NotNull FindModel myFindModel;
@@ -678,7 +700,7 @@ public final class FindInProjectUtil {
     fileFilter.setEnabled(false);
 
     useFileFilter.addActionListener(
-      __ -> {
+      _ -> {
         if (useFileFilter.isSelected()) {
           fileFilter.setEnabled(true);
           fileFilter.getEditor().selectAll();

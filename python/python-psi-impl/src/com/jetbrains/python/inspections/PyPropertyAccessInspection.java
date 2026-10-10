@@ -1,21 +1,8 @@
-/*
- * Copyright 2000-2016 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
 import com.intellij.codeInspection.LocalInspectionToolSession;
+import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.ProblemsHolder;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiElementVisitor;
@@ -45,7 +32,11 @@ public final class PyPropertyAccessInspection extends PyInspection {
   public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder,
                                                  boolean isOnTheFly,
                                                  @NotNull LocalInspectionToolSession session) {
-    return new Visitor(holder, PyInspectionVisitor.getContext(session));
+    TypeEvalContext context = PyInspectionVisitor.getContext(session);
+    if (context.getUsesExternalTypeEngine()) {
+      return PsiElementVisitor.EMPTY_VISITOR;
+    }
+    return new Visitor(holder, context);
   }
 
   private static class Visitor extends PyInspectionVisitor {
@@ -96,17 +87,17 @@ public final class PyPropertyAccessInspection extends PyInspection {
                                @NotNull Property property) {
       final Maybe<PyCallable> accessor = property.getByDirection(dir);
       if (accessor.isDefined() && accessor.value() == null) {
-        final String message;
+        final PyInspectionMessages.ProblemMessage message;
         if (dir == AccessDirection.WRITE) {
-          message = PyPsiBundle.message("INSP.property.cannot.be.set", name);
+          message = PyPsiBundle.problemMessage("INSP.property.cannot.be.set", name);
         }
         else if (dir == AccessDirection.DELETE) {
-          message = PyPsiBundle.message("INSP.property.cannot.be.deleted", name);
+          message = PyPsiBundle.problemMessage("INSP.property.cannot.be.deleted", name);
         }
         else {
-          message = PyPsiBundle.message("INSP.property.cannot.be.read", name);
+          message = PyPsiBundle.problemMessage("INSP.property.cannot.be.read", name);
         }
-        registerProblem(node, message, new PyCreatePropertyQuickFix(dir));
+        registerProblem(node, message, ProblemHighlightType.GENERIC_ERROR_OR_WARNING, new PyCreatePropertyQuickFix(dir));
       }
     }
   }

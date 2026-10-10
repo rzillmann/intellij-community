@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.stubs
 
 import com.jetbrains.python.psi.impl.stubs.CustomTargetExpressionStub
@@ -20,6 +20,16 @@ interface PyTypedDictStub : CustomTargetExpressionStub {
    * @return value of 'total' keyword argument if exists, True otherwise
    */
   val isRequired: Boolean
+
+  /**
+   * @return value of 'closed' keyword argument if exists, False otherwise
+   */
+  val isClosed: Boolean
+
+  /**
+   * @return value of 'extra_items' keyword argument if exists, null otherwise
+   */
+  val extraItemsType: String?
 }
 
 

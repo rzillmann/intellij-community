@@ -9,7 +9,7 @@ import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.projectRoots.SdkAdditionalData;
 import com.intellij.openapi.projectRoots.SdkModificator;
 import com.intellij.openapi.roots.OrderRootType;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.remote.RemoteSdkProperties;
@@ -23,13 +23,15 @@ import com.jetbrains.python.remote.PyRemoteSourceItem;
 import com.jetbrains.python.sdk.PySdkExtKt;
 import com.jetbrains.python.target.PyTargetAwareAdditionalData;
 import com.jetbrains.python.ui.targetPathEditor.ManualPathEntryDialog;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-class PyRemotePathEditor extends PythonPathEditor {
+@ApiStatus.Internal
+final class PyRemotePathEditor extends PythonPathEditor {
   private static final Logger LOG = Logger.getInstance(PyRemotePathEditor.class);
   private final RemoteSdkProperties myRemoteSdkData;
   private final @NotNull Project myProject;
@@ -87,7 +89,7 @@ class PyRemotePathEditor extends PythonPathEditor {
         if (!new File(localRoot).exists()) {
           new File(localRoot).mkdirs();
         }
-        vFiles[i++] = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(new File(localRoot));
+        vFiles[i++] = StandardFileSystems.local().refreshAndFindFileByPath(new File(localRoot).getAbsolutePath());
       }
 
       vFiles = adjustAddedFileSet(myPanel, vFiles);

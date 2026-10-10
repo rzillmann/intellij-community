@@ -2,7 +2,7 @@
 package org.jetbrains.kotlin.idea.base.indices.names
 
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.impl.jrt.JrtFileSystemImpl
@@ -11,7 +11,6 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.testFramework.common.runAll
 import com.intellij.testFramework.utils.io.createDirectory
 import com.intellij.util.indexing.FileBasedIndex
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
 import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.test.AbstractMultiModuleTest
 import org.junit.Test
@@ -34,8 +33,6 @@ import java.nio.file.Path
 @RunWith(JUnit4::class)
 class KotlinBinaryRootToPackageIndexJrtTest : AbstractMultiModuleTest() {
     private val testDataPath = KotlinRoot.DIR.resolve("base/indices/tests/testData/kotlinBinaryRootToPackageIndex/jrt").toPath()
-
-    override val pluginMode: KotlinPluginMode = KotlinPluginMode.K2
 
     lateinit var jrtPath: Path
     lateinit var jrtRoot: VirtualFile
@@ -84,7 +81,7 @@ class KotlinBinaryRootToPackageIndexJrtTest : AbstractMultiModuleTest() {
         Files.copy(testDataPath.resolve("jrt-fs.jar"), libDir.resolve("jrt-fs.jar"))
         Files.copy(testDataPath.resolve("modules"), libDir.resolve("modules"))
 
-        val jrtDir = LocalFileSystem.getInstance().refreshAndFindFileByPath(jrtPath.toString())
+        val jrtDir = StandardFileSystems.local().refreshAndFindFileByPath(jrtPath.toString())
         require(jrtDir != null) {
             "Could not find newly created JRT directory at `$jrtPath`."
         }

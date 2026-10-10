@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.mock;
 
 import com.intellij.codeInsight.multiverse.CodeInsightContext;
@@ -14,6 +14,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
+import java.util.function.Supplier;
 
 public class MockPsiDocumentManager extends PsiDocumentManager {
   @Override
@@ -81,11 +82,6 @@ public class MockPsiDocumentManager extends PsiDocumentManager {
   }
 
   @Override
-  public boolean isUncommited(@NotNull Document document) {
-    throw new UnsupportedOperationException("Method isUncommited is not yet implemented in " + getClass().getName());
-  }
-
-  @Override
   public boolean isCommitted(@NotNull Document document) {
     throw new UnsupportedOperationException();
   }
@@ -139,6 +135,11 @@ public class MockPsiDocumentManager extends PsiDocumentManager {
   @Override
   public void performLaterWhenAllCommitted(@NotNull ModalityState modalityState,
                                            @NotNull Runnable runnable) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public <T> T allowIsolatedCommits(@NotNull Document document, @NotNull Supplier<? extends T> action) {
     throw new UnsupportedOperationException();
   }
 }

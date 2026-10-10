@@ -5,7 +5,7 @@ import com.intellij.execution.process.BaseOSProcessHandler;
 import com.intellij.execution.process.ProcessAdapter;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
-import com.intellij.execution.process.ProcessOutputTypes;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.SystemInfo;
@@ -92,6 +92,7 @@ public class ExternalJavacManager extends ProcessAdapter {
   private final Map<UUID, Channel> myConnections = Collections.synchronizedMap(new HashMap<>()); // processId->channel
   private final Executor myExecutor;
   private boolean myOwnExecutor;
+  private volatile EventLoopGroup myEventLoopGroup;
   private final long myKeepAliveTimeout;
   private String myWslExePath = "wsl";
 
@@ -108,8 +109,9 @@ public class ExternalJavacManager extends ProcessAdapter {
 
   public void start(int listenPort) throws UnknownHostException {
     final ChannelHandler compilationRequestsHandler = new CompilationRequestsHandler();
+    myEventLoopGroup = new NioEventLoopGroup(1, myExecutor);
     final ServerBootstrap bootstrap = new ServerBootstrap()
-      .group(new NioEventLoopGroup(1, myExecutor))
+      .group(myEventLoopGroup)
       .channel(NioServerSocketChannel.class)
       .childOption(ChannelOption.TCP_NODELAY, true)
       .childOption(ChannelOption.SO_KEEPALIVE, true)
@@ -275,6 +277,10 @@ public class ExternalJavacManager extends ProcessAdapter {
       }
     }
     myChannelRegistrar.close().awaitUninterruptibly();
+    final EventLoopGroup eventLoopGroup = myEventLoopGroup;
+    if (eventLoopGroup != null) {
+      eventLoopGroup.shutdownGracefully();
+    }
     if (myOwnExecutor && myExecutor instanceof ExecutorService) {
       final ExecutorService service = (ExecutorService)myExecutor;
       service.shutdown();
@@ -447,10 +453,10 @@ public class ExternalJavacManager extends ProcessAdapter {
         LOG.trace("text from javac: " + text);
       }
       String prefix = null;
-      if (outputType == ProcessOutputTypes.STDOUT) {
+      if (ProcessOutputType.isStdout(outputType)) {
         prefix = STDOUT_LINE_PREFIX;
       }
-      else if (outputType == ProcessOutputTypes.STDERR) {
+      else if (ProcessOutputType.isStderr(outputType)) {
         prefix = STDERR_LINE_PREFIX;
       }
       if (prefix != null) {

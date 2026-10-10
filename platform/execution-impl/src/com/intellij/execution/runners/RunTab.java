@@ -27,7 +27,6 @@ import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.DataKey;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.actionSystem.ExecutionDataKeys;
-import com.intellij.openapi.actionSystem.LangDataKeys;
 import com.intellij.openapi.actionSystem.PlatformDataKeys;
 import com.intellij.openapi.actionSystem.Separator;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
@@ -112,11 +111,11 @@ public abstract class RunTab implements Disposable {
     myUi.getContentManager().addUiDataProvider(sink -> {
       sink.set(CommonDataKeys.PROJECT,  myProject);
       sink.set(KEY, RunTab.this);
-      sink.set(LangDataKeys.RUN_CONTENT_DESCRIPTOR, myRunContentDescriptor);
+      sink.set(ExecutionDataKeys.RUN_CONTENT_DESCRIPTOR, myRunContentDescriptor);
       sink.set(SingleContentSupplier.KEY, getSupplier());
       if (myEnvironment != null) {
         sink.set(ExecutionDataKeys.EXECUTION_ENVIRONMENT, myEnvironment);
-        sink.set(LangDataKeys.RUN_PROFILE, myEnvironment.getRunProfile());
+        sink.set(ExecutionDataKeys.RUN_PROFILE, myEnvironment.getRunProfile());
       }
       if (myEnvironmentProxy != null) {
         sink.set(EXECUTION_ENVIRONMENT_PROXY, myEnvironmentProxy);
@@ -138,21 +137,37 @@ public abstract class RunTab implements Disposable {
   }
 
   @ApiStatus.Internal
-  protected @NotNull LogConsoleManagerBase createLogConsoleManager(AdditionalTabComponentManagerEx delegate,
-                                                                   Supplier<ProcessHandler> handlerSupplier) {
+  public @NotNull LogConsoleManagerBase createLogConsoleManager(AdditionalTabComponentManagerEx delegate,
+                                                                Supplier<ProcessHandler> handlerSupplier) {
     return new LogConsoleManagerImpl(delegate, handlerSupplier);
   }
 
   protected final void initLogConsoles(@NotNull RunProfile runConfiguration, @NotNull RunContentDescriptor contentDescriptor, @Nullable ExecutionConsole console) {
+    if (myManager == null) {
+      myManager = new LogFilesManager(myProject, getLogConsoleManager(), contentDescriptor);
+    }
     ProcessHandler processHandler = contentDescriptor.getProcessHandler();
-    if (runConfiguration instanceof RunConfigurationBase configuration) {
-      if (myManager == null) {
-        myManager = new LogFilesManager(myProject, getLogConsoleManager(), contentDescriptor);
-      }
-      myManager.addLogConsoles(configuration, processHandler);
-      if (processHandler != null) {
-        OutputFileUtil.attachDumpListener(configuration, processHandler, console);
-      }
+    configureLogConsoles(runConfiguration, myManager, processHandler);
+    if (processHandler != null) {
+      configureConsoleOutputToFile(runConfiguration, processHandler, console);
+    }
+  }
+
+  @ApiStatus.Internal
+  public static void configureLogConsoles(@NotNull RunProfile runConfiguration,
+                                          @NotNull LogFilesManager manager,
+                                          @Nullable ProcessHandler processHandler) {
+    if (runConfiguration instanceof RunConfigurationBase<?> configuration) {
+      manager.addLogConsoles(configuration, processHandler);
+    }
+  }
+
+  @ApiStatus.Internal
+  public static void configureConsoleOutputToFile(@NotNull RunProfile runConfiguration,
+                                                  @NotNull ProcessHandler processHandler,
+                                                  @Nullable ExecutionConsole console) {
+    if (runConfiguration instanceof RunConfigurationBase<?> configuration) {
+      OutputFileUtil.attachDumpListener(configuration, processHandler, console);
     }
   }
 

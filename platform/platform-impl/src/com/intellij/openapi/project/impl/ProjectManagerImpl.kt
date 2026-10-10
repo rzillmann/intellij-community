@@ -14,6 +14,7 @@ import com.intellij.conversion.ConversionResult
 import com.intellij.conversion.ConversionService
 import com.intellij.diagnostic.Activity
 import com.intellij.diagnostic.ActivityCategory
+import com.intellij.diagnostic.MessagePool
 import com.intellij.diagnostic.PluginException
 import com.intellij.diagnostic.StartUpMeasurer
 import com.intellij.featureStatistics.fusCollectors.LifecycleUsageTriggerCollector
@@ -26,7 +27,6 @@ import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.cancelAndJoinBlocking
 import com.intellij.ide.cancelAndTryJoin
 import com.intellij.ide.impl.OpenProjectTask
-import com.intellij.ide.impl.ProjectNewWindowDoNotAskOption
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.runUnderModalProgressIfIsEdt
 import com.intellij.ide.lightEdit.LightEdit
@@ -37,6 +37,7 @@ import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.startup.impl.StartupManagerImpl
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.trustedProjects.TrustedProjectsDialog.confirmOpeningOrLinkingUntrustedProject
+import com.intellij.ide.welcomeScreen.WelcomeUtils
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationType
 import com.intellij.notification.NotificationsManager
@@ -54,8 +55,10 @@ import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.components.ComponentManagerEx
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.components.serviceIfCreated
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.getOrLogException
+import com.intellij.openapi.diagnostic.isControlFlowException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.extensions.PluginDescriptor
@@ -64,6 +67,7 @@ import com.intellij.openapi.extensions.impl.ExtensionsAreaImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.progress.Cancellation
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.impl.CoreProgressManager
 import com.intellij.openapi.progress.runBlockingCancellable
@@ -75,6 +79,7 @@ import com.intellij.openapi.project.ProjectCoreUtil
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
 import com.intellij.openapi.project.VetoableProjectManagerListener
+import com.intellij.openapi.project.ex.PreparedProjectCloseBatch
 import com.intellij.openapi.project.ex.ProjectEx
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.project.getProjectDataPathRoot
@@ -82,23 +87,18 @@ import com.intellij.openapi.project.impl.ProjectImpl.Companion.LIGHT_PROJECT_NAM
 import com.intellij.openapi.project.impl.ProjectImpl.Companion.PROJECT_PATH
 import com.intellij.openapi.startup.InitProjectActivity
 import com.intellij.openapi.startup.StartupManager
-import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.util.io.NioFiles
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.impl.ZipHandler
 import com.intellij.openapi.vfs.impl.jar.TimedZipHandler
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.openapi.wm.WindowManager
-import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
-import com.intellij.openapi.wm.ex.ProjectFrameCapability
 import com.intellij.openapi.wm.ex.WindowManagerEx
 import com.intellij.openapi.wm.ex.isBackgroundActivitiesSuppressed
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
@@ -108,11 +108,17 @@ import com.intellij.platform.PlatformProjectOpenProcessor
 import com.intellij.platform.attachToProjectAsync
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.core.nio.fs.MultiRoutingFileSystem
+import com.intellij.platform.diagnostic.telemetry.Scope
+import com.intellij.platform.diagnostic.telemetry.TelemetryManager
+import com.intellij.platform.diagnostic.telemetry.helpers.use
 import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.platform.eel.EelUnavailableException
+import com.intellij.platform.eel.fs.EelFileUtils
 import com.intellij.platform.eel.provider.EelInitialization
+import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer
 import com.intellij.platform.isLoadedFromCacheButHasNoModules
+import com.intellij.platform.isProjectOpenWithoutModule
 import com.intellij.platform.project.ProjectEntitiesStorage
 import com.intellij.platform.workspace.jps.JpsMetrics
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
@@ -122,12 +128,13 @@ import com.intellij.ui.IdeUICustomization
 import com.intellij.util.ArrayUtil
 import com.intellij.util.ConcurrencyUtil
 import com.intellij.util.ExceptionUtil
-import com.intellij.util.PlatformUtils.isDataSpell
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.runSuppressing
+import com.intellij.util.system.LowLevelLocalMachineAccess
+import com.intellij.util.system.OS
 import com.intellij.workspaceModel.ide.impl.jpsMetrics
 import com.intellij.workspaceModel.ide.registerProjectRoot
 import kotlinx.coroutines.CompletableDeferred
@@ -147,7 +154,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
-import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
 import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
@@ -158,11 +164,14 @@ import java.nio.file.Path
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.measureTimeMillis
 
 @Internal
 open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   companion object {
+    private val tracer by lazy { TelemetryManager.getInstance().getTracer(Scope("projectLifecycle")) }
+
     @TestOnly
     @JvmStatic
     fun isLight(project: Project): Boolean = project is ProjectEx && project.isLight
@@ -193,7 +202,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   init {
     val connection = ApplicationManager.getApplication().messageBus.simpleConnect()
     connection.subscribe(TOPIC, object : ProjectManagerListener {
-      @Suppress("removal")
+      @Suppress("removal", "OVERRIDE_DEPRECATION")
       override fun projectOpened(project: Project) {
         for (listener in getAllListeners(project)) {
           try {
@@ -250,11 +259,10 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     Disposer.register(parentDisposable) { getAllExcludedUrlsCallback = null }
   }
 
-  final override val allExcludedUrls: List<String>
-    get() {
-      getAllExcludedUrlsCallback?.run()
-      return excludeRootsCache.excludedUrls
-    }
+  final override fun getAllExcludedUrls(project: Project?): List<String> {
+    getAllExcludedUrlsCallback?.run()
+    return if (project == null) excludeRootsCache.excludedUrls else excludeRootsCache.getExcludedUrls(project)
+  }
 
   final override fun dispose() {
     ThreadingAssertions.assertWriteAccess()
@@ -264,18 +272,20 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
 
   override fun loadProject(path: Path): Project = loadProject(path = path, preloadServices = true)
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun loadProject(path: Path, preloadServices: Boolean): Project {
     @Suppress("DEPRECATION")
     val modalityState = CoreProgressManager.getCurrentThreadProgressModality()
     return runBlockingCancellable {
       withContext(modalityState.asContextElement() + ClientId.localId.asContextElement()) {
-        prepareProject(projectIdentityFile = path,
-                       projectName = null,
-                       beforeInit = null,
-                       projectInitHelper = null,
-                       runConversionBeforeOpen = false,
-                       preloadServices = preloadServices)
+        prepareProject(
+          projectIdentityFile = path,
+          projectName = null,
+          beforeInit = null,
+          projectInitHelper = null,
+          runConversionBeforeOpen = false,
+          preloadServices = preloadServices,
+        )
       }
     }
   }
@@ -284,7 +294,6 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     get() = defaultProject.isCached
 
   final override fun getDefaultProject(): Project {
-    @Suppress("GrazieInspection")
     LOG.assertTrue(!ApplicationManager.getApplication().isDisposed, "Application has already been disposed!")
     defaultProject.markRequested()
     return defaultProject
@@ -369,18 +378,64 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     }
   }
 
-  // return true if successful
   final override fun closeAndDisposeAllProjects(checkCanClose: Boolean): Boolean {
-    var projects = openProjects
-    LightEditUtil.getProjectIfCreated()?.let {
-      projects += it
+    val saveHandler = SaveAndSyncHandler.getInstance()
+    return saveHandler.withDisabledAutoSaveBlocking {
+      val batch = prepareProjectsForExit(checkCanClose) ?: return@withDisabledAutoSaveBlocking false
+      serviceIfCreated<FileDocumentManager>()?.saveAllDocuments()
+      val saveFailure = runCatching { saveHandler.saveSettingsUnderModalProgress(batch.projects) }.exceptionOrNull()
+      if (saveFailure != null) {
+        // the caller's own cancellation is not a save failure
+        Cancellation.checkCancelled()
+        LOG.warn("Failed to save the projects before closing", loggable(saveFailure))
+      }
+      if (checkCanClose && !batch.confirmCloseAfterSave()) {
+        return@withDisabledAutoSaveBlocking false
+      }
+      batch.close()
+      true
     }
-    for (project in projects) {
-      if (!closeProject(project = project, checkCanClose = checkCanClose)) {
-        return false
+  }
+
+  @Suppress("TestOnlyProblems")
+  override fun prepareProjectsForExit(checkCanClose: Boolean): PreparedProjectCloseBatch? {
+    ThreadingAssertions.assertWriteIntentReadAccess()
+    check(!ApplicationManager.getApplication().isWriteAccessAllowed)
+    val projects = (openProjects.toList() + listOfNotNull(LightEditUtil.getProjectIfCreated())).distinct()
+    // a light project is closed by `closeProject` without a save, so it has no veto and no preparation
+    val heavyProjects = projects.filter { !it.isDisposed && !isLight(it) }
+    if (checkCanClose && !heavyProjects.all { canClose(it) }) {
+      return null
+    }
+    val started = System.currentTimeMillis()
+    for (project in heavyProjects) {
+      // a cancelled caller stops before the next project; the application exit runs without a job and never stops
+      Cancellation.checkCancelled()
+      val failure = runCatching { prepareProjectClose(project) }.exceptionOrNull() ?: continue
+      // the caller's own cancellation is not a listener failure
+      Cancellation.checkCancelled()
+      LOG.warn("Failed to prepare $project for closing", loggable(failure))
+    }
+    return object : PreparedProjectCloseBatch {
+      override val projects: List<Project> = projects
+
+      override fun confirmCloseAfterSave(): Boolean = heavyProjects.all { it.isDisposed || ensureCouldCloseIfUnableToSave(it) }
+
+      override fun close() {
+        runSuppressing(*projects.map { project ->
+          {
+            if (!project.isDisposed) {
+              if (isLight(project)) {
+                closeProject(project, saveProject = false, checkCanClose = false)
+              }
+              else {
+                closePreparedProject(project, dispose = true, projectCloseStartedMs = started, projectSaveSettingsDurationMs = 0)
+              }
+            }
+          }
+        }.toTypedArray())
       }
     }
-    return true
   }
 
   protected open fun closeProject(project: Project, saveProject: Boolean = true, dispose: Boolean = true, checkCanClose: Boolean): Boolean {
@@ -398,7 +453,6 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       // If we are shutting down the entire test framework, make sure to fully dispose of it
       val projectImpl = project as ProjectImpl
       if (!projectImpl.isTemporarilyDisposed) {
-        @Suppress("ForbiddenInSuspectContextMethod")
         app.runWriteAction {
           projectImpl.disposeEarlyDisposable()
           projectImpl.setTemporarilyDisposed(true)
@@ -414,7 +468,6 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
         if (project is ComponentManagerEx) {
           project.stopServicePreloading()
         }
-        @Suppress("ForbiddenInSuspectContextMethod")
         app.runWriteAction {
           if (project is ProjectImpl) {
             project.disposeEarlyDisposable()
@@ -430,65 +483,90 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       return false
     }
 
+    val saveHandler = SaveAndSyncHandler.getInstance()
+    return saveHandler.withDisabledAutoSaveBlocking {
+      prepareProjectClose(project)
+
+      val projectSaveSettingsDurationMs = measureTimeMillis {
+        tracer.spanBuilder("save project settings on close").use {
+          if (saveProject) {
+            serviceIfCreated<FileDocumentManager>()?.saveAllDocuments()
+            saveHandler.saveSettingsUnderModalProgress(project)
+          }
+        }
+      }
+
+      if (checkCanClose && !ensureCouldCloseIfUnableToSave(project)) {
+        return@withDisabledAutoSaveBlocking false
+      }
+
+      closePreparedProject(project, dispose, projectCloseStartedMs, projectSaveSettingsDurationMs)
+      true
+    }
+  }
+
+  private fun prepareProjectClose(project: Project) {
     if (project is ComponentManagerEx) {
       project.stopServicePreloading()
     }
     closePublisher.projectClosingBeforeSave(project)
     publisher.projectClosingBeforeSave(project)
+  }
 
-    val projectSaveSettingsDurationMs = measureTimeMillis {
-      if (saveProject) {
-        serviceIfCreated<FileDocumentManager>()?.saveAllDocuments()
-        SaveAndSyncHandler.getInstance().saveSettingsUnderModalProgress(project)
-      }
-    }
-
-    if (checkCanClose && !ensureCouldCloseIfUnableToSave(project)) {
-      return false
-    }
-
-    val projectClosingDurationMs = measureTimeMillis {
-      // somebody can start progress here, do not wrap in write action
-      fireProjectClosing(project)
-      if (project is ProjectImpl) {
-        if (Registry.`is`("ide.await.project.scope.completion")) {
-          cancelAndJoinBlocking(project)
-        }
-        else {
-          cancelAndTryJoin(project)
-        }
-      }
-    }
-
-    @Suppress("ForbiddenInSuspectContextMethod")
-    app.runWriteAction {
-      removeFromOpened(project)
-      if (project is ProjectImpl) {
-        // ignore a dispose flag (dispose is passed only via deprecated API that used only by some 3d-party plugins)
-        project.disposeEarlyDisposable()
-        if (dispose) {
-          project.startDispose()
+  private fun closePreparedProject(
+    project: Project,
+    dispose: Boolean,
+    projectCloseStartedMs: Long,
+    projectSaveSettingsDurationMs: Long,
+  ) {
+    val app = ApplicationManager.getApplication()
+    // the caller's thread context can carry a job of this project's scope; the scope cancellation below must not cancel the close
+    Cancellation.withNonCancelableSection().use {
+      val projectClosingDurationMs = measureTimeMillis {
+        tracer.spanBuilder("project closing").use {
+          // somebody can start progress here, do not wrap in write action
+          fireProjectClosing(project)
+          if (project is ProjectImpl) {
+            if (Registry.`is`("ide.await.project.scope.completion")) {
+              cancelAndJoinBlocking(project)
+            }
+            else {
+              cancelAndTryJoin(project)
+            }
+          }
         }
       }
-      fireProjectClosed(project)
-      if (!ApplicationManagerEx.getApplicationEx().isExitInProgress) {
-        runSuppressing(
-          { TimedZipHandler.closeOpenZipReferences() },
-          { ZipHandler.clearFileAccessorCache() }
+
+      app.runWriteAction {
+        removeFromOpened(project)
+        if (project is ProjectImpl) {
+          // ignore a dispose flag (dispose is passed only via deprecated API that used only by some 3d-party plugins)
+          project.disposeEarlyDisposable()
+          if (dispose) {
+            project.startDispose()
+          }
+        }
+        fireProjectClosed(project)
+        if (!ApplicationManagerEx.getApplicationEx().isExitInProgress) {
+          runSuppressing(
+            { TimedZipHandler.closeOpenZipReferences() },
+            { ZipHandler.clearFileAccessorCache() }
+          )
+        }
+        LaterInvocator.purgeExpiredItems()
+
+        val projectDisposeDurationMs = measureTimeMillis {
+          tracer.spanBuilder("dispose project").use {
+            if (dispose) {
+              Disposer.dispose(project)
+            }
+          }
+        }
+        LifecycleUsageTriggerCollector.onProjectClosedAndDisposed(
+          project, projectCloseStartedMs, projectSaveSettingsDurationMs, projectClosingDurationMs, projectDisposeDurationMs
         )
       }
-      LaterInvocator.purgeExpiredItems()
-
-      val projectDisposeDurationMs = measureTimeMillis {
-        if (dispose) {
-          Disposer.dispose(project)
-        }
-      }
-      LifecycleUsageTriggerCollector.onProjectClosedAndDisposed(
-        project, projectCloseStartedMs, projectSaveSettingsDurationMs, projectClosingDurationMs, projectDisposeDurationMs
-      )
     }
-    return true
   }
 
   override fun closeAndDispose(project: Project): Boolean = closeProject(project, checkCanClose = true)
@@ -582,20 +660,19 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   }
 
   @Suppress("OVERRIDE_DEPRECATION")
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   final override fun createProject(name: String?, path: String): Project {
     @Suppress("DEPRECATION")
     return runUnderModalProgressIfIsEdt {
       newProjectAsync(toCanonicalName(path), OpenProjectTask {
         projectName = name
-        beforeInit = null
         useDefaultProjectAsTemplate = true
-        preloadServices = true
       })
     }
   }
 
-  final override fun loadAndOpenProject(originalFilePath: String): Project? = openProject(toCanonicalName(originalFilePath), OpenProjectTask())
+  final override fun loadAndOpenProject(originalFilePath: String): Project? =
+    openProject(toCanonicalName(originalFilePath), OpenProjectTask {})
 
   final override fun openProject(projectStoreBaseDir: Path, options: OpenProjectTask): Project? {
     @Suppress("DEPRECATION")
@@ -609,11 +686,12 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   }
 
   private suspend fun openProjectAsyncImpl(projectIdentityFile: Path, options: OpenProjectTask): Project? {
-    if (projectIdentityFile.fileSystem.javaClass.name == MultiRoutingFileSystem::javaClass.name) {
+    if (projectIdentityFile.fileSystem.javaClass.name == MultiRoutingFileSystem::class.java.name) {
       span("EelInitialization.runEelInitialization") {
         try {
-          EelInitialization.runEelInitialization(projectIdentityFile.toString())
-        } catch (e : EelUnavailableException) {
+          EelInitialization.runEelInitialization(projectIdentityFile.getEelDescriptor())
+        }
+        catch (e: EelUnavailableException) {
           LOG.error(e)
         }
       }
@@ -640,31 +718,30 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       return null
     }
 
-    if (!options.forceOpenInNewFrame) {
-      val openProjects = openProjects
-      if (!openProjects.isEmpty()) {
-        var projectToClose = options.projectToClose
-        if (projectToClose == null) {
-          // if several projects are opened, ask to reuse not last opened project frame, but last focused (to avoid focus switching)
-          val lastFocusedFrame = IdeFocusManager.getGlobalInstance().lastFocusedFrame
-          projectToClose = lastFocusedFrame?.project
-          if (projectToClose == null || projectToClose is LightEditCompatible) {
-            projectToClose = openProjects.last()
-          }
+    val projectToClose = getProjectToClose(options)
+    if (!options.forceOpenInNewFrame && projectToClose != null) {
+      if (attachToExistingOrOpenInTheSameFrame(projectToClose, options, projectIdentityFile)) {
+        LOG.info("Project $projectIdentityFile was opened in the frame of ${projectToClose.name} (locationHash=${projectToClose.locationHash}) or was attached to it.")
+        withContext(NonCancellable) {
+          cancelProjectOpening(options.project)
         }
-
-        if (checkExistingProjectOnOpen(projectToClose, options, projectIdentityFile)) {
-          LOG.info("Project check is not succeeded -> return null")
-          withContext(NonCancellable) {
-            cancelProjectOpening(options.project)
-          }
-          return null
-        }
+        return null
       }
     }
+    else {
+      confirmTrustedStateOrCancel(projectIdentityFile, options)
+    }
 
+    return span("ProjectManager.openAsync") {
+      FUSProjectHotStartUpMeasurer.withProjectContextElement(projectIdentityFile) {
+        doOpenAsync(options, projectIdentityFile)
+      }
+    }
+  }
+
+  private suspend fun confirmTrustedStateOrCancel(projectIdentityFile: Path, options: OpenProjectTask) {
     span("checkTrustedState") {
-      if (!checkTrustedState(projectIdentityFile)) {
+      if (!checkTrustedState(projectIdentityFile, options.projectName)) {
         LOG.info("Project is not trusted, aborting")
         if (options.showWelcomeScreen) {
           WelcomeFrame.showIfNoProjectOpened()
@@ -680,30 +757,43 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       }
       throw it
     }
+  }
 
-    return span("ProjectManager.openAsync") {
-      FUSProjectHotStartUpMeasurer.withProjectContextElement(projectIdentityFile) {
-        doOpenAsync(options, projectIdentityFile)
+  private fun getProjectToClose(options: OpenProjectTask): Project? {
+    options.projectToClose?.let {
+      if (!it.isDefault) {
+        return it
       }
     }
+    val openProjects = openProjects
+    if (openProjects.isEmpty()) return null
+
+    // if several projects are opened, ask to reuse not last opened project frame, but last focused (to avoid focus switching)
+    val lastFocusedFrame = IdeFocusManager.getGlobalInstance().lastFocusedFrame
+    var projectToClose = lastFocusedFrame?.project
+    if (projectToClose == null || projectToClose is LightEditCompatible) {
+      projectToClose = openProjects.last()
+    }
+
+    return projectToClose
   }
 
   private suspend fun doOpenAsync(options: OpenProjectTask, projectIdentityFile: Path): Project? {
     val frameAllocator = createFrameAllocator(projectIdentityFile, options)
     val unitTestMode = ApplicationManager.getApplication().isUnitTestMode
-    val disableAutoSaveToken = serviceAsync<SaveAndSyncHandler>().disableAutoSave()
     val module: Module? = null
     var result: Project? = null
+
     try {
-      coroutineScope {
+      serviceAsync<SaveAndSyncHandler>().withDisabledAutoSave {
         val initScope = this
         val initHelper = ProjectInitHelper(initScope, frameAllocator)
-        val backgroundJob = launch {
+        val backgroundJob = launch(CoroutineName("frame allocator background")) {
           frameAllocator.runInBackground(initHelper)
         }
 
         launch {
-          launch {
+          launch(CoroutineName("frame allocator foreground")) {
             frameAllocator.run(initHelper)
           }.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
@@ -711,26 +801,20 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
             }
           }
 
-          launch {
+          launch(CoroutineName("project prepare and startup")) {
             val initFrameEarly = !options.isNewProject && options.beforeOpen == null && options.project == null
-            val project = when {
-              options.project != null -> options.project!!
-              options.isNewProject -> prepareNewProject(
-                identityFle = projectIdentityFile,
-                projectName = options.projectName,
-                beforeInit = options.beforeInit,
-                useDefaultProjectAsTemplate = options.useDefaultProjectAsTemplate,
-                preloadServices = options.preloadServices,
-                markAsNewlyCreated = options.isProjectCreatedWithWizard,
-              )
-              else -> prepareProject(
-                projectIdentityFile = projectIdentityFile,
-                projectName = options.projectName,
-                beforeInit = options.beforeInit,
-                projectInitHelper = initHelper.takeIf { initFrameEarly },
-                runConversionBeforeOpen = options.runConversionBeforeOpen,
-                preloadServices = options.preloadServices,
-              )
+            val project = span("project prepare") {
+              when {
+                options.project != null -> options.project!!
+                options.isNewProject -> prepareNewProject(
+                  projectIdentityFile, options.projectName, options.beforeInit, options.useDefaultProjectAsTemplate,
+                  options.preloadServices, markAsNewlyCreated = options.isProjectCreatedWithWizard,
+                )
+                else -> prepareProject(
+                  projectIdentityFile, options.projectName, options.beforeInit,
+                  projectInitHelper = initHelper.takeIf { initFrameEarly }, options.runConversionBeforeOpen, options.preloadServices
+                )
+              }
             }
             result = project
             // must be under try-catch to dispose a project on beforeOpen or preparedToOpen callback failures
@@ -740,10 +824,11 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
                 throw CancellationException("beforeOpen callback returned false")
               }
 
-              val projectStoreBaseDir = projectIdentityFile.takeIf { Files.isDirectory(it) }
-                                        ?: options.projectRootDir
+              val projectStoreBaseDir = projectIdentityFile.takeIf { Files.isDirectory(it) } ?: options.projectRootDir
               if (projectStoreBaseDir != null) {
-                configureWorkspace(project, projectStoreBaseDir, options)
+                span("workspace configuration") {
+                  configureWorkspace(project, projectStoreBaseDir, options)
+                }
               }
             }
 
@@ -751,24 +836,30 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
               val root = options.projectRootDir!!.toVirtualFileUrl(project.workspaceModel.getVirtualFileUrlManager())
               project.serviceAsync<ProjectRootPersistentStateComponent>().addProjectRoot(root.url)
 
-              // We also register the project root here, so project view will have "files" node immediately.
+              // We also register the project root here, so the project view will have a "files" node immediately.
               // Otherwise, it might appear too late causing issues like AMPER-4695
               registerProjectRoot(project, root)
             }
 
-            if (!addToOpened(project)) {
-              throw CancellationException("project name=${project.name}, locationHash=${project.locationHash} in '${options.projectRootDir?:projectIdentityFile}' is already opened")
+            val addedToOpened = span("project add to opened") {
+              addToOpened(project)
+            }
+            if (!addedToOpened) {
+              throw CancellationException(
+                "project name=${project.name}, locationHash=${project.locationHash} in '${options.projectRootDir ?: projectIdentityFile}'" +
+                " is already opened"
+              )
             }
 
             // The project is loaded and is initialized, project services and components can be accessed.
-            // But start-up and post start-up activities are not yet executed.
+            // But startup and post-startup activities are not yet executed.
             if (!initFrameEarly) {
               initHelper.launchPreInit(project)
               initHelper.notifyInit(project)
             }
 
-            span("project startup") {
-              runInitProjectActivities(project)
+            span("project startup activities") {
+              runInitProjectActivities(project, LOG)
             }
             initHelper.projectInitTimestamp = System.nanoTime()
           }.invokeOnCompletion { cause ->
@@ -784,7 +875,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     catch (e: CancellationException) {
       withContext(NonCancellable) {
         cancelProjectOpening(result, e)
-        failedToOpenProject(frameAllocator = frameAllocator, exception = null, options = options)
+        failedToOpenProject(frameAllocator, exception = null, options)
       }
 
       if (e is ProjectLoadingCancelled) {
@@ -798,7 +889,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       result?.let { project ->
         try {
           withContext(Dispatchers.EDT) {
-            closeProject(project = project, saveProject = false, checkCanClose = false)
+            closeProject(project, saveProject = false, checkCanClose = false)
           }
         }
         catch (secondException: Throwable) {
@@ -811,11 +902,8 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       }
 
       LOG.error("project loading failed", e)
-      failedToOpenProject(frameAllocator = frameAllocator, exception = e, options = options)
+      failedToOpenProject(frameAllocator, e, options)
       return null
-    }
-    finally {
-      disableAutoSaveToken.finish()
     }
 
     val project = result!!
@@ -828,7 +916,9 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     }
 
     if (isRunStartUpActivitiesEnabled(project)) {
-      (project.serviceAsync<StartupManager>() as StartupManagerImpl).runPostStartupActivities()
+      span("post startup activities") {
+        (project.serviceAsync<StartupManager>() as StartupManagerImpl).runPostStartupActivities()
+      }
     }
     LifecycleUsageTriggerCollector.onProjectOpened(project)
 
@@ -864,7 +954,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
 
       withContext(Dispatchers.EDT) {
         writeIntentReadAction {
-          closeProject(project = project, saveProject = false, checkCanClose = false)
+          closeProject(project, saveProject = false, checkCanClose = false)
         }
       }
     }
@@ -919,17 +1009,12 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
 
   final override suspend fun newProjectAsync(file: Path, options: OpenProjectTask): Project {
     return withContext(ClientId.localId.asContextElement()) {
-      TrustedProjects.setProjectTrusted(path = file, isTrusted = true)
+      TrustedProjects.setProjectTrusted(file, isTrusted = true)
       prepareNewProject(
-        identityFle = file,
-        projectName = options.projectName,
-        beforeInit = options.beforeInit,
-        useDefaultProjectAsTemplate = options.useDefaultProjectAsTemplate,
-        preloadServices = options.preloadServices,
-        markAsNewlyCreated = options.isProjectCreatedWithWizard,
-        markAsNew = false,
+        file, options.projectName, options.beforeInit, options.useDefaultProjectAsTemplate, options.preloadServices,
+        options.isProjectCreatedWithWizard, markAsNew = false
       ).also { project ->
-        TrustedProjects.setProjectTrusted(project = project, isTrusted = true)
+        TrustedProjects.setProjectTrusted(project, isTrusted = true)
       }
     }
   }
@@ -943,7 +1028,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       }
     }
     catch (e: NoClassDefFoundError) {
-      // error icon not loaded
+      // error icon isn't loaded
       LOG.info(e)
     }
   }
@@ -953,20 +1038,32 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     projectName: String?,
     beforeInit: ((Project) -> Unit)?,
   ): ProjectImpl {
-    @Suppress("TestOnlyProblems")
-    val project = span("project instantiation") {
-      ProjectImpl(
-        isLightTestProject = ApplicationManager.getApplication().isUnitTestMode && identityFle.toString().contains(LIGHT_PROJECT_NAME),
-        projectName = projectName,
-        parent = ApplicationManager.getApplication().getComponentManagerImpl(),
-      )
-    }
-    beforeInit?.let { beforeInit ->
-      span("options.beforeInit") {
-        beforeInit(project)
+    // Capture the ProjectImpl inside the `span` block so the reference is available even if the
+    // surrounding `withContext` rethrows a parent cancellation on its way out (e.g., a sibling
+    // coroutine on the shared scope failed). Without this, the project is already in
+    // `ProjectIdsStorage.idsToProject` (registered by `ProjectImpl.<init>`), but the caller never
+    // receives the reference, so `disposeFailedProject` is never called and the project leaks.
+    val partiallyCreated: AtomicReference<ProjectImpl?> = AtomicReference()
+    try {
+      @Suppress("TestOnlyProblems")
+      val project = span("project instantiation") {
+        ProjectImpl(
+          isLightTestProject = ApplicationManager.getApplication().isUnitTestMode && identityFle.toString().contains(LIGHT_PROJECT_NAME),
+          projectName = projectName,
+          parent = ApplicationManager.getApplication().getComponentManagerImpl(),
+        ).also { partiallyCreated.set(it) }
       }
+      beforeInit?.let { beforeInit ->
+        span("options.beforeInit") {
+          beforeInit(project)
+        }
+      }
+      return project
     }
-    return project
+    catch (e: Throwable) {
+      partiallyCreated.get()?.let { disposeFailedProject(it, e) }
+      throw e
+    }
   }
 
   private suspend fun prepareNewProject(
@@ -997,19 +1094,25 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
         }
         launch {
           try {
-            NioFiles.deleteRecursively(getProjectDataPathRoot(identityFle))
+            EelFileUtils.deleteRecursively(getProjectDataPathRoot(identityFle))
           }
           catch (_: IOException) {
           }
         }
       }
 
-      val project = instantiateProject(identityFle = identityFle, projectName = projectName, beforeInit = beforeInit)
-      project.putUserData(PROJECT_NEWLY_OPENED, markAsNew)
-      project.putUserData(PROJECT_NEWLY_CREATED, markAsNewlyCreated)
-      val template = templateAsync?.await()
-      initProject(file = identityFle, project = project, preloadServices = preloadServices, template = template)
-      project
+      val project = instantiateProject(identityFle, projectName, beforeInit)
+      try {
+        project.putUserData(PROJECT_NEWLY_OPENED, markAsNew)
+        project.putUserData(PROJECT_NEWLY_CREATED, markAsNewlyCreated)
+        val template = templateAsync?.await()
+        initProject(identityFle, project, preloadServices, template)
+        project
+      }
+      catch (e: Throwable) {
+        disposeFailedProject(project, e)
+        throw e
+      }
     }
   }
 
@@ -1037,27 +1140,25 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     }
 
     val project = instantiateProject(projectIdentityFile, projectName, beforeInit)
-
-    // template as null here because it is not a new project
-    initProject(
-      file = projectIdentityFile,
-      project = project,
-      preloadServices = preloadServices,
-      template = null,
-      projectInitHelper = projectInitHelper,
-    )
-
-    if (conversionResult != null && !conversionResult.conversionNotNeeded()) {
-      project.serviceAsync<StartupManager>().runAfterOpened {
-        conversionResult.postStartupActivity(project)
+    try {
+      // template as null here because it is not a new project
+      initProject(projectIdentityFile, project, preloadServices, template = null, projectInitHelper)
+      if (conversionResult != null && !conversionResult.conversionNotNeeded()) {
+        project.serviceAsync<StartupManager>().runAfterOpened {
+          conversionResult.postStartupActivity(project)
+        }
       }
+      return project
     }
-    return project
+    catch (e: Throwable) {
+      disposeFailedProject(project, e)
+      throw e
+    }
   }
 
   private suspend fun runConversion(projectPath: Path): ConversionResult? {
-    val conversionService = (ApplicationManager.getApplication() as ComponentManagerEx)
-                              .getServiceAsyncIfDefined(ConversionService::class.java) ?: return null
+    val conversionService =
+      (ApplicationManager.getApplication() as ComponentManagerEx).getServiceAsyncIfDefined(ConversionService::class.java) ?: return null
     val result = span("project conversion") {
       conversionService.convert(projectPath)
     }
@@ -1074,7 +1175,11 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       return null
     }
 
-    if (options.runConfigurators && (options.isNewProject || project.serviceAsync<ModuleManager>().modules.isEmpty())
+    if (isProjectOpenWithoutModule()) {
+      return null
+    }
+
+    if (options.runConfigurators == true && (options.isNewProject || project.serviceAsync<ModuleManager>().modules.isEmpty())
         || isLoadedFromCacheButHasNoModules(project)
     ) {
       val module = PlatformProjectOpenProcessor.runDirectoryProjectConfigurators(
@@ -1091,40 +1196,48 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     return null
   }
 
-  private suspend fun checkExistingProjectOnOpen(projectToClose: Project, options: OpenProjectTask, projectDir: Path): Boolean {
-    if (options.forceReuseFrame ||
-        ProjectFrameCapabilitiesService.getInstance().has(projectToClose, ProjectFrameCapability.WELCOME_EXPERIENCE)) {
-      return !closeAndDisposeKeepingFrame(projectToClose)
+  /**
+   * Decides how opening [projectDir] should interact with the already-open [projectToClose]: reuse its frame
+   * (closing [projectToClose] first), attach [projectDir] to it as a module, or leave it to the caller to open
+   * [projectDir] as a genuinely separate project in this same process.
+   *
+   * @return `true` if the request was already fully handled here, and the caller must not continue the normal
+   * "open a new project" flow. This covers every outcome except "open right here": [projectDir] was attached to
+   * [projectToClose], the user cancelled closing/reusing the frame (so [projectToClose] simply remains open),
+   * or opening was handed off to a separate child process (in which case this process either keeps running
+   * with [projectToClose] untouched, or is exiting because its frame was already given up).
+   *
+   * `false` if [projectToClose]'s frame was successfully freed up for reuse, or the user chose "New Window" and
+   * it can be opened in this same process — either way, the caller should proceed to open [projectDir] here.
+   *
+   * The function confirms the trusted state of [projectDir] when [projectDir] opens in this process.
+   */
+  private suspend fun attachToExistingOrOpenInTheSameFrame(projectToClose: Project, options: OpenProjectTask, projectDir: Path): Boolean {
+    if (options.forceReuseFrame || WelcomeUtils.noCheckOpenConfirmation(projectToClose)) {
+      confirmTrustedStateOrCancel(projectDir, options)
+      return !closeAndDisposeKeepingFrame(projectToClose, options.forceReuseFrame)
     }
 
-    val isValidProject = ProjectUtil.isValidProjectPath(projectDir)
     val processor = ProjectAttachProcessor.getProcessor(projectToClose, projectDir, options.project)
-    if (processor != null &&
-        !isDataSpell() &&
-        (!isValidProject || serviceAsync<GeneralSettings>().confirmOpenNewProject == GeneralSettings.OPEN_PROJECT_ASK)) {
-      while (true) {
-        val result = tryToOpen(projectToClose, processor, options, projectDir)
-        if (result != null) {
-          return result
-        }
-      }
-    }
-    else {
-      val mode = serviceAsync<GeneralSettings>().confirmOpenNewProject
-      if (mode == GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH &&
-          attachToProjectAsync(projectToClose = projectToClose, projectDir = projectDir, callback = options.callback)) {
+    when (withContext(Dispatchers.EDT) { ProjectUtil.confirmOpenOrAttachProject(projectToClose, processor) }) {
+      GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH -> {
+        processor?.beforeAttach(options.project)
+        attachToProjectAsync(projectToClose = projectToClose, projectDir = projectDir, processor = processor,
+                              callback = options.callback, beforeOpen = options.beforeOpen)
+        // handled here either way (attached, or fell back to keeping projectToClose open) - the caller must not open a new project
         return true
       }
-
-      val perProcessSupport = processPerProjectSupport()
-      val projectNameValue = options.projectName ?: projectDir.fileName?.toString() ?: projectDir.toString()
-      val exitCode = confirmOpenNewProject(options.copy(projectName = projectNameValue))
-      if (exitCode == GeneralSettings.OPEN_PROJECT_SAME_WINDOW) {
+      GeneralSettings.OPEN_PROJECT_SAME_WINDOW -> {
+        val perProcessSupport = processPerProjectSupport()
+        val canBeOpenedInThisProcess = perProcessSupport.canBeOpenedInThisProcess(projectDir)
+        if (canBeOpenedInThisProcess) {
+          confirmTrustedStateOrCancel(projectDir, options)
+        }
         if (!closeAndDisposeKeepingFrame(projectToClose)) {
           return true
         }
 
-        if (!perProcessSupport.canBeOpenedInThisProcess(projectDir)) {
+        if (!canBeOpenedInThisProcess) {
           perProcessSupport.openInChildProcess(projectDir)
 
           val app = ApplicationManagerEx.getApplicationEx()
@@ -1135,66 +1248,38 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
 
           return true
         }
+
+        return false
       }
-      else if (exitCode == GeneralSettings.OPEN_PROJECT_NEW_WINDOW) {
+      GeneralSettings.OPEN_PROJECT_NEW_WINDOW -> {
+        val perProcessSupport = processPerProjectSupport()
         if (!perProcessSupport.canBeOpenedInThisProcess(projectDir)) {
           perProcessSupport.openInChildProcess(projectDir)
           return true
         }
 
+        confirmTrustedStateOrCancel(projectDir, options)
         return false
       }
-      else {
-        // not in a new window
+      else -> {
+        // cancelled
         return true
       }
     }
-
-    return false
   }
 
-  private suspend fun tryToOpen(
-    projectToClose: Project,
-    processor: ProjectAttachProcessor,
-    options: OpenProjectTask,
-    projectDir: Path,
-  ): Boolean? {
-    when (withContext(Dispatchers.EDT) { ProjectUtil.confirmOpenOrAttachProject(projectToClose, processor) }) {
-      -1 -> {
-        return true
-      }
-      GeneralSettings.OPEN_PROJECT_SAME_WINDOW -> {
-        if (!closeAndDisposeKeepingFrame(projectToClose)) {
-          return true
-        }
-      }
-      GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH -> {
-        processor.beforeAttach(options.project)
-        if (attachToProjectAsync(
-            projectToClose = projectToClose,
-            projectDir = projectDir,
-            processor = processor,
-            callback = options.callback,
-            beforeOpen = options.beforeOpen,
-          )) {
-          return true
-        }
-        else {
-          // cannot attach, retry
-          return null
-        }
-      }
-    }
-    return false
-  }
-
-  private suspend fun closeAndDisposeKeepingFrame(project: Project): Boolean {
+  private suspend fun closeAndDisposeKeepingFrame(project: Project, enableReuse: Boolean = true): Boolean {
     return withContext(Dispatchers.EDT) {
       try {
         val windowManager = serviceAsync<WindowManager>() as WindowManagerEx
         writeIntentReadAction {
-          windowManager.withFrameReuseEnabled().use {
-            closeProject(project = project, checkCanClose = true)
+          if (enableReuse) {
+            windowManager.withFrameReuseEnabled().use {
+              closeProject(project, checkCanClose = true)
+            }
+          }
+          else {
+            closeProject(project, checkCanClose = true)
           }
         }
       }
@@ -1211,6 +1296,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       }
     }
   }
+
 }
 
 @NlsSafe
@@ -1221,36 +1307,6 @@ private fun message(e: Throwable): String {
 
   val message = e.toString()
   return "$message (cause: ${message(e.cause ?: return message)})"
-}
-
-@Internal
-@VisibleForTesting
-fun CoroutineScope.runInitProjectActivities(project: Project) {
-  launch(CoroutineName("run init project activities")) {
-    (project.serviceAsync<StartupManager>() as StartupManagerImpl).initProject()
-  }
-
-  launch(CoroutineName("projectOpened event executing") + Dispatchers.EDT) {
-    @Suppress("DEPRECATION", "removal")
-    ApplicationManager.getApplication().messageBus.syncPublisher(ProjectManager.TOPIC).projectOpened(project)
-  }
-
-  @Suppress("DEPRECATION")
-  val projectComponents = (project as ComponentManagerEx)
-    .collectInitializedComponents(com.intellij.openapi.components.ProjectComponent::class.java)
-  if (projectComponents.isEmpty()) {
-    return
-  }
-
-  launch(CoroutineName("projectOpened component executing") + Dispatchers.EDT) {
-    for (component in projectComponents) {
-      runCatching {
-        val componentActivity = StartUpMeasurer.startActivity(component.javaClass.name, ActivityCategory.PROJECT_OPEN_HANDLER)
-        component.projectOpened()
-        componentActivity.end()
-      }.getOrLogException(LOG)
-    }
-  }
 }
 
 private val LOG = logger<ProjectManagerImpl>()
@@ -1275,6 +1331,8 @@ private fun handleListenerError(e: Throwable, listener: ProjectManagerListener) 
 }
 
 private fun fireProjectClosing(project: Project) {
+  MessagePool.clearErrors() // clear all collected exceptions, just in case they hold any project references
+
   LOG.debug("enter: fireProjectClosing()")
   try {
     closePublisher.projectClosing(project)
@@ -1334,9 +1392,20 @@ private fun ensureCouldCloseIfUnableToSave(project: Project): Boolean {
   return Messages.showYesNoDialog(project, message.toString(), title, Messages.getWarningIcon()) == Messages.YES
 }
 
+
+internal fun isCorePlugin(descriptor: PluginDescriptor): Boolean {
+  val id = descriptor.pluginId
+  return id == PluginManagerCore.CORE_ID ||
+         // K/N Platform Deps is a repackaged Java plugin
+         id.idString == "com.intellij.kotlinNative.platformDeps"
+}
+
 @Internal
 class UnableToSaveProjectNotification(project: Project, readOnlyFiles: List<VirtualFile>) :
-  Notification("Project Settings", IdeUICustomization.getInstance().projectMessage("notification.title.cannot.save.project"), IdeBundle.message("notification.content.unable.to.save.project.files"), NotificationType.ERROR) {
+  Notification("Project Settings",
+               IdeUICustomization.getInstance().projectMessage("notification.title.cannot.save.project"),
+               IdeBundle.message("notification.content.unable.to.save.project.files"),
+               NotificationType.ERROR) {
   private var project: Project?
 
   var files: List<VirtualFile>
@@ -1359,20 +1428,6 @@ class UnableToSaveProjectNotification(project: Project, readOnlyFiles: List<Virt
     project = null
     super.expire()
   }
-}
-
-private fun toCanonicalName(filePath: String): Path {
-  val file = Path.of(filePath)
-  try {
-    if (SystemInfoRt.isWindows && FileUtil.containsWindowsShortName(filePath)) {
-      return file.toRealPath(LinkOption.NOFOLLOW_LINKS)
-    }
-  }
-  catch (_: InvalidPathException) {
-  }
-  catch (_: IOException) {
-  } // the file does not yet exist, so its canonical path will be equal to its original path
-  return file
 }
 
 private class ProjectInitHelper(
@@ -1403,6 +1458,21 @@ private class ProjectInitHelper(
   }
 }
 
+@OptIn(LowLevelLocalMachineAccess::class)
+private fun toCanonicalName(filePath: String): Path {
+  val file = Path.of(filePath)
+  try {
+    if (OS.CURRENT == OS.Windows && FileUtil.containsWindowsShortName(filePath)) {
+      return file.toRealPath(LinkOption.NOFOLLOW_LINKS)
+    }
+  }
+  catch (_: InvalidPathException) {
+  }
+  catch (_: IOException) {
+  } // the file does not yet exist, so its canonical path will be equal to its original path
+  return file
+}
+
 private suspend fun initProject(
   file: Path,
   project: ProjectImpl,
@@ -1412,119 +1482,65 @@ private suspend fun initProject(
 ) {
   LOG.assertTrue(!project.isDefault)
 
-  try {
-    val registerComponentActivity = createActivity(project) {
-      "project ${StartUpMeasurer.Activities.REGISTER_COMPONENTS_SUFFIX}"
-    }
+  val registerComponentActivity = createActivity(project) {
+    "project ${StartUpMeasurer.Activities.REGISTER_COMPONENTS_SUFFIX}"
+  }
 
-    project.putUserDataIfAbsent(PROJECT_PATH, file)
+  project.putUserDataIfAbsent(PROJECT_PATH, file)
 
-    serviceAsync<ProjectEntitiesStorage>().createEntity(project)
+  serviceAsync<ProjectEntitiesStorage>().createEntity(project)
 
-    project.registerComponents()
-    registerComponentActivity?.end()
+  project.registerComponents()
+  registerComponentActivity?.end()
 
-    if (ApplicationManager.getApplication().isUnitTestMode ||
-        ApplicationManagerEx.isInIntegrationTest()) {
-      @Suppress("TestOnlyProblems")
-      for (listener in ProjectServiceContainerCustomizer.getEp().extensionList) {
-        listener.serviceRegistered(project)
-      }
-    }
-
-    currentCoroutineContext().ensureActive()
-    project.componentStore.setPath(file, template)
-
-    coroutineScope {
-      val preInitJob = projectInitHelper?.launchPreInit(project)
-
-      runApprovedExtensions(project, "com.intellij.projectPreInit", essentialOnly = false)
-
-      projectInitHelper?.notifyInit(project)
-
-      if (preloadServices) {
-        schedulePreloadServices(project)
-      }
-
-      preInitJob?.join()
-      project.createComponentsNonBlocking()
+  if (ApplicationManager.getApplication().isUnitTestMode ||
+      ApplicationManagerEx.isInIntegrationTest()) {
+    @Suppress("TestOnlyProblems")
+    for (listener in ProjectServiceContainerCustomizer.getEp().extensionList) {
+      listener.serviceRegistered(project)
     }
   }
-  catch (initThrowable: Throwable) {
-    try {
-      withContext(NonCancellable) {
-        project.getCoroutineScope().coroutineContext.job.cancelAndJoin()
-        edtWriteAction {
-          Disposer.dispose(project)
-        }
-      }
+
+  currentCoroutineContext().ensureActive()
+  project.componentStore.setPath(file, template)
+
+  coroutineScope {
+    val preInitJob = projectInitHelper?.launchPreInit(project)
+
+    runApprovedExtensions(project, "com.intellij.projectPreInit", essentialOnly = false)
+
+    projectInitHelper?.notifyInit(project)
+
+    if (preloadServices) {
+      schedulePreloadServices(project)
     }
-    catch (disposeThrowable: Throwable) {
-      initThrowable.addSuppressed(disposeThrowable)
-    }
-    throw initThrowable
+
+    preInitJob?.join()
+    project.createComponentsNonBlocking()
   }
 }
 
-@Suppress("DuplicatedCode")
-private suspend fun confirmOpenNewProject(options: OpenProjectTask): Int {
-  if (ApplicationManager.getApplication().isUnitTestMode) {
-    return GeneralSettings.OPEN_PROJECT_NEW_WINDOW
-  }
-
-  var mode = serviceAsync<GeneralSettings>().confirmOpenNewProject
-  if (mode == GeneralSettings.OPEN_PROJECT_ASK) {
-    val ideUICustomization = serviceAsync<IdeUICustomization>()
-    val message = if (options.projectName == null) {
-      ideUICustomization.projectMessage("prompt.open.project.in.new.frame")
-    }
-    else {
-      ideUICustomization.projectMessage("prompt.open.project.with.name.in.new.frame", options.projectName)
-    }
-
-    val openInExistingFrame = withContext(Dispatchers.EDT) {
-      // readAction is not enough
-      writeIntentReadAction {
-        @NonNls
-        val actionPlace = "Open project action"
-        if (options.isNewProject)
-          MessageDialogBuilder.yesNoCancel(ideUICustomization.projectMessage("title.new.project"), message)
-            .yesText(IdeBundle.message("button.existing.frame"))
-            .noText(IdeBundle.message("button.new.frame"))
-            .doNotAsk(ProjectNewWindowDoNotAskOption())
-            .invocationPlace(actionPlace)
-            .guessWindowAndAsk()
-        else
-          MessageDialogBuilder.yesNoCancel(ideUICustomization.projectMessage("title.open.project"), message)
-            .yesText(IdeBundle.message("button.existing.frame"))
-            .noText(IdeBundle.message("button.new.frame"))
-            .doNotAsk(ProjectNewWindowDoNotAskOption())
-            .invocationPlace(actionPlace)
-            .guessWindowAndAsk()
+/**
+ * Cancels the project's coroutine scope and disposes the project under a write action.
+ * Runs under [NonCancellable] so cleanup completes even when the outer scope is already cancelled.
+ * Any exception during cleanup is attached to [cause] as a suppressed exception.
+ */
+private suspend fun disposeFailedProject(project: ProjectImpl, cause: Throwable) {
+  try {
+    withContext(NonCancellable) {
+      project.getCoroutineScope().coroutineContext.job.cancelAndJoin()
+      edtWriteAction {
+        Disposer.dispose(project)
       }
     }
-
-    mode = when (openInExistingFrame) {
-      Messages.YES -> GeneralSettings.OPEN_PROJECT_SAME_WINDOW
-      Messages.NO -> GeneralSettings.OPEN_PROJECT_NEW_WINDOW
-      else -> Messages.CANCEL
-    }
-    if (mode != Messages.CANCEL) {
-      LifecycleUsageTriggerCollector.onProjectFrameSelected(mode)
-    }
   }
-  return mode
+  catch (disposeThrowable: Throwable) {
+    cause.addSuppressed(disposeThrowable)
+  }
 }
 
 private inline fun createActivity(project: ProjectImpl, message: () -> String): Activity? {
   return if (!StartUpMeasurer.isEnabled() || project.isDefault) null else StartUpMeasurer.startActivity(message())
-}
-
-internal fun isCorePlugin(descriptor: PluginDescriptor): Boolean {
-  val id = descriptor.pluginId
-  return id == PluginManagerCore.CORE_ID ||
-         // K/N Platform Deps is a repackaged Java plugin
-         id.idString == "com.intellij.kotlinNative.platformDeps"
 }
 
 private suspend fun runApprovedExtensions(project: Project, epName: String, essentialOnly: Boolean) {
@@ -1534,7 +1550,8 @@ private suspend fun runApprovedExtensions(project: Project, epName: String, esse
     val assignableToClassName = adapter.assignableToClassName
     if (!isCorePlugin(pluginDescriptor)
         // todo develar
-        && !(pluginDescriptor.pluginId.idString == "org.jetbrains.bazel" && assignableToClassName == "org.jetbrains.bazel.flow.open.OpenBazelProjectAndSyncStartupActivity")) {
+        && !(pluginDescriptor.pluginId.idString == "org.jetbrains.bazel" && assignableToClassName == "org.jetbrains.bazel.flow.open.OpenBazelProjectAndSyncStartupActivity")
+        && !(pluginDescriptor.pluginId.idString == "com.jetbrains.remoteDevelopment" && assignableToClassName == "com.intellij.platform.frontend.split.baseline.core.ThinClientProjectExtensionsConfigurator")) {
       LOG.error(PluginException("Plugin $pluginDescriptor is not approved to add ${ep.name}", pluginDescriptor.pluginId))
       continue
     }
@@ -1554,8 +1571,7 @@ interface ProjectServiceContainerCustomizer {
   companion object {
     @TestOnly
     fun getEp(): ExtensionPointImpl<ProjectServiceContainerCustomizer> {
-      return (ApplicationManager.getApplication().extensionArea as ExtensionsAreaImpl)
-        .getExtensionPoint("com.intellij.projectServiceContainerCustomizer")
+      return (ApplicationManager.getApplication().extensionArea as ExtensionsAreaImpl).getExtensionPoint("com.intellij.projectServiceContainerCustomizer")
     }
   }
 
@@ -1569,13 +1585,15 @@ interface ProjectServiceContainerCustomizer {
 /**
  * Checks if the project path is trusted and shows the Trust Project dialog if needed.
  *
+ * @param projectName optional name to open the project with. If null, the project's store directory name is used.
  * @return true, if we should proceed with project opening, false if the process of project opening should be canceled.
  */
-internal suspend fun checkTrustedState(projectStoreBaseDir: Path): Boolean {
+internal suspend fun checkTrustedState(projectStoreBaseDir: Path, projectName: String? = null): Boolean {
+  val displayName = projectName ?: projectStoreBaseDir.fileName?.toString() ?: projectStoreBaseDir.toString()
   return confirmOpeningOrLinkingUntrustedProject(
     projectRoot = projectStoreBaseDir,
     project = null,
-    title = IdeBundle.message("untrusted.project.open.dialog.title", projectStoreBaseDir.fileName ?: projectStoreBaseDir.toString())
+    title = IdeBundle.message("untrusted.project.open.dialog.title", displayName)
   )
 }
 
@@ -1593,4 +1611,41 @@ internal fun CoroutineScope.schedulePreloadServices(project: ProjectImpl) {
       asyncScope = project.asyncPreloadServiceScope,
     )
   }
+}
+
+@Internal
+@VisibleForTesting
+fun CoroutineScope.runInitProjectActivities(project: Project, logger: Logger) {
+  launch(CoroutineName("run init project activities")) {
+    (project.serviceAsync<StartupManager>() as StartupManagerImpl).initProject()
+  }
+
+  launch(CoroutineName("projectOpened event executing") + Dispatchers.EDT) {
+    @Suppress("DEPRECATION", "removal")
+    ApplicationManager.getApplication().messageBus.syncPublisher(ProjectManager.TOPIC).projectOpened(project)
+  }
+
+  @Suppress("DEPRECATION")
+  val projectComponents =
+    (project as ComponentManagerEx).collectInitializedComponents(com.intellij.openapi.components.ProjectComponent::class.java)
+  if (projectComponents.isEmpty()) {
+    return
+  }
+
+  launch(CoroutineName("projectOpened component executing") + Dispatchers.EDT) {
+    for (component in projectComponents) {
+      runCatching {
+        val componentActivity = StartUpMeasurer.startActivity(component.javaClass.name, ActivityCategory.PROJECT_OPEN_HANDLER)
+        component.projectOpened()
+        componentActivity.end()
+      }.getOrLogException(logger)
+    }
+  }
+}
+
+/**
+ * Wraps a control-flow exception so that a logger accepts it. Returns any other failure as is.
+ */
+private fun loggable(failure: Throwable): Throwable {
+  return if (failure.isControlFlowException) RuntimeException("The operation was cancelled", failure) else failure
 }

@@ -1,6 +1,10 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:Suppress("ReplaceJavaStaticMethodWithKotlinAnalog")
+
 package org.jetbrains.intellij.build
 
+import com.intellij.platform.buildScripts.licenses.SoftwareBillOfMaterials
+import com.intellij.platform.buildScripts.licenses.SoftwareBillOfMaterials.Companion.Suppliers
 import com.intellij.platform.ijent.community.buildConstants.IJENT_BOOT_CLASSPATH_MODULE
 import com.jetbrains.plugin.structure.base.plugin.PluginCreationResult
 import com.jetbrains.plugin.structure.base.plugin.PluginCreationSuccess
@@ -19,7 +23,6 @@ import com.jetbrains.plugin.structure.intellij.problems.TemplateWordInPluginId
 import com.jetbrains.plugin.structure.intellij.problems.TemplateWordInPluginName
 import com.jetbrains.plugin.structure.intellij.verifiers.DEFAULT_ILLEGAL_PREFIXES
 import com.jetbrains.plugin.structure.intellij.verifiers.PRODUCT_ID_RESTRICTED_WORDS
-import org.jetbrains.intellij.build.SoftwareBillOfMaterials.Companion.Suppliers
 import org.jetbrains.intellij.build.impl.PlatformJarNames.PLATFORM_CORE_NIO_FS
 import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.util.JpsPathUtil
@@ -32,19 +35,40 @@ fun isCommunityModule(module: JpsModule, context: BuildContext): Boolean {
   }
 }
 
-val knownMissingModuleDependencies: List<String> = listOf(
-  // todo not included into any plugin - investigate why and fix
-  "intellij.javaee.jpa",
+val knownMissingModuleDependencies: List<String> = java.util.List.of(
   "intellij.rider.plugins.fsharp",
   // conditional xi-include
   "kotlin.base.scripting.k1",
   "kotlin.plugin.k2",
-  "kotlin-ultimate.common-native",
-  "kotlin-ultimate.native-debugger",
-  // todo special module (make it not special)
-  "intellij.platform.commercial.verifier",
+  "intellij.kotlin.ultimate.common.native",
+  "intellij.kotlin.ultimate.native.debugger",
   // included using `withModule`
+  "intellij.libraries.groovy",
   "intellij.python.frontend",
+)
+
+/**
+ * The presigned native libraries of every JetBrains product: the Maven artifact name of each, as
+ * `getLibNameBySourceFile` reads it, to its folder under `lib/`. See [ProductProperties.presignedNativeLibs].
+ * The folder is in the `lib/` directory of the plugin that owns the library jar.
+ * Only `intellij-deps-rocksdbjni` is platform content, so its folder is `lib/rocksdbjni` of the distribution root.
+ *
+ * One map for all products, because the dev distribution packs a content module jar once for all of them. Only the
+ * language servers ship `intellij-deps-rocksdbjni`.
+ */
+val PRESIGNED_NATIVE_LIBS: Map<String, String> = mapOf(
+  "pty4j" to "pty4j",
+  "jna" to "jna",
+  "native" to "native", // sqlite-native
+  "async-profiler" to "async-profiler",
+  "skiko-awt-runtime-all" to "skiko-awt-runtime-all",
+  "intellij-deps-rocksdbjni" to "rocksdbjni",
+)
+
+private val ALLOWED_PLUGIN_VENDORS: Set<String> = java.util.Set.of(
+  "JetBrains", "JetBrains s.r.o.",
+  "JetBrains, Google",
+  "JetBrains Experimental", "JetBrains-Experimental",
 )
 
 /**
@@ -53,11 +77,12 @@ val knownMissingModuleDependencies: List<String> = listOf(
 abstract class JetBrainsProductProperties : ProductProperties() {
   init {
     scrambleMainJar = true
+    presignedNativeLibs = PRESIGNED_NATIVE_LIBS
     includeIntoSourcesArchiveFilter = BiPredicate(::isCommunityModule)
     sbomOptions.creator = "Organization: ${Suppliers.JETBRAINS}"
     sbomOptions.license = SoftwareBillOfMaterials.Options.DistributionLicense.JETBRAINS
 
-    productLayout.addPlatformSpec { layout, _ -> layout.withModule(IJENT_BOOT_CLASSPATH_MODULE, PLATFORM_CORE_NIO_FS) }
+    productLayout.addPlatformSpec { layout -> layout.withModule(IJENT_BOOT_CLASSPATH_MODULE, PLATFORM_CORE_NIO_FS) }
   }
 
   final override fun validatePlugin(pluginId: String?, result: PluginCreationResult<IdePlugin>): List<PluginProblem> {
@@ -66,8 +91,13 @@ abstract class JetBrainsProductProperties : ProductProperties() {
         isIntentionallyIgnored(it, pluginId) || isApplicableToThirdPartyPluginsOnly(it)
       })
       if (result is PluginCreationSuccess) {
-        if (result.plugin.vendor?.contains("JetBrains") != true) {
-          add(InvalidPluginDescriptorError("${result.plugin.pluginId} is published not by JetBrains: ${result.plugin.vendor}"))
+        if (!ALLOWED_PLUGIN_VENDORS.contains(result.plugin.vendor)) {
+          add(
+            InvalidPluginDescriptorError(
+              "${result.plugin.pluginId} is published not by JetBrains: ${result.plugin.vendor}.\n" +
+              "Please use one of the following vendors:\n" + ALLOWED_PLUGIN_VENDORS.joinToString("\n")
+            )
+          )
         }
       }
     }
@@ -75,7 +105,8 @@ abstract class JetBrainsProductProperties : ProductProperties() {
 }
 
 private class InvalidPluginDescriptorError(message: String) : InvalidDescriptorProblem(detailedMessage = message, descriptorPath = "") {
-  override val level = Level.ERROR
+  override val level: Level
+    get() = Level.ERROR
 }
 
 private fun isIntentionallyIgnored(problem: PluginProblem, pluginId: String?): Boolean {
@@ -93,8 +124,6 @@ private fun isIntentionallyIgnored(problem: PluginProblem, pluginId: String?): B
       // so it's ok to have preloading there
       pluginId == "com.intellij.monorepo.devkit"
     is NoDependencies ->
-      // FIXME PY-74322
-      pluginId == "com.intellij.python.frontend" ||
       // FIXME AE-121
       pluginId == "com.jetbrains.personalization"
     is InvalidPluginIDProblem ->
@@ -108,7 +137,8 @@ private fun isIntentionallyIgnored(problem: PluginProblem, pluginId: String?): B
       pluginId == "com.jetbrains.php.joomla" || // Joomla!
       pluginId == "com.intellij.zh" || // Chinese (Simplified) Language Pack / 中文语言包
       pluginId == "com.intellij.ko" || // Korean Language Pack / 한국어 언어 팩
-      pluginId == "com.intellij.ja" // Japanese Language Pack / 日本語言語パック
+      pluginId == "com.intellij.ja" || // Japanese Language Pack / 日本語言語パック
+      pluginId == "com.intellij.clion.west" // CLion Integration for Zephyr® Project
     /**
      * According to https://plugins.jetbrains.com/docs/marketplace/add-required-parameters.html:
      * > Please make sure the `release-version` and the `version` parameters match.

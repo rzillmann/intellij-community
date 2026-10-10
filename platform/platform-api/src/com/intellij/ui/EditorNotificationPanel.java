@@ -10,6 +10,7 @@ import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo;
 import com.intellij.codeInspection.util.IntentionName;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.DataManager;
+import com.intellij.ide.HelpTooltipKt;
 import com.intellij.ide.IdeBundle;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionPlaces;
@@ -34,9 +35,11 @@ import com.intellij.openapi.util.Iconable;
 import com.intellij.openapi.util.NlsContexts.Label;
 import com.intellij.openapi.util.NlsContexts.LinkLabel;
 import com.intellij.openapi.util.Weighted;
+import com.intellij.openapi.util.text.HtmlChunk;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.PsiFile;
 import com.intellij.ui.border.NamedBorder;
+import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.panels.HorizontalLayout;
 import com.intellij.ui.components.panels.NonOpaquePanel;
 import com.intellij.ui.components.panels.Wrapper;
@@ -46,6 +49,7 @@ import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.PlatformUtils;
 import com.intellij.util.SlowOperations;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.ui.JBInsets;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
@@ -71,11 +75,14 @@ import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Insets;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -87,18 +94,26 @@ import static com.intellij.ui.border.NamedBorderKt.withName;
 public class EditorNotificationPanel extends JPanel implements IntentionActionProvider, Weighted {
 
   private static final Supplier<EditorColorsScheme> GLOBAL_SCHEME_SUPPLIER = () -> EditorColorsManager.getInstance().getGlobalScheme();
-  private static final Consumer<Class<?>> VOID_CONSUMER = __ -> {
+  private static final Consumer<Class<?>> VOID_CONSUMER = _ -> {
   };
   private static final String BORDER_WITHOUT_STATUS = "borderWithoutStatus";
   private static final String BORDER_WITH_STATUS = "borderWithStatus";
 
-  protected final JLabel myLabel = new JLabel();
+  protected final JBLabel myTextLabel = new JBLabel();
+
+  /**
+   * @deprecated use {@link #myTextLabel} instead
+   */
+  @Deprecated(forRemoval = true)
+  protected final JLabel myLabel = myTextLabel;
+
   protected final JLabel myGearLabel = new JLabel();
   protected final JPanel myLinksPanel = new NonOpaquePanel(new HorizontalLayout(16));
 
   private JPanel myLastPanel;
   private InplaceButton myCloseButton;
   private Runnable myCloseAction;
+  private String myTruncationTooltip;
 
   private static Icon CLOSE_ICON;
 
@@ -163,13 +178,15 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
                                  @Nullable ColorKey backgroundColorKey) {
     super(new BorderLayout());
 
+    ThreadingAssertions.softAssertAwtOperationsThread();
+
     mySchemeSupplier = editor != null ? () -> editor.getColorsScheme() : GLOBAL_SCHEME_SUPPLIER;
     myBackgroundColor = backgroundColor;
     myBackgroundColorKey = backgroundColorKey != null ? backgroundColorKey : EditorColors.NOTIFICATION_BACKGROUND;
     putClientProperty(FileEditorManager.SEPARATOR_COLOR, JBUI.CurrentTheme.Editor.BORDER_COLOR);
 
     JPanel panel = new NonOpaquePanel(new BorderLayout());
-    panel.add(BorderLayout.CENTER, myLabel);
+    panel.add(BorderLayout.CENTER, myTextLabel);
     panel.add(BorderLayout.EAST, myLinksPanel);
     panel.setMinimumSize(new Dimension(0, 0));
 
@@ -186,7 +203,14 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
     setBorder(borderWithoutStatus());
     setOpaque(true);
 
-    myLabel.setForeground(mySchemeSupplier.get().getDefaultForeground());
+    myTextLabel.setForeground(mySchemeSupplier.get().getDefaultForeground());
+    myTextLabel.setCopyable(true);
+    myTextLabel.addComponentListener(new ComponentAdapter() {
+      @Override
+      public void componentResized(ComponentEvent e) {
+        updateTextLabelTooltip();
+      }
+    });
     putClientProperty(DslComponentProperty.VISUAL_PADDINGS, UnscaledGaps.EMPTY);
   }
 
@@ -215,28 +239,30 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
       return;
     }
 
+    myTextLabel.setIconTextGap(JBUI.scale(8));
     var icon = status.getIcon();
-    myLabel.setIconTextGap(JBUI.scale(8));
-    myLabel.setIcon(new Icon() {
-      @Override
-      public void paintIcon(Component component, Graphics graphics, int x, int y) {
-        if (!StringUtil.isEmpty(myLabel.getText())) {
-          icon.paintIcon(component, graphics, x, y);
+    if (icon != null) {
+      myTextLabel.setIcon(new Icon() {
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+          if (!StringUtil.isEmpty(myTextLabel.getText())) {
+            icon.paintIcon(component, graphics, x, y);
+          }
         }
-      }
 
-      @Override
-      public int getIconWidth() {
-        return icon.getIconWidth();
-      }
+        @Override
+        public int getIconWidth() {
+          return icon.getIconWidth();
+        }
 
-      @Override
-      public int getIconHeight() {
-        return icon.getIconHeight();
-      }
-    });
-    myLabel.setForeground(JBUI.CurrentTheme.Banner.FOREGROUND);
-    myLabel.setBorder(JBUI.Borders.emptyRight(20));
+        @Override
+        public int getIconHeight() {
+          return icon.getIconHeight();
+        }
+      });
+    }
+    myTextLabel.setForeground(JBUI.CurrentTheme.Banner.FOREGROUND);
+    myTextLabel.setBorder(JBUI.Borders.emptyRight(20));
 
     setBorder(borderWithStatus());
 
@@ -355,7 +381,8 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
   }
 
   public void setText(@NotNull @Label String text) {
-    myLabel.setText(text);
+    myTextLabel.setText(text);
+    updateTextLabelTooltip();
   }
   
   public @Nullable HyperlinkLabel findLabelByName(@NotNull @Label String text) {
@@ -370,21 +397,34 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
   }
 
   public EditorNotificationPanel text(@NotNull @Label String text) {
-    myLabel.setText(text);
+    setText(text);
     return this;
   }
 
+  private void updateTextLabelTooltip() {
+    String text = myTextLabel.getText();
+    boolean truncated = text != null && !text.isEmpty()
+                        && !myTextLabel.isAllowAutoWrapping()
+                        && myTextLabel.getWidth() > 0
+                        && myTextLabel.getPreferredSize().width > myTextLabel.getWidth();
+    HtmlChunk tooltip = truncated ? HtmlChunk.raw(text) : null;
+    if (Objects.equals(myTextLabel.getToolTipText(), myTruncationTooltip)) {
+      HelpTooltipKt.setToolTipText(myTextLabel, tooltip);
+      myTruncationTooltip = myTextLabel.getToolTipText();
+    }
+  }
+
   public @NotNull @Label String getText() {
-    return myLabel.getText();
+    return myTextLabel.getText();
   }
 
   public EditorNotificationPanel icon(@NotNull Icon icon) {
-    myLabel.setIcon(icon);
+    myTextLabel.setIcon(icon);
     return this;
   }
 
   public EditorNotificationPanel noIcon() {
-    myLabel.setIcon(null);
+    myTextLabel.setIcon(null);
     return this;
   }
 
@@ -472,7 +512,7 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
   }
 
   public void clear() {
-    myLabel.setText("");
+    this.setText("");
     myLinksPanel.removeAll();
   }
 
@@ -653,7 +693,7 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
       if (!myOptions.isEmpty()) {
         return myOptions.get(0).getText();
       }
-      String text = myLabel.getText();
+      String text = myTextLabel.getText();
       return StringUtil.isEmpty(text) ? EditorBundle.message("editor.notification.default.action.name")
                                       : StringUtil.shortenTextWithEllipsis(text, 50, 0);
     }
@@ -777,22 +817,29 @@ public class EditorNotificationPanel extends JPanel implements IntentionActionPr
 
   public enum Status {
     Info(JBUI.CurrentTheme.Banner.INFO_BACKGROUND, JBUI.CurrentTheme.Banner.INFO_BORDER_COLOR, () -> AllIcons.General.BalloonInformation),
+
+    /**
+     * A softer alternative to {@link Status#Info} for informational content
+     * that needs less visual emphasis.
+     */
+    InfoMuted(JBUI.CurrentTheme.Banner.INFO_MUTED_BACKGROUND, JBUI.CurrentTheme.Banner.INFO_MUTED_BORDER_COLOR, () -> AllIcons.General.BalloonInformation),
     Success(JBUI.CurrentTheme.Banner.SUCCESS_BACKGROUND, JBUI.CurrentTheme.Banner.SUCCESS_BORDER_COLOR, () -> AllIcons.Status.Success),
     Warning(JBUI.CurrentTheme.Banner.WARNING_BACKGROUND, JBUI.CurrentTheme.Banner.WARNING_BORDER_COLOR, () -> AllIcons.General.BalloonWarning),
     Error(JBUI.CurrentTheme.Banner.ERROR_BACKGROUND, JBUI.CurrentTheme.Banner.ERROR_BORDER_COLOR, () -> AllIcons.General.BalloonError),
-    Promo(JBUI.CurrentTheme.Banner.INFO_BACKGROUND, JBUI.CurrentTheme.Banner.INFO_BORDER_COLOR, EditorNotificationPanel::getPromoIcon);
+    Promo(JBUI.CurrentTheme.Banner.INFO_BACKGROUND, JBUI.CurrentTheme.Banner.INFO_BORDER_COLOR, EditorNotificationPanel::getPromoIcon),
+    NeutralMuted(JBUI.CurrentTheme.Banner.NEUTRAL_MUTED_BACKGROUND, JBUI.CurrentTheme.Banner.NEUTRAL_MUTED_BORDER_COLOR, () -> null);
 
-    final Color background;
-    final Color border;
-    private final Supplier<Icon> icon;
+    final @NotNull Color background;
+    final @NotNull Color border;
+    private final @NotNull Supplier<@Nullable Icon> icon;
 
-    Status(@NotNull Color background, @NotNull Color border, @NotNull Supplier<Icon> icon) {
+    Status(@NotNull Color background, @NotNull Color border, @NotNull Supplier<@Nullable Icon> icon) {
       this.background = background;
       this.border = border;
       this.icon = icon;
     }
 
-    public Icon getIcon() {
+    public @Nullable Icon getIcon() {
       return icon.get();
     }
   }

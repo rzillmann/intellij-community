@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.jetbrains.plugins.gitlab.GitLabProjectsManager
 import org.jetbrains.plugins.gitlab.api.GitLabServerPath
+import org.jetbrains.plugins.gitlab.authentication.GitLabCredentials
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccount
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccountManager
 import org.jetbrains.plugins.gitlab.mergerequest.ui.toolwindow.model.GitLabRepositoryAndAccountSelectorViewModel
@@ -47,7 +48,8 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
 
     val account = GitLabAccount(name = "test", server = GitLabServerPath.DEFAULT_SERVER)
     every { accountManager.accountsState } returns MutableStateFlow(setOf(account))
-    coEvery { accountManager.getCredentialsState(any(), any()) } returns MutableStateFlow("")
+    every { accountManager.getCredentialsFlow(any()) } returns MutableStateFlow(GitLabCredentials.Token(""))
+    coEvery { accountManager.findCredentials(any()) } returns GitLabCredentials.Token("")
     every { accountManager.canPersistCredentials } returns MutableStateFlow(true)
 
     val scope = childScope(this::class, Dispatchers.Main)
@@ -56,7 +58,7 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
     assertEquals(projectMapping, vm.repoSelectionState.value)
     assertEquals(account, vm.accountSelectionState.value)
     assertEquals(false, vm.missingCredentialsState.value)
-    assertEquals(false, vm.tokenLoginAvailableState.value)
+    assertEquals(false, vm.isLoginAvailable.value)
     assertEquals(true, vm.submitAvailableState.value)
 
     scope.cancel()
@@ -77,7 +79,8 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
     val account = GitLabAccount(name = "test", server = GitLabServerPath.DEFAULT_SERVER)
     val secondAccount = GitLabAccount(name = "secondAccount", server = GitLabServerPath.DEFAULT_SERVER)
     every { accountManager.accountsState } returns MutableStateFlow(setOf(account, secondAccount))
-    coEvery { accountManager.getCredentialsState(any(), any()) } returns MutableStateFlow("")
+    every { accountManager.getCredentialsFlow(any()) } returns MutableStateFlow(GitLabCredentials.Token(""))
+    coEvery { accountManager.findCredentials(any()) } returns GitLabCredentials.Token("")
     every { accountManager.canPersistCredentials } returns MutableStateFlow(true)
 
     val scope = childScope(this::class, Dispatchers.Main)
@@ -86,7 +89,7 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
     assertEquals(null, vm.repoSelectionState.value)
     assertEquals(null, vm.accountSelectionState.value)
     assertEquals(false, vm.missingCredentialsState.value)
-    assertEquals(false, vm.tokenLoginAvailableState.value)
+    assertEquals(false, vm.isLoginAvailable.value)
     assertEquals(false, vm.submitAvailableState.value)
 
     vm.repoSelectionState.value = projectMapping
@@ -94,7 +97,7 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
     assertEquals(projectMapping, vm.repoSelectionState.value)
     assertEquals(null, vm.accountSelectionState.value)
     assertEquals(false, vm.missingCredentialsState.value)
-    assertEquals(true, vm.tokenLoginAvailableState.value)
+    assertEquals(true, vm.isLoginAvailable.value)
     assertEquals(false, vm.submitAvailableState.value)
 
     vm.accountSelectionState.value = account
@@ -102,7 +105,7 @@ internal class GitLabRepositoryAndAccountSelectorViewModelTest {
     assertEquals(projectMapping, vm.repoSelectionState.value)
     assertEquals(account, vm.accountSelectionState.value)
     assertEquals(false, vm.missingCredentialsState.value)
-    assertEquals(false, vm.tokenLoginAvailableState.value)
+    assertEquals(false, vm.isLoginAvailable.value)
     assertEquals(true, vm.submitAvailableState.value)
 
     scope.cancel()

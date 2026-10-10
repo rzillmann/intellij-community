@@ -5,12 +5,14 @@ import com.intellij.driver.client.Remote
 import com.intellij.driver.client.service
 import com.intellij.driver.client.utility
 import com.intellij.driver.model.RdTarget
+import com.intellij.driver.sdk.ui.components.common.waitForIdeFrameReady
 
 @Remote("com.intellij.ide.GeneralSettings")
 interface GeneralSettingsRef {
   fun setConfirmOpenNewProject(mode: Int)
   fun setConfirmExit(value: Boolean)
   fun setProcessCloseConfirmation(value: ProcessCloseConfirmationRef)
+  fun setSupportScreenReaders(value: Boolean)
 }
 
 @Remote("com.intellij.ide.ProcessCloseConfirmation")
@@ -23,6 +25,9 @@ interface AdvancedSettingsRef {
   fun getBoolean(id: String): Boolean
   fun setBoolean(id: String, value: Boolean)
   fun getDefaultBoolean(id: String): Boolean
+
+  fun getInt(id: String): Int
+  fun setInt(id: String, value: Int)
 }
 
 @Remote("com.intellij.openapi.updateSettings.impl.UpdateSettings")
@@ -31,11 +36,13 @@ interface UpdateSettings {
 }
 
 fun Driver.setOpenNewProjectsInSameWindow() {
-  service<GeneralSettingsRef>(RdTarget.BACKEND).setConfirmOpenNewProject(1)
+  waitForIdeFrameReady()
+  updateGeneralSettings(RdTarget.BACKEND) { setConfirmOpenNewProject(1) }
 }
 
 fun Driver.setOpenNewProjectsInNewWindow() {
-  service<GeneralSettingsRef>(RdTarget.BACKEND).setConfirmOpenNewProject(0)
+  waitForIdeFrameReady()
+  updateGeneralSettings(RdTarget.BACKEND) { setConfirmOpenNewProject(0) }
 }
 
 fun Driver.advancedSettings(rdTarget: RdTarget = RdTarget.DEFAULT): AdvancedSettingsRef {
@@ -43,7 +50,13 @@ fun Driver.advancedSettings(rdTarget: RdTarget = RdTarget.DEFAULT): AdvancedSett
 }
 
 fun Driver.setAdvancedSetting(id: String, value: Boolean, rdTarget: RdTarget = RdTarget.DEFAULT) {
+  waitForIdeFrameReady()
   advancedSettings(rdTarget).setBoolean(id, value)
+}
+
+fun Driver.setAdvancedSetting(id: String, value: Int, rdTarget: RdTarget = RdTarget.DEFAULT) {
+  waitForIdeFrameReady()
+  advancedSettings(rdTarget).setInt(id, value)
 }
 
 fun Driver.setThirdPartyPluginsAllowed(allowed: Boolean) {
@@ -51,7 +64,12 @@ fun Driver.setThirdPartyPluginsAllowed(allowed: Boolean) {
 }
 
 fun Driver.turnOffConfirmExit() {
-  val settings = service<GeneralSettingsRef>(RdTarget.BACKEND)
-  settings.setConfirmExit(false)
-  settings.setProcessCloseConfirmation(utility<ProcessCloseConfirmationRef>(RdTarget.BACKEND).valueOf("TERMINATE"))
+  updateGeneralSettings {
+    setConfirmExit(false)
+    setProcessCloseConfirmation(utility<ProcessCloseConfirmationRef>(RdTarget.BACKEND).valueOf("TERMINATE"))
+  }
+}
+
+fun Driver.updateGeneralSettings(rdTarget: RdTarget = RdTarget.DEFAULT, settingToChange: GeneralSettingsRef.() -> Unit) {
+  service(GeneralSettingsRef::class, rdTarget).apply { settingToChange() }
 }

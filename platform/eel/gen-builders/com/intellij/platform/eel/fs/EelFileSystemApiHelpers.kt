@@ -4,6 +4,7 @@
  */
 package com.intellij.platform.eel.fs
 
+import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelResult
 import com.intellij.platform.eel.GeneratedBuilder
 import com.intellij.platform.eel.channels.EelDelicateApi
@@ -57,10 +58,10 @@ fun EelFileSystemApi.createTemporaryFile(): EelFileSystemApiHelpers.CreateTempor
 
 /**
  * Returns names of files in a directory and the attributes of the corresponding files.
- * If [path] is a symlink, it will be resolved regardless of [symlinkPolicy].
+ * If `path` is a symlink, it will be resolved regardless of `symlinkPolicy`.
  *  TODO Is it an expected behaviour?
  * 
- * [symlinkPolicy] controls resolution of symlinks among children.
+ * `symlinkPolicy` controls resolution of symlinks among children.
  *  TODO The behaviour is different from resolveSymlinks in [stat]. To be fixed.
  */
 @GeneratedBuilder.Result
@@ -119,7 +120,7 @@ fun EelFileSystemApi.readFile(
   )
 
 /**
- * Similar to stat(2) and lstat(2). [symlinkPolicy] has an impact only on [EelFileInfo.type] if [path] points on a symlink.
+ * Similar to stat(2) and lstat(2). `symlinkPolicy` has an impact only on [EelFileInfo.type] if `path` points on a symlink.
  */
 @GeneratedBuilder.Result
 @ApiStatus.Internal
@@ -222,7 +223,7 @@ object EelFileSystemApiHelpers {
   class ChangeAttributes(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<Unit, EelFileSystemApi.ChangeAttributesError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<Unit, EelFileSystemApi.ChangeAttributesError>> {
     private var accessTime: EelFileSystemApi.TimeSinceEpoch? = null
 
     private var modificationTime: EelFileSystemApi.TimeSinceEpoch? = null
@@ -259,6 +260,8 @@ object EelFileSystemApiHelpers {
           permissions = permissions,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -270,7 +273,7 @@ object EelFileSystemApiHelpers {
     private val owner: EelFileSystemApi,
     private var source: EelPath,
     private var target: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<Unit, EelFileSystemApi.CopyError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<Unit, EelFileSystemApi.CopyError>> {
     private var copyRecursively: Boolean = false
 
     private var followLinks: Boolean = false
@@ -326,6 +329,8 @@ object EelFileSystemApiHelpers {
           target = target,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -335,7 +340,7 @@ object EelFileSystemApiHelpers {
   @ApiStatus.Internal
   class CreateTemporaryDirectory(
     private val owner: EelFileSystemApi,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelPath, EelFileSystemApi.CreateTemporaryEntryError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelPath, EelFileSystemApi.CreateTemporaryEntryError>> {
     private var deleteOnExit: Boolean = false
 
     private var parentDirectory: EelPath? = null
@@ -374,6 +379,8 @@ object EelFileSystemApiHelpers {
           suffix = suffix,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -383,7 +390,7 @@ object EelFileSystemApiHelpers {
   @ApiStatus.Internal
   class CreateTemporaryFile(
     private val owner: EelFileSystemApi,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelPath, EelFileSystemApi.CreateTemporaryEntryError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelPath, EelFileSystemApi.CreateTemporaryEntryError>> {
     private var deleteOnExit: Boolean = false
 
     private var parentDirectory: EelPath? = null
@@ -422,6 +429,8 @@ object EelFileSystemApiHelpers {
           suffix = suffix,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -432,7 +441,7 @@ object EelFileSystemApiHelpers {
   class ListDirectoryWithAttrs(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<Collection<Pair<String, EelFileInfo>>, EelFileSystemApi.ListDirectoryError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<Collection<Pair<String, EelFileInfo>>, EelFileSystemApi.ListDirectoryError>> {
     private var symlinkPolicy: EelFileSystemApi.SymlinkPolicy = EelFileSystemApi.SymlinkPolicy.DO_NOT_RESOLVE
 
     fun path(arg: EelPath): ListDirectoryWithAttrs = apply {
@@ -475,6 +484,8 @@ object EelFileSystemApiHelpers {
           symlinkPolicy = symlinkPolicy,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -486,7 +497,7 @@ object EelFileSystemApiHelpers {
     private val owner: EelFileSystemApi,
     private var source: EelPath,
     private var target: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<Unit, EelFileSystemApi.MoveError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<Unit, EelFileSystemApi.MoveError>> {
     private var followLinks: Boolean = false
 
     private var replaceExisting: EelFileSystemApi.ReplaceExistingDuringMove = EelFileSystemApi.ReplaceExistingDuringMove.REPLACE_EVERYTHING
@@ -531,6 +542,8 @@ object EelFileSystemApiHelpers {
           target = target,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -541,12 +554,26 @@ object EelFileSystemApiHelpers {
   class OpenForReading(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelOpenedFile.Reader, EelFileSystemApi.FileReaderError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelOpenedFile.Reader, EelFileSystemApi.FileReaderError>> {
+    private var autoCloseAfterEof: Boolean? = null
+
     private var autoCloseAfterLastChunk: Boolean = false
 
     private var closeImmediatelyIfFileBiggerThan: Long? = null
 
     private var readFirstChunkInto: ByteBuffer? = null
+
+    /**
+     * When enabled, the implementation closes its internal file descriptor as soon as a read reaches the end of the file.
+     * It reopens the file and restores the cursor position if the caller uses the file again.
+     * This differs from [autoCloseAfterLastChunk], which closes the descriptor and never reopens the file.
+     *
+     * `null` means that the caller did not specify the behavior, so the implementation uses its own default.
+     */
+    @EelDelicateApi
+    fun autoCloseAfterEof(arg: Boolean?): OpenForReading = apply {
+      this.autoCloseAfterEof = arg
+    }
 
     /**
      * When specified, the implementation closes its internal file descriptor
@@ -599,12 +626,15 @@ object EelFileSystemApiHelpers {
     override suspend fun eelIt(): EelResult<EelOpenedFile.Reader, EelFileSystemApi.FileReaderError> =
       owner.openForReading(
         OpenForReadingArgsImpl(
+          autoCloseAfterEof = autoCloseAfterEof,
           autoCloseAfterLastChunk = autoCloseAfterLastChunk,
           closeImmediatelyIfFileBiggerThan = closeImmediatelyIfFileBiggerThan,
           path = path,
           readFirstChunkInto = readFirstChunkInto,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -615,7 +645,7 @@ object EelFileSystemApiHelpers {
   class ReadFile(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<ReadFileResult, EelFileSystemApi.FileReaderError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<ReadFileResult, EelFileSystemApi.FileReaderError>> {
     private var buffer: ByteBuffer? = null
 
     private var failFastIfBeyondLimit: Boolean = false
@@ -681,6 +711,8 @@ object EelFileSystemApiHelpers {
           path = path,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -691,7 +723,7 @@ object EelFileSystemApiHelpers {
   class Stat(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelFileInfo, StatError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelFileInfo, StatError>> {
     private var symlinkPolicy: EelFileSystemApi.SymlinkPolicy = EelFileSystemApi.SymlinkPolicy.DO_NOT_RESOLVE
 
     fun path(arg: EelPath): Stat = apply {
@@ -734,6 +766,8 @@ object EelFileSystemApiHelpers {
           symlinkPolicy = symlinkPolicy,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -744,7 +778,7 @@ object EelFileSystemApiHelpers {
   class Unwatch(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<Boolean> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<Boolean> {
 
 
     fun path(arg: EelPath): Unwatch = apply {
@@ -762,6 +796,8 @@ object EelFileSystemApiHelpers {
           path = path,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -772,7 +808,7 @@ object EelFileSystemApiHelpers {
   class WalkDirectory(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<Flow<WalkDirectoryEntryResult>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<Flow<WalkDirectoryEntryResult>> {
     private var entryOrder: WalkDirectoryOptions.WalkDirectoryEntryOrder = WalkDirectoryOptions.WalkDirectoryEntryOrder.RANDOM
 
     private var fileContentsHash: Boolean = false
@@ -953,6 +989,8 @@ object EelFileSystemApiHelpers {
           yieldSymlinks = yieldSymlinks,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -962,7 +1000,7 @@ object EelFileSystemApiHelpers {
   @ApiStatus.Internal
   class AddWatchRoots(
     private val owner: EelFileSystemApi,
-  ) : com.intellij.platform.eel.OwnedBuilder<Boolean> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<Boolean> {
     private var changeTypes: Set<EelFileSystemApi.FileChangeType> = emptySet()
 
     private var paths: Set<EelFileSystemApi.WatchedPath> = emptySet()
@@ -987,6 +1025,8 @@ object EelFileSystemApiHelpers {
           paths = paths,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -997,8 +1037,10 @@ object EelFileSystemApiHelpers {
   class OpenForReadingAndWriting(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelOpenedFile.ReaderWriter, EelFileSystemApi.FileWriterError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelOpenedFile.ReaderWriter, EelFileSystemApi.FileWriterError>> {
     private var append: Boolean = false
+
+    private var createParents: Boolean = false
 
     private var creationMode: EelFileSystemApi.FileWriterCreationMode = EelFileSystemApi.FileWriterCreationMode.ALLOW_CREATE
 
@@ -1006,6 +1048,13 @@ object EelFileSystemApiHelpers {
 
     fun append(arg: Boolean): OpenForReadingAndWriting = apply {
       this.append = arg
+    }
+
+    /**
+     * Creates missing parent directories before opening the file.
+     */
+    fun createParents(arg: Boolean): OpenForReadingAndWriting = apply {
+      this.createParents = arg
     }
 
     fun creationMode(arg: EelFileSystemApi.FileWriterCreationMode): OpenForReadingAndWriting = apply {
@@ -1038,11 +1087,14 @@ object EelFileSystemApiHelpers {
       owner.openForReadingAndWriting(
         WriteOptionsImpl(
           append = append,
+          createParents = createParents,
           creationMode = creationMode,
           path = path,
           truncateExisting = truncateExisting,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 
   /**
@@ -1053,8 +1105,10 @@ object EelFileSystemApiHelpers {
   class OpenForWriting(
     private val owner: EelFileSystemApi,
     private var path: EelPath,
-  ) : com.intellij.platform.eel.OwnedBuilder<EelResult<EelOpenedFile.Writer, EelFileSystemApi.FileWriterError>> {
+  ) : com.intellij.platform.eel.EelOwnedBuilder<EelResult<EelOpenedFile.Writer, EelFileSystemApi.FileWriterError>> {
     private var append: Boolean = false
+
+    private var createParents: Boolean = false
 
     private var creationMode: EelFileSystemApi.FileWriterCreationMode = EelFileSystemApi.FileWriterCreationMode.ALLOW_CREATE
 
@@ -1062,6 +1116,13 @@ object EelFileSystemApiHelpers {
 
     fun append(arg: Boolean): OpenForWriting = apply {
       this.append = arg
+    }
+
+    /**
+     * Creates missing parent directories before opening the file.
+     */
+    fun createParents(arg: Boolean): OpenForWriting = apply {
+      this.createParents = arg
     }
 
     fun creationMode(arg: EelFileSystemApi.FileWriterCreationMode): OpenForWriting = apply {
@@ -1094,10 +1155,13 @@ object EelFileSystemApiHelpers {
       owner.openForWriting(
         WriteOptionsImpl(
           append = append,
+          createParents = createParents,
           creationMode = creationMode,
           path = path,
           truncateExisting = truncateExisting,
         )
       )
+
+    override val eelDescriptor: EelDescriptor get() = owner.descriptor
   }
 }

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.components.service
@@ -39,8 +40,6 @@ class TypeEvalContextFactoryImpl : TypeEvalContextFactory {
     val anchor = TypeEvalContextImpl(false, false, false, true, null)
     return getContextFromCache(project, anchor)
   }
-
-
 
   override fun deepCodeInsight(project: Project): TypeEvalContext {
     return getContextFromCache(project, TypeEvalContextImpl(false, true, false, false, null))

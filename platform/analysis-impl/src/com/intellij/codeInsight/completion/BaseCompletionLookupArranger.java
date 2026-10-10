@@ -34,8 +34,6 @@ import com.intellij.util.containers.JBIterable;
 import com.intellij.util.containers.MultiMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
-import one.util.streamex.EntryStream;
-import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -78,7 +76,7 @@ public class BaseCompletionLookupArranger extends LookupArranger implements Comp
   protected final @NotNull CompletionProcessEx myProcess;
   private final Map<CompletionSorterImpl, Classifier<LookupElement>> myClassifiers = Collections.synchronizedMap(new LinkedHashMap<>());
   private final Key<CompletionSorterImpl> mySorterKey = Key.create("SORTER_KEY");
-  private final CompletionFinalSorter myFinalSorter = CompletionFinalSorter.newSorter();
+  private final CompletionFinalSorter myFinalSorter = CompletionFinalSorter.newSorter(this);
   private volatile int myPrefixChanges;
 
   private @Nullable String myLastLookupPrefix;
@@ -398,7 +396,7 @@ public class BaseCompletionLookupArranger extends LookupArranger implements Comp
       }
       else {
         filteredIterableItems = JBIterable.from(items)
-          .filter(item -> !isCustomElements(item));
+          .filter(item -> !isCustomElement(item));
       }
 
       MultiMap<CompletionSorterImpl, LookupElement> sortedGroups = groupItemsBySorter(filteredIterableItems);
@@ -461,7 +459,7 @@ public class BaseCompletionLookupArranger extends LookupArranger implements Comp
    * @return true if the lookup element represents custom elements, false otherwise.
    */
   @ApiStatus.Internal
-  protected boolean isCustomElements(@NotNull LookupElement item) {
+  protected boolean isCustomElement(@NotNull LookupElement item) {
     return false;
   }
 
@@ -549,7 +547,7 @@ public class BaseCompletionLookupArranger extends LookupArranger implements Comp
                                              @NotNull LinkedHashSet<? super LookupElement> model) {
     if (!lookup.isSelectionTouched()) {
       LookupElement lastSelection = lookup.getCurrentItem();
-      if (items.contains(lastSelection) && lastSelection != null && !isCustomElements(lastSelection)) {
+      if (items.contains(lastSelection) && lastSelection != null && !isCustomElement(lastSelection)) {
         model.add(lastSelection);
       }
     }
@@ -573,10 +571,14 @@ public class BaseCompletionLookupArranger extends LookupArranger implements Comp
     if (inputBySorter.isEmpty()) return Collections.emptyList();
 
     List<Map.Entry<CompletionSorterImpl, Classifier<LookupElement>>> entries = new ArrayList<>(myClassifiers.entrySet());
-    return EntryStream.of(entries.iterator())
-      .mapKeyValue((sorter, classifier) -> classifier.classify(inputBySorter.get(sorter), createContext()))
-      .flatMap(iterable -> StreamEx.of(iterable.iterator()))
-      .toList(); // need to collect, as the resulting Iterable can be iterated several times
+    List<LookupElement> result = new ArrayList<>(); // need to collect, as the resulting Iterable can be iterated several times
+    for (Map.Entry<CompletionSorterImpl, Classifier<LookupElement>> entry : entries) {
+      Iterable<LookupElement> classified = entry.getValue().classify(inputBySorter.get(entry.getKey()), createContext());
+      for (LookupElement element : classified) {
+        result.add(element);
+      }
+    }
+    return result;
   }
 
   private @NotNull ProcessingContext createContext() {

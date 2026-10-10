@@ -4,10 +4,9 @@ package com.intellij.openapi.vcs.checkin
 import com.intellij.codeInsight.CodeSmellInfo
 import com.intellij.diff.tools.util.text.LineOffsetsUtil
 import com.intellij.diff.util.Range
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
@@ -21,7 +20,7 @@ import com.intellij.openapi.vcs.ex.compareLines
 import com.intellij.openapi.vcs.update.RefreshVFsSynchronously
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.psi.impl.PsiDocumentManagerImpl
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.util.containers.MultiMap
 
 internal object CodeAnalysisBeforeCheckinShowOnlyNew {
@@ -60,7 +59,7 @@ internal object CodeAnalysisBeforeCheckinShowOnlyNew {
     val commonCodeSmells = HashSet<CodeSmellInfo>()
     runAnalysisAfterShelvingSync(project, selectedFiles, progressIndicator) {
       RefreshVFsSynchronously.updateChanges(changes4Update)
-      WriteAction.runAndWait<Exception> { PsiDocumentManagerImpl.getInstance(project).commitAllDocuments() }
+      WriteAction.runAndWait<Exception> { PsiDocumentManager.getInstance(project).commitAllDocuments() }
       codeSmellDetector.findCodeSmells(selectedFiles.filter { it.exists() }).forEach { oldCodeSmell ->
         val file = fileDocumentManager.getFile(oldCodeSmell.document) ?: return@forEach
         location2CodeSmell[Pair(file, oldCodeSmell.startLine)].forEach inner@{ newCodeSmell ->
@@ -77,7 +76,7 @@ internal object CodeAnalysisBeforeCheckinShowOnlyNew {
         return@map it
       }
       val newFile = VirtualFileManager.getInstance().findFileByUrl(file.url) ?: return@map it
-      val document = ReadAction.compute<Document?, Exception> { fileDocumentManager.getDocument(newFile) } ?: return@map it
+      val document = runReadActionBlocking { fileDocumentManager.getDocument(newFile) } ?: return@map it
       CodeSmellInfo(document, it.description, it.textRange, it.severity)
     }
   }

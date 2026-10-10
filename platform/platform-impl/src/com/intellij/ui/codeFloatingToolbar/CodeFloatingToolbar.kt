@@ -1,8 +1,9 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ui.codeFloatingToolbar
 
 import com.intellij.codeInsight.hint.HintManager
 import com.intellij.codeInsight.hint.HintManagerImpl
+import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.codeInsight.template.TemplateManager
 import com.intellij.ide.HelpTooltip
 import com.intellij.ide.ui.customization.CustomActionsSchema
@@ -20,6 +21,7 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.VisualPosition
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.options.advanced.AdvancedSettings
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupListener
@@ -28,7 +30,6 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.registry.Registry
-import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiUtilCore
 import com.intellij.ui.LightweightHint
@@ -49,8 +50,11 @@ import java.awt.Dimension
 import java.awt.IllegalComponentStateException
 import java.awt.Point
 import java.awt.Rectangle
+import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
+import javax.swing.JList
 
 /**
  * Represents floating toolbar which is shown for selected text inside editor.
@@ -178,7 +182,7 @@ class CodeFloatingToolbar(
     val mainActionGroup = CustomActionsSchema.getInstance().getCorrectedAction(contextAwareActionGroupId) ?: error("Can't find groupId action")
 
     val project = editor.project ?: return null
-    val psiFile = PsiDocumentManager.getInstance(project).getPsiFile(editor.document) ?: return null
+    val psiFile = EditorContextManager.getPsiFileForEditor(editor, project) ?: return null
 
     val actionList = buildList {
       if (!isIntentionsGroupHidden(psiFile.language)) {
@@ -211,7 +215,7 @@ class CodeFloatingToolbar(
 
   private fun getContextAwareGroupId(editor: Editor): String? {
     val project = editor.project ?: return null
-    val psiFile = PsiDocumentManager.getInstance(project).getPsiFile(editor.document)
+    val psiFile = EditorContextManager.getPsiFileForEditor(editor, project)
     val elementAtOffset = psiFile?.findElementAt(editor.caretModel.primaryCaret.offset)
     val targetLanguage = elementAtOffset?.let { PsiUtilCore.findLanguageFromElement(it) } ?: return null
     return findActionGroupFor(targetLanguage)
@@ -241,11 +245,24 @@ class CodeFloatingToolbar(
         Toggleable.setSelected(button, true)
         alignButtonPopup(popup)
         HelpTooltip.setMasterPopupOpenCondition(button) { true }
+        overrideCopyAction(popup)
       }
 
       override fun onClosed(event: LightweightWindowEvent) {
         activeMenuPopup = null
         Toggleable.setSelected(button, null)
+      }
+    })
+  }
+
+  private fun overrideCopyAction(popup: JBPopup) {
+    val list = UIUtil.findComponentOfType(popup.content, JList::class.java) ?: return
+    list.actionMap.put("copy", object : javax.swing.AbstractAction() {
+      override fun actionPerformed(e: ActionEvent) {
+        val text = editor.selectionModel.selectedText ?: return
+        if (text.isNotEmpty()) {
+          CopyPasteManager.getInstance().setContents(StringSelection(text))
+        }
       }
     })
   }
@@ -325,7 +342,7 @@ class CodeFloatingToolbar(
     return disposable
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @ApiStatus.Internal
   fun cancelActivePopup() {
     activeMenuPopup?.cancel()

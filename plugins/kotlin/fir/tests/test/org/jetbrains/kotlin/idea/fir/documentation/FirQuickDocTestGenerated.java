@@ -3,7 +3,6 @@
 package org.jetbrains.kotlin.idea.fir.documentation;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -22,12 +21,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../idea/tests/testData/editor/quickDoc")
     public static class QuickDoc extends AbstractFirQuickDocTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -242,6 +235,31 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
             runTest("../../idea/tests/testData/editor/quickDoc/JvmFieldAnnotation.kt");
         }
 
+        @TestMetadata("KDocLinkToJavaSyntheticProperty.kt")
+        public void testKDocLinkToJavaSyntheticProperty() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/KDocLinkToJavaSyntheticProperty.kt");
+        }
+
+        @TestMetadata("KDocLinkToOverloads1.kt")
+        public void testKDocLinkToOverloads1() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/KDocLinkToOverloads1.kt");
+        }
+
+        @TestMetadata("KDocLinkToOverloads2.kt")
+        public void testKDocLinkToOverloads2() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/KDocLinkToOverloads2.kt");
+        }
+
+        @TestMetadata("KDocLinkToOverloads3.kt")
+        public void testKDocLinkToOverloads3() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/KDocLinkToOverloads3.kt");
+        }
+
+        @TestMetadata("KDocLinkToPackage.kt")
+        public void testKDocLinkToPackage() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/KDocLinkToPackage.kt");
+        }
+
         @TestMetadata("KotlinClassUsedFromJava.java")
         public void testKotlinClassUsedFromJava() throws Exception {
             runTest("../../idea/tests/testData/editor/quickDoc/KotlinClassUsedFromJava.java");
@@ -265,6 +283,11 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @TestMetadata("LateinitName.kt")
         public void testLateinitName() throws Exception {
             runTest("../../idea/tests/testData/editor/quickDoc/LateinitName.kt");
+        }
+
+        @TestMetadata("LocalKDocLink.kt")
+        public void testLocalKDocLink() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/LocalKDocLink.kt");
         }
 
         @TestMetadata("MethodFromStdLib.kt")
@@ -457,6 +480,11 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
             runTest("../../idea/tests/testData/editor/quickDoc/QualifiedNameDocLink.kt");
         }
 
+        @TestMetadata("RegularKDocLink.kt")
+        public void testRegularKDocLink() throws Exception {
+            runTest("../../idea/tests/testData/editor/quickDoc/RegularKDocLink.kt");
+        }
+
         @TestMetadata("renderAnnotatedExtensionFunctionType.kt")
         public void testRenderAnnotatedExtensionFunctionType() throws Exception {
             runTest("../../idea/tests/testData/editor/quickDoc/renderAnnotatedExtensionFunctionType.kt");
@@ -524,12 +552,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/classes")
         public static class Classes extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -963,12 +985,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/companionObject")
         public static class CompanionObject extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1042,12 +1058,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/enums")
         public static class Enums extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1076,12 +1086,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/functions")
         public static class Functions extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1355,12 +1359,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/locals")
         public static class Locals extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1414,12 +1412,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/members")
         public static class Members extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1513,12 +1505,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/objects")
         public static class Objects extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1617,12 +1603,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/primaryConstructors")
         public static class PrimaryConstructors extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1681,12 +1661,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/properties")
         public static class Properties extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1885,12 +1859,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/secondaryConstructors")
         public static class SecondaryConstructors extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -1944,12 +1912,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/tags")
         public static class Tags extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -2173,12 +2135,6 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../idea/tests/testData/editor/quickDoc/misc/typeAliases")
         public static class TypeAliases extends AbstractFirQuickDocTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -2213,14 +2169,34 @@ public abstract class FirQuickDocTestGenerated extends AbstractFirQuickDocTest {
                 runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasF.kt");
             }
 
+            @TestMetadata("TypeAliasForChainOfTypeAliases.kt")
+            public void testTypeAliasForChainOfTypeAliases() throws Exception {
+                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasForChainOfTypeAliases.kt");
+            }
+
+            @TestMetadata("TypeAliasForChainOfTypeAliasesWithKDoc.kt")
+            public void testTypeAliasForChainOfTypeAliasesWithKDoc() throws Exception {
+                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasForChainOfTypeAliasesWithKDoc.kt");
+            }
+
+            @TestMetadata("TypeAliasForClassWithKDoc.kt")
+            public void testTypeAliasForClassWithKDoc() throws Exception {
+                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasForClassWithKDoc.kt");
+            }
+
+            @TestMetadata("TypeAliasForLambda.kt")
+            public void testTypeAliasForLambda() throws Exception {
+                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasForLambda.kt");
+            }
+
             @TestMetadata("TypeAliasG.kt")
             public void testTypeAliasG() throws Exception {
                 runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasG.kt");
             }
 
-            @TestMetadata("TypeAliasH.kt")
-            public void testTypeAliasH() throws Exception {
-                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasH.kt");
+            @TestMetadata("TypeAliasWithKDocForClassWithKDoc.kt")
+            public void testTypeAliasWithKDocForClassWithKDoc() throws Exception {
+                runTest("../../idea/tests/testData/editor/quickDoc/misc/typeAliases/TypeAliasWithKDocForClassWithKDoc.kt");
             }
         }
     }

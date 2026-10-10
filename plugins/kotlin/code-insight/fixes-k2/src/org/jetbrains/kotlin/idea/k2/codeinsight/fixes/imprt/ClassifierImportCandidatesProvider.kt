@@ -1,16 +1,14 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt
 
 import com.intellij.psi.PsiClass
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.createUseSiteVisibilityChecker
-import org.jetbrains.kotlin.analysis.api.components.expandedSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
-import org.jetbrains.kotlin.analysis.utils.errors.requireIsInstance
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
+import org.jetbrains.kotlin.analysis.api.visibility.createUseSiteVisibilityChecker
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.KtSymbolFromIndexProvider
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtClass
@@ -38,7 +36,6 @@ internal open class ClassifierImportCandidatesProvider(
     }
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     override fun collectCandidates(
         name: Name,
         indexProvider: KtSymbolFromIndexProvider,
@@ -62,7 +59,7 @@ internal class AnnotationImportCandidatesProvider(
 ) : ClassifierImportCandidatesProvider(importContext) {
 
     init {
-        requireIsInstance<ImportPositionType.Annotation>(importContext.positionType)
+        require(importContext.positionType is ImportPositionType.Annotation)
     }
 
     override fun acceptsKotlinClass(kotlinClass: KtClassLikeDeclaration): Boolean {
@@ -88,7 +85,7 @@ internal class ConstructorReferenceImportCandidatesProvider(
 ) : ClassifierImportCandidatesProvider(importContext) {
 
     init {
-        requireIsInstance<ImportPositionType.CallableReference>(importContext.positionType)
+        require(importContext.positionType is ImportPositionType.CallableReference)
     }
 
     override fun acceptsKotlinClass(kotlinClass: KtClassLikeDeclaration): Boolean {

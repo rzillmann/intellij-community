@@ -2,6 +2,7 @@
 package org.intellij.plugins.markdown.ui.preview
 
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.AsyncFileEditorProvider
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -20,11 +21,13 @@ import org.jetbrains.annotations.ApiStatus
 @ApiStatus.Internal
 class MarkdownPreviewFileEditorProvider : WeighedFileEditorProvider(), AsyncFileEditorProvider {
   override fun accept(project: Project, file: VirtualFile): Boolean {
-    if (!MarkdownHtmlPanelProvider.hasAvailableProviders()) {
-      return false
+    if (file.hasMarkdownType()) {
+      return true
     }
-    return file.hasMarkdownType() || isMarkdownScratchFile(project, file)
+    return runReadActionBlocking { isMarkdownScratchFile(project, file) }
   }
+
+  override fun acceptRequiresReadAction(): Boolean = false
 
   override suspend fun createFileEditor(
     project: Project,

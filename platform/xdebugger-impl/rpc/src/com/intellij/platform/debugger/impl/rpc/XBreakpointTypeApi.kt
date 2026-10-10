@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.rpc
 
 import com.intellij.ide.rpc.DocumentPatchVersion
@@ -7,11 +7,11 @@ import com.intellij.ide.ui.icons.IconId
 import com.intellij.ide.vfs.VirtualFileId
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.rpc.Id
-import com.intellij.platform.rpc.RemoteApiProviderService
 import com.intellij.platform.rpc.UID
+import com.intellij.platform.rpc.lite.LiteRemoteApiProviderService
 import com.intellij.xdebugger.breakpoints.SuspendPolicy
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement
 import com.intellij.xdebugger.breakpoints.XBreakpointType
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import fleet.rpc.RemoteApi
 import fleet.rpc.Rpc
 import fleet.rpc.core.RpcFlow
@@ -28,7 +28,7 @@ interface XBreakpointTypeApi : RemoteApi<Unit> {
 
   suspend fun getBreakpointsInfo(projectId: ProjectId, fileId: VirtualFileId, start: Int, endInclusive: Int): List<XBreakpointsLineInfo>?
 
-  suspend fun addBreakpointThroughLux(projectId: ProjectId, typeId: XBreakpointTypeId): TimeoutSafeResult<XBreakpointDto?>
+  suspend fun addBreakpointThroughLux(projectId: ProjectId, typeId: XBreakpointTypeId): TimeoutSafeResult<XBreakpointId?>
 
   suspend fun toggleLineBreakpoint(projectId: ProjectId, request: XLineBreakpointInstallationRequest): XToggleLineBreakpointResponse?
 
@@ -51,7 +51,8 @@ interface XBreakpointTypeApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XBreakpointTypeApi {
-      return RemoteApiProviderService.resolve(remoteApiDescriptor<XBreakpointTypeApi>())
+      // TODO: IJPL-252054
+      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XBreakpointTypeApi>())
     }
   }
 }
@@ -85,10 +86,12 @@ data class XBreakpointTypeDto(
   val index: Int,
   val title: String,
   val suspendThreadSupported: Boolean,
+  val temporaryBreakpointSupported: Boolean,
   val lineTypeInfo: XLineBreakpointTypeInfo?,
   val defaultSuspendPolicy: SuspendPolicy,
   val standardPanels: Set<XBreakpointTypeSerializableStandardPanels>,
   val isAddBreakpointButtonVisible: Boolean,
+  val isNewBadgeVisible: Boolean,
   val icons: XBreakpointTypeIcons,
 )
 
@@ -98,6 +101,7 @@ data class XBreakpointTypeIcons(
   val enabledIcon: IconId,
   val disabledIcon: IconId,
   val suspendNoneIcon: IconId,
+  val suspendNoneDisabledIcon: IconId,
   val mutedEnabledIcon: IconId,
   val mutedDisabledIcon: IconId,
   val pendingIcon: IconId?,
@@ -142,13 +146,13 @@ data class XLineBreakpointMultipleVariantResponse(
 @ApiStatus.Internal
 @Serializable
 data class XLineBreakpointInstallationRequest(
-  val types: List<XBreakpointTypeId>,
-  val position: XSourcePositionDto,
-  val placement: XLineBreakpointPlacement,
-  val isTemporary: Boolean,
-  val isLogging: Boolean,
-  val logExpression: String?,
-  val hasBreakpoints: Boolean,
+    val types: List<XBreakpointTypeId>,
+    val position: XSourcePositionDto,
+    val placement: XLineBreakpointVerticalPlacement,
+    val isTemporary: Boolean,
+    val isLogging: Boolean,
+    val logExpression: XExpressionDto?,
+    val hasBreakpoints: Boolean,
 )
 
 

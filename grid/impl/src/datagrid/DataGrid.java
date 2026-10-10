@@ -42,6 +42,11 @@ public interface DataGrid extends CoreGrid<GridRow, GridColumn> {
 
   void runWithIgnoreSelectionChanges(Runnable runnable);
 
+  /** Changes the visibility of the columns. A grid can combine the view updates. */
+  default void setColumnsEnabled(@NotNull List<ModelIndex<GridColumn>> columns, boolean state) {
+    for (var column : columns) setColumnEnabled(column, state);
+  }
+
   boolean isSafeToReload();
 
   ActionCallback submit();
@@ -142,6 +147,16 @@ public interface DataGrid extends CoreGrid<GridRow, GridColumn> {
                   boolean allowImmediateUpdate,
                   @Nullable Runnable moveToNextCellRunnable,
                   @NotNull GridRequestSource source);
+
+  default void setValueAt(@NotNull ModelIndexSet<GridRow> viewRows,
+                          @NotNull ModelIndexSet<GridColumn> viewColumns,
+                          @Nullable Object value,
+                          boolean allowImmediateUpdate,
+                          @Nullable Runnable moveToNextCellRunnable,
+                          @NotNull GridRequestSource source,
+                          @Nullable Object metadata) {
+    setValueAt(viewRows, viewColumns, value, allowImmediateUpdate, moveToNextCellRunnable, source);
+  }
 
   boolean isHeaderSelecting();
 

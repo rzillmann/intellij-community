@@ -1,4 +1,4 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.vcs.changes
 
 import com.intellij.diff.FrameDiffTool
@@ -20,8 +20,10 @@ import com.intellij.openapi.vcs.changes.ui.ChangesTree
 import com.intellij.openapi.vcs.changes.ui.ChangesTreeDiffPreviewHandler
 import com.intellij.openapi.vcs.changes.ui.TreeHandlerChangesTreeTracker
 import com.intellij.openapi.vcs.changes.ui.TreeHandlerDiffRequestProcessor
+import com.intellij.openapi.vcs.changes.ui.VcsTreeModelData
 import com.intellij.openapi.vcs.changes.ui.findAmendNode
 import com.intellij.openapi.vcs.changes.ui.findChangeListNode
+import com.intellij.openapi.vcs.changes.ui.findDiffGroupNode
 import com.intellij.openapi.vcs.changes.ui.isUnderTag
 import com.intellij.openapi.vcs.impl.LineStatusTrackerSettingListener
 import com.intellij.openapi.vfs.VirtualFile
@@ -119,6 +121,13 @@ internal object ChangesViewDiffPreviewHandler : ChangesTreeDiffPreviewHandler() 
   override fun iterateSelectedChanges(tree: ChangesTree): JBIterable<Wrapper> {
     val changesView = tree as? ChangesListView ?: return JBIterable.empty()
     return wrap(tree.project, changesView.selectedChangesNodes, changesView.selectedUnversionedFiles)
+  }
+
+  override fun iterateChangesFromSameGroup(tree: ChangesTree, change: Wrapper): JBIterable<Wrapper> {
+    val node = TreeUtil.findNodeWithObject(tree.root, change.userObject) as? ChangesBrowserNode<*>
+    val groupNode = node?.findDiffGroupNode() ?: return iterateSelectedChanges(tree)
+    val model = VcsTreeModelData.allUnder(groupNode)
+    return wrap(tree.project, model.iterateNodes(), model.iterateUserObjects(FilePath::class.java))
   }
 
   override fun iterateAllChanges(tree: ChangesTree): JBIterable<Wrapper> {

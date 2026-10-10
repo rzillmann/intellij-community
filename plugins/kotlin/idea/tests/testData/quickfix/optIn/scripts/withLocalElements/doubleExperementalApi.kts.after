@@ -3,11 +3,13 @@
 // ACTION: Convert to run
 // ACTION: Convert to with
 // ACTION: Introduce local variable
+// ACTION: Iterate over 'String'
 // ACTION: Opt in for 'Library' in containing file 'doubleExperementalApi.kts'
 // ACTION: Opt in for 'Library' in module 'light_idea_test_case'
 // ACTION: Opt in for 'Library' on 'bar'
 // ACTION: Opt in for 'Library' on statement
 // RUNTIME_WITH_SCRIPT_RUNTIME
+// K2_ERROR: OPT_IN_USAGE_ERROR
 @RequiresOptIn
 annotation class Library()
 

@@ -14,6 +14,7 @@ import com.intellij.openapi.application.ReadWriteActionSupport
 import com.intellij.openapi.application.impl.InternalThreading
 import com.intellij.openapi.application.rw.PlatformReadWriteActionSupport
 import com.intellij.openapi.components.serviceIfCreated
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.util.ui.NiceOverlayUi
 import com.intellij.openapi.util.Disposer
@@ -21,9 +22,9 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.ui.KeyStrokeAdapter
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.application
+import com.intellij.util.ui.EDT
 import com.intellij.util.ui.GraphicsUtil
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.InternalCoroutinesApi
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.awt.AWTEvent
@@ -34,6 +35,8 @@ import java.awt.event.MouseEvent
 import java.nio.file.Files
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JRootPane
 import javax.swing.SwingUtilities
@@ -79,6 +82,14 @@ object SuvorovProgress {
 
   private val title: AtomicReference<@Nls String?> = AtomicReference()
 
+  // a counter that is incremented each time SuvorovProgress _technically_ appears and disappears, even without the freeze popup UI.
+  // even values correspond to the dormant state (EDT is free from blocking on the lock), odd values correspond to the active state (UI is currently shown)
+  private val counter: AtomicLong = AtomicLong()
+
+  // the nesting depth of dispatchEventsUntilComputationCompletes.
+  // only the EDT enters it, and a positive value means the EDT waits for a lock permit
+  private val nestingDepth: AtomicInteger = AtomicInteger()
+
   fun <T> withProgressTitle(title: String, action: () -> T): T {
     val oldTitle = this.title.getAndSet(title)
     try {
@@ -104,62 +115,87 @@ object SuvorovProgress {
    * See IJPL-211485
    */
   fun tryProgressWithPendingBackgroundWriteAction() {
+    val application = ApplicationManager.getApplication()
+    val rwService = application.serviceIfCreated<ReadWriteActionSupport>()
     if (Thread.holdsLock(awtComponentLock)) {
-      val application = ApplicationManager.getApplication()
-      val rwService = application.serviceIfCreated<ReadWriteActionSupport>()
-      @Suppress("TestOnlyProblems")
       if (rwService is PlatformReadWriteActionSupport) {
-        rwService.signalWriteActionNeedsToBeRetried()
+        rwService.signalBackgroundWriteActionNeedsToBeRetried()
       }
     }
+    if (rwService is PlatformReadWriteActionSupport) {
+      rwService.signalSuspendedEdtWriteActionNeedsToBeRetried()
+    }
+  }
+
+  fun enableSuspendedWriteActionsBack() {
+    val application = ApplicationManager.getApplication()
+    val rwService = application.serviceIfCreated<ReadWriteActionSupport>()
+    if (rwService is PlatformReadWriteActionSupport) {
+      rwService.signalSuspendedEdtWriteActionCanProceed()
+    }
+  }
+
+  fun dispatchImportantEvents() {
+    require(EDT.isCurrentThreadEdt()) { "Synchronous dispatch of important events must be performed on EDT" }
+    do {
+      val dispatchResult = eternalStealer.dispatchExistingEvent(0, null)
+    } while (dispatchResult == EternalEventStealer.DispatchResult.EVENT_PROCESSED)
   }
 
   @JvmStatic
   fun dispatchEventsUntilComputationCompletes(awaitedValue: Deferred<*>) {
-    val showingDelay = Registry.get("ide.suvorov.progress.showing.delay.ms").asInteger()
+    counter.incrementAndGet()
+    nestingDepth.incrementAndGet()
+    try {
+      val showingDelay = Registry.get("ide.suvorov.progress.showing.delay.ms").asInteger()
 
-    tryProgressWithPendingBackgroundWriteAction()
+      tryProgressWithPendingBackgroundWriteAction()
 
-    processInvocationEventsWithoutDialog(awaitedValue, showingDelay)
+      processInvocationEventsWithoutDialog(awaitedValue, showingDelay)
 
-    if (awaitedValue.isCompleted) {
-      return
-    }
+      if (awaitedValue.isCompleted) {
+        return
+      }
 
-    LifecycleUsageTriggerCollector.onFreezePopupShown()
+      LifecycleUsageTriggerCollector.onFreezePopupShown()
 
-    // in tests, there is no UI scale, but we still want to run SuvorovProgress
-    val isScaleInitialized = (application.isUnitTestMode || JBUIScale.isInitialized())
+      // in tests, there is no UI scale, but we still want to run SuvorovProgress
+      val isScaleInitialized = (application.isUnitTestMode || JBUIScale.isInitialized())
 
-    val value = if (!LoadingState.COMPONENTS_LOADED.isOccurred || !isScaleInitialized) {
-      "None"
-    }
-    else {
-      Registry.get("ide.suvorov.progress.kind").selectedOption
-    }
-    when (value) {
-      "None" -> processInvocationEventsWithoutDialog(awaitedValue, Int.MAX_VALUE)
-      "NiceOverlay" -> {
-        try {
-          val currentFocusedPane = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow?.let(SwingUtilities::getRootPane)
-          // IJPL-203107 in remote development, there is no graphics for a component
-          if (currentFocusedPane == null || GraphicsUtil.safelyGetGraphics(currentFocusedPane) == null) {
-            // can happen also in tests
+      val value = if (!LoadingState.COMPONENTS_LOADED.isOccurred || !isScaleInitialized) {
+        "None"
+      }
+      else {
+        Registry.get("ide.suvorov.progress.kind").selectedOption
+      }
+      when (value) {
+        "None" -> processInvocationEventsWithoutDialog(awaitedValue, Int.MAX_VALUE)
+        "NiceOverlay" -> {
+          try {
+            val currentFocusedPane = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow?.let(SwingUtilities::getRootPane)
+            // IJPL-203107 in remote development, there is no graphics for a component
+            if (currentFocusedPane == null || GraphicsUtil.safelyGetGraphics(currentFocusedPane) == null) {
+              // can happen also in tests
+              processInvocationEventsWithoutDialog(awaitedValue, Int.MAX_VALUE)
+            }
+            else if (title.get() != null) {
+              showPotemkinProgress(awaitedValue, true)
+            } else {
+              showNiceOverlay(awaitedValue, currentFocusedPane)
+            }
+          } catch (e: Throwable) {
+            logErrorReliably(e)
+            // we still must wait for deferred with the processing of transferred events.
             processInvocationEventsWithoutDialog(awaitedValue, Int.MAX_VALUE)
           }
-          else if (title.get() != null) {
-            showPotemkinProgress(awaitedValue, true)
-          } else {
-            showNiceOverlay(awaitedValue, currentFocusedPane)
-          }
-        } catch (e: Throwable) {
-          logErrorReliably(e)
-          // we still must wait for deferred with the processing of transferred events.
-          processInvocationEventsWithoutDialog(awaitedValue, Int.MAX_VALUE)
         }
+        "Bar", "Overlay" -> showPotemkinProgress(awaitedValue, isBar = value == "Bar")
+        else -> throw IllegalArgumentException("Unknown value for registry key `ide.freeze.fake.progress.kind`: $value")
       }
-      "Bar", "Overlay" -> showPotemkinProgress(awaitedValue, isBar = value == "Bar")
-      else -> throw IllegalArgumentException("Unknown value for registry key `ide.freeze.fake.progress.kind`: $value")
+    } finally {
+      nestingDepth.decrementAndGet()
+      enableSuspendedWriteActionsBack()
+      counter.incrementAndGet()
     }
   }
 
@@ -220,6 +256,7 @@ object SuvorovProgress {
       this.stealer = null
       niceOverlay.close()
       Disposer.dispose(disposable)
+      stealer.dispatchAllExistingEvents()
     }
   }
 
@@ -254,15 +291,16 @@ object SuvorovProgress {
       // we cannot acquire WI on closing
       if (progress is PotemkinProgress) {
         progress.dialog.getPopup()?.setShouldUseWriteIntentReadAction(false)
-        progress.progressFinished()
-        progress.processFinish()
+        progress.dialog.hideImmediately()
+        // it is important to dispose the progress first so that it stops stealing events
         Disposer.dispose(progress)
+        progress.dispatchAllInvocationEvents()
+        progress.processFinish()
       }
       progress.stop()
     }
   }
 
-  @OptIn(InternalCoroutinesApi::class)
   private fun processInvocationEventsWithoutDialog(awaitedValue: Deferred<*>, showingDelay: Int) {
     eternalStealer.dispatchAllEventsForTimeout(showingDelay.toLong(), awaitedValue)
   }
@@ -275,6 +313,29 @@ object SuvorovProgress {
     @Suppress("ControlFlowWithEmptyBody")
     while (eternalStealer.dispatchExistingEvent(0, null) != EternalEventStealer.DispatchResult.NO_EVENT_PROCESSED) {
     }
+  }
+
+  data class CounterStamp(val counter: Long) {
+    fun wasShownSince(other: CounterStamp): Boolean {
+      return counter > other.counter
+    }
+  }
+
+  /**
+   * Tells if the current thread already runs [dispatchEventsUntilComputationCompletes].
+   *
+   * The EDT waits for a lock permit in this state, and [EventStealer] dispatches an urgent AWT event.
+   * A lock acquisition in such an event starts a nested SuvorovProgress.
+   * The EDT then stays in the nested wait until the outer permit arrives, and the IDE freezes.
+   * A client that the stealer can dispatch must cancel its work and not acquire a lock.
+   */
+  fun isOnStack(): Boolean = EDT.isCurrentThreadEdt() && nestingDepth.get() > 0
+
+  /**
+   * Returns an object that encapsulates the number of times the Freeze Popup was shown (or was going to be shown) since the last call to this method.
+   */
+  fun currentFreezePopupStamp(): CounterStamp {
+    return CounterStamp(counter.get())
   }
 }
 
@@ -366,7 +427,9 @@ private class EternalEventStealer(disposable: Disposable) {
 
 private fun logErrorReliably(e: Throwable) {
   try {
-    logger<SuvorovProgress>().error(e)
+    if (!Logger.shouldRethrow(e)) {
+      logger<SuvorovProgress>().error(e)
+    }
   } catch (_ : Throwable) {
     // protection against rethrowing by logger
   }

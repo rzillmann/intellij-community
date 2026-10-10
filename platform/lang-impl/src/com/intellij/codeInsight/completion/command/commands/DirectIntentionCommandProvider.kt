@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.completion.command.commands
 
 import com.intellij.codeInsight.completion.command.CommandCompletionProviderContext
@@ -15,6 +15,7 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfo.IntentionActionDescriptor
 import com.intellij.codeInsight.daemon.impl.HighlightVisitorBasedInspection
 import com.intellij.codeInsight.daemon.impl.IntentionActionFilter
+import com.intellij.codeInsight.daemon.impl.ProblemDescriptorWithReporterName
 import com.intellij.codeInsight.daemon.impl.SeverityRegistrar
 import com.intellij.codeInsight.daemon.impl.ShowIntentionsPass
 import com.intellij.codeInsight.daemon.impl.ShowIntentionsPass.IntentionsInfo
@@ -35,6 +36,7 @@ import com.intellij.codeInspection.InspectionEngine
 import com.intellij.codeInspection.ProblemDescriptor
 import com.intellij.codeInspection.ProblemDescriptorBase
 import com.intellij.codeInspection.ProblemDescriptorUtil
+import com.intellij.codeInspection.ex.DynamicGroupTool
 import com.intellij.codeInspection.ex.GlobalInspectionToolWrapper
 import com.intellij.codeInspection.ex.InspectionProfileWrapper
 import com.intellij.codeInspection.ex.LocalInspectionToolWrapper
@@ -51,7 +53,6 @@ import com.intellij.modcommand.PsiBasedModCommandAction
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.diagnostic.thisLogger
-import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.colors.CodeInsightColors
 import com.intellij.openapi.editor.colors.EditorColors
@@ -65,6 +66,7 @@ import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.project.PossiblyDumbAware
 import com.intellij.openapi.project.ProjectTypeService
+import com.intellij.openapi.roots.ProjectRootModificationTracker
 import com.intellij.openapi.util.Iconable
 import com.intellij.openapi.util.Iconable.ICON_FLAG_VISIBILITY
 import com.intellij.openapi.util.Key
@@ -121,14 +123,14 @@ internal class DirectIntentionCommandProvider : CommandProvider {
       val intentionEditor = createCustomEditor(psiFile, editor, offset, context.isInjected) ?: return@runBlockingCancellable result
 
       val errorCache = originalEditor.getUserData(ERROR_CACHE)?.get()
-      val cachedErrorCommand = errorCache?.getCommands(psiFile.fileDocument, offset)
+      val cachedErrorCommand = errorCache?.getCommands(psiFile, offset)
       cachedErrorCommand?.let {
         result.addAll(it)
       }
       val asyncErrorHighlighting = if (cachedErrorCommand == null) asyncErrorHighlighting(psiFile, editor, offset) else null
 
       val inspectionCache = originalEditor.getUserData(INSPECTION_CACHE)?.get()
-      val cachedInspectionCommand = inspectionCache?.getCommands(psiFile.fileDocument, offset)
+      val cachedInspectionCommand = inspectionCache?.getCommands(psiFile, offset)
       cachedInspectionCommand?.let {
         result.addAll(it)
       }
@@ -145,7 +147,8 @@ internal class DirectIntentionCommandProvider : CommandProvider {
         originalEditor.putUserData(ERROR_CACHE, SoftReference(IntentionCache(
           commands = errors,
           offset = offset,
-          hashCode = psiFile.fileDocument.immutableCharSequence.hashCode()
+          hashCode = psiFile.fileDocument.immutableCharSequence.hashCode(),
+          rootModificationCount = ProjectRootModificationTracker.getInstance(psiFile.project).modificationCount,
         )))
       }
 
@@ -156,7 +159,8 @@ internal class DirectIntentionCommandProvider : CommandProvider {
         originalEditor.putUserData(INSPECTION_CACHE, SoftReference(IntentionCache(
           commands = inspections,
           offset = offset,
-          hashCode = psiFile.fileDocument.immutableCharSequence.hashCode()
+          hashCode = psiFile.fileDocument.immutableCharSequence.hashCode(),
+          rootModificationCount = ProjectRootModificationTracker.getInstance(psiFile.project).modificationCount,
         )))
       }
 
@@ -221,9 +225,15 @@ internal class DirectIntentionCommandProvider : CommandProvider {
     private val commands: List<CompletionCommand>,
     private val offset: Int,
     private val hashCode: Int,
+    private val rootModificationCount: Long,
   ) {
-    fun getCommands(document: Document, offset: Int): List<CompletionCommand>? {
-      if (document.immutableCharSequence.hashCode() == hashCode && offset == this.offset) return commands
+    fun getCommands(file: PsiFile, offset: Int): List<CompletionCommand>? {
+      val rootModificationCount = ProjectRootModificationTracker.getInstance(file.project).modificationCount
+      if (file.fileDocument.immutableCharSequence.hashCode() == hashCode &&
+          offset == this.offset
+          && rootModificationCount == this.rootModificationCount) {
+        return commands
+      }
       return null
     }
   }
@@ -264,26 +274,41 @@ internal class DirectIntentionCommandProvider : CommandProvider {
           val indicator = EmptyProgressIndicator()
           val inspectionResult = jobToIndicator(coroutineContext.job, indicator) {
             if (!isInjected) {
-              InspectionEngine.inspectEx(inspectionTools, topLevelFile, lineRange, lineRange, true, false, true, indicator, fun(_: LocalInspectionToolWrapper, _: ProblemDescriptor): Boolean {
+              InspectionEngine.inspectEx(inspectionTools, topLevelFile, lineRange, lineRange, true, false, true,
+                                         fun(_: LocalInspectionToolWrapper, _: ProblemDescriptor): Boolean {
                 return true
               })
             }
             else {
               val textRange = getLineRange(psiFile, currentOffset)
-              InspectionEngine.inspectElements(inspectionTools, psiFile, textRange, true, true, indicator,
-                                               PsiTreeUtil.collectElements(psiFile) { it.textRange.intersects(textRange) }.toList(), fun(_: LocalInspectionToolWrapper, _: ProblemDescriptor): Boolean {
+              InspectionEngine.inspectElements(inspectionTools, psiFile, textRange, true, true,
+                  PsiTreeUtil.collectElements(psiFile) { it.textRange.intersects(textRange) }.toList(), fun(_: LocalInspectionToolWrapper, _: ProblemDescriptor): Boolean {
                 return true
               })
             }
           }
-          for (entry: MutableMap.MutableEntry<LocalInspectionToolWrapper?, List<ProblemDescriptor?>?> in inspectionResult.entries) {
+          for (entry: Map.Entry<LocalInspectionToolWrapper?, List<ProblemDescriptor?>?> in inspectionResult.entries) {
             val inspectionToolWrapper: LocalInspectionToolWrapper = entry.key ?: continue
-            val toolId = inspectionToolWrapper.shortName
             val descriptors: List<ProblemDescriptor?> = entry.value ?: continue
             for (descriptor in descriptors) {
+              val toolId = inspectionToolWrapper.shortName
               if (descriptor == null) continue
               val fixes = descriptor.fixes ?: continue
               if (descriptor !is ProblemDescriptorBase) continue
+              var additionalToolId: String? = null
+              if (descriptor is ProblemDescriptorWithReporterName) {
+                //let's try to find the original tool
+                val wrappers = inspectionTools.filter {
+                  ((it?.tool as? DynamicGroupTool)?.children ?: emptyList())
+                    .any { child -> child.shortName == descriptor.reportingToolShortName }
+                }
+                if (wrappers.size == 1) {
+                  additionalToolId = wrappers.first()?.shortName ?: continue
+                }
+                else {
+                  continue
+                }
+              }
               var textRange = descriptor.textRange ?: continue
               if (isInjected) {
                 textRange = injectedLanguageManager.injectedToHost(psiFile, textRange)
@@ -309,7 +334,7 @@ internal class DirectIntentionCommandProvider : CommandProvider {
                 val icon = if (isInfo) AllIcons.Actions.IntentionBulbGrey else AllIcons.Actions.IntentionBulb
 
                 result[toolId + ":" + action.text] = CompletionCommandWithErrorLevel(DirectInspectionFixCompletionCommand(
-                  inspectionId = toolId,
+                  inspectionIds = if (additionalToolId == null) listOf(toolId) else listOf(toolId, additionalToolId),
                   presentableName = action.text,
                   priority = priority,
                   icon = icon,

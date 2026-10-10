@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.ide.impl
 
-import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
@@ -59,7 +59,7 @@ internal class EntitiesOrphanageImpl(private val project: Project) : EntitiesOrp
     get() = entityStorage.current
 
   @OptIn(EntityStorageInstrumentationApi::class)
-  @RequiresWriteLock
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   override fun update(updater: (MutableEntityStorage) -> Unit) {
     ThreadingAssertions.assertWriteAccess()
 
@@ -140,7 +140,7 @@ internal class OrphanService(
           val needToUpdateOrphanage = adders.any { it.hasUpdatesForOrphanage() }
           val needToUpdateWorkspaceModel = adders.any { it.hasUpdates() }
           if (needToUpdateWorkspaceModel || needToUpdateOrphanage) {
-            edtWriteAction {
+            backgroundWriteAction {
               if (needToUpdateOrphanage) {
                 entitiesOrphanage.update {
                   adders.forEach { adder -> adder.cleanOrphanage(it) }

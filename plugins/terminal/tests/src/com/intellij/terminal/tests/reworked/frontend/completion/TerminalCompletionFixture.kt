@@ -16,7 +16,6 @@ import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.registry.Registry
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.terminal.completion.spec.ShellCommandSpec
 import com.intellij.terminal.frontend.view.TerminalView
@@ -24,7 +23,6 @@ import com.intellij.terminal.frontend.view.activeOutputModel
 import com.intellij.terminal.frontend.view.completion.TerminalCommandCompletionService
 import com.intellij.terminal.frontend.view.completion.TerminalLookupPrefixUpdater
 import com.intellij.terminal.frontend.view.impl.TerminalViewImpl
-import com.intellij.terminal.frontend.view.impl.TimedKeyEvent
 import com.intellij.terminal.tests.block.util.TestCommandSpecsProvider
 import com.intellij.terminal.tests.reworked.util.TerminalTestUtil.text
 import com.intellij.testFramework.ExtensionTestUtil
@@ -60,7 +58,6 @@ import java.awt.event.KeyEvent.VK_UNDEFINED
 import kotlin.coroutines.resume
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
 
 internal class TerminalCompletionFixture(
   private val project: Project,
@@ -74,7 +71,6 @@ internal class TerminalCompletionFixture(
 
   init {
     val parentDisposable = coroutineScope.asDisposable()
-    Registry.get("terminal.type.ahead").setValue(true, parentDisposable)
     TerminalCommandCompletion.enableForTests(parentDisposable)
     // Terminal completion might still be disabled if not supported yet on some OS.
     Assume.assumeTrue(TerminalCommandCompletion.isEnabled(project))
@@ -113,11 +109,11 @@ internal class TerminalCompletionFixture(
     // Otherwise, the next key typed event might be ignored.
     val fakeKeyPressEvent = KeyEvent(view.outputEditor.component, KeyEvent.KEY_PRESSED, 0, 0,
                                      0, KeyEvent.CHAR_UNDEFINED, KeyEvent.KEY_LOCATION_STANDARD)
-    view.outputEditorEventsHandler.keyPressed(TimedKeyEvent(fakeKeyPressEvent, TimeSource.Monotonic.markNow()))
+    view.outputEditorKeyEventsHandler.keyPressed(fakeKeyPressEvent)
 
     val keyTypedEvent = KeyEvent(view.outputEditor.component, KeyEvent.KEY_TYPED, 0, 0,
                                  VK_UNDEFINED, keyChar, KeyEvent.KEY_LOCATION_UNKNOWN)
-    view.outputEditorEventsHandler.keyTyped(TimedKeyEvent(keyTypedEvent, TimeSource.Monotonic.markNow()))
+    view.outputEditorKeyEventsHandler.keyTyped(keyTypedEvent)
   }
 
   suspend fun callCompletionPopup(waitForPopup: Boolean = true) {
@@ -289,7 +285,7 @@ internal class TerminalCompletionFixture(
       KeyEvent.CHAR_UNDEFINED,
       KeyEvent.KEY_LOCATION_STANDARD
     )
-    view.outputEditorEventsHandler.keyPressed(TimedKeyEvent(keyPressEvent, TimeSource.Monotonic.markNow()))
+    view.outputEditorKeyEventsHandler.keyPressed(keyPressEvent)
   }
 
   private fun runActionById(actionId: String) {

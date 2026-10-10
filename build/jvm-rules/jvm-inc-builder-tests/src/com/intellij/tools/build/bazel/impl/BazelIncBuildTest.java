@@ -40,7 +40,9 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -91,8 +93,8 @@ import static org.junit.Assert.assertTrue;
  */
 public abstract class BazelIncBuildTest {
 
-  private static Path ourTestDataRoot;
-  private static Path ourTestDataWorkRoot;
+  protected static Path ourTestDataRoot;
+  protected static Path ourTestDataWorkRoot;
   private static String ourBazelRunnerPath;
   private static Path ourOutputBinRoot;
 
@@ -104,7 +106,7 @@ public abstract class BazelIncBuildTest {
     If disabled, the test project output directory will not be deleted. Useful for debugging
   */
   private static final boolean OUTPUT_FULL_CLEAN = Boolean.parseBoolean(System.getProperty("jvm-inc-builder.test.cleanup", "true"));
-  private static final Predicate<String> ACTION_EXTENSION_MATCHER = Pattern.compile("\\.(?:log|delete|new)\\d*").asMatchPredicate();
+  protected static final Predicate<String> ACTION_EXTENSION_MATCHER = Pattern.compile("\\.(?:log|delete|new)\\d*").asMatchPredicate();
 
   @BeforeClass
   public static void setupWorkDir() throws Exception {
@@ -132,6 +134,11 @@ public abstract class BazelIncBuildTest {
     for (File file : ourTestDataRoot.toFile().listFiles(File::isFile)) {
       copyTestDataFile(file.toPath(), ourTestDataWorkRoot);
     }
+
+    // Extract patch files from the rules_jvm zip into the test workspace root.
+    // MODULE.bazel references these patches via single_version_override (root-module-only directive),
+    // which is needed because overrides declared in the rules_jvm dependency MODULE.bazel are ignored.
+    extractPatchFiles(Path.of(rulesJvmPath), ourTestDataWorkRoot);
 
     String moduleBazelContent = Files.readString(ourTestDataWorkRoot.resolve("MODULE.bazel"));
 
@@ -199,11 +206,12 @@ public abstract class BazelIncBuildTest {
 
     String bazelTarget = "//" + testDataRelativePath + "/...";
 
-    runBazelBuild(bazelTarget).assertSuccessful(); // the initial build
+    ExecutionResult result = runBazelBuild(bazelTarget); // the initial build
+
+    result.assertSuccessful();
     assertTrue("Tests output root directory " + testOutputDir + " should exist. Probably test expectations differ from Bazel's current output dir naming policy", Files.exists(testOutputDir));
     validateBuildOutput(testDataRelativePath, testOutputDir);
 
-    ExecutionResult result = null;
     StringBuilder buildLog = new StringBuilder();
     for (int idx = 0; idx < makesCount; idx++) {
       modify(testDataDir, testWorkDir, idx);
@@ -221,24 +229,24 @@ public abstract class BazelIncBuildTest {
       validateBuildOutput(testDataRelativePath, testOutputDir);
     }
 
-    String expectedBuildLog = normalizeBuildLog(Files.readString(expectedBuildLogFile, StandardCharsets.UTF_8).replaceAll("\r\n?", "\n").trim());
-    String actualBuildLog = normalizeBuildLog(buildLog.toString().trim());
+    String expectedBuildLog = Files.readString(expectedBuildLogFile, StandardCharsets.UTF_8).replaceAll("\r\n?", "\n").trim();
+    String actualBuildLog = buildLog.toString().trim();
     if (!expectedBuildLog.equals(actualBuildLog)) {
       // only collect diagnostics on failures
       throw new ComparisonFailure(collectDiagnostics(testOutputDir), expectedBuildLog, actualBuildLog);
     }
-    if (result != null && result.isSuccessful()) {
+    if (result.isSuccessful()) {
       // todo: rebuild from scratch and compare graphs
     }
 
     return result;
   }
 
-  private static @NotNull Path getTestOutputDir(String testDataPath) {
+  protected static @NotNull Path getTestOutputDir(String testDataPath) {
     return ourOutputBinRoot.resolve(testDataPath);
   }
 
-  private static String collectDiagnostics(Path testOutputDir) {
+  protected static String collectDiagnostics(Path testOutputDir) {
     StringBuilder content = new StringBuilder();
     content.append("Test output directory: ").append(testOutputDir).append("\n");
     try {
@@ -414,13 +422,26 @@ public abstract class BazelIncBuildTest {
         }
 
       }
+      finally {
+        validateOutputArtifacts(output);
+      }
     }
   }
 
-  private record BuildOutput(DependencyGraph graph, ConfigurationState configState, Path outputJar) {
+  protected void validateOutputArtifacts(BuildOutput output) throws IOException {
+    // override to add additional checks
+  }
+
+  protected record BuildOutput(DependencyGraph graph, ConfigurationState configState, Path outputJar) {
 
     static Iterable<BuildOutput> scanOutputs(Path testOutputDir) throws IOException {
-      List<Path> targetOutputs = Files.list(testOutputDir).filter(path -> matches(path, ".jar") && !matches(path, DataPaths.ABI_JAR_SUFFIX)).toList();
+      Predicate<Path> outputFilter = path -> matches(path, ".jar") && !matches(path, DataPaths.ABI_JAR_SUFFIX);
+
+      // resourcegroup produces the supplementary resource jar with the actual providers to support Bazel plugin
+      // JvmIncBuilderTest#testRebuildOnUntrackedInputChange test previously ignored them because they were located under a platform-specific output directory (e.g. .../bazel-out/darwin_arm64-fastbuild), now they are under .../bazel-out/jvm-fastbuild
+      outputFilter = outputFilter.and(path -> !matches(path, "_resources_lib-class.jar") && !matches(path, "_resources_lib-native-header.jar") && !matches(path, "_resources_lib.jar")); // TODO: remove this
+
+      List<Path> targetOutputs = Files.list(testOutputDir).filter(outputFilter).toList();
 
       return map(targetOutputs, output -> {
         try {
@@ -522,7 +543,7 @@ public abstract class BazelIncBuildTest {
     return readerThread;
   }
 
-  private static void copyRecursively(Path source, Path toDir, Predicate<Path> filter) throws IOException {
+  protected static void copyRecursively(Path source, Path toDir, Predicate<Path> filter) throws IOException {
     if (!Files.isDirectory(source)) {
       copyTestDataFile(source, toDir);
     }
@@ -568,9 +589,11 @@ public abstract class BazelIncBuildTest {
       Files.createDirectories(targetFile.getParent());
       Files.copy(sourceFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
     }
+    // On Windows Files.copy (CopyFileEx) preserves the source's lastModifiedTime. Always stamp a fresh mtime.
+    Files.setLastModifiedTime(targetFile, FileTime.from(Instant.now()));
   }
 
-  private static @NotNull String getExtension(Path path) {
+  protected static @NotNull String getExtension(Path path) {
     String fileName = getFileName(path);
     int dotIndex = fileName.lastIndexOf('.');
     return dotIndex >= 0? fileName.substring(dotIndex) : "";
@@ -580,12 +603,19 @@ public abstract class BazelIncBuildTest {
     return getFileName(path).endsWith(suffix);
   }
 
-  private static @NotNull String getFileName(Path p) {
+  protected static @NotNull String getFileName(Path p) {
     return p.getFileName().toString();
   }
 
-  private static @NotNull String normalizeBuildLog(@NotNull String buildLog) {
-    // Internal wrapper target names (e.g. "_a__jps") must not affect incremental test expectations.
-    return buildLog.replaceAll("-_([A-Za-z0-9_-]+)__jps\\.kotlin_module", "-$1.kotlin_module");
+  private static void extractPatchFiles(Path zipPath, Path targetDir) throws IOException {
+    try (var zip = new ZipFile(zipPath.toFile())) {
+      for (ZipEntry entry : zip.stream().filter(e -> !e.isDirectory() && e.getName().endsWith(".patch")).toList()) {
+        Path fileName = Path.of(entry.getName()).getFileName();
+        try (var in = zip.getInputStream(entry)) {
+          Files.copy(in, targetDir.resolve(fileName), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+    }
   }
+
 }

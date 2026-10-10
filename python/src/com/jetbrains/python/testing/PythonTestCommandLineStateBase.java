@@ -18,10 +18,8 @@ import com.intellij.execution.testframework.sm.runner.SMTestLocator;
 import com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView;
 import com.intellij.execution.testframework.ui.BaseTestsOutputConsoleView;
 import com.intellij.execution.ui.ConsoleView;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.python.community.helpersLocator.PythonHelpersLocator;
 import com.jetbrains.python.HelperPackage;
@@ -36,14 +34,13 @@ import com.jetbrains.python.run.PythonScriptTargetedCommandLineBuilder;
 import com.jetbrains.python.run.PythonScripts;
 import com.jetbrains.python.run.target.HelpersAwareTargetEnvironmentRequest;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.concurrency.AsyncPromise;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 
 import static com.jetbrains.python.run.PythonScriptCommandLineState.getExpandedWorkingDir;
@@ -67,10 +64,11 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
     throws ExecutionException {
 
     final PythonTRunnerConsoleProperties consoleProperties = createConsoleProperties(executor);
+    final String frameworkName = consoleProperties.getTestFrameworkName();
 
     if (isDebug()) {
-      final ConsoleView testsOutputConsoleView = SMTestRunnerConnectionUtil.createConsole(PythonTRunnerConsoleProperties.FRAMEWORK_NAME,
-                                                                                          consoleProperties);
+      final ConsoleView testsOutputConsoleView = SMTestRunnerConnectionUtil.createConsole(frameworkName, consoleProperties);
+      customizeConsoleView(testsOutputConsoleView);
       final ConsoleView consoleView =
         new PythonDebugLanguageConsoleView(project, PythonSdkUtil.findSdkByPath(myConfiguration.getInterpreterPath()),
                                            testsOutputConsoleView, true);
@@ -78,12 +76,14 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
       addTracebackFilter(project, consoleView, processHandler);
       return consoleView;
     }
-    final ConsoleView consoleView = SMTestRunnerConnectionUtil.createAndAttachConsole(PythonTRunnerConsoleProperties.FRAMEWORK_NAME,
-                                                                                      processHandler,
-                                                                                      consoleProperties);
+    final ConsoleView consoleView = SMTestRunnerConnectionUtil.createAndAttachConsole(frameworkName, processHandler, consoleProperties);
+    customizeConsoleView(consoleView);
     addTracebackFilter(project, consoleView, processHandler);
     return consoleView;
   }
+
+  @ApiStatus.Internal
+  protected void customizeConsoleView(@NotNull ConsoleView consoleView) {}
 
   protected PythonTRunnerConsoleProperties createConsoleProperties(Executor executor) {
     final PythonTRunnerConsoleProperties properties = new PythonTRunnerConsoleProperties(myConfiguration, executor, true, getTestLocator());
@@ -149,7 +149,7 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
   public ExecutionResult execute(Executor executor, PythonProcessStarter processStarter, CommandLinePatcher... patchers)
     throws ExecutionException {
     final ProcessHandler processHandler = startProcess(processStarter, patchers);
-    ConsoleView console = invokeAndWait(() -> createAndAttachConsole(myConfiguration.getProject(), processHandler, executor));
+    ConsoleView console = createAndAttachConsoleInEDT(myConfiguration.getProject(), processHandler, executor);
 
     DefaultExecutionResult executionResult =
       new DefaultExecutionResult(console, processHandler, createActions(console, processHandler));
@@ -168,7 +168,7 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
   public @Nullable ExecutionResult execute(@NotNull Executor executor, @NotNull PythonScriptTargetedCommandLineBuilder converter)
     throws ExecutionException {
     ProcessHandler processHandler = startProcess(converter);
-    ConsoleView console = invokeAndWait(() -> createAndAttachConsole(myConfiguration.getProject(), processHandler, executor));
+    ConsoleView console = createAndAttachConsoleInEDT(myConfiguration.getProject(), processHandler, executor);
 
     DefaultExecutionResult executionResult =
       new DefaultExecutionResult(console, processHandler, createActions(console, processHandler));
@@ -181,19 +181,6 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
 
     executionResult.setRestartActions(rerunFailedTestsAction, new ToggleAutoTestAction());
     return executionResult;
-  }
-
-  protected static <T, E extends Throwable> @NotNull T invokeAndWait(ThrowableComputable<@NotNull T, E> computable) {
-    AsyncPromise<T> promise = new AsyncPromise<>();
-    ApplicationManager.getApplication().invokeAndWait(() -> {
-      try {
-        promise.setResult(computable.compute());
-      }
-      catch (Throwable error) {
-        promise.setError(error);
-      }
-    });
-    return Objects.requireNonNull(promise.get(), "The execution was cancelled");
   }
 
   /**
@@ -257,7 +244,8 @@ public abstract class PythonTestCommandLineStateBase<T extends AbstractPythonRun
       Function<TargetEnvironment, String> targetPycharmHelpersPath =
         TargetEnvironmentFunctions.getRelativeTargetPath(communityHelpersPath.get().getTargetPathFun(), "pycharm");
       envs.put("PYCHARM_HELPERS_DIR", targetPycharmHelpersPath);
-    } else {
+    }
+    else {
       Logger.getInstance(this.getClass()).error("Python Community helpers dir path not found");
     }
   }

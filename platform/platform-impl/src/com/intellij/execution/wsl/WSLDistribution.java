@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.wsl;
 
 import com.google.common.net.InetAddresses;
@@ -44,7 +44,6 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
-import java.io.File;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.net.InetAddress;
@@ -268,7 +267,7 @@ public class WSLDistribution implements AbstractWslDistribution {
 
   @VisibleForTesting
   public static boolean mustRunCommandLineWithIjent(@NotNull WSLCommandLineOptions options) {
-    return WslIjentManager.getInstance().isIjentAvailable() && !options.isLaunchWithWslExe();
+    return WslIjentAvailabilityService.getInstance().runWslCommandsViaIjent() && !options.isLaunchWithWslExe();
   }
 
   @ApiStatus.Internal
@@ -452,11 +451,11 @@ public class WSLDistribution implements AbstractWslDistribution {
   public static @Nullable Path findWslExe() {
     if (testOverriddenWslExe != null) return testOverriddenWslExe;
 
-    File file = PathEnvironmentVariableUtil.findInPath(WSL_EXE);
+    var file = PathEnvironmentVariableUtil.findFirst(WSL_EXE);
     if (LOG.isTraceEnabled() && isAttemptToFindWslExeLogged.compareAndSet(false, true)) {
       LOG.trace(new Throwable("findWslExe called"));
     }
-    return file != null ? file.toPath() : null;
+    return file;
   }
 
   private static @NotNull List<String> buildLinuxCommand(@NotNull GeneralCommandLine commandLine, boolean executeCommandInShell) {
@@ -538,7 +537,7 @@ public class WSLDistribution implements AbstractWslDistribution {
    * @return environment map of the default user in wsl
    */
   public @Nullable Map<String, String> getEnvironment() {
-    if (WslIjentManager.getInstance().isIjentAvailable()) {
+    if (WslIjentAvailabilityService.getInstance().runWslCommandsViaIjent()) {
       return WslIjentUtil.fetchLoginShellEnv(WslIjentManager.getInstance(), this, null, false);
     }
     try {
@@ -615,6 +614,10 @@ public class WSLDistribution implements AbstractWslDistribution {
 
   @Override
   public @Nullable @NlsSafe String getWslPath(@NotNull Path windowsPath) {
+    return getWslPath(windowsPath, this::getMntRoot);
+  }
+
+  public @Nullable @NlsSafe String getWslPath(@NotNull Path windowsPath, @NotNull Supplier<String> mntRootSupplier) {
     WslPath wslPath = WslPath.parseWindowsUncPath(windowsPath.toString());
     if (wslPath != null) {
       if (wslPath.getDistributionId().equalsIgnoreCase(myDescriptor.getMsId())) {
@@ -626,7 +629,7 @@ public class WSLDistribution implements AbstractWslDistribution {
     }
 
     if (OSAgnosticPathUtil.isAbsoluteDosPath(windowsPath.toString())) { // absolute windows path => /mnt/disk_letter/path
-      return getMntRoot() + convertWindowsPath(windowsPath.toString());
+      return mntRootSupplier.get() + convertWindowsPath(windowsPath.toString());
     }
     return null;
   }

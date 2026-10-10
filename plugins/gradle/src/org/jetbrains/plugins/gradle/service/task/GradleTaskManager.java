@@ -1,10 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.service.task;
 
-import com.google.gson.GsonBuilder;
-import com.intellij.build.SyncViewManager;
 import com.intellij.execution.ExecutionException;
-import com.intellij.execution.executors.DefaultRunExecutor;
 import com.intellij.execution.target.TargetProgressIndicator;
 import com.intellij.execution.target.local.LocalTargetEnvironment;
 import com.intellij.execution.target.local.LocalTargetEnvironmentRequest;
@@ -12,41 +9,29 @@ import com.intellij.gradle.toolingExtension.util.GradleVersionUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.externalSystem.model.ExternalSystemException;
-import com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings;
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskId;
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener;
-import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskType;
 import com.intellij.openapi.externalSystem.rt.execution.ForkedDebuggerHelper;
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemExecutionAware;
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemJdkUtil;
-import com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfiguration;
-import com.intellij.openapi.externalSystem.service.execution.ProgressExecutionMode;
 import com.intellij.openapi.externalSystem.task.ExternalSystemTaskManager;
-import com.intellij.openapi.externalSystem.task.TaskCallback;
 import com.intellij.openapi.externalSystem.util.ExternalSystemApiUtil;
-import com.intellij.openapi.externalSystem.util.ExternalSystemUtil;
-import com.intellij.openapi.externalSystem.util.task.TaskExecutionSpec;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
-import com.intellij.openapi.util.UserDataHolderBase;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.task.RunConfigurationTaskState;
 import com.intellij.util.containers.ContainerUtil;
-import org.gradle.api.Task;
 import org.gradle.tooling.CancellationToken;
 import org.gradle.tooling.CancellationTokenSource;
 import org.gradle.tooling.GradleConnector;
 import org.gradle.tooling.ProjectConnection;
-import org.gradle.util.GradleVersion;
 import org.jetbrains.annotations.ApiStatus;
-import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.plugins.gradle.model.data.CompositeBuildData;
 import org.jetbrains.plugins.gradle.service.GradleFileModificationTracker;
 import org.jetbrains.plugins.gradle.service.execution.GradleCommandLineUtil;
-import org.jetbrains.plugins.gradle.service.execution.GradleExecutionContext;
 import org.jetbrains.plugins.gradle.service.execution.GradleExecutionContextImpl;
 import org.jetbrains.plugins.gradle.service.execution.GradleExecutionHelper;
 import org.jetbrains.plugins.gradle.service.execution.GradleInitScriptUtil;
@@ -55,16 +40,12 @@ import org.jetbrains.plugins.gradle.service.project.GradleTasksIndices;
 import org.jetbrains.plugins.gradle.settings.DistributionType;
 import org.jetbrains.plugins.gradle.settings.GradleBuildParticipant;
 import org.jetbrains.plugins.gradle.settings.GradleExecutionSettings;
-import org.jetbrains.plugins.gradle.settings.GradleSettings;
 import org.jetbrains.plugins.gradle.util.GradleConstants;
 import org.jetbrains.plugins.gradle.util.cmd.node.GradleCommandLine;
 
 import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static com.intellij.openapi.externalSystem.rt.execution.ForkedDebuggerHelper.DISPATCH_ADDR_SYS_PROP;
@@ -72,6 +53,7 @@ import static com.intellij.openapi.externalSystem.rt.execution.ForkedDebuggerHel
 import static com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunnableState.BUILD_PROCESS_DEBUGGER_PORT_KEY;
 import static com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunnableState.DEBUGGER_DISPATCH_ADDR_KEY;
 import static com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunnableState.DEBUGGER_DISPATCH_PORT_KEY;
+import static org.jetbrains.plugins.gradle.service.task.VersionSpecificInitScriptKt.DEFAULT_INIT_SCRIPT_NAME;
 import static org.jetbrains.plugins.gradle.service.task.debugger.GradleDebuggerSupport.setupDebuggerProxy;
 
 public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecutionSettings> {
@@ -118,17 +100,18 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
       }
     }
 
+    GradleTaskExecutionContextImpl context = new GradleTaskExecutionContextImpl(projectPath, id, listener);
+
     CancellationTokenSource cancellationTokenSource = GradleConnector.newCancellationTokenSource();
     CancellationToken cancellationToken = cancellationTokenSource.token();
     myCancellationMap.put(id, cancellationTokenSource);
     try {
-      GradleExecutionContextImpl context = new GradleExecutionContextImpl(
-        projectPath, id, settings, listener, cancellationToken
-      );
+      GradleExecutionContextImpl executionContext = new GradleExecutionContextImpl(projectPath, id, settings, listener, cancellationToken);
       if (settings.getDistributionType() == DistributionType.WRAPPED) {
-        GradleWrapperHelper.ensureInstalledWrapper(context);
+        GradleWrapperHelper.ensureInstalledWrapper(executionContext);
       }
-      GradleExecutionHelper.execute(context, connection -> {
+      context.setExecutionContext(executionContext);
+      GradleExecutionHelper.execute(executionContext, connection -> {
         prepareSettingsForExecution(settings, context);
         executeTasks(connection, context);
         return null;
@@ -141,16 +124,16 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
 
   private static void prepareSettingsForExecution(
     @NotNull GradleExecutionSettings settings,
-    @NotNull GradleExecutionContext context
+    @NotNull GradleTaskExecutionContext context
   ) {
-    setupDebuggerProxy(context, settings);
+    setupDebuggerProxy(context.getExecutionContext(), settings);
     setupGradleScriptDebugging(settings);
     setupDebuggerDispatchPort(settings);
     setupBuiltInTestEvents(settings, context);
 
     configureTasks(settings, context);
 
-    for (GradleBuildParticipant buildParticipant : context.getSettings().getExecutionWorkspace().getBuildParticipants()) {
+    for (GradleBuildParticipant buildParticipant : settings.getExecutionWorkspace().getBuildParticipants()) {
       settings.withArguments(GradleConstants.INCLUDE_BUILD_CMD_OPTION, buildParticipant.getProjectPath());
     }
     prepareTaskState(settings, context);
@@ -158,7 +141,7 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
 
   private static void executeTasks(
     @NotNull ProjectConnection connection,
-    @NotNull GradleExecutionContextImpl context
+    @NotNull GradleTaskExecutionContextImpl context
   ) {
     if (Registry.is("gradle.report.recently.saved.paths")) {
       ApplicationManager.getApplication()
@@ -168,22 +151,23 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
 
     if (isApplicableTestLauncher(context)) {
       var operation = connection.newTestLauncher();
-      GradleExecutionHelper.prepareForExecution(operation, context);
+      GradleExecutionHelper.prepareForExecution(operation, context.getExecutionContext());
       operation.run();
     }
     else {
       var operation = connection.newBuild();
-      GradleExecutionHelper.prepareForExecution(operation, context);
+      GradleExecutionHelper.prepareForExecution(operation, context.getExecutionContext());
       operation.run();
     }
   }
 
-  private static boolean isApplicableTestLauncher(@NotNull GradleExecutionContext context) {
+  private static boolean isApplicableTestLauncher(@NotNull GradleTaskExecutionContext context) {
     if (!Registry.is("gradle.testLauncherAPI.enabled")) {
       LOG.debug("TestLauncher isn't applicable: disabled by registry");
       return false;
     }
-    var settings = context.getSettings();
+    var executionContext = context.getExecutionContext();
+    var settings = executionContext.getSettings();
     if (ExternalSystemExecutionAware.hasTargetEnvironmentConfiguration(settings)) {
       LOG.debug("TestLauncher isn't applicable: unsupported execution with remote target");
       return false;
@@ -192,7 +176,7 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
       LOG.debug("TestLauncher isn't applicable: RC doesn't expect task rerun");
       return false;
     }
-    var gradleVersion = context.getGradleVersion();
+    var gradleVersion = executionContext.getGradleVersion();
     if (GradleVersionUtil.isGradleOlderThan(gradleVersion, "8.3")) {
       LOG.debug("TestLauncher isn't applicable: unsupported Gradle version: " + gradleVersion);
       return false;
@@ -275,7 +259,7 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
 
   private static void prepareTaskState(
     @NotNull GradleExecutionSettings settings,
-    @NotNull GradleExecutionContext context
+    @NotNull GradleTaskExecutionContext context
   ) {
     if (ExternalSystemExecutionAware.hasTargetEnvironmentConfiguration(settings)) return; // Prepared by TargetBuildLauncher.
 
@@ -316,56 +300,24 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
     return false;
   }
 
-  /**
-   * @deprecated Use {@link ExternalSystemUtil#runTask} instead
-   */
-  @Deprecated
-  public static void appendInitScriptArgument(
-    @NotNull List<String> taskNames,
-    @Nullable String jvmParametersSetup,
-    @NotNull GradleExecutionSettings settings
-  ) {
-    var id = ExternalSystemTaskId.create(GradleConstants.SYSTEM_ID, ExternalSystemTaskType.EXECUTE_TASK, "");
-    settings.setTasks(taskNames);
-    settings.setJvmParameters(jvmParametersSetup);
-    configureTasks("", id, settings, null);
-  }
-
   @ApiStatus.Internal
   public static void configureTasks(
     @NotNull GradleExecutionSettings settings,
-    @NotNull GradleExecutionContext context
-  ) {
-    configureTasks(context.getProjectPath(), context.getTaskId(), settings, context.getGradleVersion());
-  }
-
-  @ApiStatus.Internal
-  public static void configureTasks(
-    @NotNull String projectPath,
-    @NotNull ExternalSystemTaskId id,
-    @NotNull GradleExecutionSettings settings,
-    @Nullable GradleVersion gradleVersion
+    @NotNull GradleTaskExecutionContext context
   ) {
     GradleTaskManagerExtension.EP_NAME.forEachExtensionSafe(it -> {
-      it.configureTasks(projectPath, id, settings, gradleVersion);
+      it.configureTasks(settings, context);
     });
 
     final String initScript = settings.getUserData(INIT_SCRIPT_KEY);
+    final String initScriptPrefix = settings.getUserData(INIT_SCRIPT_PREFIX_KEY);
     if (StringUtil.isNotEmpty(initScript)) {
-      var initScriptPrefix = StringUtil.notNullize(settings.getUserData(INIT_SCRIPT_PREFIX_KEY), "ijmiscinit");
-      var initScriptPath = GradleInitScriptUtil.createInitScript(initScriptPrefix, initScript);
-      settings.withArguments(GradleConstants.INIT_SCRIPT_CMD_OPTION, initScriptPath.toString());
+      settings.addInitScript(StringUtil.notNullize(initScriptPrefix, DEFAULT_INIT_SCRIPT_NAME), initScript);
     }
 
     final Collection<VersionSpecificInitScript> scripts = settings.getUserData(VERSION_SPECIFIC_SCRIPTS_KEY);
-    if (gradleVersion != null && scripts != null) {
-      for (var script : scripts) {
-        if (script.isApplicableTo(gradleVersion) && StringUtil.isNotEmpty(script.getScript())) {
-          var initScriptPrefix = StringUtil.notNullize(script.getFilePrefix(), "ijverspecinit");
-          var initScriptPath = GradleInitScriptUtil.createInitScript(initScriptPrefix, script.getScript());
-          settings.withArguments(GradleConstants.INIT_SCRIPT_CMD_OPTION, initScriptPath.toString());
-        }
-      }
+    if (scripts != null) {
+      settings.addInitScript(context.getExecutionContext().getGradleVersion(), scripts);
     }
 
     if (settings.getArguments().contains(GradleConstants.INIT_SCRIPT_CMD_OPTION)) {
@@ -407,76 +359,10 @@ public class GradleTaskManager implements ExternalSystemTaskManager<GradleExecut
 
   private static void setupBuiltInTestEvents(
     @NotNull GradleExecutionSettings settings,
-    @NotNull GradleExecutionContext context
+    @NotNull GradleTaskExecutionContext context
   ) {
-    if (GradleVersionUtil.isGradleAtLeast(context.getGradleVersion(), "7.6")) {
+    if (GradleVersionUtil.isGradleAtLeast(context.getExecutionContext().getGradleVersion(), "7.6")) {
       settings.setBuiltInTestEventsUsed(true);
     }
-  }
-
-  /**
-   * @deprecated Use {@link ExternalSystemUtil#runTask(TaskExecutionSpec)} directly.
-   */
-  @Deprecated(forRemoval = true)
-  public static void runCustomTaskScript(@NotNull Project project,
-                                   @NotNull @Nls String executionName,
-                                   @NotNull String projectPath,
-                                   @NotNull String gradlePath,
-                                   @NotNull ProgressExecutionMode progressExecutionMode,
-                                   @Nullable TaskCallback callback,
-                                   @NotNull String initScript,
-                                   @NotNull String taskName) {
-    UserDataHolderBase userData = new UserDataHolderBase();
-    userData.putUserData(INIT_SCRIPT_KEY, initScript);
-    userData.putUserData(ExternalSystemRunConfiguration.PROGRESS_LISTENER_KEY, SyncViewManager.class);
-
-    String gradleVmOptions = GradleSettings.getInstance(project).getGradleVmOptions();
-    ExternalSystemTaskExecutionSettings settings = new ExternalSystemTaskExecutionSettings();
-    settings.setExecutionName(executionName);
-    settings.setExternalProjectPath(projectPath);
-    String taskPrefix = gradlePath.endsWith(":") ? gradlePath : gradlePath + ':';
-    settings.setTaskNames(Collections.singletonList(taskPrefix + taskName));
-    settings.setVmOptions(gradleVmOptions);
-    settings.setExternalSystemIdString(GradleConstants.SYSTEM_ID.getId());
-    ExternalSystemUtil.runTask(settings, DefaultRunExecutor.EXECUTOR_ID, project, GradleConstants.SYSTEM_ID, callback,
-                               progressExecutionMode, false, userData);
-  }
-
-  /**
-   * @deprecated Use {@link ExternalSystemUtil#runTask(TaskExecutionSpec)} directly.
-   */
-  @Deprecated(forRemoval = true)
-  public static void runCustomTask(@NotNull Project project,
-                                   @NotNull @Nls String executionName,
-                                   @NotNull Class<? extends Task> taskClass,
-                                   @NotNull String projectPath,
-                                   @NotNull String gradlePath,
-                                   @Nullable String taskConfiguration,
-                                   @NotNull ProgressExecutionMode progressExecutionMode,
-                                   @Nullable TaskCallback callback,
-                                   @NotNull Set<Class<?>> toolingExtensionClasses) {
-    String taskName = taskClass.getSimpleName();
-    String taskType = taskClass.getName();
-    Set<Class<?>> tools = new HashSet<>(toolingExtensionClasses);
-    tools.add(taskClass);
-    tools.add(GsonBuilder.class);
-    String initScript = GradleInitScriptUtil.loadTaskInitScript(gradlePath, taskName, taskType, tools, taskConfiguration);
-    runCustomTaskScript(project, executionName, projectPath, gradlePath, progressExecutionMode, callback, initScript, taskName);
-  }
-
-  /**
-   * @deprecated Use {@link ExternalSystemUtil#runTask(TaskExecutionSpec)} directly.
-   */
-  @Deprecated(forRemoval = true)
-  public static void runCustomTask(@NotNull Project project,
-                                   @NotNull @Nls String executionName,
-                                   @NotNull Class<? extends Task> taskClass,
-                                   @NotNull String projectPath,
-                                   @NotNull String gradlePath,
-                                   @Nullable String taskConfiguration,
-                                   @NotNull ProgressExecutionMode progressExecutionMode,
-                                   @Nullable TaskCallback callback) {
-    runCustomTask(project, executionName, taskClass, projectPath, gradlePath, taskConfiguration, progressExecutionMode, callback,
-                  new HashSet<>());
   }
 }

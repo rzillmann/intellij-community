@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.progress.impl
 
 import com.intellij.codeWithMe.ClientId
@@ -6,6 +6,7 @@ import com.intellij.concurrency.resetThreadContext
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.consumeUnrelatedEvent
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.UI
@@ -15,11 +16,13 @@ import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.impl.JobProvider
 import com.intellij.openapi.application.impl.inModalContext
 import com.intellij.openapi.application.isModalAwareContext
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.progress.CeProcessCanceledException
 import com.intellij.openapi.progress.CoroutineSuspenderElementKey
 import com.intellij.openapi.progress.CoroutineSuspenderImpl
+import com.intellij.openapi.progress.LockParallelizationSharingPolicy
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressIndicatorModel
@@ -35,34 +38,31 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.impl.DialogWrapperPeerImpl.isHeadlessEnv
 import com.intellij.openapi.util.EmptyRunnable
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsContexts.ModalProgressTitle
 import com.intellij.openapi.util.NlsContexts.ProgressTitle
-import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.wm.ex.IdeFrameEx
 import com.intellij.openapi.wm.ex.ProgressIndicatorEx
 import com.intellij.openapi.wm.ex.WindowManagerEx
 import com.intellij.openapi.wm.impl.status.IdeStatusBarImpl
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager
+import com.intellij.platform.ide.progress.BackgroundTaskOwner
 import com.intellij.platform.ide.progress.CancellableTaskCancellation
 import com.intellij.platform.ide.progress.ComponentModalTaskOwner
 import com.intellij.platform.ide.progress.GuessModalTaskOwner
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.ProjectModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
-import com.intellij.platform.ide.progress.TaskInfoEntity
-import com.intellij.platform.ide.progress.TaskManager
+import com.intellij.platform.ide.progress.TaskHandle
 import com.intellij.platform.ide.progress.TaskStatus
 import com.intellij.platform.ide.progress.TaskStorage
 import com.intellij.platform.ide.progress.TaskSupport
-import com.intellij.platform.ide.progress.statuses
 import com.intellij.platform.ide.progress.suspender.TaskSuspender
 import com.intellij.platform.ide.progress.suspender.TaskSuspenderElementKey
 import com.intellij.platform.ide.progress.suspender.TaskSuspenderImpl
 import com.intellij.platform.ide.progress.suspender.TaskSuspenderState
 import com.intellij.platform.ide.progress.suspender.TaskSuspension
 import com.intellij.platform.ide.progress.suspender.asContextElement
-import com.intellij.platform.kernel.withKernel
+import com.intellij.platform.ide.progress.untilRemoved
 import com.intellij.platform.util.coroutines.flow.throttle
 import com.intellij.platform.util.progress.ProgressPipe
 import com.intellij.platform.util.progress.ProgressState
@@ -72,11 +72,36 @@ import com.intellij.util.AwaitCancellationAndInvoke
 import com.intellij.util.application
 import com.intellij.util.awaitCancellationAndInvoke
 import com.intellij.util.ui.RawSwingDispatcher
-import fleet.kernel.rete.collect
-import fleet.kernel.rete.filter
-import fleet.kernel.tryWithEntities
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.Nls
 import java.awt.AWTEvent
@@ -89,9 +114,7 @@ import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.coroutineContext
-
-internal val isRhizomeProgressModelEnabled
-  get() = Registry.`is`("rhizome.progress.model")
+import kotlin.time.Duration.Companion.milliseconds
 
 private val LOG = logger<PlatformTaskSupport>()
 
@@ -123,20 +146,20 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
   }
 
   override suspend fun <T> withBackgroundProgressInternal(
-    project: Project,
+    owner: BackgroundTaskOwner,
     title: @ProgressTitle String,
     cancellation: TaskCancellation,
     suspender: TaskSuspender?,
     visibleInStatusBar: Boolean,
     action: suspend CoroutineScope.() -> T,
   ): T = coroutineScope {
-    LOG.trace { "Task received: title=$title, project=$project" }
+    LOG.trace { "Task received: title=$title, owner=$owner" }
 
     val taskSuspender = retrieveSuspender(suspender)
     val pipe = cs.createProgressPipe()
 
     val taskContext = currentCoroutineContext()
-    val taskInfoEntityJob = cs.createTaskInfoEntity(project, title, cancellation, taskSuspender, visibleInStatusBar, taskContext, pipe)
+    val storedTaskJob = cs.storeTask(owner, title, cancellation, taskSuspender, visibleInStatusBar, taskContext, pipe)
 
     try {
       taskSuspender?.attachTask()
@@ -147,7 +170,7 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
     finally {
       LOG.trace { "Task finished: title=$title" }
       taskSuspender?.detachTask()
-      taskInfoEntityJob.cancel()
+      storedTaskJob.cancel()
     }
   }
 
@@ -159,9 +182,9 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
     }
   }
 
-  private fun CoroutineScope.createTaskInfoEntity(
-    project: Project,
-    title: String,
+  private fun CoroutineScope.storeTask(
+    owner: BackgroundTaskOwner,
+    title: @ProgressTitle String,
     cancellation: TaskCancellation,
     suspender: TaskSuspender?,
     visibleInStatusBar: Boolean,
@@ -170,57 +193,44 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
   ): Job = launch {
     val taskStorage = TaskStorage.getInstance()
 
-    val taskInfoEntity = taskStorage.addTask(project, title, cancellation, suspender.getSuspendableInfo(), visibleInStatusBar) ?: return@launch
-    val entityId = taskInfoEntity.eid
-    LOG.trace { "Task added to storage: entityId=$entityId, title=$title" }
+    val task = taskStorage.addTask(owner, title, cancellation, suspender.getSuspendableInfo(), visibleInStatusBar)
+    LOG.trace { "Task added to storage: $task" }
 
     try {
-      subscribeToTask(taskInfoEntity, taskContext, suspender, pipe)
+      subscribeToTask(task, taskContext, suspender, pipe)
     }
     finally {
-      withContext(NonCancellable) {
-        taskStorage.removeTask(taskInfoEntity)
-        LOG.trace { "Task removed from storage: entityId=$entityId, title=$title" }
-      }
+      taskStorage.removeTask(task)
+      LOG.trace { "Task removed from storage: $task" }
     }
   }
 
   private suspend fun subscribeToTask(
-    taskInfo: TaskInfoEntity,
+    task: TaskHandle,
     taskContext: CoroutineContext,
     taskSuspender: TaskSuspender?,
     pipe: ProgressPipe,
   ) {
-    coroutineScope {
-      withKernel {
-        tryWithEntities(taskInfo) {
-          subscribeToTaskCancellation(taskInfo, taskContext)
-          subscribeToTaskSuspensionChanges(taskInfo, taskSuspender)
-          subscribeToTaskUpdates(taskInfo, pipe)
-        }
-      }
+    task.untilRemoved {
+      subscribeToTaskCancellation(task, taskContext)
+      subscribeToTaskSuspensionChanges(task, taskSuspender)
+      subscribeToTaskUpdates(task, pipe)
     }
   }
 
   private fun CoroutineScope.subscribeToTaskCancellation(
-    taskInfo: TaskInfoEntity,
+    task: TaskHandle,
     context: CoroutineContext,
   ) {
-    val title = taskInfo.title
-    val entityId = taskInfo.eid
-
     launch {
-      taskInfo.statuses
-        .filter { it is TaskStatus.Canceled }
-        .collect {
-          LOG.trace { "Task was cancelled, entityId=$entityId, title=$title" }
-          context.cancel()
-        }
+      task.status.first { it is TaskStatus.Canceled }
+      LOG.trace { "Task was cancelled: $task" }
+      context.cancel()
     }
   }
 
   private fun CoroutineScope.subscribeToTaskSuspensionChanges(
-    taskInfo: TaskInfoEntity,
+    task: TaskHandle,
     taskSuspender: TaskSuspender?,
   ) {
     if (taskSuspender == null) return
@@ -228,57 +238,52 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
     // Task suspension is not going to change, we can subscribe directly to statuses
     @Suppress("DEPRECATION")
     if (taskSuspender !is BridgeTaskSuspender) {
-      subscribeToTaskStatus(taskInfo, taskSuspender)
+      subscribeToTaskStatus(task, taskSuspender)
       return
     }
 
-    val title = taskInfo.title
-    val entityId = taskInfo.eid
     val taskStorage = TaskStorage.getInstance()
     launch {
       taskSuspender.isSuspendable.collectLatest { suspension ->
-        LOG.trace { "Task suspension changed to $suspension, entityId=$entityId, title=$title" }
+        LOG.trace { "Task suspension changed to $suspension: $task" }
 
-        taskStorage.updateTask(taskInfo) {
-          taskInfo[TaskInfoEntity.TaskSuspensionType] = suspension
-        }
+        task.suspension.value = suspension
 
         if (suspension is TaskSuspension.Suspendable) {
           // Ensure that subscribeToTaskStatus is canceled when we receive a new isSuspendable value
           coroutineScope {
-            subscribeToTaskStatus(taskInfo, taskSuspender)
+            subscribeToTaskStatus(task, taskSuspender)
           }
         } else {
           // Set status to Active in case the task was paused when isSuspendable changed
-          TaskManager.resumeTask(taskInfo, TaskStatus.Source.SYSTEM)
+          taskStorage.setStatus(task, TaskStatus.Running(TaskStatus.Source.SYSTEM))
         }
       }
     }
   }
 
   private fun CoroutineScope.subscribeToTaskStatus(
-    taskInfo: TaskInfoEntity,
+    task: TaskHandle,
     taskSuspender: TaskSuspender?,
   ) {
-    val title = taskInfo.title
-    val entityId = taskInfo.eid
+    val taskStorage = TaskStorage.getInstance()
 
     launch {
       taskSuspender?.state?.collectLatest { state ->
-        LOG.trace { "Task suspender state changed to $state, entityId=$entityId, title=$title" }
+        LOG.trace { "Task suspender state changed to $state: $task" }
         when (state) {
-          TaskSuspenderState.Active -> TaskManager.resumeTask(taskInfo, TaskStatus.Source.SYSTEM)
-          is TaskSuspenderState.Paused -> TaskManager.pauseTask(taskInfo, state.suspendedReason, TaskStatus.Source.SYSTEM)
+          TaskSuspenderState.Active -> taskStorage.setStatus(task, TaskStatus.Running(TaskStatus.Source.SYSTEM))
+          is TaskSuspenderState.Paused -> taskStorage.setStatus(task, TaskStatus.Paused(state.suspendedReason, TaskStatus.Source.SYSTEM))
         }
       }
     }
 
     launch {
       // We shouldn't process events generated by TaskSuspender to avoid infinite update cycles
-      taskInfo.statuses
+      task.status
         .filter { it.source != TaskStatus.Source.SYSTEM }
         .collect { status ->
-          LOG.trace { "Task status changed to $status, entityId=$entityId, title=$title" }
+          LOG.trace { "Task status changed to $status: $task" }
           when (status) {
             is TaskStatus.Running -> taskSuspender?.resume()
             is TaskStatus.Paused -> taskSuspender?.pause(status.reason)
@@ -288,13 +293,10 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
     }
   }
 
-  private fun CoroutineScope.subscribeToTaskUpdates(taskInfo: TaskInfoEntity, pipe: ProgressPipe) {
-    val taskStorage = TaskStorage.getInstance()
+  private fun CoroutineScope.subscribeToTaskUpdates(task: TaskHandle, pipe: ProgressPipe) {
     launch {
       pipe.progressUpdates().collect { state ->
-        taskStorage.updateTask(taskInfo) {
-          taskInfo[TaskInfoEntity.ProgressStateType] = state
-        }
+        task.progress.value = state
       }
     }
   }
@@ -364,7 +366,6 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
     }
   }
 
-  @OptIn(IntellijInternalApi::class)
   private fun <T> CoroutineScope.runWithModalProgressBlockingInternal(
     dispatcher: CoroutineDispatcher?,
     descriptor: ModalIndicatorDescriptor,
@@ -375,7 +376,11 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
       val dispatcherCtx = dispatcher ?: EmptyCoroutineContext
       val modalityContext = newModalityState.asContextElement()
       val pipe = cs.createProgressPipe()
-      val (permitCtx, cleanup) = getLockPermitContext(true)
+      val (permitCtx, cleanup) = if (ApplicationManager.getApplication().isWriteAccessAllowed) {
+        runReadActionBlocking { getLockPermitContext(LockParallelizationSharingPolicy.SHARING_CHECK_TOPMOST_RA) }
+      } else {
+        getLockPermitContext(LockParallelizationSharingPolicy.SHARING_NO_CHECK_TOPMOST_RA)
+      }
       val taskJob = async(dispatcherCtx + modalityContext + permitCtx) {
         progressStarted(descriptor.title, descriptor.cancellation, pipe.progressUpdates())
         // an unhandled exception in `async` can kill the entire computation tree
@@ -420,14 +425,14 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
  */
 @Suppress("INVISIBLE_REFERENCE")
 private inline fun <T> resetThreadLocalEventLoop(action: () -> T): T {//
-  val existingEventLoop = ThreadLocalEventLoop.currentOrNull()
-  ThreadLocalEventLoop.resetEventLoop()
+  val existingEventLoop = kotlinx.coroutines.ThreadLocalEventLoop.currentOrNull()
+  kotlinx.coroutines.ThreadLocalEventLoop.resetEventLoop()
   try {
     return action()
   }
   finally {
     if (existingEventLoop != null) {
-      ThreadLocalEventLoop.setEventLoop(existingEventLoop)
+      kotlinx.coroutines.ThreadLocalEventLoop.setEventLoop(existingEventLoop)
     }
   }
 }
@@ -460,13 +465,16 @@ private val progressManagerTracer by lazy {
   TelemetryManager.getInstance().getSimpleTracer(ProgressManagerScope)
 }
 
+/**
+ * @param project the project whose frame shows the indicator, or null for the last focused frame
+ */
 internal fun CoroutineScope.showIndicator(
-  project: Project,
+  project: Project?,
   progressModel: ProgressModel,
   stateFlow: Flow<ProgressState>,
 ): Job {
   return launch(Dispatchers.Default) {
-    delay(ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS)
+    delay(ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS.milliseconds)
     withContext(progressManagerTracer.span("Progress: ${progressModel.title}")) {
       withContext(Dispatchers.UI + ModalityState.any().asContextElement()) {
         val taskInfo = taskInfo(progressModel.title, progressModel.cancellation)
@@ -534,7 +542,7 @@ suspend fun ProgressIndicatorEx.updateFromFlow(updates: Flow<ProgressState>): No
   error("collect call must be cancelled")
 }
 
-private fun showIndicatorInUI(project: Project, taskInfo: TaskInfo, progressModel: ProgressModel): Boolean {
+private fun showIndicatorInUI(project: Project?, taskInfo: TaskInfo, progressModel: ProgressModel): Boolean {
   val frameEx: IdeFrameEx = WindowManagerEx.getInstanceEx().findFrameHelper(project) ?: return false
   val statusBar = frameEx.statusBar as? IdeStatusBarImpl ?: return false
   statusBar.addProgressImpl(progressModel, taskInfo)

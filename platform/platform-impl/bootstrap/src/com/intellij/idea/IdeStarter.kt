@@ -1,7 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.idea
 
-import com.intellij.accessibility.enableScreenReaderSupportIfNeeded
+import com.intellij.accessibility.AccessibilityUtils
 import com.intellij.diagnostic.EdtLockLoadMonitorService
 import com.intellij.diagnostic.LoadingState
 import com.intellij.diagnostic.PerformanceWatcher
@@ -12,7 +12,6 @@ import com.intellij.ide.ProtocolHandler
 import com.intellij.ide.RecentProjectsManager
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.lightEdit.LightEditService
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.ui.IconDbMaintainer
 import com.intellij.internal.inspector.UiInspectorUtil
 import com.intellij.openapi.actionSystem.ActionManager
@@ -28,7 +27,6 @@ import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.registry.RegistryManager
@@ -38,9 +36,11 @@ import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
 import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer
+import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.recordStartupSpan
+import com.intellij.ui.AppUIUtil
 import com.intellij.ui.mac.touchbar.TouchbarSupport
-import com.intellij.ui.updateAppWindowIcon
 import com.intellij.util.io.URLUtil.SCHEME_SEPARATOR
+import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
@@ -54,6 +54,7 @@ import java.nio.file.Path
 import javax.swing.JOptionPane
 
 open class IdeStarter : ModernApplicationStarter() {
+  @ApiStatus.Internal
   companion object {
     private var filesToLoad: List<Path> = emptyList()
     private var uriToOpen: String? = null
@@ -70,7 +71,6 @@ open class IdeStarter : ModernApplicationStarter() {
   override val isHeadless: Boolean
     get() = false
 
-  @OptIn(IntellijInternalApi::class)
   override suspend fun start(args: List<String>) {
     coroutineScope {
       if (ApplicationManager.getApplication().isInternal) {
@@ -87,7 +87,7 @@ open class IdeStarter : ModernApplicationStarter() {
       val lifecyclePublisher = app.messageBus.syncPublisher(AppLifecycleListener.TOPIC)
 
       val openProjectBlock: suspend CoroutineScope.() -> Unit = {
-        openProjectIfNeeded(args = args, app = app, coroutineScope = this, publisher = lifecyclePublisher)
+        openProjectIfNeeded(args, app, coroutineScope = this, lifecyclePublisher)
         // update an "open projects" state to whichever projects were decided to be opened in openProjectIfNeeded (=which are open now)
         serviceAsync<RecentProjectsManager>().updateLastProjectPath()
       }
@@ -160,14 +160,16 @@ open class IdeStarter : ModernApplicationStarter() {
         return@span true
       }
 
-      FUSProjectHotStartUpMeasurer.reportWelcomeScreenShown()
+      FUSProjectHotStartUpMeasurer.reportWelcomeScreenIsGoingToBeShown()
 
       val customHandler = findNoProjectStateHandler()
       if (customHandler == null) {
         return@span showWelcomeFrame(publisher)
       }
       else {
+        val openingStart = System.nanoTime()
         customHandler()
+        recordStartupSpan("welcome screen project opening", openingStart, System.nanoTime())
         return@span false
       }
     }
@@ -233,12 +235,13 @@ open class IdeStarter : ModernApplicationStarter() {
 
   private suspend fun processUriParameter(uri: String, lifecyclePublisher: AppLifecycleListener) {
     val result = CommandLineProcessor.processProtocolCommand(uri)
-    if (result.exitCode == ProtocolHandler.PLEASE_QUIT) {
+    val exitCode = result.getExitCode()
+    if (exitCode == ProtocolHandler.PLEASE_QUIT) {
       withContext(Dispatchers.EDT) {
         ApplicationManagerEx.getApplicationEx().exit(false, true)
       }
     }
-    else if (result.exitCode != ProtocolHandler.PLEASE_NO_UI) {
+    else if (exitCode != ProtocolHandler.PLEASE_NO_UI) {
       WelcomeFrame.showIfNoProjectOpened(lifecyclePublisher)
     }
   }
@@ -261,7 +264,7 @@ open class IdeStarter : ModernApplicationStarter() {
       }
 
       val recentProjectManager = serviceAsync<RecentProjectsManager>()
-      val isOpened = (if (recentProjectManager.willReopenProjectOnStart()) recentProjectManager.reopenLastProjectsOnStart() else true)
+      val isOpened = !recentProjectManager.willReopenProjectOnStart() || recentProjectManager.reopenLastProjectsOnStart()
       if (!isOpened) {
         coroutineScope.launch(Dispatchers.EDT) {
           serviceAsync<LightEditService>().showEditorWindow()
@@ -276,28 +279,29 @@ open class IdeStarter : ModernApplicationStarter() {
 private suspend fun loadProjectFromExternalCommandLine(commandLineArgs: List<String>): Project? {
   val result = CommandLineProcessor.processExternalCommandLine(commandLineArgs, currentDirectory = null)
   if (result.hasError) {
+    logger<IdeStarter>().warn(result.getErrorMessage() ?: "Can't process the command line")
     withContext(Dispatchers.EDT) {
-      if (!ApplicationManagerEx.isInIntegrationTest() ||
-          !java.lang.Boolean.parseBoolean(System.getProperty("closeIDESilentlyOnStartupErrorInTests"))) {
+      if (!(ApplicationManagerEx.isInIntegrationTest() && System.getProperty("closeIDESilentlyOnStartupErrorInTests").toBoolean())) {
         result.showError()
       }
-      ApplicationManager.getApplication().exit(true, true, false)
+      if (!AppMode.isRemoteDevHost()) {
+        ApplicationManager.getApplication().exit(true, true, false)
+      }
     }
   }
   return result.project
 }
 
+@OptIn(LowLevelLocalMachineAccess::class)
 private fun postOpenUiTasks(scope: CoroutineScope) {
-  if (PluginManagerCore.isRunningFromSources()) {
-    updateAppWindowIcon(JOptionPane.getRootFrame())
-  }
+  AppUIUtil.updateAppWindowIcon(JOptionPane.getRootFrame())
 
   if (OS.CURRENT == OS.macOS) {
-    scope.launch(CoroutineName("mac touchbar on app init")) {
+    scope.launch(CoroutineName("macOS touchbar on app init")) {
       TouchbarSupport.onApplicationLoaded()
     }
   }
-  else if (OS.CURRENT != OS.Windows && SystemInfo.isJetBrainsJvm) {
+  else if (OS.isGenericUnix() && SystemInfo.isJetBrainsJvm) {
     scope.launch(CoroutineName("input method disabling on Linux")) {
       disableInputMethodsIfPossible()
     }
@@ -320,6 +324,6 @@ private fun postOpenUiTasks(scope: CoroutineScope) {
   }
 
   scope.launch {
-    enableScreenReaderSupportIfNeeded()
+    AccessibilityUtils.enableScreenReaderSupportIfNeeded()
   }
 }

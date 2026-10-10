@@ -10,16 +10,18 @@ import com.intellij.diff.merge.MergeConflictModel
 import com.intellij.diff.merge.MergeRequest
 import com.intellij.diff.merge.MergeResult
 import com.intellij.diff.merge.MergeUtil
-import com.intellij.diff.statistics.MergeAction
+import com.intellij.diff.statistics.FileOpenedFrom
+import com.intellij.diff.statistics.FileOpenedHow
+import com.intellij.diff.statistics.FileOpenedOn
+import com.intellij.diff.statistics.MergeFlow
+import com.intellij.diff.statistics.MergeSide
 import com.intellij.diff.statistics.MergeStatisticsCollector
+import com.intellij.diff.statistics.SideAppliedFrom
 import com.intellij.diff.util.DiffUtil
 import com.intellij.diff.util.Side
-import com.intellij.ide.DataManager
 import com.intellij.ide.util.treeView.TreeState
-import com.intellij.openapi.actionSystem.PlatformDataKeys
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.UiWithModelAccess
-import com.intellij.openapi.command.UndoConfirmationPolicy
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.command.WriteCommandAction.writeCommandAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.getOrHandleException
@@ -53,16 +55,18 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.platform.util.progress.reportSequentialProgress
+import com.intellij.platform.util.progress.withProgressText
 import com.intellij.ui.DoubleClickListener
 import com.intellij.ui.TableSpeedSearch
 import com.intellij.ui.TableUtil
 import com.intellij.ui.UIBundle
-import com.intellij.ui.treeStructure.treetable.DefaultTreeTableExpander
 import com.intellij.ui.treeStructure.treetable.ListTreeTableModelOnColumns
 import com.intellij.ui.treeStructure.treetable.TreeTable
 import com.intellij.ui.treeStructure.treetable.TreeTableModel
 import com.intellij.util.EditSourceOnDoubleClickHandler
 import com.intellij.util.application
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.containers.Convertor
@@ -71,7 +75,6 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.tree.TreeUtil
 import com.intellij.vcsUtil.VcsUtil
-import it.unimi.dsi.fastutil.ints.IntArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.Nls
@@ -112,19 +115,11 @@ open class MultipleFileMergeDialog(
     object : DoubleClickListener() {
       override fun onDoubleClick(event: MouseEvent): Boolean {
         if (EditSourceOnDoubleClickHandler.isToggleEvent(tree, event)) return false
-        showMergeDialog()
-        return true
+        showMergeDialog(FileOpenedFrom.ROW_CLICK)
+        return false
       }
     }.installOn(this)
-  }.also { table ->
-    TableSpeedSearch.installOn(table, Convertor { (it as? VirtualFile)?.name })
-
-    DataManager.registerDataProvider(table) { dataId ->
-      when {
-        PlatformDataKeys.TREE_EXPANDER.`is`(dataId) -> DefaultTreeTableExpander(table)
-        else -> null
-      }
-    }
+    TableSpeedSearch.installOn(this, Convertor { (it as? VirtualFile)?.name })
   }
 
   private var groupByDirectory: Boolean = false
@@ -140,23 +135,30 @@ open class MultipleFileMergeDialog(
   private val iterativeDataHolder =
     if (MergeConflictIterativeResolution.isEnabled()) MergeConflictIterativeDataHolder(project, disposable) else null
 
+  /** Which flow this dialog runs, reported on every merge statistics event so the two flows can be told apart. */
+  private val mergeFlow: MergeFlow = if (iterativeDataHolder != null) MergeFlow.ITERATIVE else MergeFlow.ONE_SHOT
+
   private var popupCloseListener: ComponentAdapter? = null
+
+  /** How many times each file has been opened in the three-side viewer (1 on the first open). */
+  private val fileOpenCounts = mutableMapOf<VirtualFile, Int>()
 
   private val mergeFlowDelegate: MergeFlowDelegate = if (project != null && iterativeDataHolder != null) IterativeMergeFlowDelegate(
     project = project,
+    iterativeDataHolder = iterativeDataHolder,
     table = table,
     columnNames = columns.map { it.name },
-    files = files,
     mergeDialogCustomizer = mergeDialogCustomizer,
     rootPane = rootPane,
+    files = files,
     onClose = ::doCancelAction,
+    onAcceptAndFinish = ::acceptAndFinish,
     acceptForResolution = ::acceptForResolution,
     showMergeDialog = ::showMergeDialog,
     toggleGroupByDirectory = ::toggleGroupByDirectory,
     getGroupByDirectory = { groupByDirectory },
-    iterativeDataHolder = iterativeDataHolder,
     resolveAutomatically = { resolveAutomatically(project, iterativeDataHolder) },
-    updateTable = ::updateModelFromFiles
+    updateTable = ::updateModelFromFiles,
   )
   else OneShotMergeFlowDelegate(
     project = project,
@@ -193,6 +195,7 @@ open class MultipleFileMergeDialog(
     val haveUnacceptableFiles = selectedFiles.any { mergeSession != null && mergeSession !is MergeSessionEx && !mergeSession.canMerge(it) }
 
     mergeFlowDelegate.onTreeChanged(selectedFiles,
+                                    processedFiles = processedFiles,
                                     unmergeableFileSelected = haveUnmergeableFiles,
                                     unacceptableFileSelected = haveUnacceptableFiles)
   }
@@ -226,6 +229,37 @@ open class MultipleFileMergeDialog(
     project?.unblockReloadingProjectOnExternalChanges()
     SwingUtilities.getWindowAncestor(rootPane)?.removeComponentListener(popupCloseListener)
     super.dispose()
+    revertAbandonedDocuments()
+  }
+
+  /**
+   * Opening the three-side viewer replaces each opened file's document with the merge base (that is what
+   * makes the result editable). For files the user did not finish - still unresolved, so never saved or
+   * marked processed - that base is left unsaved in the document and would be flushed to disk after the
+   * dialog closes (e.g. by the VFS refresh in GitConflictResolver), destroying the conflict. Reload their
+   * on-disk content so any later flush is a no-op. Files that were saved ("Save and Close" or finished)
+   * are already in sync with disk and are skipped. Runs after `super.dispose()` so the models - and their
+   * document listeners - are already gone and cannot react to the reload.
+   *
+   * IJPL-251324 Merge Revisions viewer: cancelling overwrites the conflicted file and marks it resolved
+   */
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  private fun revertAbandonedDocuments() {
+    val fileDocumentManager = FileDocumentManager.getInstance()
+    for (file in unresolvedFiles) {
+      val document = fileDocumentManager.getCachedDocument(file) ?: continue
+      if (fileDocumentManager.isDocumentUnsaved(document)) {
+        fileDocumentManager.reloadFromDisk(document)
+      }
+    }
+  }
+
+  private fun getModalTaskOwner(): ModalTaskOwner {
+    val pane = rootPane
+    if (pane != null) return ModalTaskOwner.component(pane)
+    val proj = project
+    if (proj != null) return ModalTaskOwner.project(proj)
+    return ModalTaskOwner.guess()
   }
 
   @NonNls
@@ -239,107 +273,123 @@ open class MultipleFileMergeDialog(
 
   @Throws(ProcessCanceledException::class)
   @RequiresBlockingContext
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun resolveAutomatically(
     project: Project,
     iterativeDataHolder: MergeConflictIterativeDataHolder,
   ) {
-    val files = getUnresolvedFiles()
+    // Resolve in the order shown in the table, makes the UX a bit better
+    val files = getUnresolvedFiles().sortedWith(fileComparator)
     if (files.isEmpty()) return
     if (!beforeResolve(files)) return
 
     runWithErrorHandling {
-      val requests = createMergeRequests(files, callback = null)
-      for (i in files.indices) {
-        val file = files[i]
-        val request = requests[i]
-        val model = runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                                 VcsBundle.message("multiple.file.merge.dialog.progress.title.loading.revisions")) {
-          iterativeDataHolder.prepareModelIfSupported(file, request)
-        } ?: continue
-        model.resolveAllChangesAutomatically()
+      runWithModalProgressBlocking(getModalTaskOwner(),
+                                   "") {
+        withProgressText(VcsBundle.message("multiple.file.merge.modal.progress.title.resolving.conflicts")) {
+          reportSequentialProgress(files.size) { reporter ->
+            for ((index, file) in files.withIndex()) {
+              reporter.itemStep(VcsBundle.message("multiple.file.merge.modal.progress.resolving.file", index + 1, files.size)) {
+                val request = mergeRequestBuilder(file).build().getOrNull() ?: return@itemStep
+                val model = iterativeDataHolder.prepareModelIfSupported(file, request) ?: return@itemStep
 
-        saveDocument(file)
-        checkMarkModifiedProject(project, file)
+                edtWriteAction {
+                  if (model.resolveAllChangesAutomatically()) {
+                    saveDocument(file)
+                    checkMarkModifiedProject(project, file)
+                  }
+                  updateModelFromFiles()
+                }
+              }
+            }
+          }
+        }
       }
     }
     updateTree(SetDefaultTreeStateStrategy())
-    updateModelFromFiles()
   }
 
-  private fun acceptForResolution(resolution: MergeSession.Resolution, files: List<VirtualFile> = table.selectedFiles) {
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  private fun acceptForResolution(resolution: MergeSession.Resolution, from: SideAppliedFrom) {
     assert(resolution.yoursOrTheirs())
-    val (binaryFiles, textFiles) = files.partition(mergeProvider::isBinary)
-    acceptRevision(resolution, binaryFiles)
+    val files = table.selectedFiles
+    val side = if (resolution == MergeSession.Resolution.AcceptedYours) MergeSide.LEFT else MergeSide.RIGHT
+    MergeStatisticsCollector.logSideAppliedOnTable(project, side, from, files.size, mergeFlow)
+    runWithErrorHandling {
+      runWithModalProgressBlocking(getModalTaskOwner(),
+                                   VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
+        val (binaryFiles, textFiles) = files.partition(mergeProvider::isBinary)
+        acceptRevision(resolution, binaryFiles)
 
-    if (iterativeDataHolder == null) {
-      acceptRevision(resolution, textFiles)
-    }
-    else {
-      // Need to make sure that the iterative is actually possible for that given request
-      runWithErrorHandling {
-        val filesWithMergeModels = runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                                                VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
-          val requests = withContext(Dispatchers.EDT) { createMergeRequests(files, callback = null) }
-          val result = ArrayList<Pair<VirtualFile, MergeConflictModel?>>(files.size)
-          for (i in files.indices) {
-            val file = files[i]
-            val request = requests[i]
-            result.add(file to iterativeDataHolder.prepareModelIfSupported(file, request))
-          }
-          result
-        }
-        val iterativeFilesWithModel = filesWithMergeModels.mapNotNull { (file, model) -> model?.let { file to it } }
-        val normalFiles = filesWithMergeModels.filter { (_, model) -> model == null }.map { it.first }
-
-        acceptRevisionForIterativeResolution(iterativeFilesWithModel, resolution,  columns[1].name, columns[2].name,)
-        acceptRevision(resolution, normalFiles)
-      }
-    }
-  }
-
-  private fun acceptRevision(resolution: MergeSession.Resolution, files: List<VirtualFile>) {
-    if (files.isEmpty()) return
-    val side = if (resolution == MergeSession.Resolution.AcceptedYours) MergeAction.LEFT else MergeAction.RIGHT
-    MergeStatisticsCollector.logButtonClickOnTable(project, side)
-
-    runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                 VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
-      if (!beforeResolve(files)) {
-        return@runWithModalProgressBlocking
-      }
-
-      runCatching {
-        if (mergeSession is MergeSessionEx) {
-          mergeSession.acceptFilesRevisions(files, resolution)
-          for (file in files) {
-            checkMarkModifiedProject(project, file)
-          }
-
-          markFilesProcessed(files, resolution)
+        if (iterativeDataHolder == null) {
+          acceptRevision(resolution, textFiles)
         }
         else {
-          for (file in files) {
-            val data = mergeProvider.loadRevisions(file)
-            withContext(Dispatchers.UiWithModelAccess) {
-              resolveFileViaContent(file, resolution, data)
+          val iterativeFilesWithModels = mutableListOf<Pair<VirtualFile, MergeConflictModel>>()
+          val nonIterativeFiles = mutableListOf<VirtualFile>()
+          for (file in textFiles) {
+            // A file the iterative resolution cannot take (too big to load or to diff) falls back to the
+            // content resolution, which opens no viewer.
+            val request = mergeRequestBuilder(file).build().getOrNull()
+            val model = request?.let { iterativeDataHolder.prepareModelIfSupported(file, it) }
+            if (model != null) {
+              iterativeFilesWithModels.add(file to model)
             }
-            checkMarkModifiedProject(project, file)
-            markFileProcessed(file, resolution)
+            else {
+              nonIterativeFiles.add(file)
+            }
           }
-        }
-      }.getOrHandleException {
-        withContext(Dispatchers.UiWithModelAccess) {
-          Messages.showErrorDialog(contentPanel, VcsBundle.message(
-            "multiple.file.merge.dialog.message.error.saving.merged.data",
-            it.message))
+
+          val (yoursLabel, theirsLabel) = MergeUIUtil.getYoursAndTheirsLabes(columns)
+          withContext(Dispatchers.UiWithModelAccess) {
+            acceptRevisionForIterativeResolution(iterativeFilesWithModels, resolution, yoursLabel, theirsLabel)
+          }
+          acceptRevision(resolution, nonIterativeFiles)
         }
       }
     }
-
-    updateModelFromFiles()
   }
 
+  private suspend fun acceptRevision(resolution: MergeSession.Resolution, files: List<VirtualFile>) {
+    if (files.isEmpty()) return
+
+    if (!beforeResolve(files)) {
+      return
+    }
+
+    runCatching {
+      if (mergeSession is MergeSessionEx) {
+        mergeSession.acceptFilesRevisions(files, resolution)
+        for (file in files) {
+          checkMarkModifiedProject(project, file)
+        }
+
+        markFilesProcessed(files, resolution)
+      }
+      else {
+        for (file in files) {
+          val data = mergeProvider.loadRevisions(file)
+          withContext(Dispatchers.UiWithModelAccess) {
+            resolveFileViaContent(file, resolution, data)
+          }
+          checkMarkModifiedProject(project, file)
+          markFileProcessed(file, resolution)
+        }
+      }
+    }.getOrHandleException {
+      withContext(Dispatchers.UiWithModelAccess) {
+        Messages.showErrorDialog(contentPanel, VcsBundle.message(
+          "multiple.file.merge.dialog.message.error.saving.merged.data",
+          it.message))
+      }
+    }
+
+    withContext(Dispatchers.UiWithModelAccess) {
+      updateModelFromFiles()
+    }
+  }
+
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun acceptRevisionForIterativeResolution(
     filesWithModel: List<Pair<VirtualFile, MergeConflictModel>>,
     resolution: MergeSession.Resolution,
@@ -347,7 +397,7 @@ open class MultipleFileMergeDialog(
     theirsLabel: @Nls String,
   ) {
     if (filesWithModel.isEmpty()) return
-    if (filesWithModel.any { (_,model) ->
+    if (filesWithModel.any { (_, model) ->
         model.getResolvedChanges().isNotEmpty()
       }) {
       val confirmed = MessageDialogBuilder
@@ -369,28 +419,19 @@ open class MultipleFileMergeDialog(
   }
 
   @RequiresBlockingContext
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun acceptRevisionForFileIterativeResolution(
     file: VirtualFile,
     mergeConflictModel: MergeConflictModel,
     resolution: MergeSession.Resolution,
   ) {
-
-    val affected = mergeConflictModel.getAllChanges().mapTo(IntArrayList()) { it.index }
-
-    mergeConflictModel.executeMergeCommand(DiffBundle.message("merge.dialog.resolve.conflict.command"), null,
-                                           UndoConfirmationPolicy.DEFAULT,
-                                           true,
-                                           affected) {
-      val side = if (resolution == MergeSession.Resolution.AcceptedTheirs) Side.RIGHT else Side.LEFT
-      mergeConflictModel.resetAllChanges()
-      mergeConflictModel.replaceAllChanges(side)
-    }
+    val side = if (resolution == MergeSession.Resolution.AcceptedTheirs) Side.RIGHT else Side.LEFT
+    mergeConflictModel.acceptRevisionForSide(side)
     saveDocument(file)
     checkMarkModifiedProject(project, file)
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun resolveFileViaContent(file: VirtualFile, resolution: MergeSession.Resolution, data: MergeData) {
     if (!DiffUtil.makeWritable(project, file)) {
       throw IOException(UIBundle.message("file.is.read.only.message.text", file.presentableUrl))
@@ -408,6 +449,9 @@ open class MultipleFileMergeDialog(
     }
   }
 
+  // Under the hood this is calling [com.intellij.dvcs.repo.VcsRepositoryManager.getRepositoryForRoot(com.intellij.openapi.vfs.VirtualFile)]
+  // that needs to be done in a background thread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun markFilesProcessed(files: List<VirtualFile>, resolution: MergeSession.Resolution) {
     unresolvedFiles.removeAll(files)
     if (mergeSession is MergeSessionEx) {
@@ -428,10 +472,12 @@ open class MultipleFileMergeDialog(
     if (project != null) VcsDirtyScopeManager.getInstance(project).filesDirty(files, emptyList())
   }
 
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun markFileProcessed(file: VirtualFile, resolution: MergeSession.Resolution) {
     markFilesProcessed(listOf(file), resolution)
   }
 
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun updateModelFromFiles() {
     if (unresolvedFiles.isEmpty()) {
       doCancelAction()
@@ -443,26 +489,41 @@ open class MultipleFileMergeDialog(
   }
 
   override fun doCancelAction() {
+    MergeStatisticsCollector.logDialogClosed(project, mergeFlow)
+    finishResolution()
+    super.doCancelAction()
+  }
+
+  var shouldFinishMergeAfterClosing: Boolean = false
+    private set
+
+  fun acceptAndFinish() {
+    shouldFinishMergeAfterClosing = true
     finishResolution()
     super.doCancelAction()
   }
 
   private fun finishResolution() {
-    val iterativelyResolved = iterativeDataHolder?.getResolvedFiles() ?: return
-    iterativelyResolved.forEach { file ->
+    val iterativelyResolved =
+      iterativeDataHolder?.getResolvedFilesAndModels() ?: return
+    iterativelyResolved.keys.forEach { file ->
       saveDocument(file)
       checkMarkModifiedProject(project, file)
-
-      runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                   VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
-        markFileProcessed(file, getSessionResolution(MergeResult.RESOLVED))
+    }
+    runWithModalProgressBlocking(getModalTaskOwner(),
+                                 VcsBundle.message("multiple.file.merge.dialog.progress.title.applying.resolutions")) {
+      iterativelyResolved.forEach { (file, model) ->
+        markFileProcessed(file, model.chosenSide.toMergeResolution())
       }
     }
   }
 
   @RequiresBlockingContext
-  @RequiresEdt
-  private fun showMergeDialog() {
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  private fun showMergeDialog(from: FileOpenedFrom) {
+    // Only the files the user explicitly selected count as "intentionally" opened;
+    // the rest are auto-advanced to by the dialog.
+    val selected = table.selectedFiles.toHashSet()
     val files = getFilesToOpen()
     if (files.isEmpty()) return
     if (!beforeResolve(files)) {
@@ -471,7 +532,8 @@ open class MultipleFileMergeDialog(
 
     runWithErrorHandling {
       for (file in files) {
-        val result = showMergeDialogForFile(file)
+        val howOpened = if (file in selected) FileOpenedHow.INTENTIONALLY else FileOpenedHow.AUTOMATICALLY
+        val result = showMergeDialogForFile(file, from, howOpened)
         if (result == MergeResult.CANCEL) return@runWithErrorHandling
       }
     }
@@ -480,33 +542,49 @@ open class MultipleFileMergeDialog(
   }
 
   @RequiresBlockingContext
-  @RequiresEdt
-  private fun showMergeDialogForFile(file: VirtualFile): MergeResult {
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  private fun showMergeDialogForFile(file: VirtualFile, from: FileOpenedFrom, howOpened: FileOpenedHow): MergeResult {
     var mergeResult: MergeResult? = null
-    val request = createMergeRequests(listOf(file)) { result: MergeResult ->
-      mergeResult = result
-      saveDocument(file)
-      checkMarkModifiedProject(project, file)
-      iterativeDataHolder?.getMergeConflictModel(file)?.markReviewed()
-      if (result != MergeResult.CANCEL) {
-        val iterativelyResolved = iterativeDataHolder?.isFileResolved(file) ?: false
-
-        if (!iterativelyResolved) {
-          runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                       VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
-            markFileProcessed(file, getSessionResolution(result))
+    val request = runWithModalProgressBlocking(getModalTaskOwner(),
+                                               VcsBundle.message("multiple.file.merge.dialog.progress.title.loading.revisions")) {
+      mergeRequestBuilder(file).withTitles().withCallback { result: MergeResult ->
+        mergeResult = result
+        val model = iterativeDataHolder?.getMergeConflictModel(file)
+        if (result != MergeResult.CANCEL || model?.contentModified == true) {
+          saveDocument(file)
+          checkMarkModifiedProject(project, file)
+        }
+        model?.apply {
+          markReviewed()
+          chosenSide = when (result) {
+            MergeResult.LEFT -> Side.LEFT
+            MergeResult.RIGHT -> Side.RIGHT
+            MergeResult.CANCEL -> chosenSide // no-op, keep the last chosen
+            MergeResult.RESOLVED -> null
           }
         }
-      }
-    }.single()
+        if (result != MergeResult.CANCEL) {
+          val iterativelyResolved = iterativeDataHolder?.isFileResolved(file) ?: false
 
-    if (iterativeDataHolder != null) {
-      runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                   VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
-        iterativeDataHolder.prepareModelIfSupported(file, request)
-      }
+          if (!iterativelyResolved) {
+            runWithModalProgressBlocking(getModalTaskOwner(),
+                                         VcsBundle.message("multiple.file.merge.dialog.progress.title.resolving.conflicts")) {
+              markFileProcessed(file, getSessionResolution(result))
+            }
+          }
+        }
+      }.build()
+        .getOrThrow()
+        .also { request -> iterativeDataHolder?.prepareModelIfSupported(file, request) }
     }
 
+    val times = fileOpenCounts.getOrDefault(file, 0) + 1
+    fileOpenCounts[file] = times
+    val usedOn = if (iterativeDataHolder?.isFileResolved(file) == true) FileOpenedOn.RESOLVED else FileOpenedOn.UNRESOLVED
+    MergeStatisticsCollector.logFileOpened(project, times, from, usedOn, howOpened, mergeFlow)
+
+    // Tag the request so the three-side merge viewer reports the same flow for its own events (side.applied / revert.used in the viewer).
+    request.putUserData(MergeStatisticsCollector.MERGE_FLOW_KEY, mergeFlow)
     DiffManager.getInstance().showMerge(project, request)
     return mergeResult!!
   }
@@ -514,7 +592,7 @@ open class MultipleFileMergeDialog(
   private fun getFilesToOpen(): List<VirtualFile> {
     if (!MergeConflictFileSuggestion.isEnabled()) return table.selectedFiles
 
-    val comparator = ChangesComparator.getVirtualFileComparator(!groupByDirectory)
+    val comparator = fileComparator
     // 1. Selected files (sorted)
     val selected = table.selectedFiles.sortedWith(comparator)
 
@@ -531,8 +609,9 @@ open class MultipleFileMergeDialog(
   }
 
   private fun getUnresolvedFiles(): List<VirtualFile> = unresolvedFiles - getResolvedFiles()
-  private fun getResolvedFiles(): Set<VirtualFile> = (iterativeDataHolder?.getResolvedFiles() ?: emptySet())
+  private fun getResolvedFiles(): Set<VirtualFile> = (iterativeDataHolder?.getResolvedFilesAndModels()?.keys ?: emptySet())
 
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun runWithErrorHandling(block: () -> Unit) {
     try {
       block()
@@ -561,63 +640,55 @@ open class MultipleFileMergeDialog(
     }
   }
 
-  @RequiresBlockingContext
-  @RequiresEdt
-  private fun createMergeRequests(
-    files: List<VirtualFile>,
-    requestFactory: DiffRequestFactory = DiffRequestFactory.getInstance(),
-    callback: ((MergeResult) -> Unit)?,
-  ): List<MergeRequest> {
-    val conflictDataList = loadConflictData(files)
-    val result = ArrayList<MergeRequest>(files.size)
-    for (i in files.indices) {
-      val file = files[i]
-      val conflictData = conflictDataList[i]
-      val mergeData = conflictData.mergeData
-      val byteContents = listOf(mergeData.CURRENT, mergeData.ORIGINAL, mergeData.LAST)
-      val contentTitles = conflictData.contentTitles
-      val title = conflictData.title
+  private suspend fun mergeRequestBuilder(file: VirtualFile): MultipleFileMergeDialog.MergeRequestBuilder {
+    val mergeData = withContext(Dispatchers.IO) { mergeProvider.loadRevisions(file) }
+    return MergeRequestBuilder(file, mergeData)
+  }
 
-      val request: MergeRequest = if (mergeProvider.isBinary(file)) { // respect MIME-types in svn
-        requestFactory.createBinaryMergeRequest(project, file, byteContents, title, contentTitles, callback)
+  private inner class MergeRequestBuilder(private val file: VirtualFile, private val mergeData: MergeData) {
+    private var title: @NlsContexts.DialogTitle String? = null
+    private var contentTitles: List<@NlsContexts.Label String?> = listOf(null, null, null)
+    private var titleCustomizers: MergeDialogCustomizer.DiffEditorTitleCustomizerList? = null
+    private var callback: ((MergeResult) -> Unit)? = null
+
+    fun withTitles() = apply {
+      val filePath = VcsUtil.getFilePath(file)
+      title = tryCompute { mergeDialogCustomizer.getMergeWindowTitle(file) }
+      contentTitles = listOf(
+        tryCompute { mergeDialogCustomizer.getLeftPanelTitle(file) },
+        tryCompute { mergeDialogCustomizer.getCenterPanelTitle(file) },
+        tryCompute { mergeDialogCustomizer.getRightPanelTitle(file, mergeData.LAST_REVISION_NUMBER) }
+      )
+      titleCustomizers = tryCompute { mergeDialogCustomizer.getTitleCustomizerList(filePath) }
+                         ?: MergeDialogCustomizer.DEFAULT_CUSTOMIZER_LIST
+    }
+
+    fun withCallback(cb: (MergeResult) -> Unit) = apply { callback = cb }
+
+    fun build(requestFactory: DiffRequestFactory = DiffRequestFactory.getInstance()): Result<MergeRequest> {
+      val byteContents = listOf(mergeData.CURRENT, mergeData.ORIGINAL, mergeData.LAST)
+      val request = try {
+        if (mergeProvider.isBinary(file)) {
+          requestFactory.createBinaryMergeRequest(project, file, byteContents, title, contentTitles, callback)
+        }
+        else {
+          requestFactory.createMergeRequest(project, file, byteContents, mergeData.CONFLICT_TYPE, title, contentTitles, callback)
+        }
       }
-      else {
-        requestFactory.createMergeRequest(project, file, byteContents, mergeData.CONFLICT_TYPE, title, contentTitles, callback)
+      catch (e: InvalidDiffRequestException) {
+        LOG.warn("Cannot build the merge request for ${file.presentableUrl}. The file cannot load into the merge dialog.", e)
+        return Result.failure(e)
       }
 
       MergeUtils.putRevisionInfos(request, mergeData)
-
-      conflictData.contentTitleCustomizers.run {
+      titleCustomizers?.run {
         DiffUtil.addTitleCustomizers(request, listOf(leftTitleCustomizer, centerTitleCustomizer, rightTitleCustomizer))
       }
-      result.add(request)
+      return Result.success(request)
     }
-    return result
   }
 
-  @RequiresBlockingContext
-  @RequiresEdt
-  private fun loadConflictData(files: List<VirtualFile>): List<ConflictData> =
-    runWithModalProgressBlocking(ModalTaskOwner.component(contentPanel),
-                                 VcsBundle.message("multiple.file.merge.dialog.progress.title.loading.revisions")) {
-      files.map { file ->
-        val filePath = VcsUtil.getFilePath(file)
-        val mergeData = mergeProvider.loadRevisions(file)
-
-        val title = tryCompute { mergeDialogCustomizer.getMergeWindowTitle(file) }
-
-        val conflictTitles = listOf(
-          tryCompute { mergeDialogCustomizer.getLeftPanelTitle(file) },
-          tryCompute { mergeDialogCustomizer.getCenterPanelTitle(file) },
-          tryCompute { mergeDialogCustomizer.getRightPanelTitle(file, mergeData.LAST_REVISION_NUMBER) }
-        )
-
-        val titleCustomizer = tryCompute { mergeDialogCustomizer.getTitleCustomizerList(filePath) }
-                              ?: MergeDialogCustomizer.DEFAULT_CUSTOMIZER_LIST
-
-        ConflictData(mergeData, title, conflictTitles, titleCustomizer)
-      }
-    }
+  private val fileComparator get() = ChangesComparator.getVirtualFileComparator(!groupByDirectory)
 }
 
 private fun <T> tryCompute(task: () -> T): T? {
@@ -660,6 +731,12 @@ private fun saveDocument(file: VirtualFile) {
 private fun MergeSession.Resolution.yoursOrTheirs(): Boolean = when (this) {
   MergeSession.Resolution.AcceptedYours, MergeSession.Resolution.AcceptedTheirs -> true
   MergeSession.Resolution.Merged -> false
+}
+
+private fun Side?.toMergeResolution() = when (this) {
+  Side.LEFT -> MergeSession.Resolution.AcceptedYours
+  Side.RIGHT -> MergeSession.Resolution.AcceptedTheirs
+  null -> MergeSession.Resolution.Merged
 }
 
 private fun getSessionResolution(result: MergeResult): MergeSession.Resolution = when (result) {
@@ -768,12 +845,6 @@ private class OnModelChangeTreeStateStrategy : TreeTableStateStrategy<OnModelCha
   class SelectionState(val treeState: TreeState, val firstSelectedIndex: Int)
 }
 
-private data class ConflictData(
-  val mergeData: MergeData,
-  val title: @NlsContexts.DialogTitle String?,
-  val contentTitles: List<@NlsContexts.Label String?>,
-  val contentTitleCustomizers: MergeDialogCustomizer.DiffEditorTitleCustomizerList,
-)
 
 private val MergeSession.Resolution.presentableName: @Nls String
   get() = when (this) {

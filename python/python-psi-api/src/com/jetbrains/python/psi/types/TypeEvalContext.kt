@@ -8,7 +8,6 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.util.ProcessingContext
 import com.jetbrains.python.psi.PyCallable
-import com.jetbrains.python.psi.PyExpression
 import com.jetbrains.python.psi.PyTypedElement
 import org.jetbrains.annotations.ApiStatus
 
@@ -22,6 +21,7 @@ abstract class TypeEvalContext protected constructor() {
   abstract fun allowReturnTypes(element: PsiElement): Boolean
   abstract fun allowCallContext(element: PsiElement): Boolean
   abstract fun maySwitchToAST(element: PsiElement): Boolean
+
   @ApiStatus.Internal
   open fun isExternal(): Boolean = false
   abstract fun withTracing(): TypeEvalContext
@@ -34,14 +34,13 @@ abstract class TypeEvalContext protected constructor() {
   abstract fun printTrace(): String
   abstract fun tracing(): Boolean
 
+  abstract fun traceWithIndent(message: String, block: () -> Unit)
+
   @ApiStatus.Internal
   abstract fun <R> assumeType(element: PyTypedElement, type: PyType?, func: (TypeEvalContext?) -> R): R?
 
   @ApiStatus.Internal
   abstract fun hasAssumptions(): Boolean
-
-  @ApiStatus.Internal
-  abstract fun isKnown(element: PyTypedElement): Boolean
 
   abstract fun getType(element: PyTypedElement): PyType?
 
@@ -49,6 +48,9 @@ abstract class TypeEvalContext protected constructor() {
 
   @ApiStatus.Internal
   abstract fun getContextTypeCache(): MutableMap<Pair<Any, Any>, PyType?>
+
+  @ApiStatus.Internal
+  abstract fun getVarianceCache(): MutableMap<PyTypeParameterType, PyVariance>
   abstract fun getKnownType(element: PyTypedElement): PyType?
   abstract fun getKnownReturnType(callable: PyCallable): PyType?
 

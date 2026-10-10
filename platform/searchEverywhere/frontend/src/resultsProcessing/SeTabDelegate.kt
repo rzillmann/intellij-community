@@ -1,12 +1,18 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.searchEverywhere.frontend.resultsProcessing
 
+import com.intellij.ide.rpc.DataContextId
 import com.intellij.ide.rpc.rpcId
+import com.intellij.idea.AppMode
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.platform.project.projectId
 import com.intellij.platform.scopes.SearchScopesInfo
 import com.intellij.platform.searchEverywhere.SeItemData
@@ -17,14 +23,18 @@ import com.intellij.platform.searchEverywhere.SeProviderId
 import com.intellij.platform.searchEverywhere.SeProviderIdUtils
 import com.intellij.platform.searchEverywhere.SeResultEndEvent
 import com.intellij.platform.searchEverywhere.SeResultEvent
+import com.intellij.platform.searchEverywhere.SeResultSkippedEvent
 import com.intellij.platform.searchEverywhere.SeSession
 import com.intellij.platform.searchEverywhere.SeTransferEnd
 import com.intellij.platform.searchEverywhere.SeTransferEvent
 import com.intellij.platform.searchEverywhere.SeTransferItem
+import com.intellij.platform.searchEverywhere.SeTransferSkippedItem
+import com.intellij.platform.searchEverywhere.SeTypeFilterKeys
 import com.intellij.platform.searchEverywhere.equalityProviders.SeEqualityChecker
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendItemDataProvidersFacade
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendOnlyItemsProviderFactory
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendService
+import com.intellij.platform.searchEverywhere.impl.SeFindToolWindowManager
 import com.intellij.platform.searchEverywhere.impl.SeRemoteApi
 import com.intellij.platform.searchEverywhere.isWildcard
 import com.intellij.platform.searchEverywhere.presentations.SeActionItemPresentation
@@ -32,10 +42,12 @@ import com.intellij.platform.searchEverywhere.presentations.SeItemPresentation
 import com.intellij.platform.searchEverywhere.providers.SeLocalItemDataProvider
 import com.intellij.platform.searchEverywhere.providers.SeLog
 import com.intellij.platform.searchEverywhere.providers.SeLog.ITEM_EMIT
+import com.intellij.platform.searchEverywhere.providers.SeProvidersHolder
 import com.intellij.platform.searchEverywhere.providers.areCommandsSupported
 import com.intellij.platform.searchEverywhere.providers.isExtendedInfoEnabled
 import com.intellij.platform.searchEverywhere.providers.isPreviewEnabled
 import com.intellij.platform.searchEverywhere.providers.target.SeTypeVisibilityStatePresentation
+import com.intellij.platform.searchEverywhere.providers.topHit.SeTopHitItemsProvider
 import com.intellij.platform.searchEverywhere.toProviderId
 import com.intellij.platform.searchEverywhere.utils.SeResultsCountBalancer
 import com.intellij.platform.searchEverywhere.utils.initAsync
@@ -69,11 +81,11 @@ class SeTabDelegate(
   private val session: SeSession,
   private val logLabel: String,
   private val providerIds: List<SeProviderId>,
-  private val initEvent: AnActionEvent,
+  private val dataContextId: DataContextId,
   val scope: CoroutineScope,
 ) : Disposable {
   private val providers = initAsync(scope) {
-    initializeProviders(project, providerIds, initEvent, session, logLabel)
+    initializeProviders(project, providerIds, dataContextId, session, logLabel)
   }
 
   suspend fun getProvidersIdToName(): Map<SeProviderId, @Nls String> = providers.getValue().getProvidersIdToName()
@@ -123,6 +135,10 @@ class SeTabDelegate(
               SeLog.log(ITEM_EMIT) { "Tab delegate for ${logLabel} emits: ${checkedItemData.uuid} - ${checkedItemData.presentation.text}" }
               accumulator.add(checkedItemData)
             }
+            ?: SeResultSkippedEvent(transferEvent.itemData.providerId)
+          }
+          is SeTransferSkippedItem -> {
+            SeResultSkippedEvent(transferEvent.providerId)
           }
         }
       }.collect {
@@ -131,12 +147,21 @@ class SeTabDelegate(
     }
   }
 
+  @ApiStatus.Internal
+  fun shouldHaveScopesFilter(): Boolean =
+    // The welcome-screen project has no source, so a scope filter has no meaning.
+    // An empty list makes every tab drop its scope filter action.
+    project != null && !WelcomeScreenProjectProvider.isWelcomeScreenProject(project) &&
+    // we don't want scopes in ijLight to simplify UI: all the default scopes are equivalent to each other in ijLight
+    !IdeProductMode.isLight
+
   suspend fun getSearchScopesInfos(): List<SearchScopesInfo> {
+    if (!shouldHaveScopesFilter()) return emptyList()
     return providers.getValue().getSearchScopesInfos()
   }
 
-  suspend fun getTypeVisibilityStates(index: Int = 0): List<SeTypeVisibilityStatePresentation> {
-    return providers.getValue().getTypeVisibilityStates(index)
+  suspend fun getTypeVisibilityStates(key: String = SeTypeFilterKeys.DEFAULT): List<SeTypeVisibilityStatePresentation> {
+    return providers.getValue().getTypeVisibilityStates(key)
   }
 
   suspend fun itemSelected(itemData: SeItemData, modifiers: Int, searchText: String): Boolean {
@@ -161,21 +186,27 @@ class SeTabDelegate(
   suspend fun openInFindToolWindow(
     session: SeSession,
     params: SeParams,
-    initEvent: AnActionEvent,
     isAllTab: Boolean,
     disabledProviders: List<SeProviderId>? = null,
   ): Boolean {
     if (project == null) return false
 
-    val dataContextId = readAction {
-      initEvent.dataContext.rpcId()
+    val providers = providers.getValue()
+    val providerIds = providers.getProviderIds(disabledProviders ?: emptyList())
+    // isLightWithoutRemoteApi, not isLight: LIGHT_WITH_RD_CONNECTION already holds the connection. See awaitWithLocalFallback.
+    if (IdeProductMode.getInstance().currentMode.isLightWithoutRemoteApi) {
+      val providersHolder = providers.localProvidersHolder ?: return false
+      val exportableProviderIds = providerIds.filter { providersHolder.get(it, isAllTab)?.canBeShownInFindResults() == true }
+      SeFindToolWindowManager(project).openInFindToolWindow(exportableProviderIds, params, isAllTab, providersHolder, project.projectId())
+      return true
     }
+
     return SeRemoteApi.getInstance().openInFindToolWindow(project.projectId(),
-                                                          session,
-                                                          dataContextId,
-                                                          providers.getValue().getProviderIds(disabledProviders ?: emptyList()),
-                                                          params,
-                                                          isAllTab)
+                                                        session,
+                                                        dataContextId,
+                                                        providerIds,
+                                                        params,
+                                                        isAllTab)
   }
 
   /**
@@ -212,6 +243,7 @@ class SeTabDelegate(
     private val localProviders: Map<SeProviderId, SeLocalItemDataProvider>,
     private val frontendProvidersFacade: SeFrontendItemDataProvidersFacade?,
     val essentialProviderIds: Set<SeProviderId>,
+    val localProvidersHolder: SeProvidersHolder?,
   ) {
     fun getProvidersIdToName(): Map<SeProviderId, @Nls String> = localProviders.mapValues { it.value.displayName } +
                                                                  (frontendProvidersFacade?.idsWithDisplayNames ?: emptyMap())
@@ -225,9 +257,10 @@ class SeTabDelegate(
       return localProviders.values.any { it.canBeShownInFindResults() } || frontendProvidersFacade?.canBeShownInFindResults() == true
     }
 
-    suspend fun getTypeVisibilityStates(index: Int = 0): List<SeTypeVisibilityStatePresentation> {
-      return localProviders.values.flatMap { it.getTypeVisibilityStates(index) ?: emptyList() } +
-             (frontendProvidersFacade?.getTypeVisibilityStates(index) ?: emptyList())
+    /** The states of every provider of the tab that names a filter [key], concatenated. */
+    suspend fun getTypeVisibilityStates(key: String = SeTypeFilterKeys.DEFAULT): List<SeTypeVisibilityStatePresentation> {
+      return localProviders.values.flatMap { it.getTypeVisibilityStates(key) ?: emptyList() } +
+             (frontendProvidersFacade?.getTypeVisibilityStates(key) ?: emptyList())
     }
 
     fun getLocalProviderIds(): List<SeProviderId> = localProviders.keys.toList()
@@ -235,8 +268,9 @@ class SeTabDelegate(
 
     fun getItems(params: SeParams, disabledProviders: List<SeProviderId>, mapToResultEvent: suspend (SeEqualityChecker?, SeTransferEvent) -> SeResultEvent?): Flow<SeResultEvent> {
       return channelFlow {
+        val frontendEqualityChecker = SeEqualityChecker()
+
         launch {
-          val equalityChecker = SeEqualityChecker()
           val localProviders = localProviders.filterKeys { !disabledProviders.contains(it) }.values
 
           localProviders.asFlow().flatMapMerge { provider ->
@@ -246,7 +280,7 @@ class SeTabDelegate(
               emit(SeTransferEnd(provider.id))
             }
           }.buffer(0, onBufferOverflow = BufferOverflow.SUSPEND).mapNotNull { transferEvent ->
-            mapToResultEvent(equalityChecker, transferEvent)
+            mapToResultEvent(frontendEqualityChecker, transferEvent)
           }.collect {
             send(it)
           }
@@ -255,7 +289,15 @@ class SeTabDelegate(
         if (frontendProvidersFacade != null) {
           launch {
             frontendProvidersFacade.getItems(params, disabledProviders).mapNotNull {
-              mapToResultEvent(null, it)
+              val isHostTopHitInMonolith = AppMode.isMonolith()
+                                           && (it as? SeTransferItem)?.itemData?.providerId?.value == SeTopHitItemsProvider.id(true)
+
+              if (isHostTopHitInMonolith) {
+                // Actions provider is on the frontend, and host topHit provider is on the backend.
+                // This equality check helps to avoid duplicated actions.
+                mapToResultEvent(frontendEqualityChecker, it)
+              }
+              else mapToResultEvent(null, it)
             }.collect {
               send(it)
             }
@@ -334,43 +376,56 @@ class SeTabDelegate(
   }
 
   companion object {
+    suspend fun create(
+      project: Project?,
+      session: SeSession,
+      logLabel: String,
+      providerIds: List<SeProviderId>,
+      initEvent: AnActionEvent,
+      scope: CoroutineScope,
+    ): SeTabDelegate = SeTabDelegate(project, session, logLabel, providerIds, initEvent.dataContextId(), scope)
+
+    /**
+     * Whether the backend offers the tab of [tabId].
+     *
+     * A tab that needs the backend model to decide asks this. A tab that still wraps a legacy
+     * contributor asks [shouldShowLegacyContributorInSeparateTab] instead.
+     */
+    suspend fun isTabAvailable(project: Project, tabId: String): Boolean =
+      SeRemoteApi.getInstance().isTabAvailable(project.projectId(), tabId)
+
     suspend fun shouldShowLegacyContributorInSeparateTab(
       project: Project,
       providerId: SeProviderId,
       initEvent: AnActionEvent,
       session: SeSession,
-    ): Boolean {
-      val dataContextId = readAction {
-        initEvent.dataContext.rpcId()
-      }
-      return SeFrontendService.getInstance(project).localProvidersHolder?.getLegacyContributor(providerId, false)?.isShownInSeparateTab == true ||
-             SeRemoteApi.getInstance().isShownInSeparateTab(project.projectId(), session, dataContextId, providerId)
-    }
+    ): Boolean =
+      SeFrontendService.getInstance(project).localProvidersHolder?.getLegacyContributor(providerId, false)?.isShownInSeparateTab == true ||
+      SeRemoteApi.getInstance().isShownInSeparateTab(project.projectId(), session, initEvent.dataContextId(), providerId)
 
     private suspend fun initializeProviders(
       project: Project?,
       providerIds: List<SeProviderId>,
-      initEvent: AnActionEvent,
+      dataContextId: DataContextId,
       session: SeSession,
       logLabel: String,
     ): Providers = coroutineScope {
       val projectId = project?.projectId()
-      val dataContextId = readAction {
-        initEvent.dataContext.rpcId()
-      }
-
 
       ensureActive()
       val localProvidersHolder = SeFrontendService.getInstance(project).localProvidersHolder
                                  ?: run {
                                    SeLog.error("Local providers holder is not initialized")
-                                   return@coroutineScope Providers(emptyMap(), null, emptySet())
+                                   return@coroutineScope Providers(emptyMap(), null, emptySet(), null)
                                  }
 
       val localFactories = SeItemsProviderFactory.EP_NAME.extensionList.associateBy { SeProviderId(it.id) }
       val frontendOnlyIds = localFactories.filter { it.value is SeFrontendOnlyItemsProviderFactory }.map { it.key }.toSet()
 
-      val availableRemoteProviders = if (projectId != null) SeRemoteApi.getInstance().getAvailableProviderIds(projectId, session, dataContextId) else null
+      val availableRemoteProviders = when {
+        projectId == null -> null
+        else -> SeRemoteApi.tryGetInstance()?.getAvailableProviderIds(projectId, session, dataContextId)
+      }
 
       val essentialRemoteProviderIds = availableRemoteProviders?.essential?.filter {
         !frontendOnlyIds.contains(it)
@@ -408,7 +463,7 @@ class SeTabDelegate(
         }
       }.toMap()
 
-      val frontendProvidersFacade = if (project != null) {
+      val frontendProvidersFacade = if (project != null && remoteProviderIds.isNotEmpty()) {
         val remoteProviderIdToName =
           SeRemoteApi.getInstance().getDisplayNameForProviders(project.projectId(), session, dataContextId, remoteProviderIds.toList())
 
@@ -426,7 +481,23 @@ class SeTabDelegate(
                           (frontendProvidersFacade?.essentialProviderIds ?: emptySet())
 
       SeLog.log(SeLog.THROTTLING) { "Essential contributors for $logLabel tab : " + allEssentials.joinToString(", ") { it.value } }
-      Providers(localProviders, frontendProvidersFacade, allEssentials)
+      Providers(localProviders, frontendProvidersFacade, allEssentials, localProvidersHolder)
     }
   }
+}
+
+private suspend fun AnActionEvent.dataContextId(): DataContextId =
+  (dataContext as? DataContextWithRpcId)?.dataContextId
+  ?: run {
+    SeLog.warn("DataContextWithRpcId is expected in the action event to get the data context id immediately. Using rpcId instead.")
+    readAction {
+      dataContext.rpcId()
+    }
+  }
+
+@ApiStatus.Internal
+class DataContextWithRpcId(val dataContext: DataContext, val dataContextId: DataContextId): DataContext {
+  @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+  override fun getData(dataId: String): Any? = dataContext.getData(dataId)
+  override fun <T> getData(key: DataKey<T?>): T? = dataContext.getData(key)
 }

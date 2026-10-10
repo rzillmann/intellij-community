@@ -1,22 +1,23 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl
 
 import com.intellij.lang.ASTNode
 import com.intellij.psi.PsiListLikeElement
 import com.intellij.psi.util.findParentInFile
+import com.jetbrains.python.PyNames
 import com.jetbrains.python.psi.PyElementVisitor
 import com.jetbrains.python.psi.PyPattern
 import com.jetbrains.python.psi.PyPsiFacade
 import com.jetbrains.python.psi.PySequencePattern
 import com.jetbrains.python.psi.PySingleStarPattern
 import com.jetbrains.python.psi.types.PyClassType
-import com.jetbrains.python.psi.types.PyCollectionType
 import com.jetbrains.python.psi.types.PyCollectionTypeImpl
 import com.jetbrains.python.psi.types.PyNeverType
 import com.jetbrains.python.psi.types.PyTupleType
 import com.jetbrains.python.psi.types.PyType
 import com.jetbrains.python.psi.types.PyTypeChecker
 import com.jetbrains.python.psi.types.PyTypeUtil
-import com.jetbrains.python.psi.types.PyTypeUtil.components
+import com.jetbrains.python.psi.types.PyTypeUtil.compositeComponents
 import com.jetbrains.python.psi.types.PyTypeUtil.convertToType
 import com.jetbrains.python.psi.types.PyUnionType
 import com.jetbrains.python.psi.types.PyUnpackedTupleType
@@ -42,13 +43,13 @@ class PySequencePatternImpl(astNode: ASTNode?) : PyElementImpl(astNode), PySeque
 
     val expectedType = when {
       sequenceCaptureType.isHeterogeneousTuple() -> PyTupleType.create(this, types)
-      else -> wrapInSequenceType(PyUnionType.union(types))
+      else -> wrapInSequenceType(PyUnionType.unionOrUnknown(types))
     }
 
     if (sequenceCaptureType == null) return expectedType
-    return sequenceCaptureType.components
+    return sequenceCaptureType.compositeComponents
       .map { intersect(it, expectedType, context) }
-      .let { PyUnionType.union(it) }
+      .let { PyUnionType.unionOrUnknown(it) }
   }
 
   override fun canExcludePatternType(context: TypeEvalContext): Boolean {
@@ -56,7 +57,7 @@ class PySequencePatternImpl(astNode: ASTNode?) : PyElementImpl(astNode), PySeque
     val allElementsExhaustive = elements.all { PyClassPatternImpl.isExhaustive(it, context) }
     if (!allElementsExhaustive) return false
     val captureType = getSequenceCaptureType(context) ?: return false
-    return captureType.components.all { type -> type.isHeterogeneousTuple() }
+    return captureType.compositeComponents.all { type -> type.isHeterogeneousTuple() }
   }
 
   override fun getCaptureTypeForChild(pattern: PyPattern, context: TypeEvalContext): PyType? {
@@ -65,17 +66,17 @@ class PySequencePatternImpl(astNode: ASTNode?) : PyElementImpl(astNode), PySeque
     // This is done to skip group- and as-patterns
     val sequenceMember = pattern.findParentInFile(withSelf = true) { el -> this === el.parent }
     if (sequenceMember is PySingleStarPattern) {
-      return sequenceType.components
+      return sequenceType.compositeComponents
         .flatMap { sequenceMember.getCapturedTypesFromSequenceType(it, context) }
-        .let { PyUnionType.union(it) }
+        .let { PyUnionType.unionOrUnknown(it) }
         .let { wrapInListType(it) }
     }
 
     val idx = elements.indexOf(sequenceMember)
 
-    return sequenceType.components
+    return sequenceType.compositeComponents
       .map { getElementTypeSkippingStar(it, idx, context) }
-      .let { PyUnionType.union(it) }
+      .let { PyUnionType.unionOrUnknown(it) }
   }
 
   private fun getElementTypeSkippingStar(sequence: PyType?, idx: Int, context: TypeEvalContext): PyType? {
@@ -91,7 +92,7 @@ class PySequencePatternImpl(astNode: ASTNode?) : PyElementImpl(astNode), PySeque
     }
     else {
       val upcast = sequence.convertToType("typing.Sequence", this, context)
-      return (upcast as? PyCollectionType)?.iteratedItemType
+      return (upcast as? PyClassType)?.iteratedItemType
     }
   }
 
@@ -102,15 +103,15 @@ class PySequencePatternImpl(astNode: ASTNode?) : PyElementImpl(astNode), PySeque
   private fun PySequencePattern.getSequenceCaptureType(context: TypeEvalContext): PyType? {
     val captureTypes: PyType? = PyCaptureContext.getCaptureType(this, context)
 
-    val potentialMatchingTypes = captureTypes.components
-      .filter { it !is PyClassType || it.classQName !in listOf("str", "bytes", "bytearray") }
+    val potentialMatchingTypes = captureTypes.compositeComponents
+      .filter { it !is PyClassType || it.classQName !in listOf(PyNames.FQN.STR, PyNames.FQN.BYTES, PyNames.FQN.BYTEARRAY) }
       .filter { it.convertToType("typing.Sequence", this, context) != null }
 
     val hasStar = elements.any { it is PySingleStarPattern }
     val types = potentialMatchingTypes.mapNotNull {
       if (it.isHeterogeneousTuple()) it.takeIfSizeMatches(elements.size, hasStar) else it
     }
-    return PyUnionType.union(types)
+    return PyUnionType.unionOrUnknown(types)
   }
 
   fun wrapInListType(elementType: PyType?): PyType? {
@@ -131,7 +132,7 @@ private fun PySingleStarPattern.getCapturedTypesFromSequenceType(sequenceType: P
     return sequenceType.elementTypes.subList(idx, idx + sequenceType.elementCount - sequenceParent.elements.size + 1)
   }
   val upcast = sequenceType.convertToType("typing.Sequence", this, context)
-  if (upcast is PyCollectionType) {
+  if (upcast is PyClassType && upcast.isParameterized) {
     return listOf(upcast.getIteratedItemType())
   }
   return listOf()

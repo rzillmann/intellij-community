@@ -19,7 +19,7 @@ import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.AsyncFileListener;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -30,6 +30,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent;
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent;
 import com.intellij.psi.PsiManager;
+import com.intellij.python.requirements.parser.PyRequirementParser;
 import com.intellij.serviceContainer.AlreadyDisposedException;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
@@ -48,6 +49,7 @@ import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory;
 import com.jetbrains.python.sdk.CredentialsTypeExChecker;
 import com.jetbrains.python.sdk.PySdkExtKt;
 import com.jetbrains.python.sdk.PythonSdkAdditionalData;
+import com.jetbrains.python.sdk.SdkExtKt;
 import com.jetbrains.python.sdk.flavors.conda.CondaEnvSdkFlavor;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import com.jetbrains.python.target.PyTargetAwareAdditionalData;
@@ -113,12 +115,13 @@ public final class PyPackageUtil {
   @SuppressWarnings("unused")
   public static @Nullable VirtualFile findRequirementsTxt(@NotNull Module module) {
     Sdk sdk = PythonSdkUtil.findPythonSdk(module);
-    if (sdk == null) {
-      return PythonRequirementTxtSdkUtils.detectRequirementsTxtInModule(module);
+    if (sdk != null) {
+      VirtualFile stored = PythonRequirementTxtSdkUtils.resolvePersistedRequirementsFile(sdk);
+      if (stored != null) {
+        return stored;
+      }
     }
-    else {
-      return PythonRequirementTxtSdkUtils.findRequirementsTxt(sdk);
-    }
+    return PythonRequirementTxtSdkUtils.detectRequirementsTxtInModule(module);
   }
 
   @RequiresReadLock(generateAssertion = false)
@@ -211,7 +214,7 @@ public final class PyPackageUtil {
   /**
    * @param newUi                set only for new toolwindow
    * @param calledFromInspection when so, we can't change anything, and if sdk lacks of additional data we do not add it.
-   *                             See {@link PySdkExtKt#getOrCreateAdditionalData(Sdk)}
+   *                             See {@link SdkExtKt#getOrCreateAdditionalData(Sdk)}
    */
   public static boolean packageManagementEnabled(@Nullable Sdk sdk, boolean newUi, boolean calledFromInspection) {
     if (sdk == null) {
@@ -221,10 +224,10 @@ public final class PyPackageUtil {
     var data = calledFromInspection
                ? (ObjectUtils.tryCast(sdk.getSdkAdditionalData(), PythonSdkAdditionalData.class))
                : PySdkExtKt.getOrCreateAdditionalData(sdk);
-    if (!newUi
-        && data != null
+    if (!calledFromInspection
+        && !newUi
         && data.getFlavor() instanceof CondaEnvSdkFlavor
-        && PySdkExtKt.getTargetEnvConfiguration(sdk) != null) {
+        && SdkExtKt.getTargetEnvConfiguration(sdk) != null) {
       LOG.warn("Remote Conda package manager is disabled");
       return false;
     }
@@ -308,7 +311,7 @@ public final class PyPackageUtil {
 
   private static @NotNull Set<VirtualFile> getPackagingAwareSdkRoots(@NotNull Sdk sdk) {
     final Set<VirtualFile> result = Sets.newHashSet(sdk.getRootProvider().getFiles(OrderRootType.CLASSES));
-    var targetAdditionalData = PySdkExtKt.getTargetAdditionalData(sdk);
+    var targetAdditionalData = SdkExtKt.getTargetAdditionalData(sdk);
     if (targetAdditionalData != null) {
       // For targets that support VFS we are interested not only in local dirs, but also for VFS on target
       // When user changes something on WSL FS for example, we still need to trigger path updates
@@ -319,7 +322,7 @@ public final class PyPackageUtil {
       }
     }
     final String skeletonsPath = PythonSdkUtil.getSkeletonsPath(PathManager.getSystemPath(), sdk.getHomePath());
-    final VirtualFile skeletonsRoot = LocalFileSystem.getInstance().findFileByPath(skeletonsPath);
+    final VirtualFile skeletonsRoot = StandardFileSystems.local().findFileByPath(skeletonsPath);
     result.removeIf(vf -> vf.equals(skeletonsRoot) || PyTypeShed.INSTANCE.isInside(vf));
     return result;
   }
@@ -333,7 +336,7 @@ public final class PyPackageUtil {
     if (configuration == null) return Collections.emptyMap();
     var vfsMapper = PythonInterpreterTargetEnvironmentFactory.getTargetWithMappedLocalVfs(configuration);
     if (vfsMapper == null) return Collections.emptyMap();
-    var vfs = LocalFileSystem.getInstance();
+    var vfs = StandardFileSystems.local();
     var result = new HashMap<@NotNull VirtualFile, @NotNull VirtualFile>();
     for (var remoteSourceAndVfs : ContainerUtil.map(additionalData.getPathMappings().getPathMappings(),
                                                     m -> Pair.create(

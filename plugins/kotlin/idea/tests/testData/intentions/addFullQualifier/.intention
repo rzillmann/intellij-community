@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.AddFullQualifierIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.AddFullQualifierIntention

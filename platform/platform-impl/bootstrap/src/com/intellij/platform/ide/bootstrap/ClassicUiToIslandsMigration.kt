@@ -22,6 +22,7 @@ import com.intellij.openapi.util.buildNsUnawareJdom
 import com.intellij.openapi.util.registry.EarlyAccessRegistryManager
 import com.intellij.ui.ExperimentalUI
 import com.intellij.util.PlatformUtils
+import com.intellij.util.SlowOperations
 import com.intellij.util.system.OS
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -36,14 +37,13 @@ private val LOG = logger<ClassicUiToIslandsMigration>()
  * Todo can be removed after some time (e.g. in 2026.3). Additionally remove:
  * * com.intellij.platform.ide.bootstrap.ConfigKt.enableNewUi
  * * [ExperimentalUI.forcedSwitchedUi]
- * * [ExperimentalUI.SHOW_NEW_UI_ONBOARDING_ON_START]
  * * [ExperimentalUI.cleanUpClassicUIFromDisabled]
  */
 internal object ClassicUiToIslandsMigration {
 
   val isEnabledFeature: Boolean by lazy {
     AppMode.isMonolith() && !java.lang.Boolean.getBoolean("idea.is.unit.test") && !ApplicationManagerEx.isInIntegrationTest()
-    // System.getProperty("disable.classic.ui.on.start.feature", "false").toBoolean()
+    && !java.lang.Boolean.getBoolean(SlowOperations.IDEA_PLUGIN_SANDBOX_MODE)
   }
 
   /**
@@ -101,7 +101,6 @@ internal object ClassicUiToIslandsMigration {
     LOG.info("Islands switching: settings and scheme updating")
 
     switchedFromClassicToIslandsInSession = false
-    ExperimentalUI.SHOW_NEW_UI_ONBOARDING_ON_START = true
 
     withContext(Dispatchers.EDT) {
       val settings = UISettings.getInstance()

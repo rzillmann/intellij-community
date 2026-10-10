@@ -17,7 +17,6 @@ import com.intellij.execution.actions.RunCurrentFileExecutorAction
 import com.intellij.execution.actions.RunSpecifiedConfigExecutorAction
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.executors.DefaultRunExecutor
-import com.intellij.execution.fullRunAccess
 import com.intellij.execution.getStoppableDescriptors
 import com.intellij.execution.impl.ExecutionManagerImpl
 import com.intellij.execution.impl.RunManagerImpl
@@ -66,20 +65,22 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListPopupStep
 import com.intellij.openapi.ui.popup.PopupStep
 import com.intellij.openapi.ui.popup.StackingPopupDispatcher
 import com.intellij.openapi.ui.popup.util.PopupUtil
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.NlsActions
+import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.findPsiFile
-import com.intellij.openapi.vfs.projectFilesWrite
 import com.intellij.openapi.wm.ToolWindowId
-import com.intellij.platform.ide.core.permissions.Permission
-import com.intellij.platform.ide.core.permissions.RequiresPermissions
+import com.intellij.ui.ClientProperty
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.GroupedElementsRenderer
+import com.intellij.ui.PopupBorder
 import com.intellij.ui.components.JBList
 import com.intellij.ui.popup.ActionPopupOptions
 import com.intellij.ui.popup.ActionPopupStep
@@ -89,8 +90,12 @@ import com.intellij.ui.popup.list.ListPopupImpl
 import com.intellij.ui.popup.list.ListPopupModel
 import com.intellij.ui.popup.list.PopupListElementRenderer
 import com.intellij.util.messages.Topic
+import com.intellij.util.ui.GraphicsUtil
 import com.intellij.util.ui.JBDimension
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.JLabelUtil
+import com.intellij.util.ui.SwingTextTrimmer
+import com.intellij.util.ui.SwingTextTrimmerStrategy
 import com.intellij.util.xmlb.annotations.Attribute
 import com.intellij.util.xmlb.annotations.OptionTag
 import com.intellij.util.xmlb.annotations.Tag
@@ -98,11 +103,18 @@ import com.intellij.util.xmlb.annotations.XCollection
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.awt.Component
+import java.awt.Dimension
+import java.awt.FontMetrics
 import java.awt.Point
 import java.util.WeakHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.function.Predicate
+import javax.swing.GroupLayout
+import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.ListCellRenderer
+import javax.swing.UIManager
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 import kotlin.math.max
@@ -119,6 +131,8 @@ val RUN_CONFIGURATION_KEY: DataKey<RunnerAndConfigurationSettings> = DataKey.cre
 
 @JvmField
 internal val RUN_CONFIGURATION_ID: Key<String> = Key.create("sub.popup.run.configuration.unique.id")
+
+private val NEEDS_RUN_CONFIG_NAME_TRIMMING: Key<Boolean> = Key.create("sub.popup.run.configuration.need.trimming")
 
 private const val TAG_PINNED = "pinned"
 private const val TAG_RECENT = "recent"
@@ -139,7 +153,7 @@ internal fun createRunConfigurationsActionGroup(project: Project, selectedFile: 
   val actions = ArrayList<AnAction>()
   val registry = ExecutorRegistry.getInstance()
   val runExecutor = registry.getExecutorById(RUN) ?: error("No '${RUN}' executor found")
-  val debugExecutor = registry.getExecutorById(DEBUG) ?: error("No '${DEBUG}' executor found")
+  val debugExecutor = registry.getExecutorById(DEBUG)
 
   val cfgMap = RunManager.getInstance(project).allSettings.associateBy { it.uniqueID }
 
@@ -268,6 +282,7 @@ internal class RunConfigurationsActionGroupPopup(actionGroup: ActionGroup,
 
   private val pinnedSize: Int
   private val serviceState: RunConfigurationStartHistory
+  internal var maxWidth: Int = JBUI.scale(MAXIMAL_POPUP_WIDTH)
 
   init {
     serviceState = RunConfigurationStartHistory.getInstance(project)
@@ -310,18 +325,22 @@ internal class RunConfigurationsActionGroupPopup(actionGroup: ActionGroup,
     })
   }
 
+  override fun createContentPanel(
+    resizable: Boolean,
+    border: PopupBorder,
+    isToDrawMacCorner: Boolean,
+  ): MyContentPanel {
+    return ContentPanelWithMaxWidth(border)
+  }
+
   override fun createPopup(parent: WizardPopup?, step: PopupStep<*>?, parentValue: Any?): WizardPopup {
-    val popup = super.createPopup(parent, step, parentValue)
+    val popup = ChildListPopup(parent, step, parentValue)
     popup.minimumSize = JBDimension(MINIMAL_POPUP_WIDTH, 0)
     return popup
   }
 
   override fun getListElementRenderer(): PopupListElementRenderer<PopupFactoryImpl.ActionItem> {
-    return object : PopupListElementRenderer<PopupFactoryImpl.ActionItem>(this) {
-      override fun isShowSecondaryText(): Boolean = mySpeedSearch.isHoldingFilter
-
-      override fun isShowSecondaryIcon(): Boolean = mySpeedSearch.isHoldingFilter
-    }
+    return MyListElementRenderer()
   }
 
   override fun shouldBeShowing(value: Any?): Boolean {
@@ -355,6 +374,143 @@ internal class RunConfigurationsActionGroupPopup(actionGroup: ActionGroup,
       c.separator.preferredSize.height
     }
     else 0
+  }
+
+  private inner class ChildListPopup(
+    parent: WizardPopup?,
+    step: PopupStep<*>?,
+    parentValue: Any?,
+  ) : ListPopupImpl(project, parent, step as ListPopupStep<*>, parentValue) {
+    override fun createContentPanel(
+      resizable: Boolean,
+      border: PopupBorder,
+      isToDrawMacCorner: Boolean,
+    ): MyContentPanel {
+      @Suppress("UNCHECKED_CAST")
+      if ((step as? ListPopupStep<PopupFactoryImpl.ActionItem>)?.values?.any { it.getClientProperty(NEEDS_RUN_CONFIG_NAME_TRIMMING) == true } == true) {
+        return ContentPanelWithMaxWidth(border)
+      }
+      else {
+        return super.createContentPanel(resizable, border, isToDrawMacCorner)
+      }
+    }
+
+    override fun getListElementRenderer(): ListCellRenderer<*> {
+      return MyListElementRenderer()
+    }
+  }
+
+  private inner class ContentPanelWithMaxWidth(border: PopupBorder) : MyContentPanel(border) {
+    // AbstractPopup only uses the preferred size, so we coerce it instead of overriding the max size.
+    override fun getPreferredSize(): Dimension? {
+      return super.getPreferredSize().also {
+        it.width = it.width.coerceAtMost(maxWidth)
+      }
+    }
+  }
+
+  private inner class MyListElementRenderer : PopupListElementRenderer<PopupFactoryImpl.ActionItem>(this) {
+    private lateinit var mainPanel: JComponent
+    private lateinit var mainPanelLayout: GroupLayout
+
+    /**
+     * A secondary label for a run configuration, right after its name. Separate from the secondary text, which says
+     * which folder a configuration lives in and only while the list is being filtered.
+     *
+     * Created in [relayoutMainPanel], like the fields above: the base constructor lays the item out, so anything
+     * initialized here would still be null by then and would overwrite itself afterwards.
+     */
+    private lateinit var secondaryLabel: JLabel
+
+    override fun isShowSecondaryText(): Boolean = mySpeedSearch.isHoldingFilter
+
+    override fun isShowSecondaryIcon(): Boolean = mySpeedSearch.isHoldingFilter
+
+    override fun customizeComponent(
+      list: JList<out PopupFactoryImpl.ActionItem?>?,
+      value: PopupFactoryImpl.ActionItem?,
+      isSelected: Boolean,
+    ) {
+      isReserveSpaceForExtraButtons = false // otherwise the name won't fit if the popup has the same width as the button
+      val secondaryText = value?.getClientProperty(RUN_CONFIGURATION_ID)
+        ?.let { RunManagerImpl.getInstanceImpl(project).getConfigurationById(it) }
+        ?.configuration?.secondaryLabel
+      secondaryLabel.text = secondaryText
+      secondaryLabel.isVisible = secondaryText != null
+      mainPanelLayout.invalidateLayout(mainPanel) // clear the cached preferred size
+      super.customizeComponent(list, value, isSelected)
+      if (value?.getClientProperty(NEEDS_RUN_CONFIG_NAME_TRIMMING) == true) {
+        if (!isShowingTooltipForExtraButton) {
+          myRendererComponent.setToolTipText(null) // we override the tool tip using getToolTipOverride()
+        }
+        ClientProperty.put(myTextLabel, SwingTextTrimmer.KEY, SwingTextTrimmer.createCustomTrimmer(object : SwingTextTrimmerStrategy {
+          override fun trim(text: @NlsActions.ActionText String, metrics: FontMetrics, availableWidth: Int): String {
+            return trimRunConfigurationName(text, availableWidth, GraphicsUtil.fontMetrics(metrics.font))
+          }
+        }))
+        JLabelUtil.setTrimOverflow(myTextLabel, true)
+      }
+    }
+
+    override fun getToolTipOverride(): @NlsContexts.Tooltip String? {
+      if (isShowingTooltipForExtraButton) return null
+      // A hack: this triggers com.intellij.ide.ui.laf.darcula.ui.DarculaLabelUI.layoutCL and updates the trimmer's status.
+      // The width and height we have to trust here because we have nothing else.
+      myTextLabel.getBaseline(myTextLabel.width, myTextLabel.height)
+      val trimmer = ClientProperty.get(myTextLabel, SwingTextTrimmer.KEY) ?: return null
+      return if (trimmer.isTrimmed) StringUtil.escapeXmlEntities(myTextLabel.text) else null
+    }
+
+    override fun layoutComponent(middleItemComponent: JComponent): JComponent {
+      return super.layoutComponent(middleItemComponent.also { relayoutMainPanel(it) })
+    }
+
+    /**
+     * A hack to fix the default layout of the renderer.
+     *
+     * It uses `BorderLayout` by default, which doesn't support shrinking of the west and east components.
+     */
+    private fun relayoutMainPanel(panel: JComponent) {
+      mainPanel = panel
+      secondaryLabel = JLabel().also {
+        it.isEnabled = false
+        it.foreground = UIManager.getColor("MenuItem.acceleratorForeground")
+        it.border = JBUI.Borders.emptyLeft(6)
+      }
+      val components = panel.components.toList()
+      panel.removeAll()
+      // The secondary label belongs right after the name, before whatever the renderer put next.
+      val leftComponents = if (components.isEmpty()) emptyList() else listOf(components.first(), secondaryLabel)
+      val rightComponents = components.drop(1)
+      val layout = GroupLayout(panel).also { mainPanelLayout = it }
+      val hg = layout.createSequentialGroup()
+      val vg = layout.createParallelGroup(GroupLayout.Alignment.BASELINE)
+      layout.setHorizontalGroup(hg)
+      layout.setVerticalGroup(vg)
+      val height = JBUI.CurrentTheme.List.rowHeight()
+
+      for ((i, c) in leftComponents.withIndex()) {
+        // All the left components should be next to each other, and only the last one should expand, pushing the right components
+        // (the secondary text and the shortcut) to the right.
+        if (i == leftComponents.lastIndex) {
+          hg.addComponent(c, GroupLayout.DEFAULT_SIZE, GroupLayout.DEFAULT_SIZE, 99999)
+        }
+        else {
+          hg.addComponent(c)
+        }
+      }
+
+      for (c in rightComponents) {
+        hg.addComponent(c)
+      }
+
+      for (c in leftComponents + rightComponents) {
+        // Vertically, they all should be the same size as the rest of the renderer, otherwise alignment issues will occur.
+        vg.addComponent(c, height, height, height)
+      }
+
+      panel.layout = layout
+    }
   }
 
   private inner class MyDnDTarget : DnDTarget {
@@ -453,7 +609,7 @@ open class AllRunConfigurationsToggle : DumbAwareToggleAction(), ActionRemoteBeh
 private fun createRunConfigurationWithInlines(project: Project,
                                               conf: RunnerAndConfigurationSettings,
                                               runExecutor: Executor,
-                                              debugExecutor: Executor,
+                                              debugExecutor: Executor?,
                                               isPinned: Boolean): AnAction {
   val activeExecutor = getActiveExecutor(project, conf)
   val showRerunAndStopButtons = !conf.configuration.isAllowRunningInParallel && activeExecutor != null
@@ -463,8 +619,8 @@ private fun createRunConfigurationWithInlines(project: Project,
     RunSpecifiedConfigExecutorAction(runExecutor, conf, false),
     StopConfigurationInlineAction(runExecutor, conf),
     resumeAction,
-    RunSpecifiedConfigExecutorAction(debugExecutor, conf, false),
-    StopConfigurationInlineAction(debugExecutor, conf),
+    if (debugExecutor != null) RunSpecifiedConfigExecutorAction(debugExecutor, conf, false) else null,
+    if (debugExecutor != null) StopConfigurationInlineAction(debugExecutor, conf) else null,
     (if (activeExecutor != null &&
          activeExecutor != runExecutor &&
          activeExecutor != debugExecutor)
@@ -482,6 +638,9 @@ private fun createRunConfigurationWithInlines(project: Project,
 
     override fun update(e: AnActionEvent) {
       super.update(e)
+      // This popup has its own truncation logic, so we replace the shortened name set by super().
+      e.presentation.setText(configuration.name, false)
+      e.presentation.putClientProperty(NEEDS_RUN_CONFIG_NAME_TRIMMING, true)
       val filtered = filterOutRunIfDebugResumeIsPresent(
         e, ActionGroupUtil.getVisibleActions(inlineActionGroup, e).toList())
       e.presentation.putClientProperty(ActionUtil.INLINE_ACTIONS, filtered)
@@ -497,7 +656,9 @@ private fun createRunConfigurationWithInlines(project: Project,
       var prefix = listOf<AnAction>(extraGroup)
       if (showRerunAndStopButtons) {
         val extraExecutor = if (activeExecutor === runExecutor) debugExecutor else runExecutor
-        prefix = prefix + RunSpecifiedConfigExecutorAction(extraExecutor, conf, false)
+        if (extraExecutor != null) {
+          prefix = prefix + RunSpecifiedConfigExecutorAction(extraExecutor, conf, false)
+        }
       }
       val pinAction = PinConfigurationAction(conf, isPinned)
       return (prefix + getDefaultChildren(exclude(e)) + pinAction).toTypedArray()
@@ -508,7 +669,7 @@ private fun createRunConfigurationWithInlines(project: Project,
 private fun createCurrentFileWithInlineActions(project: Project,
                                                selectedFile: VirtualFile?,
                                                runExecutor: Executor,
-                                               debugExecutor: Executor): AnAction {
+                                               debugExecutor: Executor?): AnAction {
   if (DumbService.isDumb(project)) {
     return RunConfigurationsComboBoxAction.RunCurrentFileAction()
   }
@@ -516,12 +677,12 @@ private fun createCurrentFileWithInlineActions(project: Project,
   val configs = psiFile?.let { ExecutorAction.getRunConfigsForCurrentFile(it, false) } ?: emptyList()
 
   val runRunningConfig = configs.firstOrNull { checkIfRunWithExecutor(it, runExecutor, project) }
-  val debugRunningConfig = configs.firstOrNull { checkIfRunWithExecutor(it, debugExecutor, project) }
+  val debugRunningConfig = configs.firstOrNull { debugExecutor != null && checkIfRunWithExecutor(it, debugExecutor, project) }
 
   val inlineActions = listOfNotNull(
     RunCurrentFileExecutorAction(runExecutor),
     runRunningConfig?.let { StopConfigurationInlineAction(runExecutor, it) },
-    RunCurrentFileExecutorAction(debugExecutor),
+    if (debugExecutor != null) RunCurrentFileExecutorAction(debugExecutor) else null,
     debugRunningConfig?.let { StopConfigurationInlineAction(runExecutor, it) },
   )
 
@@ -537,7 +698,7 @@ private fun createCurrentFileWithInlineActions(project: Project,
     override fun getChildren(e: AnActionEvent?): Array<out AnAction> {
       var prefix = emptyList<AnAction>()
       if (debugRunningConfig != null) prefix = prefix + RunCurrentFileExecutorAction(runExecutor)
-      if (runRunningConfig != null) prefix = prefix + RunCurrentFileExecutorAction(debugExecutor)
+      if (runRunningConfig != null && debugExecutor != null) prefix = prefix + RunCurrentFileExecutorAction(debugExecutor)
       return (prefix + getDefaultChildren(exclude(e))).toTypedArray()
     }
   }
@@ -597,7 +758,7 @@ fun runCounterToString(e: AnActionEvent, stopCount: Int): String =
   }
 
 internal class PinConfigurationAction(val conf: RunnerAndConfigurationSettings, isPinned: Boolean)
-  : DumbAwareAction(), RequiresPermissions {
+  : DumbAwareAction() {
   init {
     templatePresentation.text = getText(isPinned)
   }
@@ -618,14 +779,10 @@ internal class PinConfigurationAction(val conf: RunnerAndConfigurationSettings, 
     val project = e.project ?: return
     RunConfigurationStartHistory.getInstance(project).togglePin(conf)
   }
-
-  override fun getRequiredPermissions(): Collection<Permission> {
-    return listOf(projectFilesWrite)
-  }
 }
 
 internal class StopConfigurationInlineAction(val executor: Executor, val settings: RunnerAndConfigurationSettings)
-  : DumbAwareAction(), RequiresPermissions {
+  : DumbAwareAction() {
 
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
@@ -657,10 +814,6 @@ internal class StopConfigurationInlineAction(val executor: Executor, val setting
     }
 
     return null
-  }
-
-  override fun getRequiredPermissions(): Collection<Permission> {
-    return listOf(fullRunAccess)
   }
 }
 

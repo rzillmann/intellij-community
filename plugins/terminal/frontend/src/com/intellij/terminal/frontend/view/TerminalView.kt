@@ -1,6 +1,9 @@
 package com.intellij.terminal.frontend.view
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.util.Key
+import com.intellij.platform.util.annotations.paths.OsPath
 import com.intellij.terminal.TerminalTitle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -9,10 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.TerminalStartupOptions
+import org.jetbrains.plugins.terminal.session.impl.TerminalSession
 import org.jetbrains.plugins.terminal.view.TerminalOutputModel
 import org.jetbrains.plugins.terminal.view.TerminalOutputModelsSet
 import org.jetbrains.plugins.terminal.view.TerminalSendTextBuilder
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalShellIntegration
+import java.nio.file.Path
 import javax.swing.JComponent
 
 /**
@@ -88,6 +93,17 @@ interface TerminalView {
   val keyEventsFlow: Flow<TerminalKeyEvent>
 
   /**
+   * Absolute [Path] of the current working directory of the terminal process.
+   *
+   * When [TerminalShellIntegration] is available, it is used to track the working directory.
+   * Otherwise, the OS-specific heuristics and polling approach will be used.
+   *
+   * Can be null if process is not started yet.
+   * Or if shell integration is not available and OS-specific heuristics fail to determine the working directory of the process.
+   */
+  val workingDirectoryFlow: StateFlow<Path?>
+
+  /**
    * Can be used to get or await the shell integration initialization.
    *
    * Note that **it may never complete** because the shell integration may be not available
@@ -106,6 +122,9 @@ interface TerminalView {
    * Available after the shell process is started and connected to the [TerminalView].
    */
   val startupOptionsDeferred: Deferred<TerminalStartupOptions>
+
+  @get:ApiStatus.Internal
+  val sessionDeferred: Deferred<TerminalSession>
 
   /*
    * Checks if the shell process has child processes.
@@ -130,7 +149,8 @@ interface TerminalView {
    * Returns null if the shell process is not connected yet to the [TerminalView]
    * or if the initial value is not yet received from the backend.
    */
-  fun getCurrentDirectory(): String?
+  @Deprecated("Use workingDirectoryFlow instead.", ReplaceWith("workingDirectoryFlow.value"))
+  fun getCurrentDirectory(): @OsPath String?
 
   /**
    * A shortcut to schedule sending the specified text to the shell process
@@ -143,7 +163,14 @@ interface TerminalView {
    */
   fun createSendTextBuilder(): TerminalSendTextBuilder
 
+  fun addKeyEventsListener(parentDisposable: Disposable, listener: TerminalKeyEventsListener)
+
+  @ApiStatus.Internal
+  fun setTopComponent(component: JComponent, disposable: Disposable)
+
   companion object {
+    val KEY: Key<TerminalView> = Key.create("TerminalView")
+
     /**
      * The data context key for accessing the Terminal View from actions.
      *

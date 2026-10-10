@@ -1,6 +1,10 @@
+@file:Suppress("RAW_RUN_BLOCKING", "OPT_IN_USAGE")
+
 package com.intellij.ide.starter.process
 
 import com.intellij.ide.starter.ci.CIServer
+import com.intellij.ide.starter.config.ConfigurationStorage
+import com.intellij.ide.starter.config.monitoringDumpsIntervalSeconds
 import com.intellij.ide.starter.ide.LinuxIdeDistribution
 import com.intellij.ide.starter.path.IDE_TESTS_SUBSTRING
 import com.intellij.ide.starter.process.ProcessInfo.Companion.toProcessInfo
@@ -8,46 +12,65 @@ import com.intellij.ide.starter.process.ProcessKiller.killProcesses
 import com.intellij.ide.starter.process.exec.ExecOutputRedirect
 import com.intellij.ide.starter.process.exec.ProcessExecutor
 import com.intellij.ide.starter.runner.IDERunContext
+import com.intellij.ide.starter.utils.ReportingPathUtils.checkPathLength
+import com.intellij.ide.starter.utils.ReportingPathUtils.shortenFileStemIn
+import com.intellij.ide.starter.utils.catchAll
+import com.intellij.platform.testFramework.teamCity.TeamCityReporter.SyntheticTestKind
 import com.intellij.tools.ide.util.common.PrintFailuresMode
 import com.intellij.tools.ide.util.common.logOutput
 import com.intellij.tools.ide.util.common.withRetry
 import com.intellij.util.system.OS
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import oshi.SystemInfo
+import org.jetbrains.annotations.ApiStatus
+import oshi.ffm.SystemInfo
 import oshi.software.os.OSProcess
 import java.io.IOException
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.function.Predicate
 import kotlin.io.path.absolutePathString
+import kotlin.io.path.createDirectories
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readLines
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTimedValue
 
-suspend fun getProcessList(): List<ProcessInfo> =
-  coroutineScope {
-    val processes = withContext(Dispatchers.IO) {
-      SystemInfo().operatingSystem.getProcesses({ p -> p.state != OSProcess.State.INVALID }, null, 0)
+internal const val THREAD_DUMP_FILE_PREFIX: String = "threadDump"
+internal const val KILL_THREAD_DUMP_FILE_PREFIX: String = "threadDump-before-kill"
+
+suspend fun getProcessList(processName: String? = null): List<ProcessInfo> =
+  if (processName == null) getFilteredProcessList()
+  else {
+    getFilteredProcessList { p ->
+      p.name == processName
     }
-    processes
-      .map { async { it.toProcessInfo() } }
-      .awaitAll()
   }
 
 suspend fun getProcessList(vararg substringToSearch: String): List<ProcessInfo> =
-  getProcessList().filter { p ->
+  getFilteredProcessList { p ->
     substringToSearch.isEmpty() || p.arguments.any { arg -> substringToSearch.any { arg.contains(it) } }
   }
 
 suspend fun getProcessList(filter: Predicate<ProcessInfo>): List<ProcessInfo> =
-  getProcessList().filter(filter::test)
+  getFilteredProcessList().filter(filter::test)
+
+private suspend fun getFilteredProcessList(filter: Predicate<OSProcess>? = null): List<ProcessInfo> = withContext(Dispatchers.IO) {
+  SystemInfo().operatingSystem.getProcesses(
+    { p -> p.state != OSProcess.State.INVALID && (filter == null || filter.test(p)) },
+    null,
+    0,
+  )
+    .map { it.toProcessInfo() }
+}
+
+private suspend fun getChildProcessList(parentPid: Long): List<ProcessInfo> =
+  getFilteredProcessList { p -> p.parentProcessID.toLong() == parentPid }
 
 /**
  * Identifies and terminates any leftover processes from previous test runs, specifically those
@@ -58,20 +81,29 @@ suspend fun getProcessList(filter: Predicate<ProcessInfo>): List<ProcessInfo> =
  * This lead to OOM and other errors during tests, for example,
  * IDEA-256265: shared-indexes tests on Linux suspiciously fail with 137 (killed by OOM)
  */
-suspend fun findAndKillLeftoverProcessesFromTestRuns(reportErrors: Boolean = false) {
-  val substringToSearch: List<String> = listOf("/$IDE_TESTS_SUBSTRING/", "\\$IDE_TESTS_SUBSTRING\\")
-  findAndKillProcessesBySubstring(*substringToSearch.toTypedArray()) { processInfosToKill ->
+suspend fun findAndKillLeftoverProcessesFromTestRuns(reportErrors: Boolean = false, testClassWithLeftoverProcesses: String? = null) {
+  findAndKillProcessesBySubPathInArguments(IDE_TESTS_SUBSTRING) { processes ->
     if (reportErrors) {
-      val message = "Unexpected running processes were detected after IDE was stopped ${processInfosToKill.joinToString(", ") { it.name }}"
+      processes.reportEachOutdatedProcessSeparately(testClassWithLeftoverProcesses)
+    }
+  }
+}
+
+private fun List<ProcessInfo>.reportEachOutdatedProcessSeparately(testClassWithLeftoverProcesses: String? = null) {
+  groupBy { it.name }.apply {
+    forEach {
+      val message = "Unexpected running '${it.key}' process was detected after IDE was stopped"
       CIServer.instance.reportTestFailure(testName = message,
-                                          message = message + "\n" +
-                                                    processInfosToKill.joinToString(", ") { "Process:[Name:${it.name}, Id:${it.pid}]" } + "\n\n" +
-                                                    "Please investigate if the process should have been stopped together with the IDE, it means it is a bug, you can raise a YT ticket and mute the exception.\n" +
-                                                    "If it is an expected behaviour, it is recommended to add a call `${::findAndKillProcesses}` with appropriate arguments in @After/@AfterEach.\n\n" +
-                                                    "Processes were collected based on command line, containing '${
-                                                      substringToSearch.joinToString(", ")
-                                                    }'.\n" +
-                                                    processInfosToKill.joinToString("\n") { it.description }, details = "")
+                                          generifyTestName = false,
+                                          kind = SyntheticTestKind.TEST_INFRA_EXCEPTION,
+                                          details = "",
+                                          message = (testClassWithLeftoverProcesses?.let { "Test class where leftover processes were detected: [$it]\n" }
+                                            .orEmpty()) +
+                                                    "$message. Amount of processes: ${it.value.size}.\n" +
+                                                    "Outdated process details:\n${it.value.joinToString("\n") { p -> p.description }}\n\n" +
+                                                    "Please investigate if the processes should have been stopped together with the IDE, it means it is a bug, you can raise a YT ticket and mute the exception.\n" +
+                                                    "If it is an expected behaviour, it is recommended to add a call `\${::findAndKillProcesses}` with appropriate arguments in @After/@AfterEach."
+      )
     }
   }
 }
@@ -91,13 +123,39 @@ suspend fun findAndKillProcessesBySubstring(vararg substringToSearch: String, on
                               onFoundProcesses = onFoundProcesses)
 }
 
-suspend fun findAndKillProcesses(message: String? = null, filter: Predicate<ProcessInfo>, onFoundProcesses: (List<ProcessInfo>) -> Unit = {}) {
+
+suspend fun findAndKillProcessesBySubPathInArguments(pathToSearch: String, onFoundProcesses: (List<ProcessInfo>) -> Unit = {}) {
+  val regex = Regex("""(^|[\\/])${Regex.escape(pathToSearch)}([\\/]|$)""")
+  return findAndKillProcesses(message = "Killing process containing subpath '${pathToSearch}' in arguments",
+                              filter = { p -> p.arguments.any { regex.containsMatchIn(it) } },
+                              onFoundProcesses = onFoundProcesses)
+}
+
+suspend fun findAndKillProcessesByName(nameToSearch: String, onFoundProcesses: (List<ProcessInfo>) -> Unit = {}) {
+  return findAndKillProcesses(message = "Killing process with name '$nameToSearch'",
+                              processName = nameToSearch,
+                              onFoundProcesses = onFoundProcesses,
+                              filter = { true })
+}
+
+suspend fun findAndKillProcesses(
+  message: String? = null,
+  processName: String? = null,
+  filter: Predicate<ProcessInfo>,
+  onFoundProcesses: (List<ProcessInfo>) -> Unit = {},
+) {
   val prefix = message ?: "Killing process matching '$filter' in command line"
   logOutput("$prefix ...")
-  val processInfosToKill = getProcessList(filter)
+  val processInfosToKill = processName?.let { getProcessList(processName = it).filter { filter.test(it) } }
+                           ?: getProcessList(filter)
+
+  if (processInfosToKill.any { it.pid == ProcessHandle.current().pid() }) {
+    error("The filter has resolved the current process")
+  }
+
   if (processInfosToKill.isNotEmpty()) {
     onFoundProcesses.invoke(processInfosToKill)
-    logOutput("$prefix: [${processInfosToKill.joinToString(", ")}] will be killed")
+    logOutput("$prefix: These processes will be killed: ${processInfosToKill.joinToString("\n") { it.description }}")
     killProcesses(processInfosToKill)
   }
   else {
@@ -208,16 +266,13 @@ private suspend fun getIdeProcessId(parentProcessInfo: ProcessInfo, runContext: 
 
   logOutput("Guessing IDE process ID on Linux (pid of the IDE process wrapper ${parentProcessInfo.pid})")
 
-  val suitableChildren = getProcessList().filter { processInfo ->
-    processInfo.parentPid == parentProcessInfo.pid && processInfo.isIde(runContext)
-  }
+  val children = getChildProcessList(parentProcessInfo.pid)
+  val suitableChildren = children.filter { it.isIde(runContext) }
 
   if (suitableChildren.isEmpty()) {
     throw Exception("There are no suitable candidates for IDE process\n" +
                     "All children: \n" +
-                    getProcessList()
-                      .filter { it.parentPid == parentProcessInfo.pid }
-                      .joinToString("\n") { it.description })
+                    children.joinToString("\n") { it.description })
   }
 
   if (suitableChildren.size > 1) {
@@ -242,6 +297,40 @@ fun collectJavaThreadDump(
   }
 }
 
+/**
+ * Collects Java thread dumps at the configured monitoring interval while the process is alive. Liveness is checked again after each delay
+ * so a process that exits while waiting does not produce one final dump. A failed dump is reported and skipped without stopping the loop.
+ */
+@ApiStatus.Internal
+suspend fun collectJavaThreadDumpsWhileAlive(
+  isAlive: () -> Boolean,
+  javaHome: Path,
+  javaProcessId: Long,
+  threadDumpsDir: () -> Path,
+  onDumpCollected: (Path) -> Unit = {},
+) {
+  val timestampFormatter = DateTimeFormatter.ofPattern("HH-mm-ss")
+  var dumpIndex = 0
+  while (isAlive()) {
+    delay(ConfigurationStorage.monitoringDumpsIntervalSeconds().seconds)
+    if (!isAlive()) return
+
+    val directory = threadDumpsDir()
+    val fileStem = shortenFileStemIn(
+      directory,
+      "$THREAD_DUMP_FILE_PREFIX-${++dumpIndex}-${LocalTime.now().format(timestampFormatter)}",
+      extension = ".txt",
+      preservedPrefix = THREAD_DUMP_FILE_PREFIX,
+    )
+    val dumpFile = checkPathLength(directory.resolve("$fileStem.txt"))
+    dumpFile.parent.createDirectories()
+    logOutput("Dumping threads to $dumpFile")
+    catchAll {
+      collectJavaThreadDumpSuspendable(javaHome, null, javaProcessId, dumpFile)
+      onDumpCollected(dumpFile)
+    }
+  }
+}
 
 /**
  * DON'T ADD ANY LOGGING OTHERWISE IF STDOUT IS BLOCKED THERE WILL BE NO DUMPS

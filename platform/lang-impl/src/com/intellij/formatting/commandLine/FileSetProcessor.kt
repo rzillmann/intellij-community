@@ -1,8 +1,8 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.formatting.commandLine
 
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.codeStyle.CodeStyleSettings
 import com.intellij.util.createDocumentBuilder
@@ -12,16 +12,13 @@ import java.nio.charset.Charset
 import javax.xml.xpath.XPathEvaluationResult
 import javax.xml.xpath.XPathFactory
 
-
 private var LOG = Logger.getInstance(FileSetProcessor::class.java)
-
 
 abstract class FileSetProcessor(
   val messageOutput: MessageOutput,
   val isRecursive: Boolean,
   val charset: Charset? = null
 ) {
-
   private val topEntries = arrayListOf<File>()
   private val fileMasks = arrayListOf<Regex>()
 
@@ -50,7 +47,7 @@ abstract class FileSetProcessor(
     fileMasks.isEmpty() || fileMasks.any { mask -> mask.matches(name) }
 
   private fun File.toVirtualFile() =
-    LocalFileSystem.getInstance().refreshAndFindFileByIoFile(this) ?: throw IOException("Can not find $path")
+    StandardFileSystems.local().refreshAndFindFileByPath(this.absolutePath) ?: throw IOException("Can not find $path")
 
   fun processFiles(): Unit = topEntries.forEach { entry ->
 
@@ -132,7 +129,6 @@ private fun findCodeStyleSettings(dotIdea: File?): CodeStyleSettings? {
     .resolve("Project.xml")
     .takeIf { it.isFile }
     ?.let {
-      readSettings(it)
+      readSettings(it.toPath())
     }
-
 }

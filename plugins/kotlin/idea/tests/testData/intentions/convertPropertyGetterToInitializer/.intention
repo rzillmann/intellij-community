@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.ConvertPropertyGetterToInitializerIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.ConvertPropertyGetterToInitializerIntention

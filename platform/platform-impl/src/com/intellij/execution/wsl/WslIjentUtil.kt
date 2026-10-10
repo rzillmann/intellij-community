@@ -6,8 +6,8 @@
 package com.intellij.execution.wsl
 
 import com.intellij.execution.CommandLineUtil.posixQuote
-import com.intellij.execution.ijent.IjentChildProcessAdapter
-import com.intellij.execution.ijent.IjentChildPtyProcessAdapter
+import com.intellij.platform.ijent.IjentChildProcessAdapter
+import com.intellij.platform.ijent.IjentChildPtyProcessAdapter
 import com.intellij.execution.process.LocalPtyOptions
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
@@ -31,7 +31,7 @@ import org.jetbrains.annotations.ApiStatus
 /**
  * An adapter for [com.intellij.platform.ijent.IjentExecApi.fetchLoginShellEnvVariables] for Java.
  */
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 @RequiresBlockingContext
 fun fetchLoginShellEnv(
   wslIjentManager: WslIjentManager,
@@ -58,7 +58,7 @@ fun fetchLoginShellEnv(
  * [ProcessBuilder.directory] is a Windows path, and the constructor of [java.io.File] can corrupt the path. Therefore,
  * [WSLCommandLineOptions.getRemoteWorkingDirectory] is preferred over [ProcessBuilder.directory].
  */
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 @RequiresBlockingContext
 fun runProcessBlocking(
   wslIjentManager: WslIjentManager,

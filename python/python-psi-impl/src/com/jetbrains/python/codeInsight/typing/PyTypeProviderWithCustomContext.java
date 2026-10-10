@@ -1,16 +1,16 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.typing;
 
 import com.intellij.openapi.util.Ref;
 import com.intellij.psi.PsiElement;
-import com.jetbrains.python.psi.PyCallExpression;
 import com.jetbrains.python.psi.PyCallSiteExpression;
 import com.jetbrains.python.psi.PyCallable;
 import com.jetbrains.python.psi.PyClass;
+import com.jetbrains.python.psi.PyElement;
 import com.jetbrains.python.psi.PyExpression;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyNamedParameter;
 import com.jetbrains.python.psi.PyReferenceExpression;
-import com.jetbrains.python.psi.types.PyCallableType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeProviderBase;
 import com.jetbrains.python.psi.types.TypeEvalContext;
@@ -81,7 +81,7 @@ public abstract class PyTypeProviderWithCustomContext<Context> extends PyTypePro
     });
   }
 
-  public Ref<PyType> getCallType(@NotNull PyFunction function, @NotNull PyCallSiteExpression site, @NotNull Context context) {
+  public Ref<PyType> getCallType(@NotNull PyFunction function, @NotNull PyElement site, @NotNull Context context) {
     return null;
   }
 
@@ -132,15 +132,15 @@ public abstract class PyTypeProviderWithCustomContext<Context> extends PyTypePro
   }
 
   @Override
-  public final @Nullable Ref<@Nullable PyCallableType> prepareCalleeTypeForCall(@Nullable PyType type,
-                                                                                @NotNull PyCallExpression call,
-                                                                                @NotNull TypeEvalContext context) {
+  public final @Nullable Ref<@Nullable PyType> prepareCalleeTypeForCall(@Nullable PyType type,
+                                                                        @NotNull PyExpression callee,
+                                                                        @NotNull TypeEvalContext context) {
     return withCustomContext(context, customContext -> {
-      return prepareCalleeTypeForCall(type, call, customContext);
+      return prepareCalleeTypeForCall(type, callee, customContext);
     });
   }
 
-  public Ref<PyCallableType> prepareCalleeTypeForCall(@Nullable PyType type, @NotNull PyCallExpression call, @NotNull Context context) {
+  public Ref<PyType> prepareCalleeTypeForCall(@Nullable PyType type, @NotNull PyExpression callee, @NotNull Context context) {
     return null;
   }
 

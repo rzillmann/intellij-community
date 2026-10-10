@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.groovy.lang.psi.util;
 
 import com.intellij.lang.ASTNode;
@@ -9,6 +9,7 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.impl.source.codeStyle.CodeEditUtil;
 import com.intellij.psi.tree.IElementType;
+import com.intellij.psi.util.PsiVersioningService;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -169,7 +170,10 @@ public final class GrStringUtil {
     final int length = str.length();
     for (int idx = 0; idx < length; idx++) {
       char ch = str.charAt(idx);
-      if (ch == '/') {
+      if (ch == '\\' && idx == length - 1) {
+        buffer.append("${'\\\\'}");
+      }
+      else if (ch == '/') {
         buffer.append("\\/");
       }
       else if (Character.isISOControl(ch) && ch != '\n' || ch == '$') {
@@ -498,7 +502,7 @@ public final class GrStringUtil {
     final GrExpression expression = injection.getExpression();
     LOG.assertTrue(expression != null);
     final GroovyPsiElementFactory instance = GroovyPsiElementFactory.getInstance(injection.getProject());
-    final GrClosableBlock closure = instance.createClosureFromText("{foo}");
+    final GrClosableBlock closure = PsiVersioningService.createVersionedPsiElements(expression.getNode(), () -> instance.createClosureFromText("{foo}"));
     closure.getNode().replaceChild(closure.getStatements()[0].getNode(), expression.getNode());
     injection.getNode().addChild(closure.getNode());
     CodeEditUtil.setNodeGeneratedRecursively(expression.getNode(), true);
@@ -576,6 +580,15 @@ public final class GrStringUtil {
     if (text.endsWith(SLASH)) return SLASH;
     if (text.endsWith(SLASH_DOLLAR)) return SLASH_DOLLAR;
     return "";
+  }
+
+  public static boolean endsWithUnescaped(CharSequence cs, char c) {
+    if (cs.isEmpty() || cs.charAt(cs.length() - 1) != c) return false;
+    boolean escaped = false;
+    for (int i = cs.length() - 2; i >= 0; i--) {
+      if (cs.charAt(i) == '\\') escaped = !escaped;
+    }
+    return !escaped;
   }
 
   @Contract("null -> null")

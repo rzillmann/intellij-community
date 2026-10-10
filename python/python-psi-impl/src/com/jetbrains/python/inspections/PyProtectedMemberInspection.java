@@ -1,4 +1,4 @@
-// Copyright 2000-2017 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
 import com.intellij.codeInspection.LocalInspectionToolSession;
@@ -212,7 +212,7 @@ public final class PyProtectedMemberInspection extends PyInspection {
         )
         .forEach(
           referenceExpression -> {
-            final String message = PyPsiBundle.message("INSP.protected.member.name.not.declared.in.all", referenceExpression.getName());
+            final var message = PyPsiBundle.problemMessage("INSP.protected.member.name.not.declared.in.all", referenceExpression.getName());
             registerProblem(referenceExpression, message, ProblemHighlightType.GENERIC_ERROR_OR_WARNING);
           }
         );

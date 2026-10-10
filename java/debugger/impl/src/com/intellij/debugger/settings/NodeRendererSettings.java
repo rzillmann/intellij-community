@@ -71,6 +71,8 @@ import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.searches.AnnotatedElementsSearch;
 import com.intellij.util.EventDispatcher;
 import com.intellij.util.IncorrectOperationException;
+import com.intellij.util.graph.DFSTBuilder;
+import com.intellij.util.graph.OutboundSemiGraph;
 import com.intellij.xdebugger.frame.presentation.XValuePresentation;
 import com.intellij.xdebugger.impl.evaluate.XEvaluationOrigin;
 import com.intellij.xdebugger.impl.ui.tree.nodes.XValueNodeImpl;
@@ -83,9 +85,12 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 
 @State(name = "NodeRendererSettings", storages = @Storage("debugger.xml"), category = SettingsCategory.TOOLS)
 public class NodeRendererSettings implements PersistentStateComponent<Element> {
@@ -149,9 +154,9 @@ public class NodeRendererSettings implements PersistentStateComponent<Element> {
 
   @Override
   public boolean equals(Object o) {
-    if (!(o instanceof NodeRendererSettings)) return false;
+    if (!(o instanceof NodeRendererSettings settings)) return false;
 
-    return DebuggerUtilsEx.elementsEqual(getState(), ((NodeRendererSettings)o).getState());
+    return DebuggerUtilsEx.elementsEqual(getState(), settings.getState());
   }
 
   public void addListener(NodeRendererSettingsListener listener, Disposable disposable) {
@@ -314,7 +319,7 @@ public class NodeRendererSettings implements PersistentStateComponent<Element> {
             return renderer;
           }
           return null;
-        }, PsiClass.class);
+        }, NodeRendererSettings::sortRendererClassesByInheritance, PsiClass.class);
       renderers.addAll(annotationRenderers);
     }
     catch (IndexNotReadyException | ProcessCanceledException ignore) {
@@ -324,15 +329,33 @@ public class NodeRendererSettings implements PersistentStateComponent<Element> {
     }
   }
 
+  /**
+   * Orders classes with renderer annotations so that subtypes precede their supertypes.
+   */
+  static @NotNull List<PsiClass> sortRendererClassesByInheritance(@NotNull List<PsiClass> classes) {
+    var graph = new OutboundSemiGraph<PsiClass>() {
+      @Override
+      public @NotNull Collection<PsiClass> getNodes() {
+        return classes.reversed();
+      }
+
+      @Override
+      public @NotNull Iterator<PsiClass> getOut(PsiClass node) {
+        return classes.reversed().stream().filter(parent -> node != parent && node.isInheritor(parent, true)).iterator();
+      }
+    };
+    return new DFSTBuilder<>(graph).getSortedNodes();
+  }
+
   private static String getAttributeValue(PsiAnnotation annotation, String attribute) {
     PsiAnnotationMemberValue value = annotation.findAttributeValue(attribute);
     if (value == null) {
       return null;
     }
-    if (value instanceof PsiExpression) {
-      Object res = ExpressionUtils.computeConstantExpression(((PsiExpression)value));
-      if (res instanceof String) {
-        return (String)res;
+    if (value instanceof PsiExpression expression) {
+      Object res = ExpressionUtils.computeConstantExpression(expression);
+      if (res instanceof String s) {
+        return s;
       }
     }
     throw new IllegalStateException("Constant string expression expected, but was " + value);
@@ -612,6 +635,17 @@ public class NodeRendererSettings implements PersistentStateComponent<Element> {
           return inCollection && !isMuted() ? null : super.getType();
         }
 
+        @Override
+        public boolean isTemporary() {
+          // the label of this node is the label of the two child descriptors
+          return super.isTemporary() || isChildPending(KEY_DESCRIPTOR) || isChildPending(VALUE_DESCRIPTOR);
+        }
+
+        private boolean isChildPending(Key<ValueDescriptorImpl> key) {
+          ValueDescriptorImpl valueDescriptor = myValueDescriptor.getUserData(key);
+          return valueDescriptor != null && valueDescriptor.hasPendingLabelUpdate();
+        }
+
         private boolean isMuted() {
           return myValueDescriptor.getUserData(RENDERER_MUTED) != null && !OnDemandRenderer.isCalculated(myValueDescriptor);
         }
@@ -642,23 +676,34 @@ public class NodeRendererSettings implements PersistentStateComponent<Element> {
     }
   }
 
+  @SuppressWarnings("SameParameterValue")
   static <T extends PsiModifierListOwner, R> List<R> visitAnnotatedElements(List<String> annotationFqns,
                                                                             Project project,
                                                                             BiFunction<? super PsiModifierListOwner, ? super PsiAnnotation, R> consumer,
                                                                             Class<? extends T> @NotNull ... types) {
+    return visitAnnotatedElements(annotationFqns, project, consumer, UnaryOperator.identity(), types);
+  }
+
+  private static <T extends PsiModifierListOwner, R> List<R> visitAnnotatedElements(
+    List<String> annotationFqns,
+    Project project,
+    BiFunction<? super PsiModifierListOwner, ? super PsiAnnotation, R> consumer,
+    UnaryOperator<List<T>> orderElements,
+    Class<? extends T> @NotNull ... types
+  ) {
     return ReadAction.nonBlocking(() -> {
       List<R> result = new ArrayList<>();
       for (String annotationFqn : annotationFqns) {
         PsiClass annotationClass = JavaPsiFacade.getInstance(project).findClass(annotationFqn, GlobalSearchScope.allScope(project));
         if (annotationClass == null) continue;
-        AnnotatedElementsSearch.searchElements(annotationClass, GlobalSearchScope.allScope(project), types)
-          .asIterable()
-          .forEach((PsiModifierListOwner owner) -> {
-            R element = consumer.apply(owner, AnnotationUtil.findAnnotation(owner, annotationFqn));
-            if (element != null) {
-              result.add(element);
-            }
-          });
+        List<T> owners = new ArrayList<>(
+          AnnotatedElementsSearch.searchElements(annotationClass, GlobalSearchScope.allScope(project), types).findAll());
+        for (T owner : orderElements.apply(owners)) {
+          R element = consumer.apply(owner, AnnotationUtil.findAnnotation(owner, annotationFqn));
+          if (element != null) {
+            result.add(element);
+          }
+        }
       }
       return result;
     }).executeSynchronously();

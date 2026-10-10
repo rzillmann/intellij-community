@@ -11,6 +11,47 @@
     expressions and named templates for XSLT documents.
   ]]></description>
 
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+  <dependencies>
+    <module name="intellij.libraries.fastutil"/>
+    <module name="intellij.libraries.jaxen"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.codeStyle"/>
+    <module name="intellij.platform.codeStyle.impl"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.consoleView"/>
+    <module name="intellij.platform.consoleView.impl"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ex"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.execution"/>
+    <module name="intellij.platform.ide.concurrency"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.indexing.impl"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.core"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.refactoring"/>
+    <module name="intellij.platform.structureView"/>
+    <module name="intellij.platform.usageView"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.regexp"/>
+    <module name="intellij.xml.dom.impl"/>
+    <module name="intellij.xml.impl"/>
+    <module name="intellij.xml.parser"/>
+    <module name="intellij.xml.psi"/>
+  </dependencies>
+  <!-- endregion -->
+  <content namespace="jetbrains">
+    <module name="intellij.xml.langInjection.xpath"/>
+  </content>
   <depends>com.intellij.modules.xml</depends>
   <resource-bundle>messages.XPathBundle</resource-bundle>
 
@@ -24,7 +65,7 @@
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
-    <colorSettingsPage implementation="org.intellij.lang.xpath.XPathColorSettingsPage" />
+    <colorSettings implementation="org.intellij.lang.xpath.XPathColorSettingsPage" displayName="XPath"/>
 
     <configurationType implementation="org.intellij.lang.xpath.xslt.run.XsltRunConfigType" />
     <runConfigurationProducer implementation="org.intellij.lang.xpath.xslt.run.XsltConfigurationProducer" />
@@ -150,7 +191,8 @@
     <annotator language="XML" implementationClass="org.intellij.lang.xpath.xslt.validation.XsltXmlAnnotator"/>
 
     <xml.nsColorProvider implementation="org.intellij.lang.xpath.xslt.validation.XsltNSColorProvider"/>
-    <colorSettingsPage implementation="org.intellij.lang.xpath.xslt.validation.XsltColorPage"/>
+    <colorSettings implementation="org.intellij.lang.xpath.xslt.validation.XsltColorPage"
+                   bundle="messages.XPathBundle" key="configurable.xslt.display.name"/>
 
     <lang.documentationProvider language="XML" implementationClass="org.intellij.lang.xpath.xslt.impl.XsltDocumentationProvider"/>
     <lang.documentationProvider language="XPath" implementationClass="org.intellij.lang.xpath.xslt.impl.XsltDocumentationProvider"/>
@@ -175,6 +217,11 @@
 
     <projectService serviceInterface="org.intellij.lang.xpath.xslt.associations.FileAssociationsManager"
                     serviceImplementation="org.intellij.lang.xpath.xslt.associations.impl.FileAssociationsManagerImpl"/>
+    <applicationSettings service="org.intellij.lang.xpath.xslt.impl.XsltConfigImpl"/>
+    <projectSettings service="org.intellij.plugins.xpathView.XPathProjectComponent"/>
+    <projectSettings service="org.intellij.lang.xpath.xslt.associations.impl.FileAssociationsManagerImpl"/>
+    <projectSettings service="org.intellij.lang.xpath.xslt.associations.impl.FileAssociationsConfigurable$UIState"/>
+    <applicationSettings service="org.intellij.plugins.xpathView.XPathAppComponent"/>
   </extensions>
 
   <extensions defaultExtensionNs="XPathView">

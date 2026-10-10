@@ -1,39 +1,39 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.pycharm.community.ide.impl.configuration
 
+import com.intellij.python.sdk.backend.interpreterItem
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.module.Module
-import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.module.ModuleUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootEvent
 import com.intellij.openapi.roots.ModuleRootListener
 import com.intellij.openapi.ui.popup.ListPopup
-import com.intellij.openapi.util.registry.Registry
+import com.intellij.python.sdk.common.evolution.PyEvoRegistry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.impl.status.EditorBasedStatusBarPopup
-import com.intellij.util.PlatformUtils
 import com.intellij.util.messages.MessageBusConnection
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.PythonIdeLanguageCustomization
+import com.jetbrains.python.packaging.widget.resolvePythonWidgetContext
 import com.jetbrains.python.sdk.PySdkPopupFactory
-import com.jetbrains.python.sdk.PySdkPopupFactory.Companion.descriptionInPopup
-import com.jetbrains.python.sdk.PySdkPopupFactory.Companion.shortenNameInPopup
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.intellij.util.IconUtil
+import com.intellij.ide.ui.icons.icon
+import com.intellij.openapi.projectRoots.Sdk
+import com.intellij.python.sdk.common.PyInterpreterItem
 import com.jetbrains.python.sdk.noInterpreterMarker
 import kotlinx.coroutines.CoroutineScope
+import org.jetbrains.annotations.Nls
 import kotlinx.coroutines.launch
 
 private const val ID: String = "pythonInterpreterWidget"
-
-fun isDataSpellInterpreterWidgetEnabled(): Boolean = PlatformUtils.isDataSpell() && Registry.`is`("dataspell.interpreter.widget")
 
 internal class PySdkStatusBarWidgetFactory : StatusBarWidgetFactory {
   override fun getId(): String = ID
@@ -41,7 +41,9 @@ internal class PySdkStatusBarWidgetFactory : StatusBarWidgetFactory {
   override fun getDisplayName(): String = PyBundle.message("configurable.PyActiveSdkModuleConfigurable.python.interpreter.display.name")
 
   override fun isAvailable(project: Project): Boolean {
-    return PythonIdeLanguageCustomization.isMainlyPythonIde() && !isDataSpellInterpreterWidgetEnabled()
+    // Superseded by the Evo interpreter widget when its registry flag is on.
+    if (PyEvoRegistry.isWidgetEnabled) return false
+    return PythonIdeLanguageCustomization.isMainlyPythonIde()
   }
 
   override fun createWidget(project: Project, scope: CoroutineScope): StatusBarWidget = PySdkStatusBar(project, scope)
@@ -71,6 +73,15 @@ private class PySdkStatusBar(project: Project, scope: CoroutineScope) : EditorBa
                                                                                                   scope = scope) {
   private var module: Module? = null
 
+  /**
+   * The last interpreter reading, and the SDK it was read for.
+   *
+   * Kept because [getWidgetState] runs inside a read action and reading an interpreter runs it, which must not happen
+   * under the read lock. A miss shows the SDK's own name and asks for the reading in the background.
+   */
+  @Volatile
+  private var lastRead: Pair<Sdk, PyInterpreterItem>? = null
+
   override fun install(statusBar: StatusBar) {
     super.install(statusBar)
     // statusBar.currentEditor resolves asynchronously via serviceAsync chain (with null as initial value);
@@ -81,15 +92,34 @@ private class PySdkStatusBar(project: Project, scope: CoroutineScope) : EditorBa
   }
 
   override fun getWidgetState(file: VirtualFile?): WidgetState {
-    module = findModule(file) ?: return WidgetState.HIDDEN
+    val (module, sdk) = resolvePythonWidgetContext(project, file) ?: return WidgetState.HIDDEN
+    this.module = module
+    if (sdk == null) return WidgetState("", noInterpreterMarker, true)
 
-    val sdk = PythonSdkUtil.findPythonSdk(module)
-    return if (sdk == null) {
-      WidgetState("", noInterpreterMarker, true)
+    val item = lastRead?.takeIf { it.first == sdk }?.second
+    if (item == null) {
+      scope.launch {
+        val read = sdk.interpreterItem() ?: return@launch
+        lastRead = sdk to read
+        update()
+      }
+      return WidgetState(PyBundle.message("current.interpreter", sdk.homePath.orEmpty()), sdk.name, true)
     }
-    else {
-      WidgetState(PyBundle.message("current.interpreter", descriptionInPopup(sdk)), shortenNameInPopup(sdk, 50), true)
+
+    return WidgetState(tooltipFor(item), item.shortName, true).also {
+      it.icon = IconUtil.desaturate(item.icon.icon())
     }
+  }
+
+  /**
+   * The widget tooltip: the interpreter path, and why it is flagged when it is.
+   *
+   * Until PY-91967 the reason reached `idea.log` only, so a crossed icon here said nothing about itself.
+   */
+  private fun tooltipFor(item: PyInterpreterItem): @Nls String {
+    val current = PyBundle.message("current.interpreter", item.description)
+    val reason = item.problem?.reason ?: return current
+    return "$current\n$reason"
   }
 
   override fun isEnabledForFile(file: VirtualFile?): Boolean = true
@@ -105,13 +135,4 @@ private class PySdkStatusBar(project: Project, scope: CoroutineScope) : EditorBa
   override fun ID(): String = ID
 
   override fun createInstance(project: Project): StatusBarWidget = PySdkStatusBar(project, scope)
-
-  private fun findModule(file: VirtualFile?): Module? {
-    if (file != null) {
-      val module = ModuleUtil.findModuleForFile(file, project)
-      if (module != null) return module
-    }
-
-    return ModuleManager.getInstance(project).modules.singleOrNull()
-  }
 }

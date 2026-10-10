@@ -1,7 +1,6 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.util;
 
-import com.intellij.codeInsight.ExternalAnnotationsManager;
 import com.intellij.java.syntax.parser.JavaKeywords;
 import com.intellij.openapi.diagnostic.Attachment;
 import com.intellij.openapi.diagnostic.Logger;
@@ -15,7 +14,6 @@ import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.JavaResolveResult;
 import com.intellij.psi.JavaTokenType;
 import com.intellij.psi.LambdaUtil;
-import com.intellij.psi.PsiAnnotation;
 import com.intellij.psi.PsiArrayInitializerExpression;
 import com.intellij.psi.PsiArrayType;
 import com.intellij.psi.PsiAssignmentExpression;
@@ -138,10 +136,30 @@ public final class PsiTypesUtil {
    * @return a string representing an expression for default value of a given type
    */
   public static @NotNull String getDefaultValueOfType(@Nullable PsiType type, boolean customDefaultValues) {
+    return getDefaultValueOfType(type, customDefaultValues, null);
+  }
+
+  /**
+   * @param type    type to return default value for
+   * @param context the context used to check if certain constructs are available
+   * @return a string representing an expression for default value of a given type
+   */
+  public static @NotNull String getDefaultValueOfType(@Nullable PsiType type, @Nullable PsiElement context) {
+    return getDefaultValueOfType(type, true, context);
+  }
+
+  /**
+   * @param type                type to return default value for
+   * @param customDefaultValues if true, non-null values for object types could be returned that represent an absent value
+   *                            for a specific type (e.g., empty string, empty list, etc.)
+   * @param context             the context used to check if certain constructs are available
+   * @return a string representing an expression for default value of a given type
+   */
+  private static @NotNull String getDefaultValueOfType(@Nullable PsiType type, boolean customDefaultValues, @Nullable PsiElement context) {
     if (type instanceof PsiPrimitiveType) {
       return PsiTypes.booleanType().equals(type) ? JavaKeywords.FALSE : "0";
     }
-    if (customDefaultValues) {
+    if (customDefaultValues || context != null) {
       if (type instanceof PsiArrayType) {
         int count = type.getArrayDimensions() - 1;
         PsiType componentType = type.getDeepComponentType();
@@ -155,10 +173,7 @@ public final class PsiTypesUtil {
 
         PsiType erasedComponentType = TypeConversionUtil.erasure(componentType);
         StringBuilder buffer = new StringBuilder();
-        buffer.append(JavaKeywords.NEW);
-        buffer.append(" ");
-        buffer.append(erasedComponentType.getCanonicalText());
-        buffer.append("[0]");
+        buffer.append(JavaKeywords.NEW).append(" ").append(erasedComponentType.getCanonicalText()).append("[0]");
         for (int i = 0; i < count; i++) {
           buffer.append("[]");
         }
@@ -167,6 +182,7 @@ public final class PsiTypesUtil {
 
       PsiClass psiClass = PsiUtil.resolveClassInClassTypeOnly(type);
       if (psiClass != null) {
+        if (context == null) context = psiClass;
         String typeText = psiClass.getQualifiedName();
         if (typeText != null) {
           switch (typeText) {
@@ -192,12 +208,21 @@ public final class PsiTypesUtil {
             case CommonClassNames.JAVA_LANG_DOUBLE:
               return "0.0";
             case CommonClassNames.JAVA_UTIL_SET:
-              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass) ? "java.util.Set.of()" : "java.util.Collections.emptySet()";
+              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, context)
+                     && PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass) 
+                     ? "java.util.Set.of()" 
+                     : "java.util.Collections.emptySet()";
             case CommonClassNames.JAVA_UTIL_COLLECTION:
             case CommonClassNames.JAVA_UTIL_LIST:
-              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass) ? "java.util.List.of()" : "java.util.Collections.emptyList()";
+              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, context)
+                     && PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass)
+                     ? "java.util.List.of()"
+                     : "java.util.Collections.emptyList()";
             case CommonClassNames.JAVA_UTIL_MAP:
-              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass) ? "java.util.Map.of()" : "java.util.Collections.emptyMap()";
+              return PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, context)
+                     && PsiUtil.isAvailable(JavaFeature.COLLECTION_FACTORIES, psiClass)
+                     ? "java.util.Map.of()"
+                     : "java.util.Collections.emptyMap()";
           }
         }
       }
@@ -621,8 +646,13 @@ public final class PsiTypesUtil {
   }
 
   /**
-   * Checks if {@code type} mentions type parameters from the passed {@code Set}
-   * Implicit type arguments of types based on inner classes of generic outer classes are explicitly checked
+   * Checks whether {@code type} mentions at least one type parameter from {@code typeParameters}.
+   * The check traverses nested component/argument/bound types and also accounts for implicit type arguments
+   * of inner classes declared in generic outer classes.
+   *
+   * @param type type to inspect, {@code null} is treated as not mentioning any type parameter
+   * @param typeParameters type parameters to match
+   * @return {@code true} if {@code type} mentions any of {@code typeParameters}, {@code false} otherwise
    */
   public static boolean mentionsTypeParameters(@Nullable PsiType type, @NotNull Set<? extends PsiTypeParameter> typeParameters) {
     return mentionsTypeParametersOrUnboundedWildcard(type, typeParameters::contains);
@@ -751,13 +781,10 @@ public final class PsiTypesUtil {
    * @return type with removed external annotations (if any); on any level of depth
    */
   public static @NotNull PsiType removeExternalAnnotations(@NotNull PsiType type) {
-    PsiAnnotation[] annotations = type.getAnnotations();
-    if (annotations.length > 0) {
-      List<PsiAnnotation> newAnnotations = ContainerUtil.filter(
-        annotations, annotation -> !ExternalAnnotationsManager.getInstance(annotation.getProject()).isExternalAnnotation(annotation));
-      if (newAnnotations.size() < annotations.length) {
-        type = type.annotate(TypeAnnotationProvider.Static.create(newAnnotations.toArray(PsiAnnotation.EMPTY_ARRAY)));
-      }
+    TypeAnnotationProvider provider = type.getAnnotationProvider();
+    TypeAnnotationProvider noExternal = provider.removeExternalAnnotations();
+    if (noExternal != provider) {
+      type = type.annotate(noExternal);
     }
     if (type instanceof PsiClassType) {
       PsiClassType classType = (PsiClassType)type;
@@ -772,7 +799,8 @@ public final class PsiTypesUtil {
           changed |= updatedParameter != parameter;
         }
         if (changed) {
-          return JavaPsiFacade.getElementFactory(psiClass.getProject()).createType(psiClass, parameters);
+          return JavaPsiFacade.getElementFactory(psiClass.getProject()).createType(psiClass, parameters)
+            .annotate(noExternal);
         }
       }
       return type;
@@ -781,7 +809,9 @@ public final class PsiTypesUtil {
       PsiArrayType arrayType = (PsiArrayType)type;
       PsiType origComponentType = arrayType.getComponentType();
       PsiType componentType = removeExternalAnnotations(origComponentType);
-      return componentType == origComponentType ? type : componentType.createArrayType();
+      return componentType == origComponentType ? type : 
+             arrayType instanceof PsiEllipsisType ? new PsiEllipsisType(componentType, noExternal) : 
+             componentType.createArrayType().annotate(noExternal);
     }
     else if (type instanceof PsiWildcardType) {
       PsiWildcardType wildcardType = (PsiWildcardType)type;

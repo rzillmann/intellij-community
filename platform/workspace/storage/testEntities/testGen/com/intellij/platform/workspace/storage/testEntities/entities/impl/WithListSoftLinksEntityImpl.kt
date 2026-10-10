@@ -1,7 +1,16 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
-import com.intellij.platform.workspace.storage.*
+import com.intellij.platform.workspace.storage.ConnectionId
+import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
+import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
+import com.intellij.platform.workspace.storage.SymbolicEntityId
+import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.SoftLinkable
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
@@ -9,7 +18,6 @@ import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
 import com.intellij.platform.workspace.storage.impl.containers.MutableWorkspaceList
 import com.intellij.platform.workspace.storage.impl.containers.toMutableWorkspaceList
 import com.intellij.platform.workspace.storage.impl.indices.WorkspaceMutableIndex
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.AnotherNameId
@@ -20,17 +28,8 @@ import com.intellij.platform.workspace.storage.testEntities.entities.WithListSof
 @GeneratedCodeApiVersion(3)
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
-internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftLinksEntityData) : WithListSoftLinksEntity, WorkspaceEntityBase(
-  dataSource) {
-
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
-
+internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftLinksEntityData) : WithListSoftLinksEntity,
+                                                                                                  WorkspaceEntityBase(dataSource) {
   override val symbolicId: AnotherNameId = super.symbolicId
 
   override val myName: String
@@ -38,13 +37,11 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
       readField("myName")
       return dataSource.myName
     }
-
   override val links: List<NameId>
     get() {
       readField("links")
       return dataSource.links
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -52,38 +49,14 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: WithListSoftLinksEntityData?) : ModifiableWorkspaceEntityBase<WithListSoftLinksEntity, WithListSoftLinksEntityData>(
-    result), WithListSoftLinksEntityBuilder {
+  internal class Builder(result: WithListSoftLinksEntityData?) :
+    ModifiableWorkspaceEntityBase<WithListSoftLinksEntity, WithListSoftLinksEntityData>(result), WithListSoftLinksEntityBuilder {
     internal constructor() : this(WithListSoftLinksEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity WithListSoftLinksEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -97,7 +70,7 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     override fun afterModification() {
@@ -116,16 +89,13 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
       updateChildToParentReferences(parents)
     }
 
-
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
       set(value) {
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var myName: String
       get() = getEntityData().myName
       set(value) {
@@ -133,9 +103,7 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
         getEntityData(true).myName = value
         changedProperty.add("myName")
       }
-
     private val linksUpdater: (value: List<NameId>) -> Unit = { value ->
-
       changedProperty.add("links")
     }
     override var links: MutableList<NameId>
@@ -164,10 +132,8 @@ internal class WithListSoftLinksEntityImpl(private val dataSource: WithListSoftL
 internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLinksEntity>(), SoftLinkable {
   lateinit var myName: String
   lateinit var links: MutableList<NameId>
-
   internal fun isMyNameInitialized(): Boolean = ::myName.isInitialized
   internal fun isLinksInitialized(): Boolean = ::links.isInitialized
-
   override fun getLinks(): Set<SymbolicEntityId<*>> {
     val result = HashSet<SymbolicEntityId<*>>()
     for (item in links) {
@@ -183,7 +149,6 @@ internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLin
   }
 
   override fun updateLinksIndex(prev: Set<SymbolicEntityId<*>>, index: WorkspaceMutableIndex<SymbolicEntityId<*>>) {
-    // TODO verify logic
     val mutablePreviousSet = HashSet(prev)
     for (item in links) {
       val removedItem_item = mutablePreviousSet.remove(item)
@@ -213,33 +178,17 @@ internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLin
         it
       }
     }
+
     if (links_data != null) {
       links = links_data as MutableList<NameId>
     }
     return changed
   }
 
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<WithListSoftLinksEntity> {
-    val modifiable = WithListSoftLinksEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): WithListSoftLinksEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = WithListSoftLinksEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): WithListSoftLinksEntity = WithListSoftLinksEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<WithListSoftLinksEntity, *> = WithListSoftLinksEntityImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.WithListSoftLinksEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.WithListSoftLinksEntity") as EntityMetadata
   }
 
   override fun clone(): WithListSoftLinksEntityData {
@@ -254,8 +203,7 @@ internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLin
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return WithListSoftLinksEntity(myName, links, entitySource) {
-    }
+    return WithListSoftLinksEntity(myName, links, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -266,9 +214,7 @@ internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLin
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as WithListSoftLinksEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.myName != other.myName) return false
     if (this.links != other.links) return false
@@ -278,9 +224,7 @@ internal class WithListSoftLinksEntityData : WorkspaceEntityData<WithListSoftLin
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as WithListSoftLinksEntityData
-
     if (this.myName != other.myName) return false
     if (this.links != other.links) return false
     return true

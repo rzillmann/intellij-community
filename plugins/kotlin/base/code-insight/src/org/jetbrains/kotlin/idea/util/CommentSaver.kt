@@ -250,15 +250,16 @@ class CommentSaver(originalElements: PsiChildRange, private val saveLineBreaks: 
         restore(PsiChildRange.singleElement(resultElement), forceAdjustIndent, isCommentBeneathSingleLine, isCommentInside)
     }
 
-    fun restore(resultElement: PsiElement, forceAdjustIndent: Boolean = false) {
-        restore(PsiChildRange.singleElement(resultElement), forceAdjustIndent)
+    fun restore(resultElement: PsiElement, forceAdjustIndent: Boolean = false, preserveTrailingComments: Boolean = false) {
+        restore(PsiChildRange.singleElement(resultElement), forceAdjustIndent, preserveTrailingComments = preserveTrailingComments)
     }
 
     fun restore(
         resultElements: PsiChildRange,
         forceAdjustIndent: Boolean = false,
         isCommentBeneathSingleLine: Boolean = false,
-        isCommentInside: Boolean = false
+        isCommentInside: Boolean = false,
+        preserveTrailingComments: Boolean = false
     ) {
         assert(!isFinished)
         assert(!resultElements.isEmpty)
@@ -281,7 +282,7 @@ class CommentSaver(originalElements: PsiChildRange, private val saveLineBreaks: 
                     })
                 }
 
-                restoreComments(resultElements, isCommentBeneathSingleLine, isCommentInside)
+                restoreComments(resultElements, isCommentBeneathSingleLine, isCommentInside, preserveTrailingComments)
 
                 restoreLineBreaks()
 
@@ -312,10 +313,52 @@ class CommentSaver(originalElements: PsiChildRange, private val saveLineBreaks: 
         isFinished = true
     }
 
+    fun restoreKeepingIndent(resultElements: PsiChildRange, preserveTrailingComments: Boolean = false) {
+        assert(!isFinished)
+        assert(!resultElements.isEmpty)
+
+        if (commentsToRestore.isNotEmpty() || lineBreaksToRestore.isNotEmpty()) {
+            // remove comments that present inside resultElements from commentsToRestore
+            resultElements.forEach { deleteCommentsInside(it) }
+
+            if (commentsToRestore.isNotEmpty() || lineBreaksToRestore.isNotEmpty()) {
+                toNewPsiElementMap = HashMap()
+                for (element in resultElements) {
+                    element.accept(object : PsiRecursiveElementVisitor() {
+                        override fun visitElement(element: PsiElement) {
+                            val treeElement = element.savedTreeElement
+                            if (treeElement != null) {
+                                putNewElementIntoMap(element, treeElement)
+                            }
+                            super.visitElement(element)
+                        }
+                    })
+                }
+
+                restoreComments(resultElements, false, false, preserveTrailingComments)
+
+                restoreLineBreaks()
+
+                // clear user data
+                resultElements.forEach {
+                    it.accept(object : PsiRecursiveElementVisitor() {
+                        override fun visitElement(element: PsiElement) {
+                            element.savedTreeElement = null
+                            super.visitElement(element)
+                        }
+                    })
+                }
+            }
+        }
+
+        isFinished = true
+    }
+
     private fun restoreComments(
         resultElements: PsiChildRange,
         isCommentBeneathSingleLine: Boolean = false,
-        isCommentInside: Boolean = false
+        isCommentInside: Boolean = false,
+        preserveTrailingComments: Boolean = false
     ) {
         var putAbandonedCommentsAfter = resultElements.last!!
 
@@ -362,19 +405,52 @@ class CommentSaver(originalElements: PsiChildRange, private val saveLineBreaks: 
                     }
                 }
             } else {
-                val parent = putAbandonedCommentsAfter.parent
-                //move comment out of argument, similar to parser
-                restored = (if (parent is KtValueArgument) parent.parent.addBefore(comment, parent)
-                else parent.addBefore(comment, putAbandonedCommentsAfter)) as PsiComment
+                val isTrailingComment = preserveTrailingComments &&
+                        comment.tokenType == KtTokens.EOL_COMMENT &&
+                        !commentTreeElement.spaceBefore.contains('\n')
 
-                if (isCommentInside) {
-                    val element = resultElements.first
-                    val innerExpression = element?.lastChild?.getPrevSiblingIgnoringWhitespace()
-                    innerExpression?.add(psiFactory.createWhiteSpace())
-                    innerExpression?.add(restored)
-                    restored.delete()
+                if (isTrailingComment) {
+                    val lastElement = resultElements.last!!
+                    val parent = lastElement.parent
+                    parent.addAfter(psiFactory.createWhiteSpace(" "), lastElement)
+                    restored = parent.addAfter(comment, lastElement.nextSibling) as PsiComment
+                } else {
+                    val parent = putAbandonedCommentsAfter.parent
+                    //move comment out of argument, similar to parser
+                    restored = (if (parent is KtValueArgument) parent.parent.addBefore(comment, parent)
+                    else parent.addBefore(comment, putAbandonedCommentsAfter)) as PsiComment
+
+                    val indentedNewLine = (commentTreeElement.spaceBefore.takeIf { it.contains('\n') }
+                        ?: commentTreeElement.spaceAfter.takeIf { it.contains('\n') })
+                        ?.let { "\n" + it.substringAfterLast('\n') }
+                        ?: "\n"
+
+                    // Also separate from a class/function body's opening brace (but not e.g. a
+                    // parameter list's opening paren, where comments are meant to stay glued to it).
+                    if (restored.prevSibling is PsiComment || restored.prevSibling?.elementType == KtTokens.LBRACE) {
+                        restored.parent.addBefore(psiFactory.createWhiteSpace(indentedNewLine), restored)
+                    }
+
+                    // make sure that there is a line break after EOL_COMMENT
+                    if (restored.tokenType == KtTokens.EOL_COMMENT) {
+                        val whiteSpace = restored.nextLeaf(skipEmptyElements = true) as? PsiWhiteSpace
+                        if (whiteSpace == null) {
+                            restored.parent.addAfter(psiFactory.createWhiteSpace(indentedNewLine), restored)
+                        } else if (!whiteSpace.textContains('\n')) {
+                            val newWhiteSpace = psiFactory.createWhiteSpace("\n" + whiteSpace.text)
+                            whiteSpace.replace(newWhiteSpace)
+                        }
+                    }
+
+                    if (isCommentInside) {
+                        val element = resultElements.first
+                        val innerExpression = element?.lastChild?.getPrevSiblingIgnoringWhitespace()
+                        innerExpression?.add(psiFactory.createWhiteSpace())
+                        innerExpression?.add(restored)
+                        restored.delete()
+                    }
+                    putAbandonedCommentsAfter = restored
                 }
-                putAbandonedCommentsAfter = restored
             }
 
             // shift (possible contained) comment in expression underneath braces

@@ -19,6 +19,7 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrlIndex
 import it.unimi.dsi.fastutil.Hash
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenCustomHashMap
+import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.PersistentSet
 import kotlinx.collections.immutable.mutate
@@ -154,6 +155,12 @@ public open class VirtualFileIndex internal constructor(
 
     private var freezed = true
 
+    /**
+     * URLs whose inner [Object2LongWithDefaultMap] has already been copied for the current write session
+     * and is therefore safe to mutate in place.
+     */
+    private lateinit var urlsWithMutableInnerMap: ObjectOpenCustomHashSet<VirtualFileUrl>
+
     @Synchronized
     override fun index(entity: WorkspaceEntity.Builder<out WorkspaceEntity>, propertyName: String, virtualFileUrl: VirtualFileUrl?) {
       index(entity.asBase().id, propertyName, virtualFileUrl)
@@ -200,14 +207,14 @@ public open class VirtualFileIndex internal constructor(
             if (existingVfu != null) {
               val cleanedVfu = cleanExistingVfu(existingVfu)
               val newPropertyVfu = if (cleanedVfu == null) {
-                property2Vfu.remove(propertyName)
+                property2Vfu.removing(propertyName)
               } else {
-                property2Vfu.put(propertyName, cleanedVfu)
+                property2Vfu.putting(propertyName, cleanedVfu)
               }
               if (newPropertyVfu.isEmpty()) {
-                entityId2VirtualFileUrl = entityId2VirtualFileUrl.remove(id)
+                entityId2VirtualFileUrl = entityId2VirtualFileUrl.removing(id)
               } else {
-                entityId2VirtualFileUrl = entityId2VirtualFileUrl.put(id, newPropertyVfu)
+                entityId2VirtualFileUrl = entityId2VirtualFileUrl.putting(id, newPropertyVfu)
               }
             }
           }
@@ -216,9 +223,9 @@ public open class VirtualFileIndex internal constructor(
             if (existingPropertyName == propertyName) {
               val cleanedVfu = cleanExistingVfu(property2Vfu.second!!)
               if (cleanedVfu == null) {
-                entityId2VirtualFileUrl = entityId2VirtualFileUrl.remove(id)
+                entityId2VirtualFileUrl = entityId2VirtualFileUrl.removing(id)
               } else {
-                entityId2VirtualFileUrl = entityId2VirtualFileUrl.put(id, Pair(propertyName, cleanedVfu))
+                entityId2VirtualFileUrl = entityId2VirtualFileUrl.putting(id, Pair(propertyName, cleanedVfu))
               }
               
             }
@@ -255,7 +262,7 @@ public open class VirtualFileIndex internal constructor(
       startWrite()
       entityId2JarDir.removeKey(id)
       val removedProperty2Vfu = entityId2VirtualFileUrl[id] ?: return
-      entityId2VirtualFileUrl = entityId2VirtualFileUrl.remove(id)
+      entityId2VirtualFileUrl = entityId2VirtualFileUrl.removing(id)
       when (removedProperty2Vfu) {
         is Pair<*, *> -> removeFromVfu2EntityIdMap(id, removedProperty2Vfu.first as String, removedProperty2Vfu.second!!)
         is Map<*, *> -> removedProperty2Vfu.forEach { (property, vfu) ->
@@ -268,8 +275,9 @@ public open class VirtualFileIndex internal constructor(
     @TestOnly
     internal fun clear() {
       startWrite()
-      entityId2VirtualFileUrl = entityId2VirtualFileUrl.clear()
+      entityId2VirtualFileUrl = entityId2VirtualFileUrl.cleared()
       vfu2EntityId.clear()
+      urlsWithMutableInnerMap.clear()
       entityId2JarDir.clear()
     }
 
@@ -278,13 +286,15 @@ public open class VirtualFileIndex internal constructor(
       startWrite()
       entityId2VirtualFileUrl = another.entityId2VirtualFileUrl
       vfu2EntityId.putAll(another.vfu2EntityId)
+      urlsWithMutableInnerMap.clear()
       entityId2JarDir.putAll(another.entityId2JarDir)
     }
 
     private fun startWrite() {
       if (!freezed) return
       freezed = false
-      vfu2EntityId = copyVfuMap(vfu2EntityId)
+      vfu2EntityId = vfu2EntityId.clone()
+      urlsWithMutableInnerMap = ObjectOpenCustomHashSet(vfu2EntityId.strategy())
       entityId2JarDir = entityId2JarDir.copy()
     }
 
@@ -296,7 +306,7 @@ public open class VirtualFileIndex internal constructor(
     private fun addVfuToExisting(vfu: Any, virtualFileUrl: VirtualFileUrl): Set<VirtualFileUrl> {
       when (vfu) {
         is Set<*> -> {
-          return (vfu as PersistentSet<VirtualFileUrl>).add(virtualFileUrl)
+          return (vfu as PersistentSet<VirtualFileUrl>).adding(virtualFileUrl)
         }
         is VirtualFileUrl -> {
           return persistentHashSetOf(vfu, virtualFileUrl)
@@ -314,11 +324,11 @@ public open class VirtualFileIndex internal constructor(
             property2Vfu as PersistentMap<String, Any>
             val vfu = property2Vfu[propertyName]
             if (vfu == null) {
-              property2Vfu.put(propertyName, virtualFileUrl)
+              property2Vfu.putting(propertyName, virtualFileUrl)
             }
             else {
               val newVfu = addVfuToExisting(vfu, virtualFileUrl)
-              property2Vfu.put(propertyName, newVfu)
+              property2Vfu.putting(propertyName, newVfu)
             }
           }
           is Pair<*, *> -> {
@@ -333,15 +343,13 @@ public open class VirtualFileIndex internal constructor(
           }
           else -> throw WrongProperty2VfuInfoTypeException(property2Vfu::class.java.canonicalName)
         }
-        entityId2VirtualFileUrl = entityId2VirtualFileUrl.put(id, newProperty2Vfu)
+        entityId2VirtualFileUrl = entityId2VirtualFileUrl.putting(id, newProperty2Vfu)
       }
       else {
-        entityId2VirtualFileUrl = entityId2VirtualFileUrl.put(id, Pair(propertyName, virtualFileUrl))
+        entityId2VirtualFileUrl = entityId2VirtualFileUrl.putting(id, Pair(propertyName, virtualFileUrl))
       }
 
-      val property2EntityId = vfu2EntityId.getOrDefault(virtualFileUrl, Object2LongWithDefaultMap())
-      property2EntityId.put(getCompositeKey(id, propertyName), id)
-      vfu2EntityId[virtualFileUrl] = property2EntityId
+      getOrCreateMutableInnerMap(virtualFileUrl).put(getCompositeKey(id, propertyName), id)
     }
 
     private fun removeByPropertyFromIndexes(id: EntityId, propertyName: String) {
@@ -350,18 +358,18 @@ public open class VirtualFileIndex internal constructor(
         is Map<*, *> -> {
           property2vfu as PersistentMap<String, Any>
           val removedVfu = property2vfu[propertyName] ?: return
-          val newProperty2Vfu = property2vfu.remove(propertyName)
+          val newProperty2Vfu = property2vfu.removing(propertyName)
           if (newProperty2Vfu.isEmpty()) {
-            entityId2VirtualFileUrl = entityId2VirtualFileUrl.remove(id)
+            entityId2VirtualFileUrl = entityId2VirtualFileUrl.removing(id)
           } else {
-            entityId2VirtualFileUrl = entityId2VirtualFileUrl.put(id, newProperty2Vfu)
+            entityId2VirtualFileUrl = entityId2VirtualFileUrl.putting(id, newProperty2Vfu)
           }
           removeFromVfu2EntityIdMap(id, propertyName, removedVfu)
         }
         is Pair<*, *> -> {
           val existingPropertyName = property2vfu.first as String
           if (existingPropertyName != propertyName) return
-          entityId2VirtualFileUrl = entityId2VirtualFileUrl.remove(id)
+          entityId2VirtualFileUrl = entityId2VirtualFileUrl.removing(id)
           removeFromVfu2EntityIdMap(id, propertyName, property2vfu.second!!)
         }
         else -> throw WrongProperty2VfuInfoTypeException(property2vfu::class.java.canonicalName)
@@ -377,19 +385,46 @@ public open class VirtualFileIndex internal constructor(
     }
 
     private fun removeFromVfu2EntityIdMap(id: EntityId, propertyName: String, vfu: VirtualFileUrl) {
-      val property2EntityId = vfu2EntityId[vfu]
-      if (property2EntityId == null) {
+      val existing = vfu2EntityId[vfu]
+      if (existing == null) {
         LOG.error("The record for $id <=> ${vfu} should be available in both maps")
         return
       }
-      property2EntityId.removeLong(getCompositeKey(id, propertyName))
-      if (property2EntityId.isEmpty()) vfu2EntityId.remove(vfu)
+      val compositeKey = getCompositeKey(id, propertyName)
+      if (!urlsWithMutableInnerMap.contains(vfu)) {
+        if (!existing.contains(compositeKey)) return
+        if (existing.size == 1) {
+          vfu2EntityId.remove(vfu)
+          return
+        }
+      }
+      val property2EntityId = makeInnerMapMutable(vfu, existing)
+      property2EntityId.removeLong(compositeKey)
+      if (property2EntityId.isEmpty()) {
+        vfu2EntityId.remove(vfu)
+        urlsWithMutableInnerMap.remove(vfu)
+      }
     }
 
-    private fun copyVfuMap(originMap: Vfu2EntityId): Vfu2EntityId {
-      val copiedMap = Vfu2EntityId(getHashingStrategy())
-      originMap.forEach { (key, value) -> copiedMap[key] = Object2LongWithDefaultMap.from(value) }
-      return copiedMap
+    private fun getOrCreateMutableInnerMap(vfu: VirtualFileUrl): Object2LongWithDefaultMap<EntityIdWithProperty> {
+      val existing = vfu2EntityId[vfu]
+      if (existing == null) {
+        val fresh = Object2LongWithDefaultMap<EntityIdWithProperty>()
+        vfu2EntityId[vfu] = fresh
+        urlsWithMutableInnerMap.add(vfu)
+        return fresh
+      }
+      return makeInnerMapMutable(vfu, existing)
+    }
+
+    private fun makeInnerMapMutable(
+      vfu: VirtualFileUrl,
+      existing: Object2LongWithDefaultMap<EntityIdWithProperty>,
+    ): Object2LongWithDefaultMap<EntityIdWithProperty> {
+      if (!urlsWithMutableInnerMap.add(vfu)) return existing
+      val copy = Object2LongWithDefaultMap.from(existing)
+      vfu2EntityId[vfu] = copy
+      return copy
     }
 
     public companion object {

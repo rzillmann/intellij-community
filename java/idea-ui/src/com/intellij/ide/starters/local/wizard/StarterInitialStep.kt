@@ -23,13 +23,13 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.registry.Registry
-import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.dsl.builder.BottomGap
 import com.intellij.ui.dsl.builder.COLUMNS_MEDIUM
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.io.HttpRequests
@@ -108,7 +108,7 @@ open class StarterInitialStep(contextProvider: StarterContextProvider) : CommonS
         row(JavaStartersBundle.message("title.project.app.type.label")) {
           val applicationTypesModel = DefaultComboBoxModel<StarterAppType>()
           applicationTypesModel.addAll(starterSettings.applicationTypes)
-          comboBox(applicationTypesModel, SimpleListCellRenderer.create("", StarterAppType::title))
+          comboBox(applicationTypesModel, textListCellRenderer("", StarterAppType::title))
             .bindItem(applicationTypeProperty)
             .columns(COLUMNS_MEDIUM)
 
@@ -182,7 +182,7 @@ open class StarterInitialStep(contextProvider: StarterContextProvider) : CommonS
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun checkDependencyUpdates(starters: List<Starter>) {
     for (starter in starters) {
       val localUpdates = loadStarterDependencyUpdatesFromFile(starter.id)
@@ -206,7 +206,7 @@ open class StarterInitialStep(contextProvider: StarterContextProvider) : CommonS
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun loadStarterDependencyUpdatesFromFile(starterId: String): DependencyConfig? {
     val configUpdateDir = File(PathManager.getTempPath(), getDependencyConfigUpdatesDirLocation(starterId))
     val configUpdateFile = File(configUpdateDir, getPatchFileName(starterId))
@@ -226,7 +226,7 @@ open class StarterInitialStep(contextProvider: StarterContextProvider) : CommonS
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun loadStarterDependencyUpdatesFromNetwork(starterId: String): Pair<Element, String>? {
     val url = buildStarterPatchUrl(starterId) ?: return null
     return try {
@@ -250,7 +250,7 @@ open class StarterInitialStep(contextProvider: StarterContextProvider) : CommonS
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun saveStarterDependencyUpdatesToFile(starterId: String, dependencyConfigUpdate: Element) {
     val configUpdateDir = Path.of(PathManager.getTempPath(), getDependencyConfigUpdatesDirLocation(starterId))
     if (!configUpdateDir.exists()) {

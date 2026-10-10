@@ -6,7 +6,9 @@ import com.intellij.platform.eel.EelOsFamily
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.path.platform
+import com.intellij.platform.eel.provider.getResolvedEelMachine
 import com.intellij.platform.eel.provider.utils.getOrThrowFileSystemException
+import com.intellij.platform.ijent.IjentMachine
 import org.jetbrains.annotations.ApiStatus
 import java.net.URI
 import java.nio.file.InvalidPathException
@@ -60,13 +62,18 @@ sealed class IjentNioPath protected constructor(
 
   abstract override fun toRealPath(vararg options: LinkOption): IjentNioPath
 
+  abstract override fun toString(): String
+
 
   override fun register(watcher: WatchService, events: Array<out WatchEvent.Kind<*>>, vararg modifiers: WatchEvent.Modifier): WatchKey {
-    TODO("Not yet implemented")
+    if (watcher is IjentNioWatchService) {
+      return watcher.register(this, events)
+    }
+    throw UnsupportedOperationException("Unsupported WatchService: $watcher")
   }
 
   override fun compareTo(other: Path): Int {
-    return toString().compareTo(other.toString(), ignoreCase = nioFs.ijentFs.descriptor.osFamily == EelOsFamily.Windows)
+    return toString().compareTo(other.toString(), ignoreCase = nioFs.eelDescriptor.osFamily == EelOsFamily.Windows)
   }
 }
 
@@ -79,7 +86,7 @@ class AbsoluteIjentNioPath(val eelPath: EelPath, nioFs: IjentNioFileSystem, cach
   }
 
   override fun getFileName(): IjentNioPath? {
-    return createRelativePath(eelPath.fileName)
+    return if (nameCount == 0) null else createRelativePath(eelPath.fileName)
   }
 
   private fun EelPath.toNioPath(preserveAttributes: Boolean): IjentNioPath =
@@ -147,8 +154,8 @@ class AbsoluteIjentNioPath(val eelPath: EelPath, nioFs: IjentNioFileSystem, cach
     var firstDifferenceIndex = 0
     while (firstDifferenceIndex < nameCount.coerceAtMost(other.nameCount)) {
       val different = getName(firstDifferenceIndex) != other.getName(firstDifferenceIndex)
-      ++firstDifferenceIndex
       if (different) break
+      ++firstDifferenceIndex
     }
 
     val result = mutableListOf<String>()
@@ -160,7 +167,7 @@ class AbsoluteIjentNioPath(val eelPath: EelPath, nioFs: IjentNioFileSystem, cach
       result += otherEelPath.getName(index)
     }
 
-    return RelativeIjentNioPath(result, nioFs)
+    return if (result.isEmpty()) createRelativePath("") else RelativeIjentNioPath(result, nioFs)
   }
 
   override fun toUri(): URI {
@@ -179,16 +186,19 @@ class AbsoluteIjentNioPath(val eelPath: EelPath, nioFs: IjentNioFileSystem, cach
   override fun toRealPath(vararg options: LinkOption): IjentNioPath {
     return eelPath.normalize()
       .let { normalizedPath ->
-        if (LinkOption.NOFOLLOW_LINKS in options)
+        // NOFOLLOW: caller opted out. Unavailable backend: avoid spinning up a fresh session against a torn-down IJent that would hang fsBlocking.
+        if (LinkOption.NOFOLLOW_LINKS in options || (eelPath.descriptor.getResolvedEelMachine() as? IjentMachine)?.isBackendAvailable() == false)
           normalizedPath
         else
-          fsBlocking {
-            nioFs.ijentFs.canonicalize(normalizedPath)
-          }.getOrThrowFileSystemException()
+          nioFs.ijentFs.fsBlocking { canonicalize(normalizedPath) }.getOrThrowFileSystemException()
       }.toNioPath(true)
   }
 
-  override fun toString(): String = eelPath.toString()
+  private val asString by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    eelPath.toString()
+  }
+
+  override fun toString(): String = asString
 
   /**
    * Commonly, instances of Path are not considered as equal if they actually represent the same path but come from different file systems.
@@ -247,7 +257,7 @@ internal class RelativeIjentNioPath(val segments: List<String>, nioFs: IjentNioF
       is AbsoluteIjentNioPath -> return false
       is RelativeIjentNioPath -> {
         if (segments.size < other.segments.size) return false
-        val ignoreCase = nioFs.ijentFs.descriptor.osFamily == EelOsFamily.Windows
+        val ignoreCase = nioFs.eelDescriptor.osFamily == EelOsFamily.Windows
         return if (ignoreCase)
           segments.take(other.segments.size).zip(other.segments).all { (a, b) -> a.equals(b, ignoreCase = true) }
         else
@@ -264,7 +274,7 @@ internal class RelativeIjentNioPath(val segments: List<String>, nioFs: IjentNioF
       is AbsoluteIjentNioPath -> return false
       is RelativeIjentNioPath -> {
         if (segments.size < other.segments.size) return false
-        val ignoreCase = nioFs.ijentFs.descriptor.osFamily == EelOsFamily.Windows
+        val ignoreCase = nioFs.eelDescriptor.osFamily == EelOsFamily.Windows
         return if (ignoreCase)
           segments.takeLast(other.segments.size).zip(other.segments).all { (a, b) -> a.equals(b, ignoreCase = true) }
         else
@@ -328,7 +338,11 @@ internal class RelativeIjentNioPath(val segments: List<String>, nioFs: IjentNioF
     throw InvalidPathException(toString(), "Can't find a real path for a relative path")
   }
 
-  override fun toString(): String = segments.joinToString(nioFs.separator)
+  private val asString by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    segments.joinToString(nioFs.separator)
+  }
+
+  override fun toString(): String = asString
 
   /**
    * Commonly, instances of Path are not considered as equal if they actually represent the same path but come from different file systems.
@@ -338,14 +352,14 @@ internal class RelativeIjentNioPath(val segments: List<String>, nioFs: IjentNioF
   override fun equals(other: Any?): Boolean {
     if (other !is RelativeIjentNioPath || nioFs != other.nioFs) return false
     if (segments.size != other.segments.size) return false
-    val ignoreCase = nioFs.ijentFs.descriptor.osFamily == EelOsFamily.Windows
+    val ignoreCase = nioFs.eelDescriptor.osFamily == EelOsFamily.Windows
     return if (ignoreCase) segments.zip(other.segments).all { (a, b) -> a.equals(b, ignoreCase = true) }
            else segments == other.segments
   }
 
   override fun hashCode(): Int {
     val effectiveSegments =
-      if (nioFs.ijentFs.descriptor.osFamily == EelOsFamily.Windows) segments.map { it.lowercase() }
+      if (nioFs.eelDescriptor.osFamily == EelOsFamily.Windows) segments.map { it.lowercase() }
       else segments
     return effectiveSegments.hashCode() * 31 + nioFs.hashCode()
   }

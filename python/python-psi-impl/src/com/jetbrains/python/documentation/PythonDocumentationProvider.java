@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.documentation;
 
 import com.intellij.lang.documentation.DocumentationProvider;
@@ -32,9 +32,9 @@ import com.jetbrains.python.ast.PyAstSlashParameter;
 import com.jetbrains.python.codeInsight.controlflow.ScopeOwner;
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil;
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider;
-import com.jetbrains.python.documentation.PyTypeRenderer.Feature;
 import com.jetbrains.python.documentation.docstrings.DocStringUtil;
 import com.jetbrains.python.highlighting.PyHighlighter;
+import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyArgumentList;
 import com.jetbrains.python.psi.PyAssignmentStatement;
 import com.jetbrains.python.psi.PyCallExpression;
@@ -43,18 +43,18 @@ import com.jetbrains.python.psi.PyDecoratable;
 import com.jetbrains.python.psi.PyDecorator;
 import com.jetbrains.python.psi.PyDecoratorList;
 import com.jetbrains.python.psi.PyDocStringOwner;
+import com.jetbrains.python.psi.PyElementGenerator;
 import com.jetbrains.python.psi.PyExpression;
 import com.jetbrains.python.psi.PyFile;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyKeywordArgument;
 import com.jetbrains.python.psi.PyNamedParameter;
 import com.jetbrains.python.psi.PyReferenceExpression;
-import com.jetbrains.python.psi.PySingleStarParameter;
-import com.jetbrains.python.psi.PySlashParameter;
 import com.jetbrains.python.psi.PySubscriptionExpression;
 import com.jetbrains.python.psi.PyTargetExpression;
 import com.jetbrains.python.psi.PyTypeAliasStatement;
 import com.jetbrains.python.psi.PyTypeParameter;
+import com.jetbrains.python.psi.PyTypeParameterListOwner;
 import com.jetbrains.python.psi.PyTypedElement;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.ParamHelper;
@@ -64,12 +64,13 @@ import com.jetbrains.python.psi.resolve.PyResolveContext;
 import com.jetbrains.python.psi.resolve.QualifiedNameFinder;
 import com.jetbrains.python.psi.types.PyCallableParameter;
 import com.jetbrains.python.psi.types.PyClassType;
-import com.jetbrains.python.psi.types.PyCollectionType;
 import com.jetbrains.python.psi.types.PyInferredVarianceJudgment;
 import com.jetbrains.python.psi.types.PyTupleType;
 import com.jetbrains.python.psi.types.PyType;
+import com.jetbrains.python.psi.types.PyTypeRendererFeature;
 import com.jetbrains.python.psi.types.PyTypeVarType;
 import com.jetbrains.python.psi.types.PyTypeVisitor;
+import com.jetbrains.python.psi.types.PyVariance;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
@@ -88,6 +89,7 @@ import static com.jetbrains.python.documentation.PyDocSignaturesHighlighterKt.hi
 import static com.jetbrains.python.documentation.PyDocSignaturesHighlighterKt.paramNameTextAttribute;
 import static com.jetbrains.python.documentation.PyDocSignaturesHighlighterKt.styledReference;
 import static com.jetbrains.python.documentation.PyDocSignaturesHighlighterKt.styledSpan;
+import static com.jetbrains.python.documentation.PyTypeRenderer.findReferenceOrTypeParameter;
 import static com.jetbrains.python.psi.PyUtil.as;
 import static com.jetbrains.python.psi.types.PyInferredVarianceJudgment.isEffectivelyInvariant;
 
@@ -150,7 +152,7 @@ public class PythonDocumentationProvider implements DocumentationProvider {
       return describeExpression((PyExpression)element, referenceElement, context);
     }
     else if (element instanceof PyTypeParameter typeParameter) {
-      return PyPsiBundle.message("QDOC.type.parameter.name", describeTypeParameter(typeParameter, originalElement, true, context));
+      return PyPsiBundle.message("QDOC.type.parameter.name", describeTypeParameter(typeParameter, originalElement, context));
     }
     else if (element instanceof PyTypeAliasStatement typeAliasStatement) {
       return describeTypeAlias(typeAliasStatement, context).toString();
@@ -189,16 +191,16 @@ public class PythonDocumentationProvider implements DocumentationProvider {
       if (type instanceof PyClassType classType && PyTypingTypeProvider.TYPE_VAR.equals(classType.getClassQName())) {
         Ref<PyType> typeRef = PyTypingTypeProvider.getType(value, context);
         if (typeRef != null && typeRef.get() instanceof PyTypeVarType valueType) {
-          PsiElement refExpr = findReferenceOrTypeParameter(originalElement);
+          PyTypedElement refExpr = findReferenceOrTypeParameter(originalElement);
           if (refExpr != null) {
             if (isEffectivelyInvariant(refExpr, context)) {
-              if (valueType.getVariance() != PyTypeVarType.Variance.INVARIANT) {
-                String varianceStr = PyTypeVarType.Variance.INVARIANT.name().toLowerCase(Locale.ROOT); //NON-NLS
+              if (valueType.getVariance() != PyVariance.INVARIANT) {
+                String varianceStr = PyVariance.INVARIANT.name().toLowerCase(Locale.ROOT); //NON-NLS
                 result.append(styledSpan(" # treated as " + varianceStr, PyHighlighter.PY_LINE_COMMENT)); //NON-NLS
               }
             }
-            else if (valueType.getVariance() == PyTypeVarType.Variance.INFER_VARIANCE) {
-              PyTypeVarType.Variance inferredVariance = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(refExpr, context);
+            else if (valueType.getVariance() == PyVariance.INFER_VARIANCE) {
+              PyVariance inferredVariance = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(refExpr, context);
               if (inferredVariance != null) {
                 String varianceStr = inferredVariance.name().toLowerCase(Locale.ROOT); //NON-NLS
                 result.append(styledSpan(" # inferred as " + varianceStr, PyHighlighter.PY_LINE_COMMENT)); //NON-NLS
@@ -219,79 +221,29 @@ public class PythonDocumentationProvider implements DocumentationProvider {
     return result.toFragment();
   }
 
+  static @NotNull HtmlChunk describeTypeParameterList(@NotNull PyTypeParameterListOwner typeParameterListOwner,
+                                                      boolean showVariance,
+                                                      @NotNull TypeEvalContext context) {
+    return new PyTypeRenderer.RichDocumentation(context, typeParameterListOwner).describeTypeParameterList(typeParameterListOwner,
+                                                                                                           showVariance,
+                                                                                                           PythonDocumentationProvider::formatTypeWithLinks,
+                                                                                                           context);
+  }
+
   static @NotNull HtmlChunk describeTypeParameter(@NotNull PyTypeParameter typeParameter,
-                                                  @Nullable PsiElement originalElement,
-                                                  boolean showKind,
+                                                  @NotNull PsiElement originalElement,
                                                   @NotNull TypeEvalContext context) {
-    HtmlBuilder result = new HtmlBuilder();
-    PsiElement refExpr = findReferenceOrTypeParameter(originalElement);
-    boolean effectivelyInvariant = isEffectivelyInvariant(refExpr, context);
-    PyTypeVarType.Variance variance = effectivelyInvariant
-                                      ? PyTypeVarType.Variance.INVARIANT
-                                      : PyInferredVarianceJudgment.getDeclaredOrInferredVariance(refExpr, context);
-    String varianceStr = switch (variance) {
-      case null -> null;
-      case INFER_VARIANCE -> null;
-      case COVARIANT -> "out "; //NON-NLS
-      case CONTRAVARIANT -> "in "; //NON-NLS
-      case INVARIANT -> "invariant "; //NON-NLS
-      case BIVARIANT -> "bivariant "; //NON-NLS
-    };
-    if (varianceStr != null) {
-      result.append(styledSpan(varianceStr, PyHighlighter.PY_KEYWORD));
-    }
-    result.append(styledSpan(StringUtil.notNullize(typeParameter.getName()), PyHighlighter.PY_TYPE_PARAMETER));
-    PyExpression boundExpression = typeParameter.getBoundExpression();
-    Ref<PyType> boundExprTR = boundExpression == null ? null : PyTypingTypeProvider.getType(boundExpression, context);
-    if (boundExprTR != null && boundExprTR.get() != null) {
-      result.append(styledSpan(": ", PyHighlighter.PY_OPERATION_SIGN));
-      result.append(styledSpan(formatTypeWithLinks(boundExprTR.get(), boundExpression, boundExpression, context),
-                               PyHighlighter.PY_ANNOTATION));
-    }
-    PyExpression defaultExpr = typeParameter.getDefaultExpression();
-    Ref<PyType> defaultExprTR = defaultExpr == null ? null : PyTypingTypeProvider.getType(defaultExpr, context);
-    if (defaultExprTR != null && defaultExprTR.get() != null) {
-      result.append(styledSpan(" = ", PyHighlighter.PY_OPERATION_SIGN));
-      result.append(styledSpan(formatTypeWithLinks(defaultExprTR.get(), defaultExpr, defaultExpr, context), PyHighlighter.PY_ANNOTATION));
-    }
-    if (showKind) {
-      result
-        .append(", ")
-        .append(PyPsiBundle.message("QDOC.type.parameter.kind"))
-        .append(" ")
-        .append(styledSpan(formatTypeWithLinks(context.getType(typeParameter), typeParameter, typeParameter, context),
-                           PyHighlighter.PY_ANNOTATION));
-    }
-    return result.toFragment();
+    return new PyTypeRenderer.RichDocumentation(context, originalElement).describeTypeParameter(typeParameter, originalElement,
+                                                                                                true, true,
+                                                                                                PythonDocumentationProvider::formatTypeWithLinks,
+                                                                                                context);
   }
-
-  private static @Nullable PsiElement findReferenceOrTypeParameter(@Nullable PsiElement originalElement) {
-    if (originalElement == null) return originalElement;
-    if (originalElement instanceof PyReferenceExpression refExpr) return refExpr;
-    if (originalElement.getParent() instanceof PyTypeParameter typeParam) return typeParam;
-    if (originalElement.getParent() instanceof PyReferenceExpression refExpr) return refExpr;
-    PsiElement prevElement = PsiTreeUtil.prevLeaf(originalElement, true);
-    if (prevElement == null) return originalElement;
-    if (prevElement.getParent() instanceof PyTypeParameter typeParam) return typeParam;
-    if (prevElement instanceof PyReferenceExpression refExpr) return refExpr;
-    if (prevElement.getParent() instanceof PyReferenceExpression refExpr) return refExpr;
-    return originalElement;
-  }
-
 
   static @NotNull HtmlChunk describeTypeAlias(@NotNull PyTypeAliasStatement typeAliasStatement, @NotNull TypeEvalContext context) {
     HtmlBuilder result = new HtmlBuilder();
     result.append(styledSpan("type ", PyHighlighter.PY_KEYWORD)); //NON-NLS
     result.append(styledSpan(StringUtil.notNullize(typeAliasStatement.getName()), DefaultLanguageHighlighterColors.IDENTIFIER));
-    if (typeAliasStatement.getTypeParameterList() != null) {
-      List<PyTypeParameter> typeParameters = typeAliasStatement.getTypeParameterList().getTypeParameters();
-      result.append(styledSpan("[", PyHighlighter.PY_BRACKETS));
-      result.append(StreamEx
-                      .of(typeParameters)
-                      .map(typeParameter -> describeTypeParameter(typeParameter, null, false, context))
-                      .collect(HtmlChunk.toFragment(styledSpan(", ", PyHighlighter.PY_COMMA))));
-      result.append(styledSpan("]", PyHighlighter.PY_BRACKETS));
-    }
+    result.append(describeTypeParameterList(typeAliasStatement, true, context));
     PyExpression typeExpression = typeAliasStatement.getTypeExpression();
     if (typeExpression != null) {
       result.append(styledSpan(" = ", PyHighlighter.PY_OPERATION_SIGN));
@@ -320,6 +272,10 @@ public class PythonDocumentationProvider implements DocumentationProvider {
     firstParamOffset += funcName.length();
     result.append(styledSpan(funcName, functionNameTextAttribute(function, funcName)));
 
+    var typeParameterListDescription = describeTypeParameterList(function, false, context);
+    result.append(typeParameterListDescription);
+    firstParamOffset += StringUtil.stripHtml(typeParameterListDescription.toString(), false).length();
+
     result.append(styledSpan("(", PyHighlighter.PY_PARENTHS));
     firstParamOffset++;
 
@@ -327,6 +283,7 @@ public class PythonDocumentationProvider implements DocumentationProvider {
     boolean first = true;
     boolean firstIsSelf = false;
     final List<PyCallableParameter> parameters = function.getParameters(context);
+    PyElementGenerator elementGenerator = PyElementGenerator.getInstance(function.getProject());
     for (PyCallableParameter parameter : parameters) {
       boolean isSelf = parameter.isSelf();
       if (!first) {
@@ -358,17 +315,18 @@ public class PythonDocumentationProvider implements DocumentationProvider {
       }
       else if (parameter.isKeywordContainer()) {
         paramName = "**" + StringUtil.notNullize(paramName, "kwargs"); //NON-NLS
-        final PyCollectionType genericType = as(paramType, PyCollectionType.class);
-        if (genericType != null && genericType.getPyClass() == PyBuiltinCache.getInstance(function).getClass("dict")) {
-          final List<PyType> typeParams = genericType.getElementTypes();
+        final PyClassType genericType = as(paramType, PyClassType.class);
+        if (genericType != null && genericType.isParameterized() &&
+            genericType.getPyClass() == PyBuiltinCache.getInstance(function).getClass("dict")) {
+          final List<PyType> typeParams = genericType.getTypeArguments();
           paramType = typeParams.size() == 2 ? typeParams.get(1) : null;
         }
       }
-      else if (parameter.getParameter() instanceof PySlashParameter) {
+      else if (parameter.isPositionOnlySeparator()) {
         paramName = PyAstSlashParameter.TEXT;
         showType = false;
       }
-      else if (parameter.getParameter() instanceof PySingleStarParameter) {
+      else if (parameter.isKeywordOnlySeparator()) {
         paramName = PyAstSingleStarParameter.TEXT;
         showType = false;
       }
@@ -391,7 +349,11 @@ public class PythonDocumentationProvider implements DocumentationProvider {
         final String[] parts = signature.split(delimiter);
         if (parts.length == 2) {
           result.append(styledSpan(delimiter, PyHighlighter.PY_OPERATION_SIGN));
-          result.append(highlightExpressionText(parts[1], parameter.getDefaultValue()));
+          PyExpression defaultValue = parameter.getDefaultValue() != null ?
+                                      parameter.getDefaultValue() :
+                                      elementGenerator.createExpressionFromText(LanguageLevel.forElement(function),
+                                                                                parameter.getDefaultValueText());
+          result.append(highlightExpressionText(parts[1], defaultValue));
         }
       }
       first = false;
@@ -457,7 +419,7 @@ public class PythonDocumentationProvider implements DocumentationProvider {
    * @see #getTypeHint(PyType, TypeEvalContext)
    */
   public static @NotNull @NlsSafe String getTypeName(@Nullable PyType type, @NotNull TypeEvalContext context) {
-    return PyTypeVisitor.visit(type, new PyTypeRenderer.Documentation(context, EnumSet.noneOf(Feature.class))).toString();
+    return PyTypeVisitor.visit(type, new PyTypeRenderer.Documentation(context, EnumSet.noneOf(PyTypeRendererFeature.class))).toString();
   }
 
   /**
@@ -467,13 +429,14 @@ public class PythonDocumentationProvider implements DocumentationProvider {
    * @param context  TypeEvalContext instance to infer extra types with
    * @param features additional rendering features to enable
    * @return string representation of the type
-   * @see PyTypeRenderer.Feature
+   * @see PyTypeRendererFeature
    */
   @ApiStatus.Experimental
   public static @NotNull @NlsSafe String getTypeName(@Nullable PyType type,
                                                      @NotNull TypeEvalContext context,
-                                                     Feature @NotNull ... features) {
-    return PyTypeVisitor.visit(type, new PyTypeRenderer.Documentation(context, EnumSet.copyOf(Arrays.asList(features)))).toString();
+                                                     PyTypeRendererFeature @NotNull ... features) {
+    EnumSet<PyTypeRendererFeature> featureSet = features.length == 0 ? EnumSet.noneOf(PyTypeRendererFeature.class) : EnumSet.copyOf(Arrays.asList(features));
+    return PyTypeVisitor.visit(type, new PyTypeRenderer.Documentation(context, featureSet)).toString();
   }
 
   /**
@@ -486,7 +449,7 @@ public class PythonDocumentationProvider implements DocumentationProvider {
    * @return PEP-484 compatible representation of the type
    */
   public static @NotNull String getTypeHint(@Nullable PyType type, @NotNull TypeEvalContext context) {
-    return PyTypeVisitor.visit(type, new PyTypeRenderer.TypeHint(context, EnumSet.noneOf(Feature.class))).toString();
+    return PyTypeVisitor.visit(type, new PyTypeRenderer.TypeHint(context, EnumSet.noneOf(PyTypeRendererFeature.class))).toString();
   }
 
   /**
@@ -501,7 +464,7 @@ public class PythonDocumentationProvider implements DocumentationProvider {
    */
   @ApiStatus.Experimental
   public static @NotNull String getFullyQualifiedTypeHint(@Nullable PyType type, @NotNull TypeEvalContext context) {
-    return PyTypeVisitor.visit(type, new PyTypeRenderer.TypeHint(context, EnumSet.of(Feature.USE_FQN))).toString();
+    return PyTypeVisitor.visit(type, new PyTypeRenderer.TypeHint(context, EnumSet.of(PyTypeRendererFeature.USE_FQN))).toString();
   }
 
   /**
@@ -513,7 +476,38 @@ public class PythonDocumentationProvider implements DocumentationProvider {
    * @return string representation of the type
    */
   public static @NotNull String getVerboseTypeName(@Nullable PyType type, @NotNull TypeEvalContext context) {
-    return getTypeName(type, context, Feature.TYPE_VAR_BOUNDS);
+    return getTypeName(type, context, PyTypeRendererFeature.TYPE_VAR_BOUNDS);
+  }
+
+  /**
+   * Render a type as HTML the same way as {@link #getTypeName(PyType, TypeEvalContext)}, but with class names
+   * turned into highlighted links that are clickable from an editor tooltip (e.g. an inspection hover).
+   * <p>
+   * The resulting markup matches Quick Documentation styling (builtins are highlighted, etc.), but the links use
+   * the {@code #element/<fqn>} format navigable from tooltips rather than the {@code psi_element://} protocol.
+   *
+   * @param type     the type to render
+   * @param context  TypeEvalContext instance to infer extra types with
+   * @param anchor   element the type belongs to, used to resolve class names to their declarations
+   * @param features additional rendering features to enable
+   * @return HTML representation of the type with navigable, highlighted class links
+   */
+  public static @NotNull @NlsSafe String getTypeNameWithLinks(@Nullable PyType type,
+                                                              @NotNull TypeEvalContext context,
+                                                              @NotNull PsiElement anchor,
+                                                              PyTypeRendererFeature @NotNull ... features) {
+    EnumSet<PyTypeRendererFeature> featureSet = features.length == 0 ? EnumSet.noneOf(PyTypeRendererFeature.class) : EnumSet.copyOf(Arrays.asList(features));
+    return PyTypeVisitor.visit(type, new PyTypeRenderer.TooltipDocumentation(context, anchor, featureSet)).toString();
+  }
+
+  /**
+   * Same as {@link #getTypeNameWithLinks(PyType, TypeEvalContext, PsiElement, PyTypeRendererFeature...)} with the verbose
+   * features enabled (see {@link #getVerboseTypeName(PyType, TypeEvalContext)}).
+   */
+  public static @NotNull @NlsSafe String getVerboseTypeNameWithLinks(@Nullable PyType type,
+                                                                     @NotNull TypeEvalContext context,
+                                                                     @NotNull PsiElement anchor) {
+    return getTypeNameWithLinks(type, context, anchor, PyTypeRendererFeature.TYPE_VAR_BOUNDS);
   }
 
   /**
@@ -530,10 +524,9 @@ public class PythonDocumentationProvider implements DocumentationProvider {
                                             @NotNull TypeEvalContext context,
                                             @NotNull PsiElement anchor,
                                             @NotNull HtmlBuilder body) {
-    // Variable annotated with 'typing.TypeAlias' marker is deliberately treated as having "Any" type
-    if (typeOwner instanceof PyTargetExpression && type == null) {
-      PyAssignmentStatement assignment = as(typeOwner.getParent(), PyAssignmentStatement.class);
-      if (assignment != null && PyTypingTypeProvider.isExplicitTypeAlias(assignment, context)) {
+    if (typeOwner instanceof PyTargetExpression) {
+      if (typeOwner.getParent() instanceof PyAssignmentStatement assignment &&
+          PyTypingTypeProvider.isExplicitTypeAlias(assignment, context)) {
         body.append(styledSpan("TypeAlias", PyHighlighter.PY_ANNOTATION));
         return;
       }
@@ -568,6 +561,8 @@ public class PythonDocumentationProvider implements DocumentationProvider {
     final @NlsSafe String name = StringUtil.notNullize(cls.getName(), PyNames.UNNAMED_ELEMENT);
     result.append(styledSpan("class ", PyHighlighter.PY_KEYWORD)); //NON-NLS
     result.append(styledSpan(name, PyHighlighter.PY_CLASS_DEFINITION));
+
+    result.append(describeTypeParameterList(cls, true, context));
 
     final PyExpression[] superClasses = cls.getSuperClassExpressions();
     if (superClasses.length > 0) {

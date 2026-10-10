@@ -1,8 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.testFramework.junit5.eel.params.impl.junit5
 
 import com.intellij.platform.core.nio.fs.MultiRoutingFileSystemProvider
-import com.intellij.platform.testFramework.junit5.eel.params.api.EelHolder
 import com.intellij.platform.testFramework.junit5.eel.params.api.EelSource
 import com.intellij.platform.testFramework.junit5.eel.params.api.TestApplicationWithEel
 import com.intellij.platform.testFramework.junit5.eel.params.impl.providers.getIjentTestProviders
@@ -10,7 +9,7 @@ import com.intellij.platform.testFramework.junit5.eel.params.spi.EelIjentTestPro
 import com.intellij.testFramework.junit5.fixture.EelForFixturesProvider
 import com.intellij.testFramework.junit5.fixture.EelForFixturesProvider.Companion.makeFixturesEelAware
 import com.intellij.testFramework.junit5.impl.TypedStoreKey
-import com.intellij.testFramework.junit5.impl.TypedStoreKey.Companion.getTyped
+import com.intellij.testFramework.junit5.impl.TypedStoreKey.Companion.remove
 import org.jetbrains.annotations.TestOnly
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.extension.AfterEachCallback
@@ -31,10 +30,6 @@ internal class EelInterceptor : InvocationInterceptor, BeforeAllCallback, Before
     val ExtensionContext.atLeastOneRemoteEelRequired: Boolean
       get() =
         OS.current() !in findAnnotation(testClass.get(), TestApplicationWithEel::class.java).get().osesMayNotHaveRemoteEels
-
-    val ReflectiveInvocationContext<Method>.eelHolderArgs: List<EelHolder>
-      get() =
-        arguments.filterIsInstance<EelHolder>()
 
     val eelForFixturesProvider = EelForFixturesProvider { invocationContext ->
       invocationContext.eelHolderArgs.firstOrNull()?.eel
@@ -73,13 +68,17 @@ internal class EelInterceptor : InvocationInterceptor, BeforeAllCallback, Before
     }
   }
 
-  override fun <T : Any> interceptTestClassConstructor(invocation: InvocationInterceptor.Invocation<T>, invocationContext: ReflectiveInvocationContext<Constructor<T>>, extensionContext: ExtensionContext): T {
+  override fun <T : Any> interceptTestClassConstructor(
+    invocation: InvocationInterceptor.Invocation<T>,
+    invocationContext: ReflectiveInvocationContext<Constructor<T>>,
+    extensionContext: ExtensionContext,
+  ): T {
     createEelManager(invocationContext, extensionContext)
     return super.interceptTestClassConstructor(invocation, invocationContext, extensionContext)
   }
 
   override fun interceptTestTemplateMethod(
-    invocation: InvocationInterceptor.Invocation<Void>,
+    invocation: InvocationInterceptor.Invocation<Void?>,
     invocationContext: ReflectiveInvocationContext<Method>,
     extensionContext: ExtensionContext,
   ) {
@@ -88,13 +87,14 @@ internal class EelInterceptor : InvocationInterceptor, BeforeAllCallback, Before
   }
 
   override fun afterEach(context: ExtensionContext) {
-    context.store.getTyped(KEY_FOR_MANAGER)?.close()
+    context.remove(KEY_FOR_MANAGER)?.close()
   }
 
   private fun createEelManager(
     invocationContext: ReflectiveInvocationContext<*>,
     extensionContext: ExtensionContext,
   ) {
+    extensionContext.store.remove(KEY_FOR_MANAGER, EelsManager::class.java)?.close()
     val eelManager = EelsManager.create(invocationContext, extensionContext) ?: return
     extensionContext.makeFixturesEelAware(eelForFixturesProvider)
     extensionContext.store.put(KEY_FOR_MANAGER, eelManager)

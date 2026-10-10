@@ -78,10 +78,12 @@ import java.util.stream.Stream;
 
 @ApiStatus.NonExtendable
 public class AnnotationUtil {
-  public static final String NULLABLE = "org.jetbrains.annotations.Nullable";
-  public static final String UNKNOWN_NULLABILITY = "org.jetbrains.annotations.UnknownNullability";
-  public static final String NOT_NULL = "org.jetbrains.annotations.NotNull";
-  public static final String NOT_NULL_BY_DEFAULT = "org.jetbrains.annotations.NotNullByDefault";
+  public static final @NlsSafe String NULLABLE = "org.jetbrains.annotations.Nullable";
+  public static final @NlsSafe String NULLABLE_SHORT = "Nullable";
+  public static final @NlsSafe String UNKNOWN_NULLABILITY = "org.jetbrains.annotations.UnknownNullability";
+  public static final @NlsSafe String NOT_NULL = "org.jetbrains.annotations.NotNull";
+  public static final @NlsSafe String NOT_NULL_SHORT = "NotNull";
+  public static final @NlsSafe String NOT_NULL_BY_DEFAULT = "org.jetbrains.annotations.NotNullByDefault";
 
   public static final String J_SPECIFY_NON_NULL = "org.jspecify.annotations.NonNull";
   public static final String J_SPECIFY_NULLABLE = "org.jspecify.annotations.Nullable";
@@ -185,17 +187,21 @@ public class AnnotationUtil {
           PsiUtilCore.ensureValid(listOwner);
           final Project project = listOwner.getProject();
           final ExternalAnnotationsManager externalAnnotationsManager = ExternalAnnotationsManager.getInstance(project);
-          List<PsiAnnotation> externalAnnotations = externalAnnotationsManager.findExternalAnnotations(listOwner, annotationNames);
+          List<PsiAnnotation> externalAnnotations = externalAnnotationsManager == null
+                                                    ? Collections.emptyList()
+                                                    : externalAnnotationsManager.findExternalAnnotations(listOwner, annotationNames);
 
           final InferredAnnotationsManager inferredAnnotationsManager = InferredAnnotationsManager.getInstance(project);
           List<PsiAnnotation> inferredAnnotations = null;
-          for (String annotationName : annotationNames) {
-            final PsiAnnotation annotation = inferredAnnotationsManager.findInferredAnnotation(listOwner, annotationName);
-            if (annotation != null) {
-              if (inferredAnnotations == null) {
-                inferredAnnotations = new SmartList<>();
+          if (inferredAnnotationsManager != null) {
+            for (String annotationName : annotationNames) {
+              final PsiAnnotation annotation = inferredAnnotationsManager.findInferredAnnotation(listOwner, annotationName);
+              if (annotation != null) {
+                if (inferredAnnotations == null) {
+                  inferredAnnotations = new SmartList<>();
+                }
+                inferredAnnotations.add(annotation);
               }
-              inferredAnnotations.add(annotation);
             }
           }
           return inferredAnnotations == null ? externalAnnotations : ContainerUtil.concat(externalAnnotations, inferredAnnotations);
@@ -282,6 +288,40 @@ public class AnnotationUtil {
                                                                   @NotNull @Unmodifiable Set<String> annotationNames, boolean skipExternal) {
     AnnotationAndOwner result = findAnnotationAndOwnerInHierarchy(listOwner, annotationNames, skipExternal);
     return result == null ? null : result.annotation;
+  }
+
+  /**
+   * Copies an annotation to another target.
+   * 
+   * @param annotation annotation to copy
+   * @param target target owner to attach the copied annotation
+   * @return the copied annotation
+   */
+  public static @Nullable PsiAnnotation copyAnnotation(@NotNull PsiAnnotation annotation, @NotNull PsiModifierListOwner target) {
+    String qualifiedName = annotation.getQualifiedName();
+    if (qualifiedName != null) {
+      if (JavaPsiFacade.getInstance(annotation.getProject()).findClass(qualifiedName, target.getResolveScope()) == null) {
+        return null;
+      }
+
+      PsiModifierList modifierList = target.getModifierList();
+      PsiType usedType = null;
+      if(target instanceof PsiVariable){
+        usedType = ((PsiVariable)target).getType();
+      }
+      else if (target instanceof PsiMethod) {
+        usedType = ((PsiMethod)target).getReturnType();
+      }
+      // type annotations are part of target's type and should not to be copied explicitly to avoid duplication
+      if (modifierList != null &&
+          (!AnnotationTargetUtil.isStrictlyTypeUseAnnotation(modifierList, annotation) ||
+           (usedType != null && !usedType.hasAnnotation(qualifiedName))) &&
+          !modifierList.hasAnnotation(qualifiedName)) {
+        return modifierList.addAnnotation(qualifiedName);
+      }
+    }
+
+    return null;
   }
 
   static final class AnnotationAndOwner {
@@ -398,14 +438,23 @@ public class AnnotationUtil {
 
     if (BitUtil.isSet(flags, CHECK_EXTERNAL)) {
       Project project = listOwner.getProject();
-      if (ExternalAnnotationsManager.getInstance(project).findExternalAnnotation(listOwner, annotationFQN) != null) {
-        return true;
+      ExternalAnnotationsManager manager = ExternalAnnotationsManager.getInstance(project);
+      if (manager != null) {
+        if (manager.findExternalAnnotation(listOwner, annotationFQN) != null) {
+          return true;
+        }
+        if (BitUtil.isSet(flags, CHECK_TYPE)) {
+          if (manager.findExternalTypeAnnotation(listOwner, "", annotationFQN) != null) {
+            return true;
+          }
+        }
       }
     }
 
     if (BitUtil.isSet(flags, CHECK_INFERRED)) {
       Project project = listOwner.getProject();
-      if (InferredAnnotationsManager.getInstance(project).findInferredAnnotation(listOwner, annotationFQN) != null) {
+      InferredAnnotationsManager manager = InferredAnnotationsManager.getInstance(project);
+      if (manager != null && manager.findInferredAnnotation(listOwner, annotationFQN) != null) {
         return true;
       }
     }
@@ -507,12 +556,27 @@ public class AnnotationUtil {
     return null;
   }
 
+  /**
+   * @param owner owner to find annotations for
+   * @param inHierarchy if true, the annotations from super-classes, super-methods and the corresponding parameters of super-methods will be returned as well.
+   * @param visited set of already visited owners; use null for fresh run
+   * @return explicit, external, and inferred annotations for a given owner, optionally annotations from the super-elements.
+   * External type annotations for variable type or method return type are not returned.
+   */
   public static PsiAnnotation @NotNull [] getAllAnnotations(@NotNull PsiModifierListOwner owner,
                                                             boolean inHierarchy,
                                                             @Nullable Set<? super PsiModifierListOwner> visited) {
     return getAllAnnotations(owner, inHierarchy, visited, true);
   }
 
+  /**
+   * @param owner owner to find annotations for
+   * @param inHierarchy if true, the annotations from super-classes, super-methods and the corresponding parameters of super-methods will be returned as well.
+   * @param visited set of already visited owners; use null for fresh run
+   * @param withInferred if true, inferred annotations will be returned.
+   * @return explicit and external annotations for a given owner, optionally including inferred annotations and annotations from the super-elements.
+   * External type annotations for variable type or method return type are not returned.
+   */
   public static PsiAnnotation @NotNull [] getAllAnnotations(@NotNull PsiModifierListOwner owner,
                                                             boolean inHierarchy,
                                                             @Nullable Set<? super PsiModifierListOwner> visited, boolean withInferred) {
@@ -523,11 +587,17 @@ public class AnnotationUtil {
     }
 
     final Project project = owner.getProject();
-    final PsiAnnotation[] externalAnnotations = ExternalAnnotationsManager.getInstance(project).findExternalAnnotations(owner);
-    annotations = ArrayUtil.mergeArrays(annotations, externalAnnotations, PsiAnnotation.ARRAY_FACTORY);
+    final ExternalAnnotationsManager externalAnnotationsManager = ExternalAnnotationsManager.getInstance(project);
+    if (externalAnnotationsManager != null) {
+      final PsiAnnotation[] externalAnnotations = externalAnnotationsManager.findExternalAnnotations(owner);
+      annotations = ArrayUtil.mergeArrays(annotations, externalAnnotations, PsiAnnotation.ARRAY_FACTORY);
+    }
     if (withInferred) {
-      final PsiAnnotation[] inferredAnnotations = InferredAnnotationsManager.getInstance(project).findInferredAnnotations(owner);
-      annotations = ArrayUtil.mergeArrays(annotations, inferredAnnotations, PsiAnnotation.ARRAY_FACTORY);
+      final InferredAnnotationsManager inferredAnnotationsManager = InferredAnnotationsManager.getInstance(project);
+      if (inferredAnnotationsManager != null) {
+        final PsiAnnotation[] inferredAnnotations = inferredAnnotationsManager.findInferredAnnotations(owner);
+        annotations = ArrayUtil.mergeArrays(annotations, inferredAnnotations, PsiAnnotation.ARRAY_FACTORY);
+      }
     }
 
     if (inHierarchy) {
@@ -602,11 +672,11 @@ public class AnnotationUtil {
   }
 
   public static boolean isInferredAnnotation(@NotNull PsiAnnotation annotation) {
-    return InferredAnnotationsManager.getInstance(annotation.getProject()).isInferredAnnotation(annotation);
+    return InferredAnnotationsManager.isInferredAnnotation(annotation);
   }
 
   public static boolean isExternalAnnotation(@NotNull PsiAnnotation annotation) {
-    return ExternalAnnotationsManager.getInstance(annotation.getProject()).isExternalAnnotation(annotation);
+    return ExternalAnnotationsManager.isExternal(annotation);
   }
 
   public static @Nullable @NlsSafe String getStringAttributeValue(@NotNull PsiAnnotation anno, final @Nullable String attributeName) {
@@ -780,16 +850,6 @@ public class AnnotationUtil {
   @ApiStatus.ScheduledForRemoval
   public static boolean isAnnotated(@NotNull PsiModifierListOwner listOwner, @NotNull String annotationFQN, boolean checkHierarchy) {
     return isAnnotated(listOwner, annotationFQN, flags(checkHierarchy, true, true));
-  }
-
-  /** @deprecated use {@link #isAnnotated(PsiModifierListOwner, String, int)} */
-  @Deprecated
-  @ApiStatus.ScheduledForRemoval
-  public static boolean isAnnotated(@NotNull PsiModifierListOwner listOwner,
-                                    @NotNull String annotationFQN,
-                                    boolean checkHierarchy,
-                                    boolean skipExternal) {
-    return isAnnotated(listOwner, annotationFQN, flags(checkHierarchy, skipExternal, skipExternal));
   }
 
   @Flags

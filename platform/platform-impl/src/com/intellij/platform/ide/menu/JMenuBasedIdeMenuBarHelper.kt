@@ -17,9 +17,11 @@ import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.ui.accessibility.ScreenReader
 import kotlinx.coroutines.job
 import java.awt.AWTEvent
+import java.awt.Window
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
+import java.awt.event.WindowEvent
 import javax.accessibility.AccessibleContext
 import javax.accessibility.AccessibleState
 import javax.swing.MenuElement
@@ -99,8 +101,7 @@ internal class JMenuBasedIdeMenuBarHelper(flavor: IdeMenuFlavor, menuBar: IdeJMe
     val menuBarComponent = menuBar.component
     if (menuBarComponent is MergedMainMenu) {
       val mainMenuWithButton = menuBarComponent.parent as? MainMenuWithButton
-      if (mainMenuWithButton?.mainMenuButton?.button?.isShowing == true) {
-        mainMenuWithButton.mainMenuButton.expandableMenu?.switchState(selectOnlyHeaderMenu = true)
+      if (mainMenuWithButton?.mainMenuButton?.activateTopLevelMenu() == true) {
         return
       }
     }
@@ -122,7 +123,8 @@ internal class JMenuBasedIdeMenuBarHelper(flavor: IdeMenuFlavor, menuBar: IdeJMe
     }
 
     val window = SwingUtilities.getWindowAncestor(visibleComponent) ?: return false
-    if (SwingUtilities.getWindowAncestor(e.component) != window && e.component != window) return false
+    val eventWindow = e.component as? Window ?: SwingUtilities.getWindowAncestor(e.component)
+    if (eventWindow != window) return false
     if (MenuSelectionManager.defaultManager().selectedPath.isNotEmpty()) return false
     if (ScreenReader.isActive() && AppUIUtil.isInFullScreen(window)) return false
 
@@ -162,6 +164,12 @@ internal object WinAltKeyProcessor : IdeEventQueue.NonLockedEventDispatcher {
       return false
     }
 
+    if (e is WindowEvent && e.id == WindowEvent.WINDOW_DEACTIVATED) {
+      altPressed = false
+      altPressedOnly = false
+      return false
+    }
+
     // Prevent focusing the menu when hold Alt + mouse click shortcuts are used
     if (e is MouseEvent && e.id == MouseEvent.MOUSE_PRESSED && altPressed) {
       altPressedOnly = false
@@ -189,12 +197,14 @@ internal object WinAltKeyProcessor : IdeEventQueue.NonLockedEventDispatcher {
       KeyEvent.KEY_PRESSED -> {
         if (!altPressed) {
           altPressed = true
-          altPressedOnly = e.modifiersEx and (InputEvent.SHIFT_DOWN_MASK or InputEvent.CTRL_DOWN_MASK or InputEvent.META_DOWN_MASK) == 0
+          altPressedOnly = e.modifiersEx and (InputEvent.SHIFT_DOWN_MASK or InputEvent.CTRL_DOWN_MASK or InputEvent.META_DOWN_MASK or
+            InputEvent.BUTTON1_DOWN_MASK or InputEvent.BUTTON2_DOWN_MASK or InputEvent.BUTTON3_DOWN_MASK) == 0
         }
       }
       KeyEvent.KEY_RELEASED -> {
         if (altPressed && altPressedOnly
-            && e.modifiersEx and (InputEvent.SHIFT_DOWN_MASK or InputEvent.CTRL_DOWN_MASK or InputEvent.META_DOWN_MASK) == 0) {
+            && e.modifiersEx and (InputEvent.SHIFT_DOWN_MASK or InputEvent.CTRL_DOWN_MASK or InputEvent.META_DOWN_MASK or
+            InputEvent.BUTTON1_DOWN_MASK or InputEvent.BUTTON2_DOWN_MASK or InputEvent.BUTTON3_DOWN_MASK) == 0) {
           for (helper in helpers) {
             if (helper.shouldProcessAltRelease(e)) {
               ApplicationManager.getApplication().invokeLater {

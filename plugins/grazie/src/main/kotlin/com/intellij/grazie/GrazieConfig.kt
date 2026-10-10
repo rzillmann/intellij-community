@@ -4,11 +4,7 @@ package com.intellij.grazie
 import ai.grazie.nlp.langs.Language
 import ai.grazie.nlp.langs.LanguageISO
 import ai.grazie.rules.settings.TextStyle
-import ai.grazie.rules.tree.Parameter
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
-import com.intellij.grazie.GrazieConfig.State.Processing.Cloud
-import com.intellij.grazie.GrazieConfig.State.Processing.Local
-import com.intellij.grazie.cloud.GrazieCloudConnector
 import com.intellij.grazie.config.CheckingContext
 import com.intellij.grazie.config.DetectionContext
 import com.intellij.grazie.config.SuppressingContext
@@ -20,7 +16,6 @@ import com.intellij.grazie.ide.msg.GrazieStateLifecycle
 import com.intellij.grazie.jlanguage.Lang
 import com.intellij.grazie.jlanguage.LangTool
 import com.intellij.grazie.remote.GrazieRemote.isAvailableLocally
-import com.intellij.grazie.rule.RuleIdeClient
 import com.intellij.grazie.spellcheck.hunspell.HunspellDictionary
 import com.intellij.grazie.text.Rule
 import com.intellij.grazie.utils.TextStyleDomain
@@ -72,12 +67,8 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
     override fun toString(): String = ordinal.toString()
 
     companion object {
-      val CURRENT = NEW_UI
+      val CURRENT: Version = NEW_UI
     }
-  }
-
-  init {
-    subscribe(GrazieScope.getInstance()) { syncOxfordSpelling() }
   }
 
   /**
@@ -101,13 +92,15 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
     @Property val checkingContext: CheckingContext = CheckingContext(),
     @Property override val version: Version = Version.CURRENT,
     //Ex. Grazie pro properties
-    @Property val styleProfile: String? = TextStyle.Unspecified.id,
-    @Property val parameters: Map<Language, Map<String, String>> = TreeMap(),
-    @Property val parametersPerDomain: Map<TextStyleDomain, Map<Language, Map<String, String>>> = TreeMap(),
     @Property val useOxfordSpelling: Boolean = false,
     @Property val autoFix: Boolean = false,
+    @Property val autoUpdateLanguages: Boolean = false,
+    @Property val specificationAnalysisEnabled: Boolean = false,
     // Ex. Grazie Cloud
-    @Property val explicitlyChosenProcessing: Processing? = null,
+    @Deprecated("Cloud processing is deprecated") @Property val explicitlyChosenProcessing: Processing? = null,
+    @Deprecated("Cloud processing is deprecated") @Property val styleProfile: String? = TextStyle.Unspecified.id,
+    @Deprecated("Cloud processing is deprecated") @Property val parameters: Map<Language, Map<String, String>> = TreeMap(),
+    @Deprecated("Cloud processing is deprecated") @Property val parametersPerDomain: Map<TextStyleDomain, Map<Language, Map<String, String>>> = TreeMap(),
   ) : VersionedState<Version, State> {
     /**
      * The available language set depends on currently loaded LanguageTool modules.
@@ -126,12 +119,9 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
     val missedLanguages: Set<Lang>
       get() = enabledLanguages.asSequence().filter { isMissingLanguage(it) }.toCollection(CollectionFactory.createSmallMemoryFootprintLinkedSet())
 
-    val processing: Processing
-      get() = explicitlyChosenProcessing ?: if (GrazieCloudConnector.isCloudEnabledByDefault()) Cloud else Local
-
     val dictionaries: List<HunspellDictionary>
       get() = enabledLanguages
-        .filter { it.iso != LanguageISO.EN && it.jLanguage != null }
+        .filter { it.iso != LanguageISO.EN }
         .mapNotNull {
           ProgressManager.checkCanceled()
           it.dictionary
@@ -158,36 +148,17 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
     fun withLanguages(langs: Set<Lang>): State = copy(enabledLanguages = langs)
     fun withCheckingContext(context: CheckingContext): State = copy(checkingContext = context)
     fun withAutoFix(autoFix: Boolean): State = copy(autoFix = autoFix)
-    fun withOxfordSpelling(useOxford: Boolean): State = copy(useOxfordSpelling = useOxford)
-    fun withParameter(domain: TextStyleDomain, language: Language, parameter: Parameter, value: String?): State {
-      if (domain == TextStyleDomain.Other) {
-        val newLangParams = TreeMap(parameters[language] ?: emptyMap())
-        if (value != null) newLangParams[parameter.id()] = value else newLangParams.remove(parameter.id())
+    fun withOxfordSpelling(useOxfordSpelling: Boolean): State {
+      fun updateOxfordSpellingRules(useOxfordSpelling: Boolean, rules: Set<String>) = if (useOxfordSpelling) rules + ltOxfordRules else rules - ltOxfordRules
 
-        val newParams = TreeMap(parameters)
-        if (newLangParams.isEmpty()) newParams.remove(language) else newParams[language] = newLangParams
-        return copy(parameters = newParams)
+      val newState = TextStyleDomain.entries.fold(this) { acc, domain ->
+        if (domain == TextStyleDomain.Other) {
+          acc.copy(userEnabledRules = updateOxfordSpellingRules(useOxfordSpelling, acc.userEnabledRules))
+        } else {
+          acc.withDomainEnabledRules(domain, updateOxfordSpellingRules(useOxfordSpelling, acc.domainEnabledRules[domain].orEmpty()))
+        }
       }
-
-      val newParamsPerDomain = TreeMap(parametersPerDomain)
-      val langsInDomain = TreeMap(newParamsPerDomain[domain] ?: emptyMap())
-      val newLangParams = TreeMap(langsInDomain[language] ?: emptyMap())
-
-      if (value != null) newLangParams[parameter.id()] = value else newLangParams.remove(parameter.id())
-
-      if (newLangParams.isEmpty()) {
-        langsInDomain.remove(language)
-      } else {
-        langsInDomain[language] = newLangParams
-      }
-
-      if (langsInDomain.isEmpty()) {
-        newParamsPerDomain.remove(domain)
-      } else {
-        newParamsPerDomain[domain] = langsInDomain
-      }
-
-      return copy(parametersPerDomain = newParamsPerDomain)
+      return newState.copy(useOxfordSpelling = useOxfordSpelling)
     }
 
     fun getUserChangedRules(domain: TextStyleDomain): UserChangedRules {
@@ -214,9 +185,9 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
       else this.withDomainEnabledRules(domain, userEnabledRules).withDomainDisabledRules(domain, userDisabledRules)
     }
 
-    private fun getDomainEnabledRules(domain: TextStyleDomain) = domainEnabledRules[domain] ?: emptySet()
+    internal fun getDomainEnabledRules(domain: TextStyleDomain) = domainEnabledRules[domain] ?: emptySet()
 
-    private fun getDomainDisabledRules(domain: TextStyleDomain) = domainDisabledRules[domain] ?: emptySet()
+    internal fun getDomainDisabledRules(domain: TextStyleDomain) = domainDisabledRules[domain] ?: emptySet()
 
     fun withDomainEnabledRules(domain: TextStyleDomain, rules: Set<String>): State {
       val newRules = TreeMap(domainEnabledRules)
@@ -230,23 +201,6 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
       return copy(domainDisabledRules = newRules)
     }
 
-    fun paramValue(domain: TextStyleDomain, language: Language, parameter: Parameter): String? {
-      if (domain == TextStyleDomain.Other) {
-        return parameters[language]?.get(parameter.id())
-      }
-      return parametersPerDomain[domain]?.get(language)?.get(parameter.id())
-    }
-
-    @JvmOverloads
-    fun getTextStyle(domain: TextStyleDomain? = null): TextStyle {
-      val styleProfileId = getTextStyleId(domain) ?: return TextStyle.Unspecified
-      return TextStyle.styles(RuleIdeClient.INSTANCE).find { it.id == styleProfileId } ?: TextStyle.Unspecified
-    }
-
-    private fun getTextStyleId(domain: TextStyleDomain? = null): String? {
-      return if (domain == null || domain == TextStyleDomain.Other) styleProfile else domain.name
-    }
-
     enum class Processing {
       Local,
       Cloud
@@ -254,6 +208,9 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
   }
 
   companion object {
+    @JvmStatic
+    val ltOxfordRules: Set<String> = setOf("LanguageTool.EN.OXFORD_SPELLING_Z_NOT_S", "LanguageTool.EN.OXFORD_SPELLING_GRAM")
+
     private val defaultEnabledStrategies =
       Collections.unmodifiableSet(hashSetOf("nl.rubensten.texifyidea:Latex", "org.asciidoctor.intellij.asciidoc:AsciiDoc"))
 
@@ -272,6 +229,34 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
       return state.copy(userEnabledRules = convert(state.userEnabledRules), userDisabledRules = convert(state.userDisabledRules))
     }
 
+    @VisibleForTesting
+    fun migrateOxfordRuleIds(state: GrazieConfig.State): State {
+      fun findOxfordRulesToEnable(domain: TextStyleDomain): Set<String> {
+        fun getDisabledRules(domain: TextStyleDomain): Set<String> =
+          if (domain == TextStyleDomain.Other) state.userDisabledRules else state.getDomainDisabledRules(domain)
+        fun getEnabledRules(domain: TextStyleDomain): Set<String> =
+          if (domain == TextStyleDomain.Other) state.userEnabledRules else state.getDomainEnabledRules(domain)
+
+        val enabledOxfordRules = mutableSetOf<String>()
+        ltOxfordRules.forEach { rule ->
+          if (state.useOxfordSpelling && rule !in getDisabledRules(domain) && rule !in getEnabledRules(domain)) {
+            enabledOxfordRules.add(rule)
+          }
+        }
+        return enabledOxfordRules
+      }
+
+      return TextStyleDomain.entries.fold(state) { acc, domain ->
+        val rulesToEnable = findOxfordRulesToEnable(domain)
+        if (domain == TextStyleDomain.Other) {
+          acc.copy(userDisabledRules = acc.userDisabledRules - ltOxfordRules, userEnabledRules = acc.userEnabledRules + rulesToEnable)
+        } else {
+          acc.withDomainDisabledRules(domain, acc.domainDisabledRules[domain].orEmpty() - ltOxfordRules)
+            .withDomainEnabledRules(domain, acc.domainEnabledRules[domain].orEmpty() + rulesToEnable)
+        }
+      }
+    }
+
     fun subscribe(parent: Disposable, subscription: (State) -> Unit) {
       application.messageBus.connect(parent)
         .subscribe(CONFIG_STATE_TOPIC, object : GrazieStateLifecycle {
@@ -288,7 +273,7 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
 
     /** Update Grazie config state */
     @Synchronized
-    fun update(change: (State) -> State) = service<GrazieConfig>().loadState(change(get()))
+    fun update(change: (State) -> State): Unit = service<GrazieConfig>().loadState(change(get()))
 
     fun stateChanged(prevState: State, newState: State) {
       service<GrazieInitializerManager>().publisher.update(prevState, newState)
@@ -302,7 +287,7 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
   data class UserChangedRules(val enabled: Set<String>, val disabled: Set<String>)
 
   class PresentableNameGetter : com.intellij.openapi.components.State.NameGetter() {
-    override fun get() = GrazieBundle.message("grazie.config.name")
+    override fun get(): String = GrazieBundle.message("grazie.config.name")
   }
 
   private var myState = State()
@@ -316,30 +301,13 @@ class GrazieConfig : PersistentStateComponent<GrazieConfig.State>, ModificationT
     myModCount.incrementAndGet()
     val prevState = myState
     myState = migrateLTRuleIds(VersionedState.migrate(state))
+    myState = migrateOxfordRuleIds(myState)
     if (myState.enabledLanguages.none { it.isEnglish() }) {
       myState = myState.copy(enabledLanguages = myState.enabledLanguages + Lang.AMERICAN_ENGLISH)
     }
 
     if (prevState != myState) {
-      if (prevState.useOxfordSpelling != state.useOxfordSpelling) {
-        syncOxfordSpelling()
-      }
       stateChanged(prevState, myState)
-    }
-  }
-
-  private val oxfordSpellingLtRules = listOf("LanguageTool.EN.OXFORD_SPELLING_Z_NOT_S", "LanguageTool.EN.OXFORD_SPELLING_GRAM")
-  private fun syncOxfordSpelling() {
-    application.invokeLater {
-      update { state ->
-        val oxford = get().useOxfordSpelling
-        if (oxford) {
-          state.copy(userDisabledRules = state.userDisabledRules - oxfordSpellingLtRules)
-        }
-        else {
-          state.copy(userDisabledRules = state.userDisabledRules + oxfordSpellingLtRules)
-        }
-      }
     }
   }
 }

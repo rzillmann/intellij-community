@@ -16,6 +16,7 @@
 package com.intellij.openapi.editor.ex;
 
 import com.intellij.codeInsight.editorActions.TabOutScopesTracker;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.ide.CopyProvider;
 import com.intellij.ide.CutProvider;
 import com.intellij.ide.DeleteProvider;
@@ -35,13 +36,13 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.event.EditorMouseEvent;
 import com.intellij.openapi.editor.event.EditorMouseListener;
 import com.intellij.openapi.editor.highlighter.EditorHighlighter;
+import com.intellij.openapi.editor.impl.EditorHighlightingPredicate;
 import com.intellij.openapi.editor.impl.TextDrawingCallback;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.util.ui.ButtonlessScrollBarUI;
 import org.intellij.lang.annotations.MagicConstant;
@@ -91,7 +92,8 @@ public interface EditorEx extends Editor {
    *
    * @return the markup model instance.
    * @see com.intellij.openapi.editor.markup.MarkupEditorFilter
-   * @see com.intellij.openapi.editor.impl.EditorImpl#setHighlightingPredicate(java.util.function.Predicate)
+   * @see com.intellij.openapi.editor.impl.EditorImpl#addHighlightingPredicate(Key, EditorHighlightingPredicate)
+   * @see com.intellij.openapi.editor.impl.EditorImpl#removeHighlightingPredicate(Key)
    * @see com.intellij.openapi.editor.impl.DocumentMarkupModel#forDocument(Document, Project, boolean)
    */
   @NotNull
@@ -305,6 +307,7 @@ public interface EditorEx extends Editor {
   /**
    * Registers a function which will be applied to a line number to obtain additional text fragments. The fragments returned by the
    * function will be drawn in the editor after end of the line (together with fragments returned by {@link EditorLinePainter} extensions).
+   * @noinspection TypeParameterExtendsFinalClass -- cannot clean up because used in external plugins
    */
   void registerLineExtensionPainter(@NotNull IntFunction<? extends @NotNull Collection<? extends LineExtensionInfo>> lineExtensionPainter);
 
@@ -378,21 +381,6 @@ public interface EditorEx extends Editor {
    */
   void setCustomCursor(@NotNull Object requestor, @Nullable Cursor cursor);
 
-  /**
-   * Returns the current height of the sticky lines panel component in pixels.
-   * <p>
-   * The integer value is in the range from {@code 0} to {@code lineHeight * stickyLinesLimit}.
-   * It is zero if the sticky lines feature is disabled or the panel is empty.
-   * <p>
-   * NOTE: the value is not necessarily a multiple of line height.
-   * For example, it can be {@code lineHeight / 2} if the editor is scrolled that way
-   * to render only bottom half of a sticky line.
-   */
-  @ApiStatus.Experimental
-  default int getStickyLinesPanelHeight() {
-    return 0;
-  }
-
   @ApiStatus.Internal
   @Override
   default @NotNull DocumentEx getElfDocument() {
@@ -414,7 +402,7 @@ public interface EditorEx extends Editor {
 
       @Override
       public @NotNull PsiFile getPsiFile() {
-        return Objects.requireNonNull(PsiDocumentManager.getInstance(getProject()).getPsiFile(getDocument()));
+        return Objects.requireNonNull(EditorContextManager.getPsiFileForEditor(EditorEx.this, getProject()));
       }
 
       @Override

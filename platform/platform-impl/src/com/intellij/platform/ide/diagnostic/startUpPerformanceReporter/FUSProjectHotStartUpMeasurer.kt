@@ -21,7 +21,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.editor.impl.zombie.SpawnRecipe
-import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
@@ -31,8 +31,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.EmptyProjectMarker
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.MarkupType
-import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.getContextElementWithEmptyProjectElementToPass
-import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.getStartUpContextElementIntoIdeStarter
+import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.isRemDevTestWorkaround
 import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.util.PlatformUtils
 import com.intellij.util.containers.ComparatorUtil
@@ -40,15 +39,18 @@ import com.intellij.util.containers.ContainerUtil
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.ints.IntSet
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.TestOnly
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -64,8 +66,9 @@ private var statsIsWritten = false
 object FUSProjectHotStartUpMeasurer {
   private val channel = Channel<Event>(Int.MAX_VALUE)
   private val counter = AtomicInteger(0)
+  private val handlingStarted = AtomicBoolean(false)
 
-  private data class ProjectId(val projectOrder: Int) {
+  internal data class ProjectId(val projectOrder: Int) {
     constructor() : this(counter.incrementAndGet())
   }
 
@@ -173,7 +176,7 @@ object FUSProjectHotStartUpMeasurer {
     channel.trySend(Event.SplashBecameVisibleEvent())
   }
 
-  fun isReopenStatEnabled(): Boolean {
+  fun isReopenAndWelcomeScreenStatEnabled(): Boolean {
     if (AppMode.isMonolith()) return true
     if (isRemDevTestWorkaround()) return true
     return false
@@ -187,9 +190,11 @@ object FUSProjectHotStartUpMeasurer {
   private fun isRemDevTestWorkaround(): Boolean = PlatformUtils.isJetBrainsClient() && ApplicationManagerEx.isInIntegrationTest()
 
   fun getStartUpContextElementIntoIdeStarter(close: Boolean): CoroutineContext.Element? {
-    if (close || !isReopenStatEnabled()) {
+    val close = close || !isReopenAndWelcomeScreenStatEnabled()
+    if (close) {
       statsIsWritten = true
       channel.close()
+      WelcomeScreenCollector.shouldNotStart()
       return null
     }
     channel.trySend(Event.IdeStarterStartedEvent)
@@ -249,8 +254,23 @@ object FUSProjectHotStartUpMeasurer {
     }
   }
 
-  fun reportWelcomeScreenShown() {
+  /**
+   * This event just reports that the scenario `single project without Welcome Screen` is violated.
+   * There is no guarantee the Welcome screen is visible to user.
+   * This event shouldn't be used for performance investigations for (non-)modal Welcome Screen.
+   */
+  fun reportWelcomeScreenIsGoingToBeShown() {
     channel.trySend(Event.WelcomeScreenEvent())
+  }
+
+  fun reportModalWelcomeScreenBecameVisible() {
+    WelcomeScreenCollector.modalWelcomeScreenBecameVisible()
+  }
+
+  fun reportNonModalWelcomeScreenShown() {
+    withRequiredProjectMarker { projectId ->
+      WelcomeScreenCollector.nonModalWelcomeScreenBecameVisible(projectId)
+    }
   }
 
   fun reportReopeningProjects(openPaths: List<Path>) {
@@ -259,7 +279,7 @@ object FUSProjectHotStartUpMeasurer {
     when {
       size == 0 -> reportViolation(Violation.NoProjectFound)
       size > 1 -> openingMultipleProjects(true, size, false)
-      openPaths[0] == WelcomeScreenProjectProvider.getWelcomeScreenProjectPath() -> reportWelcomeScreenShown()
+      openPaths[0] == WelcomeScreenProjectProvider.getWelcomeScreenProjectPath() -> reportWelcomeScreenIsGoingToBeShown()
       else -> reportProjectType(ProjectsType.Reopened)
       // light edit files are not reopened
     }
@@ -287,8 +307,9 @@ object FUSProjectHotStartUpMeasurer {
       return block.invoke()
     }
 
-    if (projectFile == WelcomeScreenProjectProvider.getWelcomeScreenProjectPath()) {
-      reportWelcomeScreenShown()
+    val isWelcomeScreenProject = projectFile == WelcomeScreenProjectProvider.getWelcomeScreenProjectPath()
+    if (isWelcomeScreenProject) {
+      reportWelcomeScreenIsGoingToBeShown()
     }
 
     val projectId = if (IdeProductMode.isFrontend) {
@@ -300,6 +321,7 @@ object FUSProjectHotStartUpMeasurer {
 
     val hasSettings = ProjectUtil.isValidProjectPath(projectFile)
     channel.trySend(Event.ProjectPathReportEvent(projectId, hasSettings))
+    WelcomeScreenCollector.projectIsOpening(projectId, isWelcomeScreenProject)
     return withContext(MyProjectMarker(projectId)) {
       block.invoke()
     }
@@ -343,17 +365,20 @@ object FUSProjectHotStartUpMeasurer {
 
   fun reportStarterUsed() {
     reportViolation(Violation.ApplicationStarter)
+    WelcomeScreenCollector.shouldNotStart()
   }
 
   fun frameBecameVisible() {
     withRequiredProjectMarker { projectId ->
       channel.trySend(Event.FrameBecameVisibleEvent(projectId))
+      WelcomeScreenCollector.frameBecameVisible(projectId)
     }
   }
 
   fun reportFrameBecameInteractive() {
     withRequiredProjectMarker { projectId ->
       channel.trySend(Event.FrameBecameInteractiveEvent(projectId))
+      WelcomeScreenCollector.frameBecameInteractive(projectId)
     }
   }
 
@@ -361,12 +386,11 @@ object FUSProjectHotStartUpMeasurer {
     channel.trySend(Event.MarkupRestoredEvent(recipe.fileId, type))
   }
 
-  fun firstOpenedEditor(file: VirtualFile, project: Project) {
+  fun firstOpenedEditor(file: VirtualFile, project: Project, fileEditor: FileEditor) {
     withRequiredProjectMarker { projectId ->
       channel.trySend(Event.FirstEditorEvent(SourceOfSelectedEditor.TextEditor, file, System.nanoTime(), projectId))
       if (ApplicationManagerEx.isInIntegrationTest()) {
-        val fileEditorManager = FileEditorManager.getInstance(project)
-        checkEditorHasBasicHighlight(file, project, fileEditorManager)
+        checkEditorHasBasicHighlight(file, project, fileEditor)
       }
     }
   }
@@ -375,8 +399,12 @@ object FUSProjectHotStartUpMeasurer {
    * Unfortunately, the current architecture doesn't allow checking that there is basic highlighting (syntax plus maybe folding) in an editor.
    * Here are some heuristics that may save us from bugs, but that is not guaranteed.
    */
-  private fun checkEditorHasBasicHighlight(file: VirtualFile, project: Project, fileEditorManager: FileEditorManager) {
-    val textEditor: TextEditor = fileEditorManager.getEditors(file)[0] as TextEditor
+  private fun checkEditorHasBasicHighlight(file: VirtualFile, project: Project, textEditor: FileEditor) {
+    if (textEditor !is TextEditor) {
+      thisLogger().warn("The editor is not a TextEditor, but ${textEditor.javaClass.name}. Skipping checkEditorHasBasicHighlight")
+      return
+    }
+
     // It's marked @NotNull, but before initialization it is actually null.
     // So this is a valid check that highlighter is initialized. It is used for syntax highlighting
     // via HighlighterIterator from LexerEditorHighlighter.createIterator & IterationState.
@@ -389,15 +417,10 @@ object FUSProjectHotStartUpMeasurer {
       thisLogger().error("The editor is not loaded yet")
     }
 
-    val cachedDocument = FileDocumentManager.getInstance().getCachedDocument(file)
-    if (cachedDocument == null) {
-      thisLogger().error("No cached document for ${file.path}")
-    }
-    else {
-      val markupModel = DocumentMarkupModel.forDocument(cachedDocument, project, false)
-      if (markupModel == null) {
-        thisLogger().error("No markup model for ${file.path} when the editor is opened")
-      }
+    val document = textEditor.editor.document
+    val markupModel = DocumentMarkupModel.forDocument(document, project, false)
+    if (markupModel == null) {
+      thisLogger().error("No markup model for ${file.path} when the editor is opened")
     }
   }
 
@@ -411,8 +434,10 @@ object FUSProjectHotStartUpMeasurer {
           return@withRequiredProjectMarker
         }
         val project = openProjects[0]
-        val fileEditorManager = FileEditorManager.getInstance(project)
-        checkEditorHasBasicHighlight(file, project, fileEditorManager)
+        val editors = FileEditorManager.getInstance(project).getEditors(file)
+        if (!editors.isEmpty()) {
+          checkEditorHasBasicHighlight(file, project, editors[0])
+        }
       }
     }
   }
@@ -450,17 +475,32 @@ object FUSProjectHotStartUpMeasurer {
     return duration
   }
 
-  @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
   suspend fun startWritingStatistics() {
-    val counterContext = newSingleThreadContext("HandlingStartupEventsContext")
+    // ensures that handling is started only once
+    if (!handlingStarted.compareAndSet(false, true)) return
+
+    withContext(Dispatchers.IO) {
+      supervisorScope {
+        launch {
+          startWritingReopenProjectStatistics()
+        }
+        launch {
+          WelcomeScreenCollector.startWritingStatistics()
+        }
+      }
+    }
+  }
+
+  private suspend fun startWritingReopenProjectStatistics() {
     try {
-      withContext(counterContext) {
-        handleStatisticEvents()
+      //ensures non-thread-safe structures work correctly on different threads
+      Mutex().withLock {
+        doHandleStatisticEvents()
       }
     }
     finally {
-      channel.cancel()
       statsIsWritten = true
+      channel.close()
     }
   }
 
@@ -482,8 +522,9 @@ object FUSProjectHotStartUpMeasurer {
     }
   }
 
-  // Runs on a single thread, see `startWritingStatistics`
-  private suspend fun handleStatisticEvents() {
+  // Is supposed to be invoked from [startWritingStatistics] only.
+  // Runs under mutex lock to ensure safe usage of non-thread-safe maps
+  private suspend fun doHandleStatisticEvents() {
     val markupResurrectedFileIds = MarkupResurrectedFileIds()
     var ideStarterStartedEvent: Event.IdeStarterStartedEvent? = null
     var splashBecameVisibleEvent: Event.SplashBecameVisibleEvent? = null
@@ -515,12 +556,11 @@ object FUSProjectHotStartUpMeasurer {
         is Event.WelcomeScreenEvent -> {
           val welcomeScreedDurationForFUS = getDurationFromStart(event.time, reportedFirstUiShownEvent)
           if (splashBecameVisibleEvent == null) {
-            WELCOME_SCREEN_EVENT.log(DURATION.with(welcomeScreedDurationForFUS), SPLASH_SCREEN_WAS_SHOWN.with(false))
+            WelcomeScreenCollector.reportOldWelcomeScreenEvent(welcomeScreedDurationForFUS, null)
           }
           else {
             val splashScreenFUSDuration = getDurationFromStart(splashBecameVisibleEvent.time, reportedFirstUiShownEvent)
-            WELCOME_SCREEN_EVENT.log(DURATION.with(welcomeScreedDurationForFUS), SPLASH_SCREEN_WAS_SHOWN.with(true),
-                                     SPLASH_SCREEN_VISIBLE_DURATION.with(splashScreenFUSDuration))
+            WelcomeScreenCollector.reportOldWelcomeScreenEvent(welcomeScreedDurationForFUS, splashScreenFUSDuration)
           }
           reportViolation(Violation.WelcomeScreenShown, event.time, ideStarterStartedEvent, reportedFirstUiShownEvent)
           throw CancellationException()
@@ -724,20 +764,6 @@ object FUSProjectHotStartUpMeasurer {
   }
 }
 
-private val WELCOME_SCREEN_GROUP = EventLogGroup("welcome.screen.startup.performance", 1)
-
-private val SPLASH_SCREEN_WAS_SHOWN = EventFields.Boolean("splash_screen_was_shown")
-private val SPLASH_SCREEN_VISIBLE_DURATION = createDurationField(DurationUnit.MILLISECONDS, "splash_screen_became_visible_duration_ms")
-private val DURATION = createDurationField(DurationUnit.MILLISECONDS, "duration_ms")
-private val WELCOME_SCREEN_EVENT = WELCOME_SCREEN_GROUP.registerVarargEvent(
-  "welcome.screen.shown",
-  DURATION, SPLASH_SCREEN_WAS_SHOWN, SPLASH_SCREEN_VISIBLE_DURATION,
-)
-
-internal class WelcomeScreenPerformanceCollector : CounterUsagesCollector() {
-  override fun getGroup(): EventLogGroup = WELCOME_SCREEN_GROUP
-}
-
 private val GROUP = EventLogGroup("reopen.project.startup.performance", 3)
 
 private enum class UIResponseType {
@@ -745,6 +771,7 @@ private enum class UIResponseType {
   Frame,
 }
 
+private val DURATION = createDurationField(DurationUnit.MILLISECONDS, "duration_ms")
 private val UI_RESPONSE_TYPE = EventFields.Enum("type", UIResponseType::class.java)
 private val FIRST_UI_SHOWN_EVENT: EventId2<Duration, UIResponseType> = GROUP.registerEvent(
   "first.ui.shown",

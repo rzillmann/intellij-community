@@ -2,6 +2,7 @@
 package com.intellij.psi.stubs;
 
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.ProgressManager;
@@ -83,7 +84,7 @@ public abstract class StubIndexEx extends StubIndex {
   private final StubProcessingHelper myStubProcessingHelper = new StubProcessingHelper();
 
   @ApiStatus.Internal
-  public abstract void initializeStubIndexes();
+  public abstract void initializeStubIndexes(boolean isInitialStubUpdatingIndexBuild);
 
   @ApiStatus.Internal
   public abstract void initializationFailed(@NotNull Throwable error);
@@ -228,7 +229,7 @@ public abstract class StubIndexEx extends StubIndex {
           }
 
           int id = ((VirtualFileWithId)file).getId();
-          StubIdList list = myCachedStubIds.get(indexKey).getValue().computeIfAbsent(new KeyAndFileId<>(key, id), __ ->
+          StubIdList list = myCachedStubIds.get(indexKey).getValue().computeIfAbsent(new KeyAndFileId<>(key, id), _ ->
             myStubProcessingHelper.retrieveStubIdList(indexKey, key, file, project, shouldHaveKeys)
           );
           if (list == null) {
@@ -310,7 +311,7 @@ public abstract class StubIndexEx extends StubIndex {
         PsiManager psiManager = PsiManager.getInstance(project);
         psiManager.dropPsiCaches();
         psiManager.dropResolveCaches();
-      }), project.getDisposed());
+      }), ModalityState.nonModal(), project.getDisposed());
     }
   }
 

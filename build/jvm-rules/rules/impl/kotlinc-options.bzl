@@ -8,36 +8,29 @@ load(
 KotlincOptions = _RKKotlincOptions
 
 KotlincExtraOptionsInfo = provider(
+    doc = "Extra Kotlin compiler options not covered by the standard KotlincOptions provider.",
     fields = {
-        "api_version": "Kotlin API version used by the JPS backend.",
-        "language_version": "Kotlin language version used by the JPS backend.",
-        "plugin_options": "Additional -P compiler options for the JPS backend.",
-        "x_allow_result_return_type": "Enable kotlin.Result as a return type for the JPS backend.",
-        "x_strict_java_nullability_assertions": "Enable strict Java nullability assertions for the JPS backend.",
-        "x_wasm_attach_js_exception": "Enable attaching JS exceptions for Wasm in the JPS backend.",
-        "x_wasm_kclass_fqn": "Enable KClass::qualifiedName support for Wasm in the JPS backend.",
+        "plugin_options": "Additional -P compiler options.",
+        "x_allow_result_return_type": "Enable kotlin.Result as a return type.",
+        "x_strict_java_nullability_assertions": "Enable strict Java nullability assertions.",
+        "x_warning_level": "Per-diagnostic warning levels passed as repeated -Xwarning-level flags.",
+        "x_wasm_attach_js_exception": "Enable attaching JS exceptions for Wasm.",
+        "x_wasm_generate_closed_world_multimodule": "Generate closed-world multimodule Wasm.",
+        "x_wasm_kclass_fqn": "Enable KClass::qualifiedName support for Wasm.",
     },
 )
 
 _EXTRA_OPTION_FIELDS = [
-    "api_version",
-    "language_version",
     "plugin_options",
     "x_allow_result_return_type",
     "x_strict_java_nullability_assertions",
+    "x_warning_level",
     "x_wasm_attach_js_exception",
+    "x_wasm_generate_closed_world_multimodule",
     "x_wasm_kclass_fqn",
 ]
 
 _EXTRA_OPTION_ATTRS = {
-    "api_version": attr.string(
-        default = "",
-        doc = "Allow using declarations only from the specified version of Kotlin bundled libraries.",
-    ),
-    "language_version": attr.string(
-        default = "",
-        doc = "Provide source compatibility with the specified version of Kotlin.",
-    ),
     "plugin_options": attr.string_list(
         default = [],
         doc = "Define compiler plugin options to pass as repeated -P entries.",
@@ -50,9 +43,17 @@ _EXTRA_OPTION_ATTRS = {
         default = False,
         doc = "Enable strict Java nullability assertions.",
     ),
+    "x_warning_level": attr.string_list(
+        default = [],
+        doc = "Per-diagnostic warning levels, e.g. DEPRECATION:warning.",
+    ),
     "x_wasm_attach_js_exception": attr.bool(
         default = False,
         doc = "Enable attaching JavaScript exceptions for Wasm.",
+    ),
+    "x_wasm_generate_closed_world_multimodule": attr.bool(
+        default = False,
+        doc = "Generate closed-world multimodule Wasm.",
     ),
     "x_wasm_kclass_fqn": attr.bool(
         default = False,
@@ -141,14 +142,6 @@ def _extra_options_to_flags(kotlinc_extra_options):
 
     flags = []
 
-    api_version = getattr(kotlinc_extra_options, "api_version", None)
-    if api_version:
-        flags.append("-api-version=%s" % api_version)
-
-    language_version = getattr(kotlinc_extra_options, "language_version", None)
-    if language_version:
-        flags.append("-language-version=%s" % language_version)
-
     plugin_options = getattr(kotlinc_extra_options, "plugin_options", None)
     if plugin_options:
         for option in plugin_options:
@@ -158,8 +151,12 @@ def _extra_options_to_flags(kotlinc_extra_options):
         flags.append("-Xallow-result-return-type")
     if getattr(kotlinc_extra_options, "x_strict_java_nullability_assertions", False):
         flags.append("-Xstrict-java-nullability-assertions")
+    for level in getattr(kotlinc_extra_options, "x_warning_level", None) or []:
+        flags.append("-Xwarning-level=" + level)
     if getattr(kotlinc_extra_options, "x_wasm_attach_js_exception", False):
         flags.append("-Xwasm-attach-js-exception")
+    if getattr(kotlinc_extra_options, "x_wasm_generate_closed_world_multimodule", False):
+        flags.append("-Xwasm-generate-closed-world-multimodule")
     if getattr(kotlinc_extra_options, "x_wasm_kclass_fqn", False):
         flags.append("-Xwasm-kclass-fqn")
 
@@ -189,6 +186,7 @@ _WORKER_OPTION_NAMES = [
     "x_allow_kotlin_package",
     "x_allow_result_return_type",
     "x_allow_unstable_dependencies",
+    "x_compiler_plugin_order",
     "x_consistent_data_class_copy_visibility",
     "x_context_parameters",
     "x_context_receivers",
@@ -204,7 +202,9 @@ _WORKER_OPTION_NAMES = [
     "x_sam_conversions",
     "x_skip_prerelease_check",
     "x_strict_java_nullability_assertions",
+    "x_warning_level",
     "x_wasm_attach_js_exception",
+    "x_wasm_generate_closed_world_multimodule",
     "x_wasm_kclass_fqn",
     "x_when_guards",
     "x_xlanguage",

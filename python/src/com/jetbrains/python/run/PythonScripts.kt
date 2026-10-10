@@ -30,6 +30,8 @@ import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.io.FileUtil
 import com.jetbrains.python.HelperPackage
+import com.jetbrains.python.PYTHONIOENCODING
+import com.jetbrains.python.PYTHONPATH
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.debugger.PyDebugRunner
 import com.jetbrains.python.packaging.PyExecutionException
@@ -43,7 +45,6 @@ import com.jetbrains.python.sdk.PythonEnvUtil
 import com.jetbrains.python.sdk.PythonSdkType
 import com.jetbrains.python.sdk.configureBuilderToRunPythonOnTarget
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
-import com.jetbrains.python.sdk.flavors.conda.fixCondaPathEnvIfNeeded
 import com.jetbrains.python.sdk.targetAdditionalData
 import com.jetbrains.python.target.PyTargetAwareAdditionalData.Companion.pathsAddedByUser
 import org.jetbrains.annotations.ApiStatus
@@ -82,7 +83,6 @@ fun PythonExecution.buildTargetedCommandLine(
 
   if (runTool != null) {
     applyRunToolAsync(commandLineBuilder, runTool)
-    // TODO PY-87712 maybe need proper handling of envs (duplicates?)
     runTool.envs.forEach { (k, v) ->
       commandLineBuilder.addEnvironmentVariable(k, v)
     }
@@ -121,24 +121,19 @@ fun PythonExecution.buildTargetedCommandLine(
     commandLineBuilder.ptyOptions = LocalTargetPtyOptions(LocalPtyOptions.defaults())
   }
 
-  // This fix shouldn't be here, since flavor patches envs (see configureBuilderToRunPythonOnTarget), but envs
-  // then overwritten by patchEnvironmentVariablesForVirtualenv and envs
-  // Fix must be removed after path merging implementation
-  if (sdk != null) {
-    commandLineBuilder.fixCondaPathEnvIfNeeded(sdk)
-  }
   return commandLineBuilder.build()
 }
 
 
-private fun applyRunToolAsync(
+@ApiStatus.Internal
+fun applyRunToolAsync(
   commandLineBuilder: TargetedCommandLineBuilder,
   runTool: PyRunToolParameters,
 ) = commandLineBuilder.exePath.localValue
   .onSuccess { originalExe: String? ->
     commandLineBuilder.exePath = TargetValue.fixed(runTool.exe)
     commandLineBuilder.addFixedParametersAt(0, runTool.args)
-    if (originalExe != null) {
+    if (originalExe != null && runTool.includeOriginalExe) {
       commandLineBuilder.addParameterAt(runTool.args.size, originalExe)
     }
   }
@@ -169,7 +164,7 @@ private fun resolveUploadPath(localPath: String, uploads: List<PathMapping>): Ta
 
 private fun PythonExecution.setHelpersCharset() {
   charset = UTF_8
-  addEnvironmentVariable(PythonEnvUtil.PYTHONIOENCODING, UTF_8.name())
+  addEnvironmentVariable(PYTHONIOENCODING, UTF_8.name())
 }
 
 @ApiStatus.Internal
@@ -200,7 +195,6 @@ fun prepareHelperScriptViaToolExecution(
   return execution
 }
 
-private const val PYTHONPATH_ENV = "PYTHONPATH"
 
 /**
  * Requests the upload of PyCharm helpers root directory to the target.
@@ -286,7 +280,7 @@ private fun PythonExecution.appendToPythonPath(value: TargetEnvironmentFunction<
 fun appendToPythonPath(envs: MutableMap<String, TargetEnvironmentFunction<String>>,
                        value: TargetEnvironmentFunction<String>,
                        targetPlatform: TargetPlatform) {
-  envs.merge(PYTHONPATH_ENV, value) { whole, suffix ->
+  envs.merge(PYTHONPATH, value) { whole, suffix ->
     listOf(whole, suffix).joinToPathValue(targetPlatform)
   }
 }
@@ -297,7 +291,7 @@ fun appendToPythonPath(envs: MutableMap<String, TargetEnvironmentFunction<String
                        targetPlatform: TargetPlatform) {
   if (paths.isEmpty()) return
   val value = paths.joinToPathValue(targetPlatform)
-  envs.merge(PYTHONPATH_ENV, value) { whole, suffix ->
+  envs.merge(PYTHONPATH, value) { whole, suffix ->
     listOf(whole, suffix).joinToPathValue(targetPlatform)
   }
 }
@@ -316,7 +310,7 @@ fun Collection<TargetEnvironmentFunction<String>>.joinToPathValue(targetPlatform
 // TODO: Make this code python-agnostic, get red of path hardcode
 fun PythonExecution.extendEnvs(additionalEnvs: Map<String, TargetEnvironmentFunction<String>>, targetPlatform: TargetPlatform) {
   for ((key, value) in additionalEnvs) {
-    if (key == PYTHONPATH_ENV) {
+    if (key == PYTHONPATH) {
       appendToPythonPath(value, targetPlatform)
     }
     else {
@@ -332,9 +326,14 @@ fun PythonExecution.extendEnvs(additionalEnvs: Map<String, TargetEnvironmentFunc
 
 @ApiStatus.Internal
 fun TargetedCommandLine.execute(env: TargetEnvironment, indicator: ProgressIndicator): ProcessOutput {
+  // Don't even start the process if we're already cancelled (e.g. the SDK was disposed and cancelled the indicator).
+  indicator.checkCanceled()
   val process = env.createProcess(this, indicator)
   val capturingHandler = CapturingProcessHandler(process, charset, getCommandPresentation(env))
-  val output = capturingHandler.runProcess()
+  // Poll the indicator so the process is destroyed if it gets cancelled mid-run (createProcess/runProcess don't do this on their own).
+  val output = capturingHandler.runProcessWithProgressIndicator(indicator)
+  // Surface a cancellation as ProcessCanceledException rather than a spurious non-zero-exit ExecutionException below.
+  indicator.checkCanceled()
   if (output.isTimeout || output.exitCode != 0) {
     val fullCommand = collectCommandsSynchronously()
     throw PyExecutionException("", fullCommand[0], fullCommand.drop(1), output)

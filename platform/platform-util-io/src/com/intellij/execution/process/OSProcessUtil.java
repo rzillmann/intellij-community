@@ -1,27 +1,28 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.process;
 
-import com.intellij.execution.process.impl.ProcessListUtil;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.io.NioFiles;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.util.system.OS;
-import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.OutputStream;
 import java.nio.file.Path;
 
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
+
 public final class OSProcessUtil {
   private static final Logger LOG = Logger.getInstance(OSProcessUtil.class);
 
   private OSProcessUtil() { }
 
-  /// Consider using [ProcessHandle#allProcesses()] instead.
-  @ApiStatus.Obsolete
+  /// @deprecated might not work in recent Windows 11 versions. Use [ProcessHandle#allProcesses()] instead.
+  @Deprecated(forRemoval = true)
+  @SuppressWarnings({"removal", "UnnecessaryFullyQualifiedName"})
   public static ProcessInfo @NotNull [] getProcessList() {
-    return ProcessListUtil.getProcessList();
+    return com.intellij.execution.process.impl.ProcessListUtil.getProcessList();
   }
 
   /// Returns an executable name for the given process if available, or an empty string.
@@ -35,39 +36,57 @@ public final class OSProcessUtil {
   /// Returns `true` is the attempt was successful.
   public static boolean killProcessTree(@NotNull Process process) {
     if (OS.CURRENT == OS.Windows) {
+      var result = killProcessTree(process.pid());
+      if (result) {
+        process.destroyForcibly();
+      }
+      return result;
+    }
+    else {
+      ProcessHandle.of(process.pid()).ifPresent(handle -> {
+        @SuppressWarnings("UseProcessDescendantsWithCare")
+        var handles = handle.descendants().toList();
+        for (var iterator = handles.listIterator(handles.size()); iterator.hasPrevious(); ) {
+          iterator.previous().destroyForcibly();
+        }
+      });
+      process.destroyForcibly();
+      return true;
+    }
+  }
+
+  /// Forceful termination of a process tree.
+  /// Returns `true` is the attempt was successful.
+  public static boolean killProcessTree(long pid) {
+    if (OS.CURRENT == OS.Windows) {
       try {
         if (!Registry.is("disable.winp", false)) {
           try {
-            LocalProcessService.getInstance().killWinProcessRecursively(process);
+            LocalProcessService.getInstance().killWinProcessRecursively(Math.toIntExact(pid));
             return true;
           }
           catch (Throwable e) {
-            LOG.error("Failed to kill " + process.pid() + " tree with WinP, falling back to the default logic", e);
+            rethrowControlFlowException(e);
+            LOG.error("Failed to kill " + pid + " tree with WinP, falling back to the default logic", e);
           }
         }
-        return WinProcessManager.kill(process, true);
+        return WinProcessManager.kill(Math.toIntExact(pid), true);
       }
       catch (Throwable e) {
+        rethrowControlFlowException(e);
         LOG.info("Cannot kill process tree", e);
         return false;
       }
     }
     else {
-      ProcessHandle handle;
-      try {
-        handle = process.toHandle();
-      }
-      catch (UnsupportedOperationException e) {
-        // workaround for `com.pty4j.unix.UnixPtyProcess` (https://github.com/JetBrains/pty4j/issues/179)
-        handle = ProcessHandle.of(process.pid()).orElse(null);
-      }
-      if (handle != null) {
+      ProcessHandle.of(pid).ifPresent(handle -> {
+        @SuppressWarnings("UseProcessDescendantsWithCare")
         var handles = handle.descendants().toList();
         for (var iterator = handles.listIterator(handles.size()); iterator.hasPrevious(); ) {
           iterator.previous().destroyForcibly();
         }
-      }
-      process.destroyForcibly();
+        handle.destroyForcibly();
+      });
       return true;
     }
   }
@@ -112,6 +131,7 @@ public final class OSProcessUtil {
           LocalProcessService.getInstance().sendWinProcessCtrlC(pid, processOutputStream);
         }
         catch (Exception e) {
+          rethrowControlFlowException(e);
           throw new UnsupportedOperationException("Failed to terminate process", e);
         }
       }
@@ -129,12 +149,14 @@ public final class OSProcessUtil {
 
   /// @deprecated use `ProcessHandle.current().pid()`
   @Deprecated(forRemoval = true)
+  @SuppressWarnings("DeprecatedIsStillUsed")
   public static int getCurrentProcessId() {
     return (int)ProcessHandle.current().pid();
   }
 
   /// @deprecated use `String.valueOf(ProcessHandle.current().pid())`
   @Deprecated(forRemoval = true)
+  @SuppressWarnings("DeprecatedIsStillUsed")
   public static String getApplicationPid() {
     return String.valueOf(getCurrentProcessId());
   }

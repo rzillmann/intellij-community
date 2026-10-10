@@ -20,19 +20,22 @@ import org.intellij.plugins.markdown.lang.isMarkdownLanguage
 import org.intellij.plugins.markdown.lang.psi.util.hasType
 import org.intellij.plugins.markdown.lang.supportsMarkdown
 import org.intellij.plugins.markdown.ui.preview.MarkdownEditorWithPreview
+import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewBrowserActions
 import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewFileEditor
+import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewFileEditor.Companion.PREVIEW_BROWSER
+import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewFileEditor.Companion.PREVIEW_BROWSER_ACTIONS
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
 object MarkdownActionUtil {
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @JvmStatic
   fun findSplitEditor(event: AnActionEvent): MarkdownEditorWithPreview? {
     val editor = event.getData(PlatformCoreDataKeys.FILE_EDITOR)
     return findSplitEditor(editor)
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @JvmStatic
   fun findSplitEditor(editor: FileEditor?): MarkdownEditorWithPreview? {
     if (editor == null) return null
@@ -42,7 +45,7 @@ object MarkdownActionUtil {
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @JvmStatic
   fun findMarkdownPreviewEditor(event: AnActionEvent): MarkdownPreviewFileEditor? {
     val splitEditor = findSplitEditor(event) ?: return null
@@ -51,6 +54,14 @@ object MarkdownActionUtil {
       editor !is MarkdownPreviewFileEditor || !editor.component.isVisible -> null
       else -> editor
     }
+  }
+
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @JvmStatic
+  fun findPreviewBrowserActions(event: AnActionEvent): MarkdownPreviewBrowserActions? {
+    val editor = findMarkdownPreviewEditor(event)
+    return editor?.getUserData(PREVIEW_BROWSER)?.get() as? MarkdownPreviewBrowserActions
+           ?: event.dataContext.getData(PREVIEW_BROWSER_ACTIONS)?.get()
   }
 
   /**
@@ -62,13 +73,13 @@ object MarkdownActionUtil {
   fun findMarkdownEditor(event: AnActionEvent, strictMarkdown: Boolean = false): Editor? {
     val file = event.getData(CommonDataKeys.PSI_FILE) ?: return null
     return when {
-      if (strictMarkdown) file.language.isMarkdownLanguage() else file.language.supportsMarkdown(event.dataContext) ->
+      if (strictMarkdown) file.language.isMarkdownLanguage() else file.supportsMarkdown(event.dataContext) ->
         event.getData(CommonDataKeys.EDITOR)
       else -> null
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @JvmStatic
   fun getElementsUnderCaretOrSelection(file: PsiFile, caret: Caret): Pair<PsiElement, PsiElement> {
     return getElementsUnderCaretOrSelection(file, caret.selectionStart, caret.selectionEnd)

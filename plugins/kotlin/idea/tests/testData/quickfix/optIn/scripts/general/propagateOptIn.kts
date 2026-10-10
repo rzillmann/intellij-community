@@ -1,5 +1,4 @@
 // "Propagate 'B' opt-in requirement to 'SomeImplementation'" "true"
-// ACTION: Add full qualifier
 // ACTION: Implement interface
 // ACTION: Introduce import alias
 // ACTION: Opt in for 'B' in containing file 'propagateOptIn.kts'
@@ -8,6 +7,7 @@
 // ACTION: Propagate 'B' opt-in requirement to 'SomeImplementation'
 // RUNTIME_WITH_SCRIPT_RUNTIME
 // LANGUAGE_VERSION: 2.1
+// K2_ERROR: OPT_IN_TO_INHERITANCE_ERROR
 
 @RequiresOptIn
 annotation class A

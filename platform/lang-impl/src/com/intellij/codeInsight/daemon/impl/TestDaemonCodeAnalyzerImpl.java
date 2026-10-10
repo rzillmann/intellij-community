@@ -4,8 +4,6 @@ package com.intellij.codeInsight.daemon.impl;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzerSettings;
 import com.intellij.codeInsight.multiverse.CodeInsightContext;
-import com.intellij.codeInsight.multiverse.CodeInsightContextManager;
-import com.intellij.codeInsight.multiverse.CodeInsightContextManagerImpl;
 import com.intellij.codeInsight.multiverse.CodeInsightContextUtil;
 import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.concurrency.ThreadContext;
@@ -20,9 +18,13 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.application.impl.TestOnlyThreading;
+import com.intellij.openapi.diagnostic.JulLogger;
+import com.intellij.openapi.diagnostic.LogLevel;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.impl.DocumentMarkupModel;
+import com.intellij.openapi.editor.impl.IntervalTreeImpl;
 import com.intellij.openapi.editor.impl.MarkupModelImpl;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
@@ -37,8 +39,9 @@ import com.intellij.openapi.progress.impl.CoreProgressManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.util.Pair;
+import com.intellij.openapi.util.Segment;
 import com.intellij.openapi.util.ThrowableComputable;
-import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.newvfs.RefreshQueueImpl;
 import com.intellij.psi.PsiConsistencyAssertions;
@@ -50,6 +53,7 @@ import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.ExceptionUtil;
 import com.intellij.util.ExceptionUtilRt;
 import com.intellij.util.IncorrectOperationException;
+import com.intellij.util.ReflectionUtil;
 import com.intellij.util.ThrowableRunnable;
 import com.intellij.util.TimeoutUtil;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -65,12 +69,14 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import java.awt.AWTEvent;
 import java.awt.event.InvocationEvent;
 import java.lang.ref.Reference;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
@@ -120,7 +126,7 @@ public final class TestDaemonCodeAnalyzerImpl {
     assert application.isUnitTestMode();
 
     PsiDocumentManager.getInstance(myProject).commitAllDocuments();
-    waitForAllThingsBeforeDaemonStart(mustWaitForSmartMode, 10_000);
+    waitForAllThingsBeforeDaemonStart(document, mustWaitForSmartMode, 10_000);
     myDaemonCodeAnalyzer.clearReferences();
     // previous passes can be canceled but still in flight. wait for them to avoid interference
     myDaemonCodeAnalyzer.myPassExecutorService.cancelAll(false, "DaemonCodeAnalyzerImpl.runPasses");
@@ -144,15 +150,17 @@ public final class TestDaemonCodeAnalyzerImpl {
   }
 
   @RequiresEdt
-  private void waitForAllThingsBeforeDaemonStart(boolean mustWaitForSmartMode, long timeoutMs) {
+  private void waitForAllThingsBeforeDaemonStart(@NotNull Document document, boolean mustWaitForSmartMode, long timeoutMs) {
     ThreadingAssertions.assertEventDispatchThread();
+    waitWhilePumping(myDaemonCodeAnalyzer.renewInBackgroundAndRestart);
+
     ((FileTypeManagerImpl)FileTypeManager.getInstance()).drainReDetectQueue();
     do {
       dispatchAllInvocationEventsInIdeEventQueueReleasingWIL();
       // refresh will fire write actions interfering with highlighting
-      // heavy ops are bad, but VFS refresh is ok
     }
-    while (RefreshQueueImpl.isRefreshInProgress() || DaemonCodeAnalyzerImpl.heavyProcessIsRunning());
+    while (RefreshQueueImpl.isRefreshInProgress() || DaemonCodeAnalyzerImpl.heavyProcessIsRunning() ||
+           ContainerUtil.exists(TestDaemonStartWaiter.EP_NAME.getExtensionList(), waiter -> waiter.isBusy(myProject)));
     long deadline = System.currentTimeMillis() + timeoutMs;
     while (mustWaitForSmartMode && DumbService.getInstance(myProject).isDumb()) {
       if (System.currentTimeMillis() > deadline) {
@@ -167,16 +175,10 @@ public final class TestDaemonCodeAnalyzerImpl {
     // update the file status map before prohibiting its modifications
     waitForUpdateFileStatusBackgroundQueueInTests();
     try {
-      waitForUpdateExcludedFlagInTests();
+      waitUpdateExpensiveFlags(document);
     }
     catch (TimeoutException e) {
       throw new RuntimeException(e);
-    }
-    while (!((CodeInsightContextManagerImpl)CodeInsightContextManager.getInstance(myProject)).isContextInvalidationComplete()) {
-      dispatchAllInvocationEventsInIdeEventQueueReleasingWIL();
-      if (System.currentTimeMillis() > deadline) {
-        throw new IllegalStateException("Timeout waiting for context invalidation");
-      }
     }
   }
 
@@ -195,8 +197,9 @@ public final class TestDaemonCodeAnalyzerImpl {
       CodeInsightContext context = EditorContextManager.getEditorContext(editor, myProject);
       PsiFile psiFile = TextEditorBackgroundHighlighter.renewFile(myProject, document, context);
       FileASTNode fileNode = psiFile.getNode();
-      HighlightingSession session = daemonCodeAnalyzer.queuePassesCreation(textEditor, virtualFile, passesToIgnore, new ConcurrentHashMap<>());
-      if (session == null) {
+      ProgressIndicator progress = daemonCodeAnalyzer.queuePassesCreation(textEditor, virtualFile, passesToIgnore, new ConcurrentHashMap<>(),
+                                                                          textEditor.getBackgroundHighlighter());
+      if (progress == null) {
         DaemonCodeAnalyzerImpl.LOG.error("Can't create session for " + textEditor + " (" + textEditor.getClass() + ")," +
           "; fileEditor.getBackgroundHighlighter()=" + textEditor.getBackgroundHighlighter() +
           "; getCachedFileToHighlight()=" + TextEditorBackgroundHighlighter.getCachedFileToHighlight(myProject, virtualFile, context) +
@@ -204,7 +207,6 @@ public final class TestDaemonCodeAnalyzerImpl {
           "; virtualFile=" + virtualFile + "(" + virtualFile.getClass() + ")");
         throw new ProcessCanceledException();
       }
-      ProgressIndicator progress = session.getProgressIndicator();
       // there can be PCE in FJP during queuePassesCreation; "no PCE" guarantees that session is not null
       progress.checkCanceled();
       //noinspection IncorrectCancellationExceptionHandling
@@ -236,7 +238,9 @@ public final class TestDaemonCodeAnalyzerImpl {
                                      ThreadDumper.dumpThreadsToString());
         }
 
-        ((HighlightingSessionImpl)session).applyFileLevelHighlightsRequests();
+        HighlightingSessionImpl session = (HighlightingSessionImpl)HighlightingSessionImpl.getOrCreateHighlightingSession(psiFile, (DaemonProgressIndicator)progress,
+                                                                                                                          editor.calculateVisibleRange());
+        session.applyFileLevelHighlightsRequests();
         dispatchAllInvocationEventsInIdeEventQueueReleasingWIL();
         NonBlockingReadActionImpl.waitForAsyncTaskCompletion();//auto-imports use non-blocking read actions
         NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
@@ -346,8 +350,11 @@ public final class TestDaemonCodeAnalyzerImpl {
     assert ApplicationManager.getApplication().isUnitTestMode();
     Future<?> future = AppExecutorUtil.getAppExecutorService().submit(() -> {
       // wait outside EDT to avoid stealing work from FJP
-      myDaemonCodeAnalyzer.myPassExecutorService.cancelAll(true, "DaemonCodeAnalyzerImpl.waitForTermination");
+      while (!myDaemonCodeAnalyzer.myPassExecutorService.waitFor(50)) {
+        Thread.yield();
+      }
     });
+
     waitWhilePumping(future);
   }
 
@@ -376,9 +383,11 @@ public final class TestDaemonCodeAnalyzerImpl {
     myDaemonCodeAnalyzer.myListeners.waitForUpdateFileStatusQueue();
   }
 
-  public void waitForUpdateExcludedFlagInTests() throws TimeoutException {
+  @RequiresEdt
+  public void waitUpdateExpensiveFlags(@NotNull Document document) throws TimeoutException {
     assert ApplicationManager.getApplication().isUnitTestMode();
-    myDaemonCodeAnalyzer.myListeners.waitUpdateExcludeFlag(1, TimeUnit.MINUTES);
+    ThreadingAssertions.assertEventDispatchThread();
+    myDaemonCodeAnalyzer.myListeners.waitUpdateExpensiveFlags(document, 1, TimeUnit.MINUTES);
   }
 
   @RequiresEdt
@@ -406,13 +415,13 @@ public final class TestDaemonCodeAnalyzerImpl {
         @Override
         public void daemonFinished(@NotNull Collection<? extends FileEditor> fileEditors) {
           listenersCalled.up();
-          PassExecutorService.LOG.trace("waitForDaemonToFinish.daemonFinished");
+          DaemonCodeAnalyzerImpl.LOG.trace("waitForDaemonToFinish.daemonFinished: "+fileEditors);
         }
 
         @Override
         public void daemonCancelEventOccurred(@NotNull String reason) {
           listenersCalled.up();
-          PassExecutorService.LOG.trace("waitForDaemonToFinish.daemonCancelEventOccurred: " + reason);
+          DaemonCodeAnalyzerImpl.LOG.trace("waitForDaemonToFinish.daemonCancelEventOccurred: " + reason);
         }
       });
       if (!daemonIsWorkingOrPending(document)) {
@@ -432,7 +441,7 @@ public final class TestDaemonCodeAnalyzerImpl {
              "\nprogress: "+progresses+
              "\ndaemonIsWorkingOrPending(document)="+daemonIsWorkingOrPending(document)+
              "\nPsiDocumentManager.getInstance(myProject).isCommitted(document)="+PsiDocumentManager.getInstance(myProject).isCommitted(document)+
-             "\ncurrent highlights:("+highlighters.size()+")\n" + StringUtil.join(ContainerUtil.getFirstItems(highlighters, 100), Object::toString, "\n")+
+             "\ncurrent highlights:("+highlighters.size()+")\n" + HighlightInfoUpdaterImpl.debugRender(highlighters, Segment.BY_START_OFFSET_THEN_END_OFFSET)+
              "\nthread dump:"+ dump);
           DaemonCodeAnalyzerImpl.LOG.info(e);
           throw e;
@@ -482,6 +491,7 @@ public final class TestDaemonCodeAnalyzerImpl {
     finally {
       Disposer.dispose(disposable);
       Reference.reachabilityFence(document);
+      Reference.reachabilityFence(psiFile);
     }
   }
 
@@ -507,7 +517,7 @@ public final class TestDaemonCodeAnalyzerImpl {
       }
     });
     try {
-    waitForAllThingsBeforeDaemonStart(mustWaitForSmartModeByDefault, timeoutMs);
+    waitForAllThingsBeforeDaemonStart(document, mustWaitForSmartModeByDefault, timeoutMs);
     long deadline = System.currentTimeMillis() + timeoutMs;
     assert myDaemonCodeAnalyzer.isUpdateByTimerEnabled() : "codeAnalyzer.isUpdateByTimerEnabled()=false so waitForDaemonToStart() will never finish";
     while (!myDaemonCodeAnalyzer.isAllAnalysisFinished(psiFile) && !listenersCalled.get()) {
@@ -531,6 +541,8 @@ public final class TestDaemonCodeAnalyzerImpl {
     }
     } finally {
       Disposer.dispose(disposable);
+      Reference.reachabilityFence(document);
+      Reference.reachabilityFence(psiFile);
     }
     DaemonCodeAnalyzerImpl.LOG.debug("waitForDaemonToStart("+document+") finished because daemon completed: progress="+myDaemonCodeAnalyzer.getUpdateProgress()+
                                      "\n; fileStatusMap:"+ myDaemonCodeAnalyzer.getFileStatusMap()+
@@ -552,6 +564,7 @@ public final class TestDaemonCodeAnalyzerImpl {
     return DaemonCodeAnalyzerImpl.getHighlights(document, minSeverity, myProject);
   }
 
+  @RequiresEdt
   private static void dispatchAllInvocationEventsInIdeEventQueueReleasingWIL() {
     ThreadingAssertions.assertEventDispatchThread();
     assert !ApplicationManager.getApplication().isWriteAccessAllowed();
@@ -592,15 +605,80 @@ public final class TestDaemonCodeAnalyzerImpl {
     mustWaitForSmartModeByDefault = value;
   }
 
+  @RequiresEdt
   public @NotNull List<HighlightInfo> waitHighlightingSurviveCancellations(@NotNull PsiFile psiFile, @NotNull HighlightSeverity minSeverity) {
     while (true) {
       try {
-        return waitHighlighting(psiFile, minSeverity);
-      }
-      catch (ProcessCanceledException e) {
-        // document modifications are expected here, e.g. when auto-import adds an import and cancels the current highlighting
+        List<HighlightInfo> infos = waitHighlighting(psiFile, minSeverity);
+        // ShowAutoImportPass.doApplyInformationToEditor calls invokeLater()
         dispatchAllInvocationEventsInIdeEventQueueReleasingWIL();
+
+        if (!daemonIsWorkingOrPending(psiFile.getFileDocument())) {
+          return infos;
+        }
       }
+      catch (ProcessCanceledException _) {
+      }
+      // document modifications are expected here, e.g. when auto-import adds an import and cancels the current highlighting
+      dispatchAllInvocationEventsInIdeEventQueueReleasingWIL();
+    }
+  }
+
+  @VisibleForTesting
+  public boolean isMarkedExcluded(@NotNull Document document) {
+    assert ApplicationManager.getApplication().isUnitTestMode();
+    return myDaemonCodeAnalyzer.myListeners.isMarkedExcluded(document);
+  }
+  @VisibleForTesting
+  public boolean isMarkedCodeFragment(@NotNull Document document) {
+    assert ApplicationManager.getApplication().isUnitTestMode();
+    return myDaemonCodeAnalyzer.myListeners.isMarkedCodeFragment(document);
+  }
+  // set daemon loggers to TRACE log level, execute runnable, and restore the level to not freak out other tests
+
+  public static void restoreOldLevels(@NotNull Map<JulLogger, LogLevel> oldLevels) {
+    for (Map.Entry<JulLogger, LogLevel> entry : oldLevels.entrySet()) {
+      JulLogger logger = entry.getKey();
+      LogLevel oldLevel = entry.getValue();
+      logger.setLevel(oldLevel);
+    }
+  }
+
+  public static @NotNull Map<JulLogger, LogLevel> setTraceLevel(boolean isStressTest) {
+    List<String> classNames = List.of(
+      BackgroundUpdateHighlightersUtil.class.getName(),
+      DaemonCodeAnalyzerImpl.class.getName(),
+      DaemonProgressIndicator.class.getName(),
+      FileStatusMap.class.getName(),
+      GeneralHighlightingPass.class.getName(),
+      HighlightInfoUpdaterImpl.class.getName(),
+      IntervalTreeImpl.class.getName(),
+      PassExecutorService.class.getName(),
+      "com.intellij.openapi.editor.impl.RangeHighlighterImpl",
+      UpdateHighlightersUtil.class.getName()
+    );
+    return ContainerUtil.map2Map(classNames, className -> {
+      JulLogger logger;
+      try {
+        logger = (JulLogger)ReflectionUtil.getField(Class.forName(className), null, Logger.class, "LOG");
+      }
+      catch (ClassNotFoundException e) {
+        throw new RuntimeException(e);
+      }
+      LogLevel oldLevel = logger.getLevel();
+      Pair<JulLogger, LogLevel> pair = Pair.create(logger, oldLevel);
+      logger.setLevel(isStressTest ? LogLevel.DEBUG : LogLevel.TRACE);
+      return pair;
+    });
+  }
+
+  public static <T extends Throwable> void runWithDaemonLoggerTraceLevel(boolean isStressTest, @NotNull ThrowableRunnable<T> runnable) throws T {
+    Map<JulLogger, LogLevel> oldLevels = setTraceLevel(isStressTest);
+    try {
+      runnable.run();
+    }
+    finally {
+      restoreOldLevels(oldLevels);
     }
   }
 }

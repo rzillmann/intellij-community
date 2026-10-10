@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl;
 
 import com.intellij.icons.AllIcons;
@@ -31,7 +31,9 @@ import com.jetbrains.python.psi.PyStringLiteralCoreUtil;
 import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PyStringLiteralUtil;
 import com.jetbrains.python.psi.PyUtil;
+import com.jetbrains.python.psi.types.PyAnyType;
 import com.jetbrains.python.psi.types.PyClassType;
+import com.jetbrains.python.psi.types.PyLiteralType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import one.util.streamex.StreamEx;
@@ -113,6 +115,12 @@ public class PyStringLiteralExpressionImpl extends PyElementImpl
 
   @Override
   public PyType getType(@NotNull TypeEvalContext context, @NotNull TypeEvalContext.Key key) {
+    final PyType type = getBuiltinOrLiteralType();
+    // The type is null only when the project has no builtins.
+    return type != null ? type : PyAnyType.getUnknown();
+  }
+
+  private @Nullable PyType getBuiltinOrLiteralType() {
     final PyFile file = PyUtil.as(FileContextUtil.getContextFile(this), PyFile.class);
     final PyBuiltinCache builtinCache = PyBuiltinCache.getInstance(file == null ? this : file);
     final LanguageLevel languageLevel = file == null ? LanguageLevel.forElement(this) : file.getLanguageLevel();
@@ -123,7 +131,7 @@ public class PyStringLiteralExpressionImpl extends PyElementImpl
         String prefix = PyStringLiteralCoreUtil.getPrefix(firstNode.getText());
         if (PyStringLiteralUtil.isTemplatePrefix(prefix)) {
           if (languageLevel.isOlderThan(LanguageLevel.PYTHON314)) {
-            return PyBuiltinCache.getInstance(this).getStrType();
+            return builtinCache.getStrType();
           }
           PyClassType templateClassType = getTemplateClassType();
           if (templateClassType != null) {
@@ -146,7 +154,9 @@ public class PyStringLiteralExpressionImpl extends PyElementImpl
                                                                           (file != null &&
                                                                            file.hasImportFromFuture(FutureFeature.UNICODE_LITERALS)));
       if (PyTokenTypes.UNICODE_NODES.contains(type)) {
-        return builtinCache.getUnicodeType(languageLevel);
+        return languageLevel.isPython2() || !PyLiteralType.inferLiteralTypeForLiteralExpressions()
+               ? builtinCache.getUnicodeType(languageLevel)
+               : PyLiteralType.stringLiteral(this, getStringValue());
       }
     }
     return builtinCache.getStrType();

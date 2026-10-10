@@ -11,7 +11,6 @@ import com.intellij.openapi.application.PluginPathManager;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.components.BaseState;
 import com.intellij.openapi.util.SystemInfo;
-import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.io.FileUtilRt;
 import com.intellij.openapi.util.text.Strings;
 import com.intellij.rt.execution.application.AppMainV2;
@@ -23,8 +22,12 @@ import com.intellij.uiDesigner.compiler.AsmCodeGenerator;
 import com.intellij.uiDesigner.compiler.FormErrorInfo;
 import com.intellij.uiDesigner.compiler.NestedFormLoader;
 import com.intellij.uiDesigner.compiler.Utils;
-import com.intellij.uiDesigner.lw.CompiledClassPropertiesProvider;
+import com.intellij.uiDesigner.lw.AsmClassPropertiesProvider;
+import com.intellij.uiDesigner.lw.LwComponent;
+import com.intellij.uiDesigner.lw.LwContainer;
+import com.intellij.uiDesigner.lw.LwIntrospectedProperty;
 import com.intellij.uiDesigner.lw.LwRootContainer;
+import com.intellij.uiDesigner.lw.StringDescriptor;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.BitUtil;
@@ -70,6 +73,8 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -86,6 +91,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AsmCodeGeneratorTest extends JpsBuildTestCase {
   private MyNestedFormLoader myNestedFormLoader;
   private MyClassFinder myClassFinder;
+  /**
+   * Output of the testData sources a test compiles. On the class finder's classpath, so that a form can name a
+   * component class of its own rather than only classes the IDE itself is built from.
+   */
+  private Path myCompileDir;
 
   @Override
   protected void setUp() throws Exception {
@@ -102,7 +112,10 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
       url = new File(swingPath).toURI().toURL();
     }
 
+    myCompileDir = FileUtilRt.createTempDirectory("asmCodeGeneratorOut", "", false).toPath();
+
     List<URL> cp = new ArrayList<>();
+    appendPath(cp, myCompileDir.toString());
     appendPath(cp, com.github.benmanes.caffeine.cache.Caffeine.class);
     appendPath(cp, JBTabbedPane.class);
     appendPath(cp, TitledSeparator.class);
@@ -148,6 +161,10 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
         classFinder.releaseResources();
         myClassFinder = null;
       }
+      if (myCompileDir != null) {
+        FileUtilRt.deleteRecursively(myCompileDir);
+        myCompileDir = null;
+      }
     }
     catch (Throwable e) {
       addSuppressedException(e);
@@ -158,15 +175,34 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
   }
 
   private AsmCodeGenerator initCodeGenerator(String formFileName, String className) throws Exception {
+    return initCodeGenerator(formFileName, className, List.of());
+  }
+
+  private AsmCodeGenerator initCodeGenerator(String formFileName, String className, List<String> extraSources) throws Exception {
     String testDataPath = PluginPathManager.getPluginHomePath("ui-designer") + "/testData/";
-    return initCodeGenerator(formFileName, className, testDataPath);
+    return initCodeGenerator(formFileName, className, testDataPath, extraSources);
   }
 
   private AsmCodeGenerator initCodeGenerator(String formFileName, String className, String testDataPath) throws Exception {
-    String tmpPath = FileUtil.getTempDirectory();
+    return initCodeGenerator(formFileName, className, testDataPath, List.of());
+  }
+
+  /**
+   * @param extraSources testData sources, relative to {@code testDataPath}, that the bound class or the form needs -
+   *                     compiled together with the bound class, so that they can reference each other
+   */
+  private AsmCodeGenerator initCodeGenerator(String formFileName,
+                                             String className,
+                                             String testDataPath,
+                                             List<String> extraSources) throws Exception {
+    String tmpPath = myCompileDir.toString();
     String formPath = testDataPath + formFileName;
     String javaPath = testDataPath + className + ".java";
-    int rc = Main.compile(new String[]{"-d", tmpPath, javaPath});
+    List<String> args = new ArrayList<>(List.of("-d", tmpPath, javaPath));
+    for (String extraSource : extraSources) {
+      args.add(testDataPath + extraSource);
+    }
+    int rc = Main.compile(ArrayUtilRt.toStringArray(args));
 
     assertEquals(0, rc);
 
@@ -182,23 +218,27 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
       codeGenerator.patchClass(classStream);
     }
     finally {
-      FileUtil.delete(classFile);
+      Files.deleteIfExists(classFile.toPath());
       File[] inners = new File(tmpPath).listFiles((dir, name) -> name.startsWith(className + "$") && name.endsWith(".class"));
       if (inners != null) {
-        for (File file : inners) FileUtil.delete(file);
+        for (File file : inners) Files.deleteIfExists(file.toPath());
       }
     }
     return codeGenerator;
   }
 
   private LwRootContainer loadFormData(String formPath) throws Exception {
-    String formData = FileUtil.loadFile(new File(formPath));
-    CompiledClassPropertiesProvider provider = new CompiledClassPropertiesProvider(getClass().getClassLoader());
+    String formData = Files.readString(Path.of(formPath));
+    AsmClassPropertiesProvider provider = new AsmClassPropertiesProvider(myClassFinder);
     return Utils.getRootContainer(formData, provider);
   }
 
   private Class<?> loadAndPatchClass(String formFileName, String className) throws Exception {
-    AsmCodeGenerator codeGenerator = initCodeGenerator(formFileName, className);
+    return loadAndPatchClass(formFileName, className, List.of());
+  }
+
+  private Class<?> loadAndPatchClass(String formFileName, String className, List<String> extraSources) throws Exception {
+    AsmCodeGenerator codeGenerator = initCodeGenerator(formFileName, className, extraSources);
     byte[] patchedData = getVerifiedPatchedData(codeGenerator);
     myClassFinder.addClassDefinition(className, patchedData);
     return myClassFinder.getLoader().loadClass(className);
@@ -221,7 +261,12 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
   }
 
   private JComponent getInstrumentedRootComponent(String formFileName, String className) throws Exception {
-    Class<?> cls = loadAndPatchClass(formFileName, className);
+    return getInstrumentedRootComponent(formFileName, className, List.of());
+  }
+
+  private JComponent getInstrumentedRootComponent(String formFileName, String className, List<String> extraSources)
+    throws Exception {
+    Class<?> cls = loadAndPatchClass(formFileName, className, extraSources);
     Field rootComponentField = cls.getField("myRootComponent");
     rootComponentField.setAccessible(true);
     Object instance = cls.getConstructor().newInstance();
@@ -231,6 +276,30 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
   public void testSimple() throws Exception {
     JComponent rootComponent = getInstrumentedRootComponent("TestSimple.form", "BindingTest");
     assertNotNull(rootComponent);
+  }
+
+  /**
+   * An enum-typed property whose constant has a class body. The field is declared in the enum class, while the
+   * constant is an instance of an anonymous subclass of it, so the generated {@code getStatic} has to name the
+   * enum class - deriving the type from the value would produce {@code Alignment$1.RIGHT : Alignment$1}, which
+   * does not exist.
+   */
+  public void testEnumPropertyWithConstantBody() throws Exception {
+    JComponent rootComponent =
+      getInstrumentedRootComponent("enumProperty/TestEnumPropertyCodeGen.form", "EnumPropertyBindingTest",
+                                   List.of("enumProperty/Alignment.java", "enumProperty/EnumPropertyComponent.java",
+                                           "beanInfoSafety/Payload.java"));
+
+    JComponent component = (JComponent)rootComponent.getComponent(0);
+    Object alignment = component.getClass().getMethod("getAlignment").invoke(component);
+    assertNotNull(alignment);
+    assertEquals("RIGHT", alignment.toString());
+
+    // the constant is an instance of the anonymous subclass, while the field that was read is declared in the enum
+    Class<?> enumClass = ((Enum<?>)alignment).getDeclaringClass();
+    assertEquals("Alignment", enumClass.getName());
+    assertEquals("Alignment$1", alignment.getClass().getName());
+    assertEquals(1, ((Integer)enumClass.getMethod("weight").invoke(alignment)).intValue());
   }
 
   public void testNoSuchField() throws Exception {
@@ -505,6 +574,59 @@ public class AsmCodeGeneratorTest extends JpsBuildTestCase {
     Class<?> mainClass = myClassFinder.getLoader().loadClass("Main");
     Object instance = mainClass.getConstructor().newInstance();
     assertNotNull(instance);
+  }
+
+  /**
+   * IDEA-335068: When a component has methods referencing types from non-base JDK modules
+   * (e.g. {@code java.sql.Timestamp}), reflection-based introspection may fail at build time
+   * because the compilation classloader cannot resolve such types. The ASM-based provider
+   * discovers properties by reading bytecode without loading those types.
+   */
+  public void testCustomComponentWithNonBaseModuleType() throws Exception {
+    String testDataPath = PluginPathManager.getPluginHomePath("ui-designer") + "/testData/nonBaseModuleType/";
+    String tmpPath = System.getProperty("java.io.tmpdir");
+
+    int rc = Main.compile(new String[]{"-d", tmpPath,
+      testDataPath + "TimestampComponent.java",
+      testDataPath + "TimestampComponentTest.java"});
+    assertEquals(0, rc);
+
+    File componentClassFile = new File(tmpPath, "TimestampComponent.class");
+    assertTrue(componentClassFile.exists());
+    myClassFinder.addClassDefinition("TimestampComponent", Files.readAllBytes(componentClassFile.toPath()));
+
+    LwRootContainer rootContainer = loadFormData(testDataPath + "TestTimestampComponent.form");
+
+    LwContainer grid = (LwContainer)rootContainer.getComponent(0);
+    LwComponent customComponent = (LwComponent)grid.getComponent(0);
+    assertEquals("TimestampComponent", customComponent.getComponentClassName());
+    LwIntrospectedProperty[] assignedProps = customComponent.getAssignedIntrospectedProperties();
+    assertThat(assignedProps).hasSize(2);
+
+    HashMap<String, Object> propValues = new HashMap<>();
+    for (LwIntrospectedProperty prop : assignedProps) {
+      propValues.put(prop.getName(), customComponent.getPropertyValue(prop));
+    }
+    // String properties are wrapped in StringDescriptor
+    assertThat(propValues.get("label")).isInstanceOf(StringDescriptor.class);
+    assertEquals("TestLabel", ((StringDescriptor)propValues.get("label")).getValue());
+    assertEquals(42, propValues.get("customValue"));
+
+    File bindingClassFile = new File(tmpPath, "TimestampComponentTest.class");
+    assertTrue(bindingClassFile.exists());
+
+    AsmCodeGenerator codeGenerator = new AsmCodeGenerator(
+      rootContainer, myClassFinder, myNestedFormLoader, false, true, new ClassWriter(ClassWriter.COMPUTE_FRAMES));
+    try (FileInputStream classStream = new FileInputStream(bindingClassFile)) {
+      codeGenerator.patchClass(classStream);
+    }
+    finally {
+      Files.deleteIfExists(componentClassFile.toPath());
+      Files.deleteIfExists(bindingClassFile.toPath());
+    }
+
+    byte[] patchedData = getVerifiedPatchedData(codeGenerator);
+    assertNotNull(patchedData);
   }
 
   private static final class MyClassFinder extends InstrumentationClassFinder {

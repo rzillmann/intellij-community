@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.intellij.openapi.util.Ref;
@@ -20,33 +21,47 @@ import java.util.Objects;
 public final class PyParamSpecType implements PyTypeParameterType, PyCallableParameterVariadicType {
   private final @NotNull String myName;
   private final @Nullable PyQualifiedNameOwner myDeclarationElement;
+  private final @Nullable PyType myBound;
   private final @Nullable Ref<PyCallableParameterVariadicType> myDefaultType;
+  private final @NotNull PyVariance myVariance;
   private final @Nullable PyQualifiedNameOwner myScopeOwner;
 
   public PyParamSpecType(@NotNull String name) {
-    this(name, null, null, null);
+    this(name, null, null, null, PyVariance.INVARIANT, null);
   }
 
   private PyParamSpecType(@NotNull String name,
                           @Nullable PyQualifiedNameOwner declarationElement,
+                          @Nullable PyType bound,
                           @Nullable Ref<PyCallableParameterVariadicType> defaultType,
+                          @NotNull PyVariance variance,
                           @Nullable PyQualifiedNameOwner scopeOwner) {
     myName = name;
     myDeclarationElement = declarationElement;
+    myBound = bound;
     myDefaultType = defaultType;
+    myVariance = variance;
     myScopeOwner = scopeOwner;
   }
 
   public @NotNull PyParamSpecType withDeclarationElement(@Nullable PyQualifiedNameOwner declarationElement) {
-    return new PyParamSpecType(myName, declarationElement, myDefaultType, myScopeOwner);
+    return new PyParamSpecType(myName, declarationElement, myBound, myDefaultType, myVariance, myScopeOwner);
   }
 
   public @NotNull PyParamSpecType withScopeOwner(@Nullable PyQualifiedNameOwner scopeOwner) {
-    return new PyParamSpecType(myName, myDeclarationElement, myDefaultType, scopeOwner);
+    return new PyParamSpecType(myName, myDeclarationElement, myBound, myDefaultType, myVariance, scopeOwner);
+  }
+
+  public @NotNull PyParamSpecType withBound(@Nullable PyType bound) {
+    return new PyParamSpecType(myName, myDeclarationElement, bound, myDefaultType, myVariance, myScopeOwner);
   }
 
   public @NotNull PyParamSpecType withDefaultType(@Nullable Ref<PyCallableParameterVariadicType> defaultType) {
-    return new PyParamSpecType(myName, myDeclarationElement, defaultType, myScopeOwner);
+    return new PyParamSpecType(myName, myDeclarationElement, myBound, defaultType, myVariance, myScopeOwner);
+  }
+
+  public @NotNull PyParamSpecType withVariance(@NotNull PyVariance variance) {
+    return new PyParamSpecType(myName, myDeclarationElement, myBound, myDefaultType, variance, myScopeOwner);
   }
 
   @Override
@@ -57,6 +72,16 @@ public final class PyParamSpecType implements PyTypeParameterType, PyCallablePar
   @Override
   public @NotNull String getName() {
     return "**" + myName;
+  }
+
+  @Override
+  public @Nullable PyType getBound() {
+    return myBound;
+  }
+
+  @Override
+  public @NotNull PyVariance getVariance() {
+    return myVariance;
   }
 
   @Override

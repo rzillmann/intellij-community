@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.maven.testFramework
 
 import com.intellij.UtilBundle
@@ -6,7 +6,11 @@ import com.intellij.diagnostic.ThreadDumper
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
-import com.intellij.openapi.application.*
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.module.JavaModuleType
@@ -24,16 +28,27 @@ import com.intellij.openapi.roots.ex.ProjectRootManagerEx
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.ThrowableComputable
-import com.intellij.openapi.util.io.*
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.util.io.NioFiles
+import com.intellij.openapi.util.io.findOrCreateFile
+import com.intellij.openapi.util.io.toCanonicalPath
+import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.RefreshQueue
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.platform.backend.observation.Observation
 import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.LocalEelDescriptor.equals
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.testFramework.core.FileComparisonFailedError
 import com.intellij.platform.testFramework.eelJava.EelTestJdkProvider
-import com.intellij.testFramework.*
+import com.intellij.testFramework.EdtTestUtil
+import com.intellij.testFramework.LoggedErrorProcessor
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.RunAll
+import com.intellij.testFramework.UsefulTestCase
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
 import com.intellij.testFramework.utils.io.createFile
@@ -44,11 +59,18 @@ import com.intellij.util.containers.CollectionFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.intellij.lang.annotations.Language
-import org.jdom.JDOMException
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.idea.maven.indices.MavenIndicesManager
 import org.jetbrains.idea.maven.model.MavenConstants
-import org.jetbrains.idea.maven.project.*
+import org.jetbrains.idea.maven.project.MavenGeneralSettings
+import org.jetbrains.idea.maven.project.MavenImportListener
+import org.jetbrains.idea.maven.project.MavenImportingSettings
+import org.jetbrains.idea.maven.project.MavenInSpecificPath
+import org.jetbrains.idea.maven.project.MavenProject
+import org.jetbrains.idea.maven.project.MavenProjectsManager
+import org.jetbrains.idea.maven.project.MavenSettingsCache
+import org.jetbrains.idea.maven.project.MavenWorkspacePersistedSettings
+import org.jetbrains.idea.maven.project.MavenWorkspaceSettingsComponent
 import org.jetbrains.idea.maven.server.MavenServerConnector
 import org.jetbrains.idea.maven.server.MavenServerConnectorImpl
 import org.jetbrains.idea.maven.server.MavenServerManager
@@ -62,11 +84,32 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.io.path.*
+import kotlin.io.path.createDirectory
+import kotlin.io.path.createParentDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readBytes
 
+/**
+ * @deprecated Use JUnit 5 with the Maven fixture API instead.
+ * For tests that only need a project directory with no Maven import infrastructure, use [com.intellij.maven.testFramework.fixtures.mavenFixture].
+ * For tests that import Maven projects, use [com.intellij.maven.testFramework.fixtures.mavenImportingFixture].
+ *
+ * Example:
+ * ```kotlin
+ * @TestApplication
+ * class MyTest {
+ *   private val maven by mavenFixture()
+ *
+ *   @Test
+ *   fun myTest() = runBlocking { ... }
+ * }
+ * ```
+ */
+@Deprecated("Use JUnit 5 with mavenFixture() or mavenImportingFixture() from com.intellij.maven.testFramework.fixtures instead")
 abstract class MavenTestCase : UsefulTestCase() {
   protected var mavenProgressIndicator: MavenProgressIndicator? = null
     private set
@@ -80,9 +123,6 @@ abstract class MavenTestCase : UsefulTestCase() {
   private var myProject: Project? = null
 
   private var myProjectRoot: VirtualFile? = null
-
-  private var myProjectPom: VirtualFile? = null
-  private val myAllPoms: MutableSet<VirtualFile> = mutableSetOf()
 
   private var myModelVersion: String? = null
 
@@ -113,16 +153,6 @@ abstract class MavenTestCase : UsefulTestCase() {
 
   val projectRoot: VirtualFile
     get() = myProjectRoot!!
-
-  var projectPom: VirtualFile
-    get() = myProjectPom!!
-    set(projectPom) {
-      myProjectPom = projectPom
-    }
-
-  fun addPom(pom: VirtualFile) {
-    myAllPoms.add(pom)
-  }
 
   protected fun useModel410() {
     myModelVersion = "4.1.0"
@@ -170,7 +200,8 @@ abstract class MavenTestCase : UsefulTestCase() {
   }
 
   private fun setupCustomJdk() {
-    val jdkPath = EelTestJdkProvider.getJdkPath()
+    val jdkPath = EelTestJdkProvider.getJdkPath(myProject!!.getEelDescriptor())
+    VfsRootAccess.allowRootAccess(testRootDisposable, jdkPath.toString())
     if (myJdk == null && jdkPath != null) {
       myJdk = JavaSdk.getInstance().createJdk("Maven Test JDK", jdkPath.toString())
       val jdkTable = ProjectJdkTable.getInstance(project)
@@ -220,23 +251,21 @@ abstract class MavenTestCase : UsefulTestCase() {
 
   override fun tearDown() {
     RunAll(
-      ThrowableRunnable {
-        myProject?.serviceIfCreated<MavenProgressTracker>()?.assertProgressTasksCompleted()
-      },
-      ThrowableRunnable { MavenServerManager.getInstance().closeAllConnectorsAndWait() },
-      ThrowableRunnable { checkAllMavenConnectorsDisposed() },
-      ThrowableRunnable { tearDownJdk() },
-      ThrowableRunnable { myProject = null },
-      ThrowableRunnable {
+      { myProject?.serviceIfCreated<MavenProgressTracker>()?.assertProgressTasksCompleted() },
+      { MavenServerManager.getInstance().closeAllConnectorsAndWait() },
+      { checkAllMavenConnectorsDisposed() },
+      { tearDownJdk() },
+      { myProject = null },
+      {
         val defaultProject = ProjectManager.getInstance().defaultProject
         val mavenIndicesManager = defaultProject.getServiceIfCreated(MavenIndicesManager::class.java)
         if (mavenIndicesManager != null) {
           Disposer.dispose(mavenIndicesManager)
         }
       },
-      ThrowableRunnable { doTearDownFixtures() },
-      ThrowableRunnable { deleteDirOnTearDown(myDir) },
-      ThrowableRunnable { super.tearDown() }
+      { doTearDownFixtures() },
+      { deleteDirOnTearDown(myDir) },
+      { super.tearDown() }
     ).run()
   }
 
@@ -269,7 +298,7 @@ abstract class MavenTestCase : UsefulTestCase() {
   protected open fun setUpInWriteAction() {
     val projectRoot = Path.of(myProject!!.basePath)
     projectRoot.ensureFolderExists()
-    myProjectRoot = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(projectRoot)
+    myProjectRoot = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(projectRoot)
   }
 
   protected open fun tearDownFixtures() {
@@ -333,7 +362,7 @@ abstract class MavenTestCase : UsefulTestCase() {
     val path = myDir.resolve("settings.xml")
     Files.writeString(path, content)
     mavenGeneralSettings.setUserSettingsFile(path.toString())
-    return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)!!
+    return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(path)!!
   }
 
   protected suspend fun updateSettingsXml(
@@ -350,7 +379,7 @@ abstract class MavenTestCase : UsefulTestCase() {
     val ioFile = myDir.resolve("settings.xml")
     ioFile.findOrCreateFile()
     VfsRootAccess.allowRootAccess(myProject!!, ioFile.toString())
-    val f = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(ioFile)!!
+    val f = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(ioFile)!!
     setFileContent(f, content)
     refreshFiles(listOf(f))
     mavenGeneralSettings.setUserSettingsFile(f.path)
@@ -385,53 +414,6 @@ abstract class MavenTestCase : UsefulTestCase() {
 
   protected fun createModule(name: String): Module = createModule(name, JavaModuleType.getModuleType())
 
-
-  protected fun createProjectPom(@Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String): VirtualFile {
-    return createPomFile(projectRoot, xml).also { myProjectPom = it }
-  }
-
-  protected fun updateProjectPom(@Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String): VirtualFile {
-    val pom = createProjectPom(xml)
-    refreshFiles(listOf(pom))
-    return pom
-  }
-
-  protected fun createModulePom(
-    relativePath: String,
-    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String,
-  ): VirtualFile {
-    return createPomFile(createProjectSubDir(relativePath), xml)
-  }
-
-  protected fun updateModulePom(
-    relativePath: String,
-    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String,
-  ): VirtualFile {
-    val pom = createModulePom(relativePath, xml)
-    refreshFiles(listOf(pom))
-    return pom
-  }
-
-  protected fun createPomFile(
-    dir: VirtualFile,
-    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String,
-  ): VirtualFile {
-    return createPomFile(dir, "pom.xml", xml)
-  }
-
-  protected fun createPomFile(
-    dir: VirtualFile, fileName: String = "pom.xml",
-    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String,
-  ): VirtualFile {
-    val filePath = Path.of(dir.path, fileName)
-    setPomContent(filePath, xml)
-    dir.refresh(false, false)
-    val f = dir.findChild(fileName) ?: throw AssertionError("can't find file ${filePath.absolutePathString()} in VFS")
-    myAllPoms.add(f)
-    refreshFiles(listOf(f))
-    return f
-  }
-
   protected fun createProfilesXmlOldStyle(xml: String): VirtualFile {
     return createProfilesFile(projectRoot, xml, true)
   }
@@ -453,13 +435,13 @@ abstract class MavenTestCase : UsefulTestCase() {
   protected fun createProjectSubDir(relativePath: String): VirtualFile {
     val f = projectPath.resolve(relativePath)
     f.ensureFolderExists()
-    return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(f)!!
+    return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(f)!!
   }
 
   protected fun createFile(path: Path): VirtualFile {
     path.parent.ensureFolderExists()
     path.createFile()
-    return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)!!
+    return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(path)!!
   }
 
   protected fun createProjectSubFile(relativePath: String): VirtualFile {
@@ -483,7 +465,7 @@ abstract class MavenTestCase : UsefulTestCase() {
 
   protected fun updateProjectSubFile(relativePath: String, content: String): VirtualFile {
     val f = projectPath.resolve(relativePath)
-    val file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(f)!!
+    val file = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(f)!!
     setFileContent(file, content)
     refreshFiles(listOf(file))
     return file
@@ -492,7 +474,7 @@ abstract class MavenTestCase : UsefulTestCase() {
   protected fun refreshFiles(files: List<VirtualFile>) {
     val relativePaths = files.map { dir.relativize(it.path.toNioPathOrNull()!!) }
     MavenLog.LOG.debug("Refreshing files: $relativePaths")
-    LocalFileSystem.getInstance().refreshFiles(files)
+    RefreshQueue.getInstance().refresh(false, false, null, files)
   }
 
   protected fun hasMavenInstallation(): Boolean {
@@ -625,19 +607,19 @@ abstract class MavenTestCase : UsefulTestCase() {
            "</profilesXml>"
   }
 
-  protected fun setPomContent(file: VirtualFile, @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String?) {
-    setFileContent(file, createPomXml(xml))
-  }
-
-  private fun setPomContent(file: Path, @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String?) {
-    setFileContent(file, createPomXml(xml))
+  protected fun setPomContent(
+    file: VirtualFile,
+    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: String?,
+    omitModelVersionTag: Boolean = false,
+  ) {
+    setFileContent(file, createPomXml(xml, omitModelVersionTag))
   }
 
   private fun setFileContent(file: VirtualFile, content: String) {
     return setFileContent(file.toNioPath(), content)
   }
 
-  private fun setFileContent(file: Path, content: String) {
+  protected fun setFileContent(file: Path, content: String) {
     val relativePath = dir.relativize(file)
     MavenLog.LOG.debug("Writing content to $relativePath")
     Files.write(file, content.toByteArray(StandardCharsets.UTF_8))
@@ -763,23 +745,18 @@ abstract class MavenTestCase : UsefulTestCase() {
   }
 
   @Language("XML")
-  fun createPomXml(@Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: @NonNls String?): @NonNls String {
-    return createPomXml(modelVersion, xml)
+  fun createPomXml(
+    @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: @NonNls String?,
+    omitModelVersionTag: Boolean = false,
+  ): @NonNls String {
+    return createPomXml(modelVersion, xml, omitModelVersionTag)
   }
 
   protected fun assumeOnLocalEnvironmentOnly(cause: String) {
     assumeTrue("Unable to run the test in non-local environment: $cause", LocalEelDescriptor == project.getEelDescriptor())
   }
 
-  protected fun setRawPomFile(content: String) {
-    Files.write(projectPath.resolve("pom.xml"), content.toByteArray(StandardCharsets.UTF_8))
-    projectRoot.refresh(false, false)
-    val f = projectRoot.findChild("pom.xml") ?: throw AssertionError("can't find pom.xml in vfs")
-    myProjectPom = f
-    refreshFiles(listOf(f))
-  }
-
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   protected suspend fun waitForImportWithinTimeout(action: suspend () -> Unit) {
     MavenLog.LOG.warn("waitForImportWithinTimeout started")
     val importStarted = AtomicBoolean(false)
@@ -826,7 +803,7 @@ abstract class MavenTestCase : UsefulTestCase() {
     MavenLog.LOG.warn("waitForImportWithinTimeout finished")
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   protected suspend fun awaitConfiguration() {
     val isEdt = ApplicationManager.getApplication().isDispatchThread
     if (isEdt) {
@@ -848,15 +825,20 @@ abstract class MavenTestCase : UsefulTestCase() {
     fun createPomXml(
       modelVersion: String,
       @Language(value = "XML", prefix = "<project>", suffix = "</project>") xml: @NonNls String?,
+      omitModelVersionTag: Boolean,
     ): @NonNls String {
-      return """
-             <?xml version="1.0"?>
-             <project xmlns="http://maven.apache.org/POM/$modelVersion"
-                      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                      xsi:schemaLocation="http://maven.apache.org/POM/$modelVersion http://maven.apache.org/xsd/maven-$modelVersion.xsd">
-               <modelVersion>$modelVersion</modelVersion>
-             
-             """.trimIndent() + xml + "</project>"
+      val projectStartTag = """
+        <?xml version="1.0"?>
+        <project xmlns="http://maven.apache.org/POM/$modelVersion"
+                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                 xsi:schemaLocation="http://maven.apache.org/POM/$modelVersion http://maven.apache.org/xsd/maven-$modelVersion.xsd">
+      """.trimIndent()
+      return if (omitModelVersionTag) {
+        "$projectStartTag\n$xml</project>"
+      }
+      else {
+        "$projectStartTag\n  <modelVersion>$modelVersion</modelVersion>\n$xml</project>"
+      }
     }
   }
 

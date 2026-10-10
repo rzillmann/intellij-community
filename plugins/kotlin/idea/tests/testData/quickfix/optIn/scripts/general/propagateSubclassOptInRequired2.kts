@@ -1,5 +1,4 @@
 // "Propagate 'SubclassOptInRequired(A::class)' opt-in requirement to 'SomeImplementation'" "true"
-// ACTION: Add full qualifier
 // ACTION: Flip ',' (may change semantics)
 // ACTION: Implement interface
 // ACTION: Introduce import alias
@@ -10,6 +9,9 @@
 // ERROR: This class or interface requires opt-in to be implemented. Its usage must be marked with '@PropagateSubclassOptInRequired2.B', '@OptIn(PropagateSubclassOptInRequired2.B::class)' or '@SubclassOptInRequired(PropagateSubclassOptInRequired2.B::class)'
 // RUNTIME_WITH_SCRIPT_RUNTIME
 // LANGUAGE_VERSION: 2.1
+// K2_ERROR: OPT_IN_TO_INHERITANCE_ERROR
+// K2_ERROR: OPT_IN_TO_INHERITANCE_ERROR
+// K2_AFTER_ERROR: OPT_IN_TO_INHERITANCE_ERROR
 
 @RequiresOptIn
 annotation class A

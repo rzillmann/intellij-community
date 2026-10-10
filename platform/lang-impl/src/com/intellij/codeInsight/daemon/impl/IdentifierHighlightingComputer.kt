@@ -2,11 +2,13 @@
 package com.intellij.codeInsight.daemon.impl
 
 import com.intellij.codeInsight.TargetElementUtil
+import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingComputer.Companion.findTarget
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult.Companion.EMPTY_RESULT
 import com.intellij.codeInsight.highlighting.CodeBlockSupportHandler
 import com.intellij.codeInsight.highlighting.HighlightUsagesHandler
 import com.intellij.codeInsight.highlighting.ReadWriteAccessDetector
 import com.intellij.codeInsight.highlighting.getUsageRanges
+import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.find.FindManager
 import com.intellij.find.impl.FindManagerImpl
 import com.intellij.inlinePrompt.isInlinePromptShown
@@ -14,7 +16,6 @@ import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.model.Symbol
 import com.intellij.model.psi.PsiSymbolService
 import com.intellij.model.psi.impl.targetSymbols
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.progress.ProgressManager
@@ -23,7 +24,6 @@ import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.util.ProperTextRange
 import com.intellij.openapi.util.Segment
 import com.intellij.openapi.util.TextRange
-import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiReference
@@ -33,6 +33,7 @@ import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.util.AstLoadingFilter
 import com.intellij.util.ThrowableRunnable
+import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import org.jetbrains.annotations.ApiStatus
@@ -57,12 +58,12 @@ class IdentifierHighlightingComputer(
     myEnabled = !highlightSelectionOccurrences || !model.getPrimaryCaret().hasSelection()
   }
 
-  @RequiresReadLock
-  @RequiresBackgroundThread
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @ApiStatus.Internal
   fun computeRanges(): IdentifierHighlightingResult {
-    ApplicationManager.getApplication().assertIsNonDispatchThread()
-    ApplicationManager.getApplication().assertReadAccessAllowed()
+    ThreadingAssertions.assertBackgroundThread()
+    ThreadingAssertions.assertReadAccess()
     if (myCaretOffset < 0 || !myEnabled || isInlinePromptShown(myEditor)) {
       if (LOG.isDebugEnabled) {
         LOG.debug("IdentifierHighlightingComputer.computeRanges empty $myCaretOffset $myEnabled ${isInlinePromptShown(myEditor)}")
@@ -80,7 +81,9 @@ class IdentifierHighlightingComputer(
       val readUsages = highlightUsagesHandler.readUsages
       for (readUsage in readUsages) {
         @Suppress("SENSELESS_COMPARISON")
-        LOG.assertTrue(readUsage != null, "null text range from $highlightUsagesHandler")
+        if (readUsage == null) {
+          LOG.error("null text range received from $highlightUsagesHandler")
+        }
       }
       myInfos.addAll(readUsages.map { u: TextRange ->
         IdentifierOccurrence(u, HighlightInfoType.ELEMENT_UNDER_CARET_READ)
@@ -156,19 +159,25 @@ class IdentifierHighlightingComputer(
    * true if the [contextElement] can be an identifier highlighting target, i.e. if the caret is inside this element then [computeRanges].myTargets should be added to the editor markup
    *
    * it just checks that the symbols under all offsets in this identifier are the same
+   *
+   * a whole-file element is never a target. A file with no fine-grained PSI has one leaf which spans the whole file,
+   * and then the check costs one symbol resolution per character. [findTarget] applies the same rule.
    */
   private fun isCacheableTarget(contextElement: PsiElement): Boolean {
+    if (contextElement.textRange == myPsiFile.textRange) {
+      return false
+    }
     val textRange = contextElement.textRange
     var reference: PsiReference? = null
-    var symbols:Collection<Symbol>? = null
+    var objs: Collection<Any>? = null
 
     for (offset in textRange.startOffset..< textRange.endOffset) {
       ProgressManager.checkCanceled()
-      val smb = targetSymbols(myPsiFile, offset)
-      if (symbols != null && symbols.map{ PsiSymbolService.getInstance().extractElementFromSymbol(it) } != smb.map{ PsiSymbolService.getInstance().extractElementFromSymbol(it) }) {
+      val other = targetSymbols(myPsiFile, offset).map { PsiSymbolService.getInstance().extractElementFromSymbol(it) ?: it }
+      if (objs != null && objs != other) {
         return false
       }
-      symbols = smb
+      objs = other
       val ref = TargetElementUtil.findReference(myEditor, offset)
       if (reference != null && (ref == null || !referencesEqual(ref, reference))) {
         return false
@@ -261,7 +270,7 @@ class IdentifierHighlightingComputer(
       logIndexNotReadyException(e)
     }
     val injectedEditor = InjectedLanguageUtil.getEditorForInjectedLanguageNoCommit(myEditor, myPsiFile, myCaretOffset)
-    val injectedFile = PsiDocumentManager.getInstance(myPsiFile.getProject()).getPsiFile(injectedEditor!!.getDocument())
+    val injectedFile = EditorContextManager.getPsiFileForEditor(injectedEditor!!, myPsiFile.getProject())
     if (injectedFile == null || injectedFile === myPsiFile) {
       return listOf()
     }

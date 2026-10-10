@@ -17,7 +17,6 @@ import com.intellij.codeInspection.ProblemDescriptorUtil;
 import com.intellij.codeInspection.ProblemDescriptorUtil.ProblemPresentation;
 import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.QuickFix;
-import com.intellij.codeInspection.ex.GlobalInspectionToolWrapper;
 import com.intellij.codeInspection.ex.InspectionProfileImpl;
 import com.intellij.codeInspection.ex.InspectionProfileWrapper;
 import com.intellij.codeInspection.ex.InspectionToolWrapper;
@@ -60,6 +59,8 @@ import com.intellij.psi.PsiFile;
 import com.intellij.psi.impl.source.tree.injected.InjectedFileViewProvider;
 import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.SmartList;
+import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.Interner;
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndex;
@@ -122,7 +123,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
   @Override
   protected void collectInformationWithProgress(@NotNull ProgressIndicator progress) {
     List<HighlightInfo> fileInfos = Collections.synchronizedList(new ArrayList<>());
-    List<? extends LocalInspectionToolWrapper> toolWrappers = getInspectionTools(myProfileWrapper);
+    List<? extends InspectionToolWrapper<?, ?>> toolWrappers = getInspectionTools(myProfileWrapper);
     var result = new Object() {
       List<? extends InspectionRunner.InspectionContext> resultContexts = List.of();
       List<PsiFile> injectedFragments = List.of();
@@ -180,7 +181,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
 
 
         result.resultContexts = runner.inspect(toolWrappers,
-                                               ((HighlightingSessionImpl)getHighlightingSession()).getMinimumSeverity(),
+                                               getHighlightingSession().getMinimumSeverity(),
                                                true,
                                                applyIncrementallyCallback,
                                                contextFinishedCallback,
@@ -201,14 +202,17 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
     if (myHighlightInfoUpdater instanceof HighlightInfoUpdaterImpl impl) {
       Set<Pair<Object, PsiFile>> actualToolsRun = ContainerUtil.map2Set(result.resultContexts, context -> Pair.create(context.tool().getShortName(), context.psiFile()));
 
+      boolean fileExcludedFromIndexing = !isDumbMode() && !indexable;
       Set<? extends String> inactiveSmartOnlyToolIds = dumbToolWrapperCondition.getInactiveToolWrapperIds();
       BiPredicate<? super Object, ? super PsiFile> keepToolIdPredicate = (toolId, psiFile) -> {
         if (!HighlightInfoUpdaterImpl.isInspectionToolId(toolId)) {
           return true;
         }
-
         if (actualToolsRun.contains(Pair.create(toolId, psiFile))) {
           return true;
+        }
+        if (fileExcludedFromIndexing) {
+          return false;
         }
         // keep highlights from smart-only inspections in dumb mode
         return inactiveSmartOnlyToolIds.contains(toolId);
@@ -276,12 +280,13 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
   private final PsiDocumentManager documentManager = PsiDocumentManager.getInstance(myProject);
   private final Set<Pair<TextRange, String>> emptyActionRegistered = Collections.synchronizedSet(new HashSet<>());
 
+  @RequiresBackgroundThread
   private void createHighlightsForDescriptor(@NotNull ProblemDescriptor descriptor,
                                              @NotNull PsiElement psiElement,
                                              @NotNull LocalInspectionToolWrapper toolWrapper,
                                              @NotNull Consumer<? super HighlightInfo> infoProcessor) {
     String originalShortName = toolWrapper.getShortName();
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     if (descriptor instanceof ProblemDescriptorWithReporterName name) {
       String reportingToolName = name.getReportingToolShortName();
       LocalInspectionToolWrapper reassigned = (LocalInspectionToolWrapper)myProfileWrapper.getInspectionTool(reportingToolName, psiElement);
@@ -311,7 +316,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
 
   @Override
   protected void applyInformationWithProgress() {
-    ((HighlightingSessionImpl)getHighlightingSession()).applyFileLevelHighlightsRequests();
+    getHighlightingSession().applyFileLevelHighlightsRequests();
   }
 
   private void createHighlightsForDescriptor(@NotNull Set<? super Pair<TextRange, String>> emptyActionRegistered,
@@ -388,9 +393,9 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
                                                  @NotNull String id,
                                                  @Nullable String alternativeID,
                                                  @NotNull Map<? super String, Set<PsiElement>> outSuppressedElements) {
-    outSuppressedElements.computeIfAbsent(id, __ -> new HashSet<>()).add(element);
+    outSuppressedElements.computeIfAbsent(id, _ -> new HashSet<>()).add(element);
     if (alternativeID != null) {
-      outSuppressedElements.computeIfAbsent(alternativeID, __ -> new HashSet<>()).add(element);
+      outSuppressedElements.computeIfAbsent(alternativeID, _ -> new HashSet<>()).add(element);
     }
   }
 
@@ -484,7 +489,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
     return result;
   }
 
-  private @NotNull List<LocalInspectionToolWrapper> getInspectionTools(@NotNull InspectionProfileWrapper profile) {
+  private @NotNull List<InspectionToolWrapper<?, ?>> getInspectionTools(@NotNull InspectionProfileWrapper profile) {
     List<InspectionToolWrapper<?, ?>> toolWrappers = profile.getInspectionProfile().getInspectionTools(getFile());
 
     if (LOG.isDebugEnabled()) {
@@ -492,7 +497,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
       InspectionProfileWrapper.checkInspectionsDuplicates(toolWrappers);
     }
 
-    List<LocalInspectionToolWrapper> enabled = new ArrayList<>();
+    List<InspectionToolWrapper<?, ?>> enabled = new ArrayList<>();
     Set<String> projectTypes = ProjectTypeService.getProjectTypeIds(myProject);
     boolean isTests = ApplicationManager.getApplication().isUnitTestMode();
 
@@ -504,23 +509,16 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
       HighlightDisplayKey key = toolWrapper.getDisplayKey();
       if (!profile.isToolEnabled(key, getFile())) continue;
       if (HighlightDisplayLevel.DO_NOT_SHOW.equals(profile.getErrorLevel(key, getFile()))) continue;
-      LocalInspectionToolWrapper wrapper;
-      if (toolWrapper instanceof LocalInspectionToolWrapper local) {
-        wrapper = local;
-      }
-      else {
-        wrapper = ((GlobalInspectionToolWrapper)toolWrapper).getSharedLocalInspectionToolWrapper();
-        if (wrapper == null) continue;
-      }
-      String language = wrapper.getLanguage();
+      String language = toolWrapper.getLanguage();
       if (language != null && Language.findLanguageByID(language) == null) {
         continue; // filter out at least unknown languages
       }
 
       try {
         if (myIgnoreSuppressed
-            && wrapper.isApplicable(getFile().getLanguage())
-            && wrapper.getTool().isSuppressedFor(getFile())) {
+            && toolWrapper instanceof LocalInspectionToolWrapper local
+            && local.isApplicable(getFile().getLanguage())
+            && local.getTool().isSuppressedFor(getFile())) {
           // inspections that do not match file language are excluded later in InspectionRunner.inspect
           continue;
         }
@@ -528,7 +526,7 @@ final class LocalInspectionsPass extends ProgressableTextEditorHighlightingPass 
       catch (IndexNotReadyException ex) {
         continue;
       }
-      enabled.add(wrapper);
+      enabled.add(toolWrapper);
     }
     return enabled;
   }

@@ -3,6 +3,7 @@ package com.intellij.ide.actions
 
 import com.intellij.codeInsight.navigation.collectRelatedItems
 import com.intellij.codeInsight.navigation.getRelatedItemsPopup
+import com.intellij.codeInsight.navigation.navigateToRelatedItem
 import com.intellij.ide.ui.IdeUiService
 import com.intellij.lang.LangBundle
 import com.intellij.navigation.GotoRelatedItem
@@ -20,16 +21,19 @@ import com.intellij.openapi.editor.impl.EditorComponentImpl
 import com.intellij.openapi.ui.MessageType
 import com.intellij.openapi.ui.popup.Balloon
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.platform.ide.navigation.toNavigationOptions
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
 import java.awt.Component
 
 /**
  * @author Dmitry Avdeev
  */
+@ApiStatus.Internal
 class GotoRelatedSymbolAction : AnAction() {
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
@@ -39,7 +43,9 @@ class GotoRelatedSymbolAction : AnAction() {
   }
 
   override fun actionPerformed(e: AnActionEvent) {
+    val project = e.project ?: return
     val dataContext = e.dataContext
+    val options = dataContext.toNavigationOptions()
     val asyncDataContext = IdeUiService.getInstance().createAsyncDataContext(dataContext)
 
     // it's calculated in advance because `NavigationUtil.collectRelatedItems` might be
@@ -73,13 +79,14 @@ class GotoRelatedSymbolAction : AnAction() {
         .show(popupLocation, Balloon.Position.above)
     }
     else if (items.size == 1) {
-      items[0].navigate()
+      navigateToRelatedItem(project, items[0], options)
     }
     else {
-      getRelatedItemsPopup(items, LangBundle.message("popup.title.choose.target")).show(popupLocation)
+      getRelatedItemsPopup(items, LangBundle.message("popup.title.choose.target"), false, project, options).show(popupLocation)
     }
   }
 
+  @ApiStatus.Internal
   companion object {
     @TestOnly
     @JvmStatic

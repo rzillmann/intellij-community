@@ -7,8 +7,9 @@ import com.intellij.platform.pluginGraph.ContentModuleName
 import com.intellij.platform.pluginGraph.PluginGraph
 import org.jetbrains.intellij.build.productLayout.model.ModuleSourceInfo
 import org.jetbrains.intellij.build.productLayout.model.getModuleSourceInfo
-import org.jetbrains.intellij.build.productLayout.moduleSetPluginModuleName
 import org.jetbrains.intellij.build.productLayout.stats.AnsiStyle
+import org.jetbrains.intellij.build.productLayout.traversal.UnusedEmbeddedLibraryModuleViolation
+import org.jetbrains.intellij.build.productLayout.traversal.UnusedSharedLibraryModuleViolation
 
 data class SelfContainedValidationError(
   override val context: String,
@@ -30,110 +31,6 @@ data class SelfContainedValidationError(
     appendLine("${s.yellow}To fix:${s.reset}")
     appendLine("1. Add the missing modules/sets to '${context}' to make it truly self-contained")
     appendLine("2. Or remove selfContained=true if this set is designed to compose with other sets")
-    appendLine()
-    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
-    appendLine()
-  }
-}
-
-data class ModuleSetPluginizationError(
-  override val context: String,
-  @JvmField val embeddedModules: Set<ContentModuleName> = emptySet(),
-  @JvmField val nestedPluginizedSets: Set<String> = emptySet(),
-  override val ruleName: String = "ModuleSetPluginizationValidation",
-) : ValidationError {
-  override val category: ErrorCategory get() = ErrorCategory.MODULE_SET_PLUGINIZATION
-
-  override fun format(s: AnsiStyle): String = buildString {
-    appendLine("${s.red}${s.bold}Module set '$context' cannot be materialized as a plugin${s.reset}")
-    if (embeddedModules.isNotEmpty()) {
-      appendLine()
-      appendLine("  ${s.red}*${s.reset} Contains embedded modules in transitive closure:")
-      for (module in embeddedModules.sortedBy { it.value }) {
-        appendLine("    - ${module.value}")
-      }
-    }
-    if (nestedPluginizedSets.isNotEmpty()) {
-      appendLine()
-      appendLine("  ${s.red}*${s.reset} Contains nested pluginized module sets:")
-      for (setName in nestedPluginizedSets.sorted()) {
-        appendLine("    - $setName")
-      }
-    }
-    appendLine()
-    appendLine("${s.yellow}Fix:${s.reset} keep pluginized module sets free of embedded modules and nested pluginized sets")
-    appendLine()
-    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
-    appendLine()
-  }
-}
-
-data class PluginizedModuleSetReferenceError(
-  override val context: String,
-  @JvmField val pluginizedModuleSetName: String,
-  @JvmField val ownerKind: OwnerKind,
-  override val ruleName: String = "PluginizedModuleSetReferenceValidation",
-) : ValidationError {
-  override val category: ErrorCategory get() = ErrorCategory.MODULE_SET_PLUGINIZATION
-
-  enum class OwnerKind {
-    PRODUCT,
-    MODULE_SET,
-  }
-
-  override fun format(s: AnsiStyle): String = buildString {
-    when (ownerKind) {
-      OwnerKind.PRODUCT -> appendLine(
-        "${s.red}${s.bold}Product '$context' references pluginized module set '$pluginizedModuleSetName' as a regular module set${s.reset}"
-      )
-      OwnerKind.MODULE_SET -> appendLine(
-        "${s.red}${s.bold}Module set '$context' nests pluginized module set '$pluginizedModuleSetName' as a regular module set${s.reset}"
-      )
-    }
-    appendLine()
-    appendLine(
-      "  ${s.red}*${s.reset} Pluginized module sets are standalone bundled plugin wrappers and are not inlined through moduleSet(...) references"
-    )
-    appendLine()
-    appendLine("${s.yellow}Fix:${s.reset}")
-    appendLine("1. Remove the moduleSet(...) reference to '$pluginizedModuleSetName'")
-    appendLine("2. Bundle '${moduleSetPluginModuleName(pluginizedModuleSetName).value}' in products that should ship it")
-    appendLine()
-    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
-    appendLine()
-  }
-}
-
-data class DuplicateModuleSetPluginWrapperError(
-  override val context: String,
-  override val ruleName: String = "ModuleSetPluginizationValidation",
-) : ValidationError {
-  override val category: ErrorCategory get() = ErrorCategory.MODULE_SET_PLUGINIZATION
-
-  override fun format(s: AnsiStyle): String = buildString {
-    appendLine("${s.red}${s.bold}Module-set plugin wrapper '$context' is defined in multiple registries${s.reset}")
-    appendLine()
-    appendLine("  ${s.red}*${s.reset} Community and ultimate module sets resolve to the same wrapper module name")
-    appendLine()
-    appendLine("${s.yellow}Fix:${s.reset} keep pluginized module set names unique across community and ultimate registries")
-    appendLine()
-    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
-    appendLine()
-  }
-}
-
-data class UltimateModuleSetMainModuleError(
-  override val context: String,
-  override val ruleName: String = "ModuleSetPluginizationValidation",
-) : ValidationError {
-  override val category: ErrorCategory get() = ErrorCategory.MODULE_SET_PLUGINIZATION
-
-  override fun format(s: AnsiStyle): String = buildString {
-    appendLine("${s.red}${s.bold}Ultimate module set '$context' cannot be added to intellij.moduleSet.plugin.main${s.reset}")
-    appendLine()
-    appendLine("  ${s.red}*${s.reset} addToMainModule=true is only supported for community wrappers while intellij.moduleSet.plugin.main remains community-only")
-    appendLine()
-    appendLine("${s.yellow}Fix:${s.reset} set addToMainModule=false for ultimate pluginized module sets")
     appendLine()
     appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
     appendLine()
@@ -323,5 +220,194 @@ private fun formatReason(issue: ContentModuleBackingIssue): String {
     ContentModuleBackingIssueKind.MULTIPLE_BACKING_TARGETS -> "multiple backing targets"
     ContentModuleBackingIssueKind.MISMATCHED_BACKING_TARGET -> "backing target does not match base module"
     ContentModuleBackingIssueKind.MISSING_JPS_MODULE -> "backing target not found in JPS model"
+  }
+}
+
+data class EmbeddedContentModuleSource(
+  @JvmField val kind: String,
+  @JvmField val name: String,
+  @JvmField val loading: String?,
+)
+
+data class EmbeddedContentModuleDependencyIssue(
+  @JvmField val sourceModule: String,
+  @JvmField val dependency: String,
+  @JvmField val dependencyPath: List<String>,
+  @JvmField val dependencySources: List<EmbeddedContentModuleSource>,
+)
+
+/**
+ * Reported when a product/module-set embedded content module depends on content
+ * supplied by a bundled plugin wrapper. Such a dependency crosses from the main
+ * classloader into a separately loaded plugin classloader and can create runtime
+ * loader cycles.
+ */
+data class EmbeddedContentModuleDependencyError(
+  override val context: String,
+  @JvmField val violations: List<EmbeddedContentModuleDependencyIssue>,
+  override val ruleName: String = "EmbeddedContentModuleDependencyValidation",
+) : ValidationError {
+  override val category: ErrorCategory get() = ErrorCategory.EMBEDDED_CONTENT_MODULE_DEPENDENCY
+
+  override fun format(s: AnsiStyle): String = buildString {
+    appendLine("${s.red}${s.bold}Product '${context}' has embedded content modules depending on bundled plugin content${s.reset}")
+    appendLine()
+    appendLine("${s.yellow}Embedded product/module-set modules are loaded by the main classloader.${s.reset}")
+    appendLine("${s.yellow}They cannot depend on content that is supplied only by bundled plugin wrappers.${s.reset}")
+    appendLine()
+
+    for (violation in violations.sortedWith(compareBy({ it.sourceModule }, { it.dependency }))) {
+      appendLine("  ${s.red}*${s.reset} ${s.bold}${violation.sourceModule}${s.reset} depends on ${s.bold}${violation.dependency}${s.reset}")
+      if (violation.dependencyPath.size > 2) {
+        appendLine("    Path: ${violation.dependencyPath.joinToString(separator = " -> ")}")
+      }
+      if (violation.dependencySources.isNotEmpty()) {
+        appendLine("    Dependency source(s):")
+        for (source in violation.dependencySources.sortedWith(compareBy({ it.kind }, { it.name }))) {
+          val loading = source.loading?.lowercase() ?: "unspecified"
+          appendLine("      - ${source.kind} ${source.name} ($loading)")
+        }
+      }
+    }
+
+    appendLine()
+    appendLine("${s.yellow}Fix:${s.reset}")
+    appendLine("1. Make the dependency embedded in the same product/module-set content, or")
+    appendLine("2. Make the depending module non-embedded, or")
+    appendLine("3. Move the dependency boundary so embedded code no longer references separately loaded content.")
+    appendLine()
+    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
+    appendLine()
+  }
+}
+
+/**
+ * Reported when library content is embedded in a module set without being reachable from
+ * embedded platform content in any product.
+ */
+internal data class UnusedEmbeddedLibraryModuleError(
+  override val context: String,
+  @JvmField val violations: List<UnusedEmbeddedLibraryModuleViolation>,
+  override val ruleName: String = "UnusedEmbeddedLibraryModuleValidation",
+) : ValidationError {
+  override val category: ErrorCategory get() = ErrorCategory.UNUSED_EMBEDDED_LIBRARY_MODULE
+
+  @Suppress("DestructuringDeclaration")
+  override fun format(s: AnsiStyle): String = buildString {
+    appendLine("${s.red}${s.bold}Embedded library modules without embedded platform consumers${s.reset}")
+    appendLine()
+    appendLine("${s.yellow}Plugin, test, optional, and required content does not justify loading a library in the core classloader.${s.reset}")
+    appendLine()
+
+    for (violation in violations.sortedBy { it.module }) {
+      appendLine("  ${s.red}*${s.reset} ${s.bold}${violation.module}${s.reset}")
+      appendLine("    Declared in: ${violation.declaringModuleSets.joinToString()}")
+      if (violation.platformConsumers.isNotEmpty()) {
+        appendLine("    Non-embedded platform consumers: ${violation.platformConsumers.joinToString()}")
+      }
+      if (violation.productionPluginConsumers.isNotEmpty()) {
+        appendLine("    Production plugin consumers: ${violation.productionPluginConsumers.joinToString()}")
+      }
+      if (violation.testPluginConsumers.isNotEmpty()) {
+        appendLine("    Test plugin consumers: ${violation.testPluginConsumers.joinToString()}")
+      }
+    }
+
+    appendLine()
+    appendLine("${s.yellow}Fix:${s.reset}")
+    appendLine("1. Keep the library embedded only if embedded platform content has a production dependency on it.")
+    appendLine("2. Otherwise make it ordinary shared content with module(...), or private content of its owning plugin.")
+    appendLine("3. Remove the module-set declaration if it has no runtime consumers.")
+    appendLine()
+    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
+    appendLine()
+  }
+}
+
+/**
+ * Reported when a library module is declared as ordinary module-set content that nothing depends on.
+ *
+ * Companion of [UnusedEmbeddedLibraryModuleError]: that rule keeps unused libraries out of the core
+ * classloader, this one keeps them out of the product entirely.
+ */
+internal data class UnusedSharedLibraryModuleError(
+  override val context: String,
+  @JvmField val violations: List<UnusedSharedLibraryModuleViolation>,
+  override val ruleName: String = "UnusedSharedLibraryModuleValidation",
+) : ValidationError {
+  override val category: ErrorCategory get() = ErrorCategory.UNUSED_SHARED_LIBRARY_MODULE
+
+  @Suppress("DestructuringDeclaration")
+  override fun format(s: AnsiStyle): String = buildString {
+    appendLine("${s.red}${s.bold}Library content modules without any consumer${s.reset}")
+    appendLine()
+    appendLine("${s.yellow}These libraries are shipped as product content, but no module or plugin declares a dependency on them.${s.reset}")
+    appendLine()
+
+    for (violation in violations.sortedBy { it.module }) {
+      appendLine("  ${s.red}*${s.reset} ${s.bold}${violation.module}${s.reset}")
+      appendLine("    Declared in: ${violation.declaringModuleSets.joinToString()}")
+      if (violation.availableProducts.isNotEmpty()) {
+        appendLine("    Shipped in: ${violation.availableProducts.joinToString()}")
+      }
+    }
+
+    appendLine()
+    appendLine("${s.yellow}Fix:${s.reset}")
+    appendLine("1. Declare the dependency on the consumer side, if a module really uses the library at runtime.")
+    appendLine("2. Otherwise remove the module-set declaration - nothing loads this library.")
+    appendLine("3. If only one plugin needs it, make it private content of that plugin instead of shared content.")
+    appendLine()
+    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
+    appendLine()
+  }
+}
+
+/**
+ * A library that an installation packages, but that has no license entry.
+ */
+internal data class MissingLibraryLicenseViolation(
+  @JvmField val libraryName: String,
+  @JvmField val coordinates: String?,
+  @JvmField val moduleName: String,
+)
+
+/**
+ * Reported when a library goes into an installation without a license entry.
+ */
+internal data class MissingLibraryLicenseError(
+  override val context: String,
+  @JvmField val violations: List<MissingLibraryLicenseViolation>,
+  /** The file a fix must edit. Two rules emit this error, and each one names the file it reads. */
+  @JvmField val licenseFile: String,
+  override val ruleName: String = "LibraryLicenseValidation",
+) : ValidationError {
+  override val category: ErrorCategory get() = ErrorCategory.MISSING_LIBRARY_LICENSE
+
+  @Suppress("DestructuringDeclaration")
+  override fun format(s: AnsiStyle): String = buildString {
+    appendLine("${s.red}${s.bold}Libraries without a license entry${s.reset}")
+    appendLine()
+    appendLine("${s.yellow}Every library that an installation packages needs a license entry.${s.reset}")
+    appendLine("${s.yellow}The entry gives the license name and the library origin for the legal report.${s.reset}")
+    appendLine("${s.gray}Scope: $context${s.reset}")
+    appendLine()
+
+    for (violation in violations.sortedBy { it.libraryName }) {
+      appendLine("  ${s.red}*${s.reset} ${s.bold}${violation.libraryName}${s.reset}")
+      if (violation.coordinates != null) {
+        appendLine("    Coordinates: ${violation.coordinates}")
+      }
+      appendLine("    Module: ${violation.moduleName}")
+    }
+
+    appendLine()
+    appendLine("${s.yellow}Fix:${s.reset}")
+    appendLine("1. Add the license entry to $licenseFile.")
+    appendLine("2. Change the dependency scope to TEST if only tests use the library.")
+    appendLine("3. Change the dependency scope to PROVIDED if only compilation uses the library.")
+    appendLine()
+    appendLine("${s.gray}[Rule: $ruleName]${s.reset}")
+    appendLine()
   }
 }

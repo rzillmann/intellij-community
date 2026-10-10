@@ -27,19 +27,33 @@ interface LocalProcessService {
 
   /**
    * For better CTRL+C emulation a process output stream is needed,
-   * just sending CTRL+C event might not be enough. Consider using
-   * `sendWinProcessCtrlC(process: Process)` or
+   * just sending a CTRL+C event might not be enough.
+   * Consider using `sendWinProcessCtrlC(process: Process)` or
    * `sendWinProcessCtrlC(pid: Int, processOutputStream: OutputStream?)` instead.
    */
   fun sendWinProcessCtrlC(pid: Int): Boolean
 
   fun sendWinProcessCtrlC(pid: Int, processOutputStream: OutputStream?): Boolean
 
-  fun killWinProcessRecursively(process: Process)
+  fun killWinProcessRecursively(pid: Int)
 
   fun isLocalPtyProcess(process: Process): Boolean
 
   fun hasControllingTerminal(process: Process): Boolean
+
+  fun getPtyControl(process: Process): PtyProcessControl? {
+    if (process is PtyProcessControl) {
+      return process
+    }
+    if (process !is PtyBasedProcess || !process.hasPty()) {
+      return null
+    }
+    return object : PtyProcessControl {
+      override fun setWindowSize(columns: Int, rows: Int) {
+        process.setWindowSize(columns, rows)
+      }
+    }
+  }
 
   /**
    * @return the command line of the process

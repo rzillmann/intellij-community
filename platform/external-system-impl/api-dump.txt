@@ -350,10 +350,6 @@ f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.
 - sf:addSettingsEditorFragment(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,com.intellij.openapi.externalSystem.service.ui.util.SettingsFragmentInfo,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2):com.intellij.execution.ui.SettingsEditorFragment
 - sf:addSettingsEditorFragment(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,com.intellij.openapi.externalSystem.service.ui.util.SettingsFragmentInfo,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function1):com.intellij.execution.ui.SettingsEditorFragment
 - sf:addTag(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2):com.intellij.execution.ui.SettingsEditorFragment
-f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentBuildersKt$sam$i$com_intellij_util_Function$0
-- com.intellij.util.Function
-- <init>(kotlin.jvm.functions.Function1):V
-- bf:fun(java.lang.Object):java.lang.Object
 f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentBuildersKt$sam$i$java_util_function_BiConsumer$0
 - java.util.function.BiConsumer
 - <init>(kotlin.jvm.functions.Function2):V
@@ -394,6 +390,7 @@ a:com.intellij.openapi.externalSystem.service.internal.AbstractExternalSystemTas
 - execute(com.intellij.openapi.progress.ProgressIndicator,com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener[]):V
 - execute(com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener[]):V
 - getError():java.lang.Throwable
+- getExternalProjectId():com.intellij.openapi.externalSystem.autoimport.ExternalSystemProjectId
 - getExternalProjectPath():java.lang.String
 - getExternalSystemId():com.intellij.openapi.externalSystem.model.ProjectSystemId
 - getId():com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskId
@@ -436,7 +433,7 @@ com.intellij.openapi.externalSystem.service.notification.ExternalSystemNotificat
 - a:getTargetExternalSystemId():com.intellij.openapi.externalSystem.model.ProjectSystemId
 f:com.intellij.openapi.externalSystem.service.notification.ExternalSystemNotificationManager
 - com.intellij.openapi.Disposable
-- <init>(com.intellij.openapi.project.Project):V
+- <init>(com.intellij.openapi.project.Project,kotlinx.coroutines.CoroutineScope):V
 - clearNotifications(java.lang.String,com.intellij.openapi.externalSystem.service.notification.NotificationSource,com.intellij.openapi.externalSystem.model.ProjectSystemId):V
 - s:createNotification(java.lang.String,java.lang.Throwable,com.intellij.openapi.externalSystem.model.ProjectSystemId,com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.actionSystem.DataContext):com.intellij.openapi.externalSystem.service.notification.NotificationData
 - dispose():V
@@ -600,6 +597,7 @@ c:com.intellij.openapi.externalSystem.service.project.IdeModifiableModelsProvide
 c:com.intellij.openapi.externalSystem.service.project.autoimport.CachingExternalSystemAutoImportAware
 - com.intellij.openapi.externalSystem.ExternalSystemAutoImportAware
 - <init>(com.intellij.openapi.externalSystem.ExternalSystemAutoImportAware):V
+- getAffectedExternalProjectFilePaths(java.lang.String,com.intellij.openapi.project.Project):java.util.List
 - getAffectedExternalProjectFiles(java.lang.String,com.intellij.openapi.project.Project):java.util.List
 - getAffectedExternalProjectPath(java.lang.String,com.intellij.openapi.project.Project):java.lang.String
 - isApplicable(com.intellij.openapi.externalSystem.importing.ProjectResolverPolicy):Z
@@ -651,17 +649,6 @@ f:com.intellij.openapi.externalSystem.service.project.manage.ExternalProjectsMan
 - setStoreExternally(Z):V
 - s:setupCreatedProject(com.intellij.openapi.project.Project):com.intellij.openapi.project.Project
 - updateExternalProjectData(com.intellij.openapi.externalSystem.model.ExternalProjectInfo):V
-f:com.intellij.openapi.externalSystem.service.project.manage.ExternalSystemKeymapExtension
-- com.intellij.openapi.keymap.KeymapExtension
-- <init>():V
-- createGroup(com.intellij.openapi.util.Condition,com.intellij.openapi.project.Project):com.intellij.openapi.keymap.KeymapGroup
-- s:getActionPrefix(com.intellij.openapi.project.Project,java.lang.String):java.lang.String
-- s:getOrRegisterAction(com.intellij.openapi.project.Project,com.intellij.execution.RunnerAndConfigurationSettings):com.intellij.openapi.externalSystem.action.ExternalSystemAction
-- s:getOrRegisterAction(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.externalSystem.model.task.TaskData):com.intellij.openapi.externalSystem.action.ExternalSystemAction
-- s:updateActions(com.intellij.openapi.project.Project,java.util.Collection):V
-com.intellij.openapi.externalSystem.service.project.manage.ExternalSystemKeymapExtension$ActionsProvider
-- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
-- a:createGroup(com.intellij.openapi.util.Condition,com.intellij.openapi.project.Project):com.intellij.openapi.keymap.KeymapGroup
 c:com.intellij.openapi.externalSystem.service.project.manage.ExternalSystemTaskActivator
 - sf:RUN_CONFIGURATION_TASK_PREFIX:java.lang.String
 - <init>(com.intellij.openapi.project.Project):V
@@ -1155,6 +1142,8 @@ com.intellij.openapi.externalSystem.util.ExternalSystemSettingsControl
 - reset(com.intellij.openapi.project.Project):V
 - a:showUi(Z):V
 - a:validate(java.lang.Object):Z
+f:com.intellij.openapi.externalSystem.util.ExternalSystemTrustUtilKt
+- sf:naturalJoinSystemIds(java.util.Collection):java.lang.String
 f:com.intellij.openapi.externalSystem.util.ExternalSystemUiUtil
 - sf:INSETS:I
 - s:disposeUi(java.lang.Object):V
@@ -1239,6 +1228,7 @@ com.intellij.openapi.externalSystem.util.task.TaskExecutionSpec
 - a:getNavigateToError():com.intellij.util.ThreeState
 - a:getProgressExecutionMode():com.intellij.openapi.externalSystem.service.execution.ProgressExecutionMode
 - a:getProject():com.intellij.openapi.project.Project
+- a:getRunConfigConsumer():java.util.function.Consumer
 - a:getSettings():com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings
 - a:getSystemId():com.intellij.openapi.externalSystem.model.ProjectSystemId
 - a:getUserData():com.intellij.openapi.util.UserDataHolderBase
@@ -1261,6 +1251,7 @@ com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withListener(com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withProgressExecutionMode(com.intellij.openapi.externalSystem.service.execution.ProgressExecutionMode):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withProject(com.intellij.openapi.project.Project):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
+- a:withRunConfigurationConsumer(java.util.function.Consumer):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withSettings(com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withSystemId(com.intellij.openapi.externalSystem.model.ProjectSystemId):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder
 - a:withUserData(com.intellij.openapi.util.UserDataHolderBase):com.intellij.openapi.externalSystem.util.task.TaskExecutionSpecBuilder

@@ -3,6 +3,8 @@ package com.intellij.ide.actions
 
 import com.intellij.ide.JavaUiBundle
 import com.intellij.ide.impl.NewProjectUtil
+import com.intellij.ide.impl.OpenProjectTask
+import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.ProjectUtil.findAndFocusExistingProjectForPath
 import com.intellij.ide.impl.ProjectUtilCore
 import com.intellij.ide.util.PropertiesComponent
@@ -23,7 +25,7 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.HtmlBuilder
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
@@ -92,6 +94,7 @@ open class ImportModuleAction : AnAction(), NewProjectOrModuleAction {
     @JvmStatic
     fun selectFileAndCreateWizard(project: Project?, dialogParent: Component?): AddModuleWizard? {
       val descriptor = FileChooserDescriptorFactory.createSingleLocalFileDescriptor()
+        .withEnvironmentRestricted(true)
       descriptor.isHideIgnored = false
       descriptor.title = JavaUiBundle.message("chooser.title.select.file.or.directory.to.import")
       val providers = getProviders(project)
@@ -126,7 +129,7 @@ open class ImportModuleAction : AnAction(), NewProjectOrModuleAction {
       var toSelect: VirtualFile? = null
       val lastLocation = PropertiesComponent.getInstance().getValue(LAST_IMPORTED_LOCATION)
       if (lastLocation != null) {
-        toSelect = LocalFileSystem.getInstance().refreshAndFindFileByPath(lastLocation)
+        toSelect = StandardFileSystems.local().refreshAndFindFileByPath(lastLocation)
       }
 
       val files = chooser.choose(project, toSelect)
@@ -208,8 +211,15 @@ open class ImportModuleAction : AnAction(), NewProjectOrModuleAction {
 
       val openProcessor = builder.getProjectOpenProcessor()
       return runWithModalProgressBlocking(ModalTaskOwner.guess(), "") {
-        // openProjectAsync must be implemented
-        openProcessor.openProjectAsync(virtualFile = file, projectToClose = null, forceOpenInNewFrame = false)
+        ProjectUtil.openOrImport(projectPath, OpenProjectTask().copy(
+          processorChooser = { available ->
+            if (!available.contains(openProcessor)) {
+              LOG.error("Needed ProjectOpenProcessor (${openProcessor}) is not among available processors: $available\n" +
+                        "Will force ${openProcessor} anyway.")
+            }
+            openProcessor
+          }
+        ))
       }
     }
 

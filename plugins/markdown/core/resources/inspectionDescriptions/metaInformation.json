@@ -31,6 +31,14 @@
     {
       "id": "MarkdownUnresolvedFileReference",
       "codeQualityCategory": "Sanity"
+    },
+    {
+      "id": "MarkdownTablePipeInCodeSpan",
+      "codeQualityCategory": "Code Style"
+    },
+    {
+      "id": "MarkdownNonExistentInternetResource",
+      "codeQualityCategory": "Reliability"
     }
   ]
 }

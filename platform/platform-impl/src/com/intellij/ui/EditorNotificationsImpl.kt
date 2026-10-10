@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("ReplaceGetOrSet", "ReplacePutWithAssignment")
 @file:OptIn(FlowPreview::class)
 
@@ -6,6 +6,7 @@ package com.intellij.ui
 
 import com.intellij.codeInsight.intention.IntentionActionProvider
 import com.intellij.codeInsight.intention.IntentionActionWithOptions
+import com.intellij.concurrency.ConcurrentCollectionFactory
 import com.intellij.diagnostic.PluginException
 import com.intellij.ide.impl.runUnderModalProgressIfIsEdt
 import com.intellij.ide.plugins.DynamicPluginListener
@@ -18,7 +19,6 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.impl.ExtensionPointImpl
@@ -27,6 +27,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader.Companion.isEditorLoaded
 import com.intellij.openapi.fileEditor.impl.text.TextEditorImpl
@@ -46,7 +47,6 @@ import com.intellij.refactoring.listeners.RefactoringElementListener
 import com.intellij.refactoring.listeners.RefactoringElementListenerProvider
 import com.intellij.ui.EditorNotifications.getInstance
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import com.intellij.util.containers.CollectionFactory
 import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -89,12 +89,12 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
   private val coroutineScope = coroutineScope.childScope("EditorNotificationsImpl")
   private val updateAllRequests = MutableSharedFlow<Unit>(replay=1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-  private val fileToUpdateNotificationJob = CollectionFactory.createConcurrentWeakMap<VirtualFile, Job>()
+  private val fileToUpdateNotificationJob = ConcurrentCollectionFactory.createConcurrentWeakMap<VirtualFile, Job>()
 
   private val updateAllRequestFlowJob: Job
 
   init {
-    val connection = project.messageBus.connect()
+    val connection = project.messageBus.connect(coroutineScope)
     connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
         val file = event.newFile ?: return
@@ -195,7 +195,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
 
   override fun updateNotifications(file: VirtualFile) {
     coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-      if (runReadActionBlocking { file.isValid }) {
+      if (readAction { file.isValid }) {
         val fileEditorManager = project.serviceAsync<FileEditorManager>()
         doUpdateNotifications(file, fileEditorManager)
       }
@@ -205,17 +205,23 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
   override fun scheduleUpdateNotifications(editor: TextEditor) {
     ((editor as? TextEditorImpl)?.asyncLoader?.coroutineScope ?: coroutineScope).launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
       if (editor.isValid) {
-        if (ApplicationManager.getApplication().isHeadlessEnvironment || AppMode.isRemoteDevHost() || UIUtil.isShowing(editor.component)) {
-          updateEditors(file = editor.file, fileEditors = listOf(editor))
+        // The async loader notifies us about the inner text editor, but when it is wrapped in a split
+        // editor (e.g. TextEditorWithPreview), the FileEditor registered in the composite - the one
+        // returned by getAllEditorList and the one top components attach to - is the wrapper, not the
+        // inner editor. Target the wrapper so the notification lands on (and PENDING_UPDATE is read
+        // from) the visible editor.
+        val fileEditor: FileEditor = TextEditorWithPreview.getParentSplitEditor(editor) ?: editor
+        if (ApplicationManager.getApplication().isHeadlessEnvironment || AppMode.isRemoteDevHost() || UIUtil.isShowing(fileEditor.component)) {
+          updateEditors(file = editor.file, fileEditors = listOf(fileEditor))
         }
         else {
-          editor.putUserData(PENDING_UPDATE, true)
+          fileEditor.putUserData(PENDING_UPDATE, true)
         }
       }
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun doUpdateNotifications(file: VirtualFile, fileEditorManager: FileEditorManager) {
     var editors = getEditors(file, fileEditorManager)
     if (!ApplicationManager.getApplication().isHeadlessEnvironment) {
@@ -242,7 +248,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     // we use ugly `project.isDisposed` because a light project is not disposed in tests
     val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
       // delay for debouncing
-      delay(100)
+      delay(100.milliseconds)
 
       // light project is not disposed in tests
       if (project.isDisposed) {
@@ -327,7 +333,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     job.start()
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun updateNotification(fileEditor: FileEditor, provider: EditorNotificationProvider, component: JComponent?) {
     val panels = fileEditor.getUserData(EDITOR_NOTIFICATION_PROVIDER)
     val providerClass = provider.javaClass
@@ -381,7 +387,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun doUpdateAllNotifications(fileEditorManager: FileEditorManager) {
     for (file in fileEditorManager.openFilesWithRemotes) {
       doUpdateNotifications(file, fileEditorManager)

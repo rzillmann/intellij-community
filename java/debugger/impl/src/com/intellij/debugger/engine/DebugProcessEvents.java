@@ -30,13 +30,13 @@ import com.intellij.debugger.statistics.StatisticsStorage;
 import com.intellij.debugger.ui.breakpoints.Breakpoint;
 import com.intellij.debugger.ui.breakpoints.InstrumentationTracker;
 import com.intellij.debugger.ui.breakpoints.RunToCursorBreakpoint;
-import com.intellij.debugger.ui.breakpoints.StackCapturingLineBreakpoint;
 import com.intellij.debugger.ui.breakpoints.SyntheticBreakpoint;
 import com.intellij.debugger.ui.overhead.OverheadProducer;
 import com.intellij.debugger.ui.overhead.OverheadTimings;
 import com.intellij.ide.BrowserUtil;
 import com.intellij.notification.NotificationAction;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.ExtensionPointListener;
 import com.intellij.openapi.extensions.PluginDescriptor;
@@ -50,11 +50,11 @@ import com.intellij.util.ConcurrencyUtil;
 import com.intellij.util.TimeoutUtil;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.containers.ContainerUtil;
-import com.intellij.xdebugger.DapMode;
 import com.intellij.xdebugger.BreakpointErrorData;
+import com.intellij.xdebugger.DapMode;
+import com.intellij.xdebugger.XBreakpointBehaviorPolicy;
 import com.intellij.xdebugger.XBreakpointBehaviorPolicy.BreakpointErrorAction;
 import com.intellij.xdebugger.XDebugSession;
-import com.intellij.xdebugger.XBreakpointBehaviorPolicy;
 import com.intellij.xdebugger.XDebuggerManager;
 import com.intellij.xdebugger.breakpoints.XBreakpoint;
 import com.intellij.xdebugger.impl.XDebugSessionImpl;
@@ -118,17 +118,29 @@ public class DebugProcessEvents extends DebugProcessImpl {
 
   public DebugProcessEvents(Project project) {
     super(project);
-    DebuggerSettings.getInstance().addCapturePointsSettingsListener(this::createStackCapturingBreakpoints, disposable);
   }
 
   @Override
   protected @NotNull VirtualMachineProxyImpl commitVM(final VirtualMachine vm) {
     VirtualMachineProxyImpl proxy = super.commitVM(vm);
     if (vm != null) {
-      vmAttached(proxy);
+      if (!vmAttached(proxy)) {
+        // A stop that overlapped this attach has detached already, maybe before the proxy was set, so nobody else
+        // disposes this VM, and an event thread would wait on its event queue forever.
+        LOG.debug("VM attached after the process was stopped, disposing it");
+        try {
+          proxy.dispose();
+        }
+        catch (VMDisconnectedException ignored) {
+        }
+        finally {
+          DebuggerManagerThreadImpl.getCurrentThread().setVmProxy(null);
+        }
+        return proxy;
+      }
       if (vm.canBeModified()) {
         DebuggerManagerThreadImpl managerThread = DebuggerManagerThreadImpl.getCurrentThread();
-        DebuggerEventThread eventThread = myEventThreads.computeIfAbsent(vm, __ -> new DebuggerEventThread(managerThread));
+        DebuggerEventThread eventThread = myEventThreads.computeIfAbsent(vm, _ -> new DebuggerEventThread(managerThread));
         ApplicationManager.getApplication().executeOnPooledThread(
           ConcurrencyUtil.underThreadNameRunnable("DebugProcessEvents", eventThread));
       }
@@ -412,7 +424,8 @@ public class DebugProcessEvents extends DebugProcessImpl {
     getSuspendManager().voteResume(suspendContext);
   }
 
-  private void vmAttached(VirtualMachineProxyImpl machineProxy) {
+  /** Returns false if the process left its initial state before the attach, which happens when a stop overlaps it. */
+  private boolean vmAttached(VirtualMachineProxyImpl machineProxy) {
     DebuggerManagerThreadImpl.assertIsManagerThread();
     LOG.assertTrue(!isAttached());
     if (myState.compareAndSet(State.INITIAL, State.ATTACHED)) {
@@ -477,7 +490,6 @@ public class DebugProcessEvents extends DebugProcessImpl {
       forEachSafe(myDebugProcessListeners, it -> it.processAttached(this));
 
       if (canBeModified) {
-        createStackCapturingBreakpoints();
         AsyncStacksUtils.setupAgent(this);
         CollectionBreakpointUtils.setupCollectionBreakpointAgent(this);
       }
@@ -485,11 +497,9 @@ public class DebugProcessEvents extends DebugProcessImpl {
       XDebugSessionImpl session = (XDebugSessionImpl)getSession().getXDebugSession();
 
       // breakpoints should be initialized after all processAttached listeners work
-      ApplicationManager.getApplication().runReadAction(() -> {
-        if (session != null) {
-          session.initBreakpoints();
-        }
-      });
+      if (session != null) {
+        session.initBreakpoints();
+      }
 
       if (Registry.is("debugger.track.instrumentation", true) && canBeModified) {
         trackClassRedefinitions();
@@ -510,19 +520,14 @@ public class DebugProcessEvents extends DebugProcessImpl {
           ShowSessionTabUtils.showFrames(getProject(), session.getId());
         }
       }
+      return true;
     }
+    return false;
   }
 
   private void trackClassRedefinitions() {
     DebuggerManagerThreadImpl.assertIsManagerThread();
     InstrumentationTracker.track(this);
-  }
-
-  private void createStackCapturingBreakpoints() {
-    getManagerThread().schedule(PrioritizedTask.Priority.HIGH, () -> {
-      StackCapturingLineBreakpoint.deleteAll(this);
-      StackCapturingLineBreakpoint.createAll(this);
-    });
   }
 
   private void processVMDeathEvent(@NotNull SuspendContextImpl suspendContext, @Nullable Event event) {
@@ -700,7 +705,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
         final LocatableEventRequestor requestor = (LocatableEventRequestor)RequestManagerImpl.findRequestor(event.request());
 
         Method checkIsDoneFn = null;
-        EnterAndExitEvaluationCheck enterAndExitEvaluationCheck = myBreakpointCheckFnMap.get(suspendContext.getVirtualMachineProxy());
+        EnterAndExitEvaluationCheck enterAndExitEvaluationCheck = getIsUnderBreakpointCheckFn(suspendContext.getVirtualMachineProxy());
         if (enterAndExitEvaluationCheck != null && shouldCheckForSkipBreakpoint(event)) {
           Method enterBreakpointCheckFn = enterAndExitEvaluationCheck.enterBreakpointCheckFn;
 
@@ -772,7 +777,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
         long endTimeNs = 0;
         try {
           if (event.request().isEnabled()) {
-            requestHit = (requestor != null) && requestor.processLocatableEvent(this, event);
+            requestHit = requestor != null && requestor.processLocatableEvent(this, event);
           }
         }
         catch (final LocatableEventRequestor.EventProcessingException ex) {
@@ -786,7 +791,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
           XBreakpoint<?> xBreakpoint = requestor instanceof Breakpoint<?> breakpoint ? breakpoint.getXBreakpoint() : null;
           XDebugSession xDebugSession = getSession().getXDebugSession();
           BreakpointErrorData errorData = new BreakpointErrorData(title, exceptionMessage, ex.getCause());
-          BreakpointErrorAction policyAction = (xDebugSession == null || xBreakpoint == null)
+          BreakpointErrorAction policyAction = xDebugSession == null || xBreakpoint == null
                                                ? BreakpointErrorAction.UNHANDLED
                                                : XBreakpointBehaviorPolicy.doChooseBreakpointErrorAction(xDebugSession, xBreakpoint, errorData);
 
@@ -825,14 +830,19 @@ public class DebugProcessEvents extends DebugProcessImpl {
           }
           if (requestor instanceof OverheadProducer overheadProducer && overheadProducer.track()) {
             OverheadTimings.add(DebugProcessEvents.this, overheadProducer,
-                                requestHit || requestor instanceof StackCapturingLineBreakpoint ? 1 : 0,
+                                requestHit ? 1 : 0,
                                 timeMs);
           }
         }
 
-        if (requestHit && requestor instanceof Breakpoint<?> breakpoint) {
+        Requestor adjustedRequestor = requestor;
+        if (requestor instanceof InstrumentedTechnicalBreakpointHit instrumentedTechnicalBreakpointHit) {
+          adjustedRequestor = instrumentedTechnicalBreakpointHit.getOriginalRequestor();
+        }
+
+        if (requestHit && adjustedRequestor instanceof Breakpoint<?> breakpoint) {
           // if requestor is a breakpoint and this breakpoint was hit, no matter its suspend policy
-          ApplicationManager.getApplication().runReadAction(() -> {
+          ReadAction.runBlocking(() -> {
             XDebugSession session = getSession().getXDebugSession();
             if (session != null) {
               XBreakpoint<?> xBreakpoint = breakpoint.getXBreakpoint();
@@ -864,6 +874,9 @@ public class DebugProcessEvents extends DebugProcessImpl {
         markForInstrumentationThatBreakpointCheksAreDone(suspendContext, checkIsDoneFn);
 
         if (!requestHit || resumePreferred) {
+          if (!requestHit) {
+            suspendContext.markEventNotHit(event);
+          }
           boolean finalRequestHit = requestHit;
           boolean finalResumePreferred = resumePreferred;
           logSuspendContext(suspendContext, () -> "Resume: requestHit = " + finalRequestHit + ", resumePreferred = " + finalResumePreferred);
@@ -961,7 +974,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
 
       noStandardSuspendNeeded = true;
       ThreadReferenceProxyImpl threadProxy = suspendContext.getVirtualMachineProxy().getThreadReferenceProxy(thread);
-      SuspendContextImpl firstSuspendAllContext = suspendAllContexts.get(0);
+      SuspendContextImpl firstSuspendAllContext = suspendAllContexts.getFirst();
       if (suspendAllContexts.size() == 1 && firstSuspendAllContext.mySteppingThreadForResumeOneSteppingCurrentMode == threadProxy) {
         // Stepping in "Resume only one thread in suspend-all" mode met a breakpoint
 
@@ -971,7 +984,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
         suspendContext.getVirtualMachineProxy().suspend();
         // Inside switchToSuspendAll the engine will replace the placeholder context with the new one.
         // It is necessary to cancel all current activities with the placeholder context (and the stepping monitor also).
-        SuspendOtherThreadsRequestor.switchToSuspendAll(suspendContext, (s) -> true);
+        SuspendOtherThreadsRequestor.switchToSuspendAll(suspendContext, _ -> true);
       }
       else if (suspendManager.myExplicitlyResumedThreads.contains(threadProxy)) {
         for (SuspendContextImpl context : suspendAllContexts) {
@@ -1001,7 +1014,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
     }
     else {
       logSuspendContext(suspendContext, () -> "initiate transfer to suspend-all");
-      noStandardSuspendNeeded = SuspendOtherThreadsRequestor.initiateTransferToSuspendAll(suspendContext, c -> true);
+      noStandardSuspendNeeded = SuspendOtherThreadsRequestor.initiateTransferToSuspendAll(suspendContext, _ -> true);
     }
 
     return noStandardSuspendNeeded;
@@ -1078,7 +1091,7 @@ public class DebugProcessEvents extends DebugProcessImpl {
   }
 
   private static @Nullable LocatableEvent getLocatableEvent(EventSet eventSet) {
-    return StreamEx.of(eventSet).select(LocatableEvent.class).findFirst().orElse(null);
+    return ContainerUtil.findInstance(eventSet, LocatableEvent.class);
   }
 
   private void processDefaultEvent(SuspendContextImpl suspendContext) {

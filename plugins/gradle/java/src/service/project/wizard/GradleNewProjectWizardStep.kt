@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.service.project.wizard
 
 import com.intellij.CommonBundle
@@ -144,9 +144,10 @@ abstract class GradleNewProjectWizardStep<ParentStep>(parent: ParentStep) :
         .validationOnInput { validateJavaSdk(withDialog = false) }
         .validationOnApply { validateJavaSdk(withDialog = true) }
         .validationOnApply {
-          if (kotlinVersion != null && maxKotlinJvmTarget != null) validateKotlinJdkCompatibility(withDialog = true,
-                                                                                                  sdkFilter,
-                                                                                                  maxKotlinJvmTarget, kotlinVersion)
+          if (validateGradleVersion(gradleVersion, withDialog = false) == null
+              && (kotlinVersion != null && maxKotlinJvmTarget != null)) validateKotlinJdkCompatibility(withDialog = true,
+                                                                                                       sdkFilter,
+                                                                                                       maxKotlinJvmTarget, kotlinVersion)
           else null
         }
         .whenItemSelectedFromUi { jdkIntent.javaVersion?.let { logSdkChanged(it.feature) } }
@@ -292,7 +293,7 @@ abstract class GradleNewProjectWizardStep<ParentStep>(parent: ParentStep) :
     if (GradleJvmSupportMatrix.isJavaSupportedByIdea(javaVersion)) {
       return null
     }
-    val oldestSupportedJavaVersion = GradleJvmSupportMatrix.getOldestSupportedJavaVersionByIdea()
+    val oldestSupportedJavaVersion = GradleJvmSupportMatrix.suggestOldestSupportedJavaVersionByIdea()
     return errorWithDialog(
       withDialog = withDialog,
       message = GradleBundle.message(
@@ -315,7 +316,7 @@ abstract class GradleNewProjectWizardStep<ParentStep>(parent: ParentStep) :
     if (GradleJvmSupportMatrix.isGradleSupportedByIdea(gradleVersion)) {
       return null
     }
-    val oldestSupportedGradleVersion = GradleJvmSupportMatrix.getOldestSupportedGradleVersionByIdea()
+    val oldestSupportedGradleVersion = GradleJvmSupportMatrix.suggestOldestSupportedGradleVersionByIdea()
     return errorWithDialog(
       withDialog = withDialog,
       message = GradleBundle.message(

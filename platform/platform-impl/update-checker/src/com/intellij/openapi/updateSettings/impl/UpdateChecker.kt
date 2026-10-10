@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.updateSettings.impl
 
 import com.intellij.ide.IdeBundle
@@ -9,9 +9,10 @@ import com.intellij.ide.plugins.InstalledPluginsState
 import com.intellij.ide.plugins.PluginEnabler
 import com.intellij.ide.plugins.PluginManagementPolicy
 import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.ide.plugins.PluginNode
 import com.intellij.ide.plugins.PluginStringSetFile
+import com.intellij.ide.plugins.PluginUtils
 import com.intellij.ide.plugins.marketplace.MarketplaceRequests
+import com.intellij.ide.plugins.marketplace.utils.MarketplaceCustomizationService
 import com.intellij.ide.plugins.newui.PluginUiModel
 import com.intellij.ide.plugins.newui.UiPluginManager
 import com.intellij.ide.plugins.updateBrokenPlugins
@@ -35,17 +36,16 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
-import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.updateSettings.impl.PluginDownloader.compareVersionsSkipBrokenAndIncompatible
+import com.intellij.openapi.updateSettings.impl.PluginUpdateCandidateDecision.AcceptUpdateToHigherVersion
+import com.intellij.openapi.updateSettings.impl.PluginUpdateCandidateDecision.KeepExistingPlugin
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.openapi.util.BuildNumber
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.HtmlBuilder
@@ -59,7 +59,6 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 import com.intellij.util.containers.MultiMap
 import com.intellij.util.io.HttpRequests
-import com.intellij.util.text.VersionComparatorUtil
 import com.intellij.util.ui.UIUtil
 import com.intellij.xml.util.XmlStringUtil
 import kotlinx.coroutines.CancellationException
@@ -178,7 +177,6 @@ object UpdateChecker {
   private val productDataLock = ReentrantLock()
   private var productDataUrl: Url? = null
   private var productDataCache: SoftReference<Product?>? = null
-  private val ourUpdatedPlugins: MutableMap<PluginId, PluginDownloader> = HashMap()
 
   /**
    * Adding a plugin ID to this collection allows excluding a plugin from a regular update check.
@@ -206,7 +204,6 @@ object UpdateChecker {
   fun updateAndShowResult(): ActionCallback = service<UpdateCheckerHelper>().updateAndShowResult(showResults = true)
 
   @ApiStatus.Internal
-  @IntellijInternalApi
   fun getUpdates(): ActionCallback = service<UpdateCheckerHelper>().updateAndShowResult(showResults = false)
 
   /**
@@ -243,10 +240,8 @@ object UpdateChecker {
 
   @JvmOverloads
   @JvmStatic
-  @JvmName("getPlatformUpdates")
   @ApiStatus.Internal
-  @IntellijInternalApi
-  internal fun getPlatformUpdates(
+  fun getPlatformUpdates(
     settings: UpdateSettings = UpdateSettings.getInstance(),
     indicator: ProgressIndicator? = null,
   ): PlatformUpdates {
@@ -321,14 +316,13 @@ object UpdateChecker {
     indicator: ProgressIndicator? = null,
     buildNumber: BuildNumber? = null,
   ): InternalPluginResults {
-    val backends = collectPluginRepositories(MarketplacePluginRepository())
+    val backends = collectPluginRepositories(MarketplaceLikePluginRepository())
 
     return getInternalPluginUpdates(backends, plugins, indicator, buildNumber)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
-  @IntellijInternalApi
   @ApiStatus.Internal
   @JvmStatic
   @JvmOverloads
@@ -342,17 +336,16 @@ object UpdateChecker {
   private fun collectPluginRepositories(marketplaceBackend: RemotePluginRepository): List<RemotePluginRepository> {
     val pluginHosts = UpdateCheckerPluginsFacade.getInstance().getPluginHosts()
     return pluginHosts.mapNotNull { host ->
-      if (isMarketplaceBackend(host))
-        marketplaceBackend
-      else if (host != null)
-        CustomPluginRepository(host)
-      else
-        null
+      when {
+        isMarketplaceBackend(host) -> marketplaceBackend
+        host == null -> MarketplaceLikePluginRepository() // non-official marketplace-like backend
+        else -> CustomPluginRepository(host)
+      }
     }
   }
 
   private fun isMarketplaceBackend(host: String?): Boolean {
-    return host == null && ApplicationInfoEx.getInstanceEx().usesJetBrainsPluginRepository()
+    return host == null && MarketplaceCustomizationService.getInstance().usesJetBrainsPluginRepository()
   }
 
   private fun getInternalPluginUpdates(
@@ -379,8 +372,7 @@ object UpdateChecker {
       updateable[id] = UpdateCheckerPluginsFacade.getInstance().getPlugin(id)
     }
 
-    val toUpdate = mutableMapOf<PluginId, PluginDownloader>()
-    val toUpdateDisabled = mutableMapOf<PluginId, PluginDownloader>()
+    val categorizedDownloaders = CategorizedDownloaders()
 
     val errors = LinkedHashMap<String?, Exception>()
     val state = InstalledPluginsState.getInstance()
@@ -390,12 +382,31 @@ object UpdateChecker {
       try {
         val updates = backend.findUpdates(buildNumber, state, updateable.keys, indicator)
 
-        pluginModels.putAll(updates.models)
+        val relevantUpdates = if (PluginUpdateSourceService.isPluginUpdateFilteredAgainstPluginUpdateSource()) {
+          val backendUpdateSource = getMatchingPluginUpdateSource(backend)
+          val relevantPluginIds = updates.getAllPluginIds().filter { pluginId ->
+            val updateSourceFromSettings = PluginUpdateSourceService.getInstance().getPluginUpdateSourceId(pluginId)
+            updateSourceFromSettings?.canInstallUpdatesFrom(backendUpdateSource) == true
+          }
+          updates.filterByPluginIds(relevantPluginIds)
+        }
+        else {
+          updates
+        }
 
-        toUpdate.putAll(updates.toUpdate)
-        toUpdateDisabled.putAll(updates.toUpdateDisabled)
-        for (updatePluginId in (updates.toUpdate.keys + updates.toUpdateDisabled.keys)) {
-          updateable.remove(updatePluginId)
+        /*
+         * With special treatment of bundled JetBrains plugins available in nightly repos
+         * plugins again may have valid updates from multiple sources.
+         * It's a new case, so we can choose the newest update without breaking existing behavior
+        */
+        CategorizedDownloaders.putAllWithHigherVersions(pluginModels, relevantUpdates.models) { model -> model.version }
+        categorizedDownloaders.putAllDownloadersWithHigherVersion(relevantUpdates.categorizedDownloaders)
+
+        for (updatePluginId in relevantUpdates.categorizedDownloaders.allPluginsUpdatingToHigherVersion()) {
+          if (!PluginUpdateSourceService.isPluginUpdateFilteredAgainstPluginUpdateSource()) {
+            updateable.remove(updatePluginId)
+          }
+          categorizedDownloaders.removeAllUpdatesWithLowerVersion(updatePluginId)
         }
       }
       catch (e: Exception) {
@@ -406,8 +417,10 @@ object UpdateChecker {
 
     val incompatible = findPluginsWillBecomeIncompatible(buildNumber, updateable)
 
-    return InternalPluginResults(PluginUpdates(toUpdate.values, toUpdateDisabled.values, incompatible),
-                                 pluginModels.values, errors)
+    val updates = PluginUpdates(categorizedDownloaders.getDownloadersForAllEnabledPlugins(),
+                                categorizedDownloaders.getDownloadersForAllDisabledPlugins(),
+                                incompatible)
+    return InternalPluginResults(updates, pluginModels.values, errors)
   }
 
   private fun collectUpdateablePlugins(): Map<PluginId, IdeaPluginDescriptor?> {
@@ -415,7 +428,7 @@ object UpdateChecker {
 
     // installed plugins that could be updated (either downloaded or updateable bundled)
     UpdateCheckerPluginsFacade.getInstance().getInstalledPlugins()
-      .filter { !it.isBundled || it.allowBundledUpdate() }
+      .filter { PluginUtils.isUpdateable(it) }
       .associateByTo(updateable) { it.pluginId }
 
     // plugins installed in an instance from which the settings were imported
@@ -450,18 +463,12 @@ object UpdateChecker {
   }
 
   @JvmStatic
-  internal fun allowedDowngrade(localDescriptor: IdeaPluginDescriptor?, remoteDescriptor: IdeaPluginDescriptor?): Boolean {
-    return PluginManagementPolicy.getInstance().isDowngradeAllowed(localDescriptor, remoteDescriptor)
-  }
-
-  @JvmStatic
   internal fun allowedUpgrade(localDescriptor: IdeaPluginDescriptor?, remoteDescriptor: IdeaPluginDescriptor?): Boolean {
     return PluginManagementPolicy.getInstance().isUpgradeAllowed(localDescriptor, remoteDescriptor)
   }
 
   @JvmOverloads
   @JvmStatic
-  @IntellijInternalApi
   @ApiStatus.Internal
   fun getExternalPluginUpdates(
     updateSettings: UpdateSettings,
@@ -489,51 +496,41 @@ object UpdateChecker {
     return ExternalPluginResults(result, errors)
   }
 
+  @ApiStatus.Internal
   @Throws(IOException::class)
   @JvmOverloads
   @JvmStatic
-  @RequiresBackgroundThread
-  fun checkAndPrepareToInstall(
-    originalDownloader: PluginDownloader,
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  fun determineUpdateWithDownloaderDecision(
+    downloader: PluginDownloader,
     state: InstalledPluginsState,
-    toUpdate: MutableMap<PluginId, PluginDownloader>,
     buildNumber: BuildNumber? = null,
-    indicator: ProgressIndicator? = null,
-  ) {
-    val pluginId = originalDownloader.id
-    val pluginVersion = originalDownloader.pluginVersion
+  ): PluginUpdateCandidateDecision {
+    val pluginId = downloader.id
+    val updateVersion = downloader.pluginVersion
     val installedPlugin = UpdateCheckerPluginsFacade.getInstance().getPlugin(pluginId)
-    if (installedPlugin == null
-        || pluginVersion == null
-        || (compareVersionsSkipBrokenAndIncompatible(pluginVersion, installedPlugin, buildNumber) > 0
-            && allowedUpgrade(installedPlugin, originalDownloader.descriptor))
-        || (compareVersionsSkipBrokenAndIncompatible(pluginVersion, installedPlugin, buildNumber) < 0
-            && allowedDowngrade(installedPlugin, originalDownloader.descriptor))) {
-      val oldDownloader = ourUpdatedPlugins[pluginId]
-      val downloader = if (UpdateCheckerPluginsFacade.getInstance().isDisabled(pluginId)) {
-        originalDownloader
-      }
-      else if (oldDownloader == null
-               || (VersionComparatorUtil.compare(pluginVersion, oldDownloader.pluginVersion) > 0
-                   && allowedUpgrade(installedPlugin, oldDownloader.descriptor))
-               || (VersionComparatorUtil.compare(pluginVersion, oldDownloader.pluginVersion) < 0 &&
-                   allowedDowngrade(installedPlugin, oldDownloader.descriptor))) {
-        val descriptor = originalDownloader.descriptor
-        if (descriptor is PluginNode && descriptor.isIncomplete) {
-          originalDownloader.prepareToInstall(indicator ?: EmptyProgressIndicator())
-          ourUpdatedPlugins[pluginId] = originalDownloader
-        }
-        originalDownloader
+    val result = if (installedPlugin == null || updateVersion == null) {
+      AcceptUpdateToHigherVersion
+    }
+    else {
+      val check = PluginUpdateVersionChecker.determinePluginUpdateDecision(updateVersion, installedPlugin, buildNumber)
+      if (check != KeepExistingPlugin && allowedUpgrade(installedPlugin, downloader.descriptor)) {
+        check
       }
       else {
-        oldDownloader
+        KeepExistingPlugin
       }
+    }
 
-      val descriptor = downloader.descriptor
-      if (UpdateCheckerPluginsFacade.getInstance().isCompatible(descriptor, downloader.buildNumber)
-          && !state.wasUpdated(descriptor.pluginId)) {
-        toUpdate[pluginId] = downloader
-      }
+    if (result == KeepExistingPlugin) return result
+
+    val descriptor = downloader.descriptor
+    return if (UpdateCheckerPluginsFacade.getInstance().isCompatible(descriptor, downloader.buildNumber)
+               && !state.wasUpdated(descriptor.pluginId)) {
+      result
+    }
+    else {
+      KeepExistingPlugin
     }
   }
 
@@ -575,9 +572,8 @@ object UpdateChecker {
     return emptyList()
   }
 
-  /** A helper method for manually testing platform updates (see com.intellij.internal.ShowUpdateInfoDialogAction). */
+  /** A helper method for manually testing platform updates (see com.intellij.dev.core.update.ShowUpdateInfoDialogAction). */
   @ApiStatus.Internal
-  @IntellijInternalApi
   fun testPlatformUpdate(
     project: Project?,
     updateDataText: String,
@@ -590,25 +586,10 @@ object UpdateChecker {
 
     val currentBuild = ApplicationInfo.getInstance().build
     val productCode = currentBuild.productCode
-    val checkForUpdateResult = if (forceUpdate) {
-      val node = JDOMUtil.load(updateDataText)
-                   .getChild("product")
-                   ?.getChild("channel")
-                 ?: throw IllegalArgumentException("//channel missing")
-      val channel = UpdateChannel(node, productCode)
-      val newBuild = channel.builds.firstOrNull()
-                     ?: throw IllegalArgumentException("//build missing")
-      val patches = newBuild.patches.firstOrNull()
-        ?.let { UpdateChain(listOf(it.fromBuild, newBuild.number), it.size) }
-
-      PlatformUpdates.Loaded(newBuild, channel, patches)
-    }
-    else {
-      UpdateStrategy(
-        currentBuild,
-        parseUpdateData(updateDataText, productCode),
-      ).checkForUpdates()
-    }
+    val checkForUpdateResult = if (forceUpdate) testLoadFromXml(updateDataText)
+    else
+      UpdateStrategy(currentBuild, product = parseUpdateData(updateDataText, productCode), UpdateSettings.getInstance())
+        .checkForUpdates()
 
     val dialog = when (checkForUpdateResult) {
       is PlatformUpdates.Loaded -> PlatformUpdateDialog.createTestDialog(project, checkForUpdateResult, patchFile)
@@ -616,6 +597,24 @@ object UpdateChecker {
     }
 
     dialog.show()
+  }
+
+  @ApiStatus.Internal
+  fun testLoadFromXml(updatesXml: String): PlatformUpdates.Loaded {
+    require(ApplicationManager.getApplication().isInternal)
+
+    val productCode = ApplicationInfo.getInstance().build.productCode
+    val node = JDOMUtil.load(updatesXml)
+                 .getChild("product")
+                 ?.getChild("channel")
+               ?: throw IllegalArgumentException("//channel missing")
+    val channel = UpdateChannel(node, productCode)
+    val newBuild = channel.builds.firstOrNull()
+                   ?: throw IllegalArgumentException("//build missing")
+    val patches = newBuild.patches.firstOrNull()
+      ?.let { UpdateChain(listOf(it.fromBuild, newBuild.number), it.size) }
+
+    return PlatformUpdates.Loaded(newBuild, channel, patches)
   }
 
   //<editor-fold desc="Deprecated stuff.">
@@ -635,16 +634,17 @@ object UpdateChecker {
     get() = disabledToUpdate.mapTo(TreeSet()) { it.idString }
 
   @ApiStatus.ScheduledForRemoval
-  @Deprecated(message = "Use PluginUpdateCheckService instead", replaceWith = ReplaceWith("PluginUpdateCheckService.getInstance().getPluginUpdate(pluginId, indicator)"))
+  @Deprecated(message = "Use PluginUpdateCheckService instead",
+              replaceWith = ReplaceWith("PluginUpdateCheckService.getInstance().getPluginUpdate(pluginId, indicator)"))
   @JvmStatic
   fun getPluginUpdates(): Collection<PluginDownloader>? = null
 
   @Suppress("unused")
   @JvmOverloads
   @JvmStatic
-  @IntellijInternalApi
   @ApiStatus.Internal
-  @Deprecated(message = "Use PluginUpdateCheckService instead", replaceWith = ReplaceWith("PluginUpdateCheckService.getInstance().getPluginUpdate(pluginId, indicator)"))
+  @Deprecated(message = "Use PluginUpdateCheckService instead",
+              replaceWith = ReplaceWith("PluginUpdateCheckService.getInstance().getPluginUpdate(pluginId, indicator)"))
   fun getInternalPluginUpdates(
     buildNumber: BuildNumber? = null,
     indicator: ProgressIndicator? = null,
@@ -662,7 +662,6 @@ object UpdateChecker {
     return result
   }
 
-  @IntellijInternalApi
   @ApiStatus.Internal
   @Deprecated("Must not be used by plugins, only IDE itself. To remove without replacement!")
   @ApiStatus.ScheduledForRemoval
@@ -671,7 +670,7 @@ object UpdateChecker {
     // NO-OP
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   @ApiStatus.Internal
   @Deprecated("Migrate to PluginUpdateCheckService")
@@ -749,7 +748,16 @@ private suspend fun doUpdateAndShowResult(
     return null
   }
 
-  val apiVersion = (platformUpdates as? PlatformUpdates.Loaded)?.newBuild?.apiVersion
+  // The check has completed and there is no platform update.
+  // Custom settings are a probe with another channel, and its answer is not about the real state
+  if (platformUpdates !is PlatformUpdates.Loaded && customSettings == null) {
+    UpdateSettingsEntryPointActionProvider.clearPlatformUpdateInfo()
+  }
+
+  // "Remind Me Later" mutes the IDE announcement
+  val announcedUpdate = if (userInitiated || !IdeUpdateWidgetState.isRemindLaterActive()) platformUpdates as? PlatformUpdates.Loaded
+  else null
+  val apiVersion = announcedUpdate?.newBuild?.apiVersion
   val updatesModel = PluginUpdateHandler.getInstance().loadAndStorePluginUpdates(apiVersion?.asString(), indicator = indicator)
   val updatesForPlugins = updatesModel.pluginUpdates
   val incompatiblePluginNames = updatesModel.incompatiblePluginNames
@@ -788,7 +796,7 @@ private suspend fun doUpdateAndShowResult(
 
   // TODO revise this
   val pluginAutoUpdateService = service<PluginAutoUpdateService>()
-  if (platformUpdates !is PlatformUpdates.Loaded) {
+  if (announcedUpdate == null) {
     pluginAutoUpdateService.onPluginUpdatesChecked(notIgnoredDownloaders)
   }
   else {
@@ -799,11 +807,14 @@ private suspend fun doUpdateAndShowResult(
   }
 
   if (!showResults) {
-    if (platformUpdates is PlatformUpdates.Loaded) {
-      UpdateSettingsEntryPointActionProvider.newPlatformUpdate(platformUpdates, notIgnoredDownloaders, incompatiblePluginNames)
+    if (announcedUpdate != null) {
+      UpdateSettingsEntryPointActionProvider.newPlatformUpdate(announcedUpdate,
+                                                               updatesForPlugins,
+                                                               incompatiblePluginNames,
+                                                               notIgnoredDownloaders)
     }
     else {
-      UpdateSettingsEntryPointActionProvider.newPluginUpdates(notIgnoredDownloaders, customRepoPlugins)
+      UpdateSettingsEntryPointActionProvider.newPluginUpdates(updatesForPlugins, customRepoPlugins)
     }
     callback?.setDone()
     return null
@@ -811,10 +822,10 @@ private suspend fun doUpdateAndShowResult(
   return {
     val forceDialog = preferDialog || userInitiated && !notificationsEnabled()
 
-    if (platformUpdates is PlatformUpdates.Loaded) {
+    if (announcedUpdate != null) {
       showResults(
         project = project,
-        platformUpdates = platformUpdates,
+        platformUpdates = announcedUpdate,
         updatesForPlugins = notIgnoredDownloaders,
         incompatiblePluginNames = incompatiblePluginNames,
         showNotification = userInitiated || WelcomeFrame.getInstance() != null,
@@ -825,7 +836,6 @@ private suspend fun doUpdateAndShowResult(
     else {
       showResults(
         project = project,
-        sessionId = updatesModel.sessionId,
         downloaders = notIgnoredDownloaders,
         pluginUpdates = updatesForPlugins,
         customRepoPlugins = customRepoPlugins,
@@ -848,10 +858,9 @@ private fun showErrors(project: Project?, @NlsContexts.DialogMessage message: St
   }
 }
 
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 private suspend fun showResults(
   project: Project?,
-  sessionId: String,
   downloaders: List<PluginDownloader>,
   pluginUpdates: List<PluginUiModel>,
   customRepoPlugins: Collection<PluginUiModel>,
@@ -874,20 +883,22 @@ private suspend fun showResults(
       if (dialog.showAndGet()) {
         val selectedPlugins = dialog.getSelectedPluginModels()
         service<CoreUiCoroutineScopeHolder>().coroutineScope.launch(Dispatchers.IO) {
-          PluginUpdateHandler.getInstance().installUpdates(sessionId, selectedPlugins, dialog.contentPanel, dialog.finishCallback)
+          PluginUpdateHandler.getInstance().installUpdates(selectedPlugins, dialog.contentPanel, dialog.finishCallback)
         }
       }
     }
 
     if (forceDialog) {
       showUpdateDialog()
+      PluginsMissingUpdateSourceNotifier.notify(project)
     }
     else {
-      UpdateSettingsEntryPointActionProvider.newPluginUpdates(downloaders, customRepoPlugins)
+      UpdateSettingsEntryPointActionProvider.newPluginUpdates(pluginUpdates, customRepoPlugins)
 
       if (userInitiated) {
         // offer to update only enabled plugins
-        showUpdatePluginsNotification(sessionId, pluginUpdates, project, showUpdateDialog)
+        showUpdatePluginsNotification(pluginUpdates, project, showUpdateDialog)
+        PluginsMissingUpdateSourceNotifier.notify(project)
       }
     }
   }
@@ -916,6 +927,7 @@ private suspend fun showResults(
   else if (pluginUpdates.isEmpty()) {
     if (forceDialog) {
       NoUpdatesDialog(showSettingsLink).show()
+      PluginsMissingUpdateSourceNotifier.notify(project)
     }
     else if (userInitiated) {
       showNotification(project = project,
@@ -923,12 +935,12 @@ private suspend fun showResults(
                        displayId = "no.updates.available",
                        title = "",
                        message = NoUpdatesDialog.getNoUpdatesText())
+      PluginsMissingUpdateSourceNotifier.notify(project)
     }
   }
 }
 
 private fun showUpdatePluginsNotification(
-  sessionId: String,
   updatesForPlugins: List<PluginUiModel>,
   project: Project?,
   showUpdateDialog: () -> Unit,
@@ -949,13 +961,16 @@ private fun showUpdatePluginsNotification(
       NotificationAction.createExpiring(IdeBundle.message("updates.all.plugins.action", updatesForPlugins.size)) { e, _ ->
         coroutineScope.launch {
           val component = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT) as JComponent?
-          PluginUpdateHandler.getInstance().installUpdates(sessionId, updatesForPlugins, component, null)
+          updatesForPlugins.forEach {
+            PluginUpdateSourceService.getInstance().setPluginUpdateSourceId(it)
+          }
+          PluginUpdateHandler.getInstance().installUpdates(updatesForPlugins, component, null)
         }
       },
       NotificationAction.createSimpleExpiring(IdeBundle.message("updates.plugins.dialog.action"), showUpdateDialog),
       NotificationAction.createSimpleExpiring(IdeBundle.message("updates.ignore.updates.link", updatesForPlugins.size)) {
         coroutineScope.launch {
-          PluginUpdateHandler.getInstance().ignorePluginUpdates(sessionId)
+          PluginUpdateHandler.getInstance().ignorePluginUpdates()
         }
       },
     ),
@@ -990,9 +1005,13 @@ private fun showResults(
     showUpdateDialog()
   }
   else {
-    UpdateSettingsEntryPointActionProvider.newPlatformUpdate(platformUpdates, updatesForPlugins, incompatiblePluginNames)
+    UpdateSettingsEntryPointActionProvider.newPlatformUpdate(platformUpdates,
+                                                             updatesForPlugins.map { it.uiModel },
+                                                             incompatiblePluginNames,
+                                                             updatesForPlugins)
 
-    if (showNotification) {
+    // Disable notification when IdeUpdateWidgetState
+    if (showNotification && !IdeUpdateWidgetState.isWidgetShown()) {
       IdeUpdateUsageTriggerCollector.NOTIFICATION_SHOWN.log(project)
       val message = IdeBundle.message(
         "updates.new.build.notification.title",

@@ -1,22 +1,21 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package org.intellij.plugins.markdown.settings
 
+import com.intellij.icons.AllIcons
 import com.intellij.ide.DataManager
 import com.intellij.ide.highlighter.HighlighterFactory
-import com.intellij.ide.projectView.ProjectView
-import com.intellij.openapi.application.runReadAction
+import com.intellij.ide.setToolTipText
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.application.runWriteAction
-import com.intellij.openapi.components.service
-import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.EditorSettings
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
-import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.UnknownFileType
 import com.intellij.openapi.options.BoundSearchableConfigurable
+import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ex.Settings
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
@@ -24,7 +23,9 @@ import com.intellij.openapi.ui.DialogPanel
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.util.Disposer
-import com.intellij.ui.EnumComboBoxModel
+import com.intellij.openapi.util.text.HtmlChunk
+import com.intellij.ui.EditorTextField
+import com.intellij.ui.IdeUICustomization
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.dsl.builder.AlignX
@@ -42,33 +43,38 @@ import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.dsl.builder.toNullableProperty
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.layout.ValidationInfoBuilder
-import com.intellij.ui.treeStructure.ProjectViewUpdateCause
 import com.intellij.util.application
 import org.intellij.plugins.markdown.MarkdownBundle
+import org.intellij.plugins.markdown.editor.tables.ui.alignment.MarkdownTableAlignmentSettingsListener
 import org.intellij.plugins.markdown.extensions.MarkdownBrowserPreviewExtension
 import org.intellij.plugins.markdown.extensions.MarkdownConfigurableExtension
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionWithDownloadableFiles
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionWithExternalFiles
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionsUtil
 import org.intellij.plugins.markdown.extensions.jcef.commandRunner.CommandRunnerExtension
-import org.intellij.plugins.markdown.settings.MarkdownSettingsUtil.belongsToTheProject
 import org.intellij.plugins.markdown.settings.pandoc.PandocSettingsPanel
 import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanelProvider
+import org.intellij.plugins.markdown.ui.preview.PreviewLAFThemeStyles
 import org.jetbrains.annotations.Nls
 import java.nio.file.Path
 import javax.swing.DefaultComboBoxModel
 import kotlin.io.path.isDirectory
 import kotlin.io.path.notExists
 
-internal class MarkdownSettingsConfigurable(private val project: Project): BoundSearchableConfigurable(
+internal class MarkdownSettingsConfigurable(private val project: Project) : BoundSearchableConfigurable(
   MarkdownBundle.message("markdown.settings.name"),
   MarkdownBundle.message("markdown.settings.name"),
   _id = ID
-) {
-  private val settings
-    get() = MarkdownSettings.getInstance(project)
+), Configurable.VariableProjectAppLevel {
+  override fun isProjectLevel(): Boolean = false
 
-  private var customStylesheetEditor: Editor? = null
+  private val settings
+    get() = MarkdownSettings.getInstance()
+
+  private val stylesheetSettings
+    get() = MarkdownStylesheetSettings.getInstance(project)
+
+  private var customStylesheetEditor: EditorTextField? = null
 
   private fun isPreviewAvailable(): Boolean {
     return MarkdownHtmlPanelProvider.hasAvailableProviders()
@@ -93,12 +99,6 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
       showPreviewUnavailableWarningIfNeeded()
       previewDependentOptionsBlock {
         htmlPanelProvidersRow(MarkdownHtmlPanelProvider.getAvailableProviders())
-        row(MarkdownBundle.message("markdown.settings.default.layout")) {
-          comboBox(
-            model = EnumComboBoxModel(TextEditorWithPreview.Layout::class.java),
-            renderer = textListCellRenderer("") { it.getName() }
-          ).bindItem(settings::splitLayout.toNullableProperty()).widthGroup(comboBoxWidthGroup)
-        }
         row(MarkdownBundle.message("markdown.settings.preview.layout.label")) {
           comboBox(
             model = DefaultComboBoxModel(arrayOf(false, true)),
@@ -114,6 +114,17 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
         }
       }
       row {
+        checkBox(MarkdownBundle.message("markdown.settings.align.table.cells.visually"))
+          .bindSelected(
+            getter = { settings.alignTableCellsVisually },
+            setter = {
+              settings.alignTableCellsVisually = it
+              MarkdownTableAlignmentSettingsListener.fireChanged()
+            }
+          )
+          .comment(MarkdownBundle.message("markdown.settings.align.table.cells.visually.comment"))
+      }
+      row {
         checkBox(MarkdownBundle.message("markdown.settings.enable.injections"))
           .bindSelected(settings::areInjectionsEnabled)
       }
@@ -122,9 +133,12 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
           .bindSelected(settings::showProblemsInCodeBlocks)
       }
       row {
+        checkBox(MarkdownBundle.message("markdown.settings.strip.trailing.spaces"))
+          .bindSelected(settings::isStripTrailingSpacesOnSave)
+      }
+      row {
         checkBox(MarkdownBundle.message("markdown.settings.group.documents.in.project.tree"))
           .bindSelected(settings::isFileGroupingEnabled)
-          .onApply { ProjectView.getInstance(project).refresh(ProjectViewUpdateCause.SETTINGS) }
       }
       row {
         checkBox(MarkdownBundle.message("markdown.settings.commandrunner.text")).apply {
@@ -134,6 +148,19 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
           )
           onApply { notifyExtensionsChanged() }
         }
+      }
+      row(MarkdownBundle.message("markdown.settings.commandrunner.directory")) {
+        comboBox(
+          model = DefaultComboBoxModel(arrayOf(false, true)),
+          renderer = textListCellRenderer("") { value: Boolean? ->
+            value?.let {
+              MarkdownBundle.message(if (it) "markdown.settings.commandrunner.directory.file" else "markdown.settings.commandrunner.directory.project")
+            }
+          }
+        ).bindItem(
+          getter = { settings.useFileDirectoryForCommands },
+          setter = { settings.useFileDirectoryForCommands = it }
+        ).widthGroup(comboBoxWidthGroup)
       }.bottomGap(BottomGap.SMALL)
       extensionsListRow().apply {
         onApply { notifyExtensionsChanged() }
@@ -165,14 +192,15 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
     publisher.extensionsSettingsChanged(fromSettingsDialog = true)
   }
 
-  private fun Panel.htmlPanelProvidersRow(availableProviders: List<MarkdownHtmlPanelProvider>): Row {
+  private fun Panel.htmlPanelProvidersRow(availableProviders: List<MarkdownHtmlPanelProvider>) {
     // guaranteed by MarkdownSettingsConfigurable.previewDependentOptionsBlock
     require(availableProviders.isNotEmpty())
-    return row(MarkdownBundle.message("markdown.settings.preview.providers.label")) {
+    if (availableProviders.size == 1) {
+      return
+    }
+    row(MarkdownBundle.message("markdown.settings.preview.providers.label")) {
       val providerInfos = availableProviders.map { it.providerInfo }
       comboBox(model = DefaultComboBoxModel(providerInfos.toTypedArray()))
-        .enabled(availableProviders.size > 1)
-        .applyIfEnabled()
         .bindItem(settings::previewPanelProviderInfo.toNullableProperty())
         .widthGroup(comboBoxWidthGroup)
     }
@@ -180,12 +208,10 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
 
   private fun Row.previewFontSizeField(): Cell<ComboBox<Int>> {
     return comboBox(fontSizeOptions).bindItem(
-      getter = { service<MarkdownPreviewSettings>().state.fontSize },
+      getter = { settings.fontSize },
       setter = { value ->
-        service<MarkdownPreviewSettings>().update { settings ->
-          if (value != null) {
-            settings.state.fontSize = value
-          }
+        if (value != null) {
+          settings.fontSize = value
         }
       }
     ).applyToComponent {
@@ -199,7 +225,7 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
     if (file == null || file.notExists() || file.isDirectory()) {
       return builder.error(MarkdownBundle.message("markdown.settings.stylesheet.path.validation.error"))
     }
-    if (!belongsToTheProject(project, file)) {
+    if (!runReadActionBlocking { MarkdownSettingsUtil.belongsToTheProject(project, file) }) {
       return builder.error(MarkdownBundle.message("markdown.settings.stylesheet.path.outside.project.error"))
     }
     return null
@@ -220,8 +246,8 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
         val editor = createCustomStylesheetEditor()
         cell(editor.component)
           .align(AlignX.FILL)
-          .onApply { settings.customStylesheetText = runReadAction { editor.document.text } }
-          .onIsModified { settings.customStylesheetText != runReadAction { editor.document.text.takeIf { it.isNotEmpty() } } }
+          .onApply { settings.customStylesheetText = editor.document.text }
+          .onIsModified { settings.customStylesheetText != editor.document.text.takeIf { it.isNotEmpty() } }
           .onReset { resetEditorText(settings.customStylesheetText ?: "") }
         customStylesheetEditor = editor
         setEditorReadonlyState(isReadonly = !editorCheckbox.component.isSelected)
@@ -231,30 +257,36 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
 
   private fun Panel.externalCssPathRow(): Row {
     return row {
-      val isDefaultProject = project.isDefault
       val externalCssCheckBox = checkBox(MarkdownBundle.message("markdown.settings.external.css.path.label"))
-        .bindSelected(settings::useCustomStylesheetPath)
-        .enabled(!isDefaultProject)
+        .bindSelected(stylesheetSettings::useCustomStylesheetPath) {
+          if (stylesheetSettings.useCustomStylesheetPath != it) {
+            stylesheetSettings.useCustomStylesheetPath = it
+          }
+        }
+        .gap(RightGap.SMALL)
+      icon(AllIcons.General.ProjectConfigurable)
+        .applyToComponent {
+          setToolTipText(HtmlChunk.text(IdeUICustomization.getInstance().projectMessage("configurable.current.project.tooltip")))
+        }
         .gap(RightGap.SMALL)
       customCssTextFieldWithBrowserButton()
         .align(AlignX.FILL)
-        .enabled(isDefaultProject)
         .enabledIf(externalCssCheckBox.selected)
         .applyIfEnabled()
         .bindText(
-          getter = { settings.customStylesheetPath.orEmpty() },
-          setter = { settings.customStylesheetPath = it }
+          getter = { stylesheetSettings.customStylesheetPath.orEmpty() },
+          setter = {
+            if (stylesheetSettings.customStylesheetPath.orEmpty() != it) {
+              stylesheetSettings.customStylesheetPath = it
+            }
+          }
         )
-      if (isDefaultProject) {
-        rowComment(comment = MarkdownBundle.message("markdown.settings.stylesheet.path.disabled.for.default.project"))
-      }
     }
   }
 
   private fun Row.customCssTextFieldWithBrowserButton(): Cell<TextFieldWithBrowseButton> {
     val field = textFieldWithBrowseButton(
-      project = project,
-      fileChooserDescriptor = FileChooserDescriptorFactory.createSingleFileDescriptor("css")
+      fileChooserDescriptor = FileChooserDescriptorFactory.createSingleFileDescriptor("css").withEnvironmentRestricted(true)
     )
     field.applyToComponent {
       disposable?.let { Disposer.register(it, this@applyToComponent) }
@@ -265,7 +297,7 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
   private fun setEditorReadonlyState(isReadonly: Boolean) {
     customStylesheetEditor?.let {
       it.document.setReadOnly(isReadonly)
-      it.contentComponent.isEnabled = !isReadonly
+      it.isEnabled = !isReadonly
     }
   }
 
@@ -293,7 +325,6 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
   }
 
   override fun disposeUIResources() {
-    customStylesheetEditor?.let(EditorFactory.getInstance()::releaseEditor)
     customStylesheetEditor = null
     super.disposeUIResources()
   }
@@ -319,7 +350,7 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
       val extensionsSettings = MarkdownExtensionsSettings.getInstance()
       val extensionCheckBox = checkBox(text = extension.displayName).bindSelected(
         { extensionsSettings.extensionsEnabledState[extension.id] ?: false },
-        { extensionsSettings.extensionsEnabledState[extension.id] = it}
+        { extensionsSettings.extensionsEnabledState[extension.id] = it }
       ).gap(RightGap.SMALL)
       extensionCheckBox.enabled((extension as? MarkdownExtensionWithExternalFiles)?.isAvailable ?: true)
         .contextHelp(extension.description)
@@ -338,13 +369,18 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
     }
   }
 
-  private fun createCustomStylesheetEditor(): EditorEx {
+  private fun createCustomStylesheetEditor(): EditorTextField {
     val editorFactory = EditorFactory.getInstance()
     val editorDocument = editorFactory.createDocument(settings.customStylesheetText ?: "")
-    val editor = editorFactory.createEditor(editorDocument) as EditorEx
-    fillEditorSettings(editor.settings)
-    setEditorHighlighting(editor)
-    return editor
+    val cssFileType = FileTypeManager.getInstance().getFileTypeByExtension("css")
+    return object : EditorTextField(editorDocument, null, cssFileType, false, false) {
+      override fun createEditor(): EditorEx {
+        return super.createEditor().also {
+          fillEditorSettings(it.settings)
+          setEditorHighlighting(it)
+        }
+      }
+    }
   }
 
   private fun setEditorHighlighting(editor: EditorEx) {
@@ -362,13 +398,11 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
 
   private fun resetEditorText(cssText: String) {
     customStylesheetEditor?.let { editor ->
-      if (!editor.isDisposed) {
-        runWriteAction {
-          val writable = editor.document.isWritable
-          editor.document.setReadOnly(false)
-          editor.document.setText(cssText)
-          editor.document.setReadOnly(!writable)
-        }
+      runWriteAction {
+        val writable = editor.document.isWritable
+        editor.document.setReadOnly(false)
+        editor.document.setText(cssText)
+        editor.document.setReadOnly(!writable)
       }
     }
   }
@@ -397,6 +431,6 @@ internal class MarkdownSettingsConfigurable(private val project: Project): Bound
       }
     }
 
-    val fontSizeOptions = listOf(8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72)
+    val fontSizeOptions: List<Int> = PreviewLAFThemeStyles.fontSizeOptions
   }
 }

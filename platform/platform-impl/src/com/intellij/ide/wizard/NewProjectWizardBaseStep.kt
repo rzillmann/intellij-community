@@ -23,6 +23,7 @@ import com.intellij.openapi.observable.util.toUiPathProperty
 import com.intellij.openapi.observable.util.trim
 import com.intellij.openapi.observable.util.widthProperty
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.rootManager
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.BrowseFolderDescriptor.Companion.withPathToTextConvertor
@@ -61,6 +62,7 @@ import com.intellij.util.applyIf
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.name
+import org.jetbrains.annotations.ApiStatus
 
 private class NewProjectWizardBaseDataImpl(propertyGraph: PropertyGraph, val context: WizardContext) :
   NewProjectWizardBaseData {
@@ -165,10 +167,12 @@ class NewProjectWizardBaseStep(parent: NewProjectWizardStep) : AbstractNewProjec
           .withTitle(message("title.select.project.file.directory", context.presentationName))
           .withPathToTextConvertor(::getPresentablePath)
           .withTextToPathConvertor(::getCanonicalPath)
-        textFieldWithBrowseButton(fileChooserDescriptor, context.project)
+          .withEnvironmentRestricted(true)
+        textFieldWithBrowseButton(fileChooserDescriptor, context.project ?: ProjectManager.getInstance().defaultProject)
           .bindText(pathProperty.toUiPathProperty())
           .align(AlignX.FILL)
           .trimmedTextValidation(CHECK_NON_EMPTY, CHECK_DIRECTORY)
+          .enabled(!context.isProjectLocationLocked)
           .whenTextChangedFromUi { logLocationChanged() }
           .locationComment(context, locationProperty)
       }
@@ -210,6 +214,7 @@ class NewProjectWizardBaseStep(parent: NewProjectWizardStep) : AbstractNewProjec
     data.putUserData(KEY, wizardBaseData)
   }
 
+  @ApiStatus.Internal
   companion object {
 
     /**

@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.completion;
 
 import com.intellij.codeInsight.completion.CompletionContributor;
@@ -90,7 +90,7 @@ public final class PyDictKeyNamesCompletionContributor extends CompletionContrib
     final TypeEvalContext typeEvalContext = TypeEvalContext.codeCompletion(operand.getProject(), operand.getContainingFile());
     final PyType type = typeEvalContext.getType(operand);
     if (type instanceof PyTypedDictType dictType) {
-      for (String key : dictType.getFields().keySet()) {
+      for (String key : dictType.fields(typeEvalContext).keySet()) {
         dictCompletion.addKey(key);
       }
       return true;

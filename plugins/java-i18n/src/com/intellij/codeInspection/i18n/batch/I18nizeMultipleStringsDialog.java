@@ -33,7 +33,7 @@ import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.io.FileUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
@@ -58,6 +58,7 @@ import com.intellij.util.ui.UI;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.Icon;
@@ -105,7 +106,7 @@ public final class I18nizeMultipleStringsDialog<D> extends DialogWrapper {
                                       @NotNull List<I18nizedPropertyData<D>> keyValuePairs,
                                       @NotNull Set<PsiFile> contextFiles,
                                       @Nullable ResourceBundleManager bundleManager,
-                                      @NotNull Function<? super D, ? extends List<UsageInfo>> usagePreviewProvider,
+                                      @NotNull Function<? super D, ? extends @Unmodifiable List<UsageInfo>> usagePreviewProvider,
                                       Icon markAsNonNlsButtonIcon,
                                       boolean canShowCodeInfo) {
     super(project, true);
@@ -222,7 +223,7 @@ public final class I18nizeMultipleStringsDialog<D> extends DialogWrapper {
     Object selectedItem = myPropertiesFile.getSelectedItem();
     if (selectedItem == null) return null;
     String path = FileUtil.toSystemIndependentName((String)selectedItem);
-    VirtualFile virtualFile = LocalFileSystem.getInstance().findFileByPath(path);
+    VirtualFile virtualFile = StandardFileSystems.local().findFileByPath(path);
     return virtualFile != null
            ? PropertiesImplUtil.getPropertiesFile(PsiManager.getInstance(myProject).findFile(virtualFile))
            : null;

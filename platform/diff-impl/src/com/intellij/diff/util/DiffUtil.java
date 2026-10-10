@@ -56,6 +56,7 @@ import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.application.impl.LaterInvocator;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.command.UndoConfirmationPolicy;
@@ -79,6 +80,7 @@ import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.editor.colors.EditorColors;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
+import com.intellij.openapi.editor.colors.EditorColorsUtil;
 import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.EditorMarkupModel;
@@ -146,6 +148,7 @@ import com.intellij.testFramework.LightVirtualFileBase;
 import com.intellij.ui.ClientProperty;
 import com.intellij.ui.ColorUtil;
 import com.intellij.ui.ComponentUtil;
+import com.intellij.ui.IslandsState;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.ScreenUtil;
 import com.intellij.ui.components.JBLabel;
@@ -161,6 +164,7 @@ import com.intellij.util.concurrency.NonUrgentExecutor;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.Convertor;
+import com.intellij.util.ui.JBInsets;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.JBValue;
 import com.intellij.util.ui.SingleComponentCenteringLayout;
@@ -189,9 +193,11 @@ import javax.swing.border.Border;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Frame;
 import java.awt.Image;
+import java.awt.Insets;
 import java.awt.KeyboardFocusManager;
 import java.awt.Point;
 import java.awt.Rectangle;
@@ -220,7 +226,8 @@ public final class DiffUtil {
 
   public static final Key<Boolean> TEMP_FILE_KEY = Key.create("Diff.TempFile");
   public static final @NotNull @NonNls String DIFF_CONFIG = "diff.xml";
-  public static final JBValue TITLE_GAP = new JBValue.Float(2);
+  @ApiStatus.Internal
+  public static final JBValue CONTENT_TITLE_GAP = new JBValue.UIInteger("Diff.ContentTitle.gap", 2);
 
   public static final NotNullLazyValue<@Unmodifiable List<Image>> DIFF_FRAME_ICONS = NotNullLazyValue.createValue(() -> {
     return ContainerUtil.skipNulls(
@@ -237,7 +244,7 @@ public final class DiffUtil {
   }
 
   private static CharSequence getDocumentCharSequence(DocumentContent documentContent) {
-    return ReadAction.compute(() -> {
+    return ReadAction.computeBlocking(() -> {
       return documentContent.getDocument().getImmutableCharSequence();
     });
   }
@@ -363,11 +370,25 @@ public final class DiffUtil {
     editor.getColorsScheme().setAttributes(EditorColors.FOLDED_TEXT_ATTRIBUTES, null);
   }
 
-  public static @NotNull EditorEx createEditor(@NotNull Document document, @Nullable Project project, boolean isViewer) {
-    return createEditor(document, project, isViewer, false);
+  public static @NotNull EditorEx createEditor(@NotNull Document document,
+                                               @Nullable Project project,
+                                               boolean isViewer) {
+    return createEditor(document, project, isViewer, false, null, null);
   }
 
-  public static @NotNull EditorEx createEditor(@NotNull Document document, @Nullable Project project, boolean isViewer, boolean enableFolding) {
+  public static @NotNull EditorEx createEditor(@NotNull Document document,
+                                               @Nullable Project project,
+                                               boolean isViewer,
+                                               boolean enableFolding) {
+    return createEditor(document, project, isViewer, enableFolding, null, null);
+  }
+
+  public static @NotNull EditorEx createEditor(@NotNull Document document,
+                                               @Nullable Project project,
+                                               boolean isViewer,
+                                               boolean enableFolding,
+                                               @Nullable Cursor forcedCursor,
+                                               @Nullable Integer additionalEditorLinesAfterEnd) {
     EditorFactory factory = EditorFactory.getInstance();
     EditorKind kind = EditorKind.DIFF;
     EditorEx editor = (EditorEx)(isViewer ? factory.createViewer(document, project, kind) : factory.createEditor(document, project, kind));
@@ -382,6 +403,16 @@ public final class DiffUtil {
     else {
       editor.getSettings().setFoldingOutlineShown(false);
       editor.getFoldingModel().setFoldingEnabled(false);
+    }
+
+    // Some other places in the diff view attempt to force cursors over the editor.
+    // When we create an editor with this flag, we should avoid doing that.
+    if (forcedCursor != null) {
+      editor.setCustomCursor(DiffUtil.class, forcedCursor);
+    }
+
+    if (additionalEditorLinesAfterEnd != null) {
+      editor.getSettings().setAdditionalLinesCount(additionalEditorLinesAfterEnd);
     }
 
     UIUtil.removeScrollBorder(editor.getComponent());
@@ -591,6 +622,22 @@ public final class DiffUtil {
     return panel;
   }
 
+  @ApiStatus.Internal
+  public static @NotNull Color getDiffContentBackground() {
+    return JBColor.lazy(() -> {
+      if (IslandsState.Companion.isEnabled()) {
+        return EditorColorsManager.getInstance().getGlobalScheme().getDefaultBackground();
+      }
+      return UIUtil.getPanelBackground();
+    });
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull Color getDiffContentForeground() {
+    return JBColor.lazy(() -> EditorColorsUtil.getColorSchemeForBackground(
+      getDiffContentBackground()).getDefaultForeground());
+  }
+
   public static void addActionBlock(@NotNull DefaultActionGroup group, AnAction... actions) {
     addActionBlock(group, Arrays.asList(actions));
   }
@@ -778,7 +825,7 @@ public final class DiffUtil {
     }
 
     if (components.isEmpty()) return null;
-    return createStackedComponents(components, TITLE_GAP);
+    return createStackedTitleComponents(components);
   }
 
   private static @Nullable JComponent createTitle(@NotNull DiffViewer viewer,
@@ -823,10 +870,20 @@ public final class DiffUtil {
                                                  boolean readOnly,
                                                  @Nullable DiffEditorTitleCustomizer titleCustomizer) {
     JPanel panel = new JPanel(new BorderLayout());
-    panel.setBorder(JBUI.Borders.empty(0, 4));
-    BorderLayoutPanel labelWithIcon = new BorderLayoutPanel();
-    JComponent titleLabel = titleCustomizer != null ? titleCustomizer.getLabel()
-                                                    : new JBLabel(StringUtil.notNullize(title)).setCopyable(true);
+    panel.setName("Diff Editor Title Panel");
+    panel.setOpaque(false);
+    BorderLayoutPanel labelWithIcon = new BorderLayoutPanel().andTransparent();
+    labelWithIcon.setName("Diff Editor Title Label Panel");
+    JComponent titleLabel;
+    if (titleCustomizer != null) {
+      titleLabel = titleCustomizer.getLabel();
+    }
+    else {
+      JBLabel label = new JBLabel(StringUtil.notNullize(title));
+      label.setCopyable(true);
+      label.setForeground(getDiffContentForeground());
+      titleLabel = label;
+    }
     if (titleCustomizer != null && titleLabel instanceof Disposable disposableTitleLabel) {
       if (viewer != null) {
         Disposer.register(viewer, disposableTitleLabel);
@@ -843,6 +900,8 @@ public final class DiffUtil {
     panel.add(labelWithIcon, BorderLayout.CENTER);
     if (charset != null || separator != null) {
       JPanel panel2 = new JPanel();
+      panel2.setName("Diff Editor Title Status Panel");
+      panel2.setOpaque(false);
       panel2.setLayout(new BoxLayout(panel2, BoxLayout.X_AXIS));
       if (charset != null) {
         panel2.add(Box.createRigidArea(JBUI.size(4, 0)));
@@ -855,6 +914,17 @@ public final class DiffUtil {
       panel.add(panel2, BorderLayout.EAST);
     }
     return panel;
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull Insets getContentTitleBorderInsets() {
+    return JBInsets.create("Diff.ContentTitle.insets", new Insets(2, 4, 0, 4));
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull Color getContentTitleSeparatorColor() {
+    Color lineColor = EditorColorsManager.getInstance().getGlobalScheme().getColor(EditorColors.TEARLINE_COLOR);
+    return lineColor != null ? lineColor : JBColor.border();
   }
 
   private static @NotNull JComponent createCharsetPanel(@NotNull Charset charset, @Nullable Boolean bom) {
@@ -872,7 +942,7 @@ public final class DiffUtil {
       label.setForeground(JBColor.RED);
     }
     else {
-      label.setForeground(JBColor.BLACK);
+      label.setForeground(getDiffContentForeground());
     }
     return label;
   }
@@ -890,7 +960,7 @@ public final class DiffUtil {
       color = JBColor.MAGENTA;
     }
     else {
-      color = JBColor.BLACK;
+      color = getDiffContentForeground();
     }
     label.setForeground(color);
     return label;
@@ -900,8 +970,11 @@ public final class DiffUtil {
     return SyncHeightComponent.createSyncHeightComponents(components);
   }
 
-  public static @NotNull JComponent createStackedComponents(@NotNull List<? extends JComponent> components, @NotNull JBValue vGap) {
-    JPanel panel = new JBPanel<>(new VerticalLayout(vGap, VerticalLayout.FILL));
+  @ApiStatus.Internal
+  public static @NotNull JComponent createStackedTitleComponents(@NotNull List<? extends JComponent> components) {
+    JPanel panel = new JBPanel<>(new VerticalLayout(CONTENT_TITLE_GAP, VerticalLayout.FILL));
+    panel.setName("Diff Editor Titles Stack");
+    panel.setOpaque(false);
     for (JComponent component : components) {
       panel.add(component);
     }
@@ -973,6 +1046,16 @@ public final class DiffUtil {
     if (diffComputer != null) return new SimpleTextDiffProvider(settings, rediff, disposable, diffComputer);
 
     return SmartTextDiffProvider.create(project, request, settings, rediff, disposable);
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull TwosideTextDiffProvider.NoIgnore createDefaultDiffComputerNoIgnoreDiffProvider(@Nullable Project project,
+                                                                                                        @NotNull DiffContent content1,
+                                                                                                        @NotNull DiffContent content2,
+                                                                                                        @NotNull TextDiffSettings settings,
+                                                                                                        @NotNull Runnable rediff,
+                                                                                                        @NotNull Disposable disposable) {
+    return SmartTextDiffProvider.createNoIgnore(project, content1, content2, settings, rediff, disposable);
   }
 
   public static @NotNull TwosideTextDiffProvider.NoIgnore createNoIgnoreTextDiffProvider(@Nullable Project project,
@@ -1162,7 +1245,7 @@ public final class DiffUtil {
       return ((FileSystemInterface)fs).getInputStream(file);
     }
     // can't use VirtualFile.getInputStream here, as it will strip BOM
-    byte[] content = ReadAction.compute(() -> file.contentsToByteArray());
+    byte[] content = ReadAction.computeBlocking(() -> file.contentsToByteArray());
     return new ByteArrayInputStream(content);
   }
 
@@ -1595,10 +1678,10 @@ public final class DiffUtil {
   @RequiresEdt
   public static boolean makeWritable(@Nullable Project project, @NotNull VirtualFile file) {
     Project projectOrDefault = project == null ? ProjectManager.getInstance().getDefaultProject() : project;
-    return ReadAction.compute(() ->
-                                !ReadonlyStatusHandler.getInstance(projectOrDefault)
-                                  .ensureFilesWritable(Collections.singletonList(file))
-                                  .hasReadonlyFiles());
+    return ReadAction.computeBlocking(() ->
+                                        !ReadonlyStatusHandler.getInstance(projectOrDefault)
+                                          .ensureFilesWritable(Collections.singletonList(file))
+                                          .hasReadonlyFiles());
   }
 
   public static void putNonundoableOperation(@Nullable Project project, @NotNull Document document) {
@@ -1621,6 +1704,7 @@ public final class DiffUtil {
    * We expect the file itself still being usable after.
    */
   @ApiStatus.Internal
+  @RequiresEdt
   public static void cleanCachesAfterUse(@Nullable Project project, VirtualFile @NotNull ... files) {
     if (project == null) return;
 
@@ -1628,7 +1712,10 @@ public final class DiffUtil {
       if (file instanceof LightVirtualFileBase) {
         PsiManager psiManager = project.getServiceIfCreated(PsiManager.class);
         if (psiManager instanceof PsiManagerEx psiManagerEx) {
-          psiManagerEx.getFileManager().setViewProvider(file, null);
+          // Dropping the view provider invalidates the file's PSI. Once a light file has been exposed to an editor it must
+          // obey the write-lock contract like a physical file (IJPL-249128); resetting it off the write lock can invalidate
+          // PSI concurrently with a background read action still reading it, breaking FileViewProvider#getPsi (IJPL-245339).
+          WriteAction.run(() -> psiManagerEx.getFileManager().setViewProvider(file, null));
         }
       }
     }
@@ -1701,7 +1788,8 @@ public final class DiffUtil {
   }
 
   /**
-   * MacOS hack. Try to minimize the window while we are navigating to sources from the window diff in full screen mode.
+   * MacOS hack. Try to minimize the diff window while we are navigating to sources from the window diff in the project's full screen mode.
+   * No need to do this if the diff window is in the full screen mode itself.
    */
   public static void minimizeDiffIfOpenedInWindow(@NotNull Component diffComponent) {
     if (!SystemInfo.isMac) return;
@@ -1713,7 +1801,7 @@ public final class DiffUtil {
     if (composites.size() != 1) return;
 
     Project project = editorWindow.getManager().getProject();
-    VirtualFile file = composites.get(0).getFile();
+    VirtualFile file = composites.getFirst().getFile();
 
     if (DiffEditorTabFilesManager.getInstance(project).isDiffOpenedInWindow(file)) {
       Window window = UIUtil.getWindow(diffComponent);
@@ -1728,9 +1816,10 @@ public final class DiffUtil {
   private static boolean canBeHiddenBehind(@NotNull Window window) {
     if (!(window instanceof Frame)) return false;
     if (SystemInfo.isMac) {
-      if (window instanceof IdeFrame) {
+      if (window instanceof IdeFrame ideFrame) {
+        if (ideFrame.isInFullScreen()) return true;
         // we can't move focus to full-screen main frame, as it will be hidden behind other frame windows
-        Project project = ((IdeFrame)window).getProject();
+        Project project = ideFrame.getProject();
         IdeFrame projectFrame = WindowManager.getInstance().getIdeFrame(project);
         if (projectFrame != null) {
           JComponent projectFrameComponent = projectFrame.getComponent();

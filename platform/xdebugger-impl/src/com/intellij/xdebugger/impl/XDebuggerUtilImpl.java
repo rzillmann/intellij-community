@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.xdebugger.impl;
 
 import com.intellij.execution.ui.ConsoleView;
@@ -23,6 +23,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.platform.debugger.impl.shared.DebuggerAsyncActionUtilsKt;
 import com.intellij.platform.debugger.impl.shared.XDebuggerUtilImplShared;
 import com.intellij.platform.debugger.impl.shared.proxy.XDebugManagerProxy;
+import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointInstallationInfo;
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointManagerProxy;
 import com.intellij.platform.debugger.impl.ui.XDebuggerEntityConverter;
 import com.intellij.pom.Navigatable;
@@ -50,16 +51,17 @@ import com.intellij.xdebugger.breakpoints.XBreakpointManager;
 import com.intellij.xdebugger.breakpoints.XBreakpointProperties;
 import com.intellij.xdebugger.breakpoints.XBreakpointType;
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint;
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement;
+import com.intellij.xdebugger.breakpoints.XLineBreakpointAdditionalInfo;
 import com.intellij.xdebugger.breakpoints.XLineBreakpointType;
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement;
 import com.intellij.xdebugger.breakpoints.ui.XBreakpointGroupingRule;
 import com.intellij.xdebugger.evaluation.EvaluationMode;
 import com.intellij.xdebugger.frame.XExecutionStack;
 import com.intellij.xdebugger.frame.XStackFrame;
 import com.intellij.xdebugger.frame.XSuspendContext;
 import com.intellij.xdebugger.frame.XValueContainer;
-import com.intellij.xdebugger.impl.breakpoints.XBreakpointInstallUtils;
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointManagerImpl;
+import com.intellij.xdebugger.impl.breakpoints.XBreakpointUIUtil;
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointUtil;
 import com.intellij.xdebugger.impl.breakpoints.XExpressionImpl;
 import com.intellij.xdebugger.impl.breakpoints.XLineBreakpointImpl;
@@ -72,7 +74,6 @@ import com.intellij.xdebugger.impl.ui.tree.XDebuggerTree;
 import com.intellij.xdebugger.impl.ui.tree.actions.XDebuggerTreeActionBase;
 import com.intellij.xdebugger.settings.XDebuggerSettings;
 import kotlin.Unit;
-import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -95,7 +96,10 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
 
   @Override
   public XLineBreakpointType<?>[] getLineBreakpointTypes() {
-    return XBreakpointUtil.breakpointTypes().select(XLineBreakpointType.class).toArray(XLineBreakpointType<?>[]::new);
+    return XBreakpointUtil.breakpointTypes().stream()
+      .filter(XLineBreakpointType.class::isInstance)
+      .map(type -> (XLineBreakpointType<?>)type)
+      .toArray(XLineBreakpointType<?>[]::new);
   }
 
   @Override
@@ -165,7 +169,7 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
     List<XLineBreakpointType.XLineBreakpointVariant> allVariants = new SmartList<>();
     for (XLineBreakpointType type : types) {
       var variants = type.computeVariants(project, position);
-      if (variants.isEmpty() && multipleTypes) {
+      if (variants.isEmpty() && multipleTypes && type.isCreationOfDefaultBreakpointVariantAllowed()) {
         // We have multiple types, but no non-default variants for this type. So we just create one.
         allVariants.add(createDefaultBreakpointVariant(position, type));
       }
@@ -176,7 +180,8 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
 
     if (allVariants.isEmpty()) {
       assert !multipleTypes;
-      return Collections.singletonList(createDefaultBreakpointVariant(position, types.get(0)));
+      XLineBreakpointType type = types.getFirst();
+      return type.isCreationOfDefaultBreakpointVariantAllowed() ? Collections.singletonList(createDefaultBreakpointVariant(position, type)) : allVariants;
     } else {
       return allVariants;
     }
@@ -197,7 +202,7 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
     List<Promise<List<? extends XLineBreakpointType.XLineBreakpointVariant>>> promises = new SmartList<>();
     for (XLineBreakpointType type : types) {
       promises.add(type.computeVariantsAsync(project, position).then(o -> {
-        if (((List<?>)o).isEmpty() && multipleTypes) {
+        if (((List<?>)o).isEmpty() && multipleTypes && type.isCreationOfDefaultBreakpointVariantAllowed()) {
           // We have multiple types, but no non-default variants for this type. So we just create one.
           return Collections.singletonList(createDefaultBreakpointVariant(position, type));
         }
@@ -207,10 +212,14 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
       }));
     }
     return Promises.collectResults(promises).then(v -> {
-      var variants = StreamEx.of(v).toFlatList(l -> l);
+      List<XLineBreakpointType.XLineBreakpointVariant> variants = new ArrayList<>();
+      for (List<? extends XLineBreakpointType.XLineBreakpointVariant> l : v) {
+        variants.addAll(l);
+      }
       if (variants.isEmpty()) {
         assert !multipleTypes;
-        return Collections.singletonList(createDefaultBreakpointVariant(position, types.get(0)));
+        XLineBreakpointType type = types.getFirst();
+        return type.isCreationOfDefaultBreakpointVariantAllowed() ? Collections.singletonList(createDefaultBreakpointVariant(position, type)) : variants;
       } else {
         return variants;
       }
@@ -252,7 +261,7 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
   }
 
   /**
-   * Use {@link XBreakpointInstallUtils#toggleAndReturnLineBreakpointProxy} instead.
+   * Use {@link XBreakpointUIUtil#toggleLineBreakpointAsync} instead.
    */
   @ApiStatus.Obsolete
   public static @NotNull Promise<@Nullable XLineBreakpoint> toggleAndReturnLineBreakpoint(
@@ -267,9 +276,10 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
     var proxyTypes = XDebugManagerProxy.getInstance().getBreakpointManagerProxy(project).getLineBreakpointTypes().stream()
       .filter(type -> ContainerUtil.exists(types, t -> t.getId().equals(type.getId())))
       .toList();
-    var future = XBreakpointInstallUtils.toggleAndReturnLineBreakpointProxy(
-      project, proxyTypes, position, selectVariantByPositionColumn,
-      temporary, editor, canRemove, false, null);
+    var breakpointInfo = new XLineBreakpointInstallationInfo(
+      proxyTypes, position, XLineBreakpointVerticalPlacement.ON_LINE, temporary, false, null, canRemove);
+    var future = XBreakpointUIUtil.toggleLineBreakpointAsync(
+      project, editor, breakpointInfo, selectVariantByPositionColumn);
     return asPromise(future).then(b -> {
       if (b == null) return null;
       XBreakpoint<?> monolithBreakpoint = XDebuggerEntityConverter.getBreakpoint(b.getId());
@@ -287,23 +297,29 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
     return addLineBreakpoint(breakpointManager, variant, file, line, false);
   }
 
+  /**
+   * @deprecated Use {@link #addLineBreakpoint(XBreakpointManager, XLineBreakpointType.XLineBreakpointVariant, VirtualFile, int, XLineBreakpointAdditionalInfo)} instead.
+   */
+  @Deprecated(forRemoval = true)
   public static <P extends XBreakpointProperties> XLineBreakpoint<P> addLineBreakpoint(XBreakpointManager breakpointManager,
                                                                                        XLineBreakpointType<P>.XLineBreakpointVariant variant,
                                                                                        VirtualFile file,
                                                                                        int line,
                                                                                        Boolean temporary) {
-    return addLineBreakpoint(breakpointManager, variant, file, line, temporary, XLineBreakpointPlacement.ON_LINE);
+    XLineBreakpointAdditionalInfo additionalInfo = new XLineBreakpointAdditionalInfo.Builder()
+      .setTemporary(temporary)
+      .build();
+    return addLineBreakpoint(breakpointManager, variant, file, line, additionalInfo);
   }
 
   public static <P extends XBreakpointProperties> XLineBreakpoint<P> addLineBreakpoint(XBreakpointManager breakpointManager,
                                                                                        XLineBreakpointType<P>.XLineBreakpointVariant variant,
                                                                                        VirtualFile file,
                                                                                        int line,
-                                                                                       Boolean temporary,
-                                                                                       @NotNull XLineBreakpointPlacement placement) {
+                                                                                       @NotNull XLineBreakpointAdditionalInfo additionalInfo) {
     var properties = variant.createProperties();
     var type = variant.getType();
-    var breakpoint = addLineBreakpoint(breakpointManager, type, properties, file, line, temporary, placement);
+    var breakpoint = addLineBreakpoint(breakpointManager, type, properties, file, line, additionalInfo);
     if (!type.variantAndBreakpointMatch(breakpoint, variant)) {
       LOG.error("breakpoint doesn't match source variant, " + type + ", " + variant.getClass());
     }
@@ -315,15 +331,15 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
                                                                                         P properties,
                                                                                         VirtualFile file,
                                                                                         int line,
-                                                                                        Boolean temporary,
-                                                                                        @NotNull XLineBreakpointPlacement placement) {
-    return breakpointManager.addLineBreakpoint(type, file.getUrl(), line, properties, temporary, placement);
+                                                                                        @NotNull XLineBreakpointAdditionalInfo additionalInfo) {
+    return breakpointManager.addLineBreakpoint(type, file.getUrl(), line, properties, additionalInfo);
   }
 
   @ApiStatus.Internal
   public static Collection<? extends XLineBreakpointImpl<?>> getDocumentBreakpoints(Document document, XLineBreakpointManagerProxy managerProxy) {
-    return StreamEx.of(managerProxy.getDocumentBreakpointProxies(document))
-      .select(MonolithLineBreakpointProxy.class)
+    return managerProxy.getDocumentBreakpointProxies(document).stream()
+      .filter(MonolithLineBreakpointProxy.class::isInstance)
+      .map(MonolithLineBreakpointProxy.class::cast)
       .map(MonolithLineBreakpointProxy::getBreakpoint)
       .toList();
   }
@@ -332,7 +348,7 @@ public class XDebuggerUtilImpl extends XDebuggerUtil {
    * @see DebuggerAsyncActionUtilsKt#performDebuggerActionAsync
    */
   public static void performDebuggerAction(@NotNull AnActionEvent e, @NotNull Runnable action) {
-    DebuggerAsyncActionUtilsKt.performDebuggerAction(e.getProject(), e.getDataContext(), () -> {
+    DebuggerAsyncActionUtilsKt.performDebuggerAction(e, () -> {
       action.run();
       return Unit.INSTANCE;
     });

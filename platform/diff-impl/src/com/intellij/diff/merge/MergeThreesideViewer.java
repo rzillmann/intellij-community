@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.diff.merge;
 
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.diff.DiffContext;
 import com.intellij.diff.InvalidDiffRequestException;
 import com.intellij.diff.actions.ProxyUndoRedoAction;
@@ -9,11 +10,13 @@ import com.intellij.diff.comparison.DiffTooBigException;
 import com.intellij.diff.fragments.MergeLineFragment;
 import com.intellij.diff.requests.ContentDiffRequest;
 import com.intellij.diff.statistics.MergeAction;
+import com.intellij.diff.statistics.MergeFlow;
 import com.intellij.diff.statistics.MergeResultSource;
+import com.intellij.diff.statistics.MergeSide;
 import com.intellij.diff.statistics.MergeStatisticsCollector;
+import com.intellij.diff.statistics.SideAppliedFrom;
 import com.intellij.diff.tools.holders.EditorHolderFactory;
 import com.intellij.diff.tools.holders.TextEditorHolder;
-import com.intellij.diff.tools.simple.ThreesideDiffChangeBase;
 import com.intellij.diff.tools.simple.ThreesideTextDiffViewerEx;
 import com.intellij.diff.tools.util.DiffNotifications;
 import com.intellij.diff.tools.util.FoldingModelSupport;
@@ -22,8 +25,6 @@ import com.intellij.diff.tools.util.StatusPanel;
 import com.intellij.diff.tools.util.base.HighlightPolicy;
 import com.intellij.diff.tools.util.base.IgnorePolicy;
 import com.intellij.diff.tools.util.base.TextDiffSettingsHolder;
-import com.intellij.diff.tools.util.base.TextDiffViewerUtil;
-import com.intellij.diff.tools.util.text.LineOffsets;
 import com.intellij.diff.tools.util.text.MergeInnerDifferences;
 import com.intellij.diff.tools.util.text.TextDiffProviderBase;
 import com.intellij.diff.util.DiffBalloons;
@@ -40,6 +41,7 @@ import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
+import com.intellij.openapi.actionSystem.IdeActions;
 import com.intellij.openapi.actionSystem.Separator;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
@@ -229,18 +231,15 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
     diffGroup.add(new ShowDiffWithBaseAction(this, ThreeSide.BASE));
     diffGroup.add(new ShowDiffWithBaseAction(this, ThreeSide.RIGHT));
     group.add(diffGroup);
+    group.add(new MyToggleExpandByDefaultAction());
 
     group.add(new Separator(DiffBundle.messagePointer("action.Anonymous.text.apply.non.conflicting.changes")));
     group.add(new ApplyNonConflictsAction(this, ThreeSide.LEFT, DiffBundle.message("action.merge.apply.non.conflicts.left.text")));
     group.add(new ApplyNonConflictsAction(this, ThreeSide.BASE, DiffBundle.message("action.merge.apply.non.conflicts.all.text")));
     group.add(new ApplyNonConflictsAction(this, ThreeSide.RIGHT, DiffBundle.message("action.merge.apply.non.conflicts.right.text")));
-    group.add(new MagicResolvedConflictsAction(this));
-
     group.add(Separator.getInstance());
-    group.addAll(myTextDiffProvider.getToolbarActions());
-    group.add(new MyToggleExpandByDefaultAction());
-    group.add(new MyToggleAutoScrollAction());
-    group.add(myEditorSettingsAction);
+    group.add(new MagicResolvedConflictsAction(this));
+    group.add(new RevertConflictResolutionAction(this));
 
     AnAction additionalActions = ActionManager.getInstance().getAction("Diff.Conflicts.Additional.Actions");
     if (additionalActions instanceof ActionGroup) {
@@ -248,6 +247,16 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
     }
 
     return group;
+  }
+
+  @Override
+  protected @NotNull List<AnAction> createRightToolbarActions() {
+    List<AnAction> diffActions = new ArrayList<>();
+    diffActions.add(new MyToggleAutoScrollAction());
+    diffActions.add(ActionManager.getInstance().getAction("Vcs.Diff.ResolveConflictsInImports"));
+    myEditorSettingsAction.setSettingsActions(diffActions, myTextDiffProvider.getDiffSettingsActions());
+
+    return List.of(myEditorSettingsAction);
   }
 
   @Override
@@ -267,18 +276,27 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
     group.add(Separator.getInstance());
     group.add(ActionManager.getInstance().getAction("Diff.Conflicts.Additional.Actions"));
     group.add(Separator.getInstance());
-    group.addAll(TextDiffViewerUtil.createEditorPopupActions());
-
+    group.add(ActionManager.getInstance().getAction(IdeActions.GROUP_DIFF_EDITOR_POPUP));
+    group.add(Separator.getInstance());
+    group.add(new MyToggleExpandByDefaultAction());
+    group.add(new MyToggleAutoScrollAction());
     return group;
   }
 
   @Override
   protected @NotNull List<AnAction> createPopupActions() {
-    List<AnAction> group = new ArrayList<>(myTextDiffProvider.getPopupActions());
+    List<AnAction> group = new ArrayList<>(myTextDiffProvider.getDiffSettingsActions());
     group.add(Separator.getInstance());
     group.add(new MyToggleAutoScrollAction());
 
     return group;
+  }
+
+  /** Which multi-file merge flow opened this viewer, or {@link MergeFlow#STANDALONE} when it was opened on its own. */
+  @ApiStatus.Internal
+  @NotNull MergeFlow getMergeFlow() {
+    MergeFlow flow = myMergeRequest.getUserData(MergeStatisticsCollector.MERGE_FLOW_KEY);
+    return flow != null ? flow : MergeFlow.STANDALONE;
   }
 
   private @NotNull Action getResolveAction(final @NotNull MergeResult result) {
@@ -291,6 +309,13 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
 
         if (!actionResult.shouldProceed) {
           return;
+        }
+
+        if (result == MergeResult.LEFT || result == MergeResult.RIGHT) {
+          MergeStatisticsCollector.logSideAppliedInViewer(myProject,
+                                                          result == MergeResult.LEFT ? MergeSide.LEFT : MergeSide.RIGHT,
+                                                          SideAppliedFrom.BUTTON,
+                                                          getMergeFlow());
         }
 
         doFinishMerge(result, MergeResultSource.DIALOG_BUTTON);
@@ -415,6 +440,11 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
 
     if (event instanceof MergeEvent.ChangeReset changeReset) {
       TextMergeChange change = changeReset.getChange();
+      // If the change was resolved, it was previously removed from counters via onChangeRemoved.
+      // Re-add it since it's being unresolved.
+      if (change.isResolved()) {
+        onChangeAdded(change);
+      }
 
       if (myAggregator != null) {
         if (change.isResolvedWithAI()) {
@@ -545,9 +575,8 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
       myResolveImportsPossible = mergeDiffData.isImportResolutionPossible();
 
       List<@NotNull MergeLineFragment> fragments = mergeDiffData.getFragmentsWithMetadata().getFragments();
-      List<@NotNull LineOffsets> offsets = mergeDiffData.getLineOffsets();
 
-      FoldingModelSupport.Data foldingState = myFoldingModel.createState(fragments, offsets, getFoldingModelSettings());
+      FoldingModelSupport.Data foldingState = myFoldingModel.createState(fragments, getFoldingModelSettings());
 
       return () -> apply(foldingState);
     }
@@ -584,29 +613,34 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
   @RequiresEdt
   private void apply(@Nullable FoldingModelSupport.Data foldingState) {
     if (isDisposed()) return;
-    myFoldingModel.updateContext(myRequest, getFoldingModelSettings());
-    clearDiffPresentation();
-    resetChangeCounters();
+    try {
+      myFoldingModel.updateContext(myRequest, getFoldingModelSettings());
+      clearDiffPresentation();
+      resetChangeCounters();
 
-    model.getAllChanges().forEach(change -> {
-      ThreesideMergeHighlighters highlighters = new ThreesideMergeHighlighters(change, null, this);
-      myHighlighters.put(change, highlighters);
-      onChangeAdded(change);
-    });
+      model.getAllChanges().forEach(change -> {
+        ThreesideMergeHighlighters highlighters = new ThreesideMergeHighlighters(change, null, this);
+        myHighlighters.put(change, highlighters);
+      if (!change.isResolved()) {
+        onChangeAdded(change);
+      }
+      });
 
-    myFoldingModel.install(foldingState, myRequest, getFoldingModelSettings());
+      myFoldingModel.install(foldingState, myRequest, getFoldingModelSettings());
 
-    myInitialScrollHelper.onRediff();
+      myInitialScrollHelper.onRediff();
 
-    myContentPanel.repaintDividers();
-    myStatusPanel.update();
-
-    getEditor().setViewer(false);
-    myLoadingPanel.stopLoading();
-    myAcceptResolveAction.setEnabled(true);
+      myContentPanel.repaintDividers();
+      myStatusPanel.update();
+    }
+    finally {
+      getEditor().setViewer(false);
+      myLoadingPanel.stopLoading();
+      myAcceptResolveAction.setEnabled(true);
+      myInitialRediffFinished = true;
+    }
 
     myInnerDiffWorker.onEverythingChanged();
-    myInitialRediffFinished = true;
 
     Language language = null;
     if (myPsiFiles.size() == 3) {
@@ -819,12 +853,6 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
     myContentPanel.repaintDividers();
   }
 
-  @Override
-  protected void onChangeAdded(@NotNull ThreesideDiffChangeBase change) {
-    if (change.isResolved(ThreeSide.LEFT) && change.isResolved(ThreeSide.RIGHT)) return;
-    super.onChangeAdded(change);
-  }
-
   private void onChangeResolved(@NotNull TextMergeChange change) {
     if (change.isResolved()) {
       onChangeRemoved(change);
@@ -841,10 +869,7 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
         RelativePoint point = new RelativePoint(component, new Point(component.getWidth() / 2, JBUIScale.scale(5)));
 
         String title = DiffBundle.message("merge.all.changes.processed.title.text");
-        String messageKey = IterativeResolveSupport.hasIterativeData(myMergeRequest)
-                            ? "iterative.merge.all.changes.processed.message.text"
-                            : "merge.all.changes.processed.message.text";
-        @NlsSafe String message = XmlStringUtil.wrapInHtmlTag(DiffBundle.message(messageKey), "a");
+        @NlsSafe String message = XmlStringUtil.wrapInHtmlTag(DiffBundle.message("merge.all.changes.processed.message.text"), "a");
         DiffBalloons.showSuccessPopup(title, message, point, this, () -> {
           if (isDisposed() || myLoadingPanel.isLoading()) return;
           doFinishMerge(MergeResult.RESOLVED, MergeResultSource.NOTIFICATION);
@@ -932,7 +957,7 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
       return;
     }
 
-    PsiFile editablePsiFile = PsiDocumentManager.getInstance(myProject).getPsiFile(getEditor().getDocument());
+    PsiFile editablePsiFile = EditorContextManager.getPsiFileForEditor(getEditor(), myProject);
     if (editablePsiFile == null) return;
 
     PsiDocumentManager.getInstance(myProject).commitDocument(editablePsiFile.getFileDocument());
@@ -1019,6 +1044,17 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
   public LineRange resolveChangeAutomatically(@NotNull TextMergeChange change, @NotNull ThreeSide side) {
     return model.resolveChangeAutomatically(change.getIndex(), side);
   }
+
+  @RequiresEdt
+  public void resetChanges() {
+    List<TextMergeChange> resolvedChanges = ContainerUtil.filter(getAllChanges(), c -> c.isResolved());
+    executeMergeCommand(DiffBundle.message("message.revert.conflict.resolution.command"), true, resolvedChanges, () -> {
+      for (TextMergeChange change : resolvedChanges) {
+        model.resetResolvedChange(change.getIndex(), false);
+      }
+    });
+  }
+
 
   private static final Key<Boolean> EXTERNAL_OPERATION_IN_PROGRESS = Key.create("external.resolve.operation");
 
@@ -1107,25 +1143,30 @@ public class MergeThreesideViewer extends ThreesideTextDiffViewerEx {
                                boolean byEsc
   ) {
     MergeAction action = switch (result) {
-      case CANCEL -> MergeAction.CANCEL;
+      // In the iterative flow the CANCEL button is actually "Save and Close" and preserves the partial resolution.
+      case CANCEL -> isSaveAndClose() ? MergeAction.SAVE_AND_CLOSE : MergeAction.CANCEL;
       case LEFT -> MergeAction.LEFT;
       case RIGHT -> MergeAction.RIGHT;
       case RESOLVED -> MergeAction.APPLY;
     };
 
-    MergeStatisticsCollector.logMergeDialogEvent(myProject, action, confirmationShown, discardChanges, byEsc);
+    MergeStatisticsCollector.logMergeDialogEvent(myProject, action, confirmationShown, discardChanges, byEsc, getMergeFlow());
+  }
+
+  private boolean isSaveAndClose() {
+    return IterativeResolveSupport.hasIterativeData(myMergeRequest);
   }
 
   private void logMergeResult(MergeResult mergeResult, MergeResultSource source) {
     MergeStatisticsCollector.MergeResult statsResult = switch (mergeResult) {
-      case CANCEL -> MergeStatisticsCollector.MergeResult.CANCELED;
+      case CANCEL -> isSaveAndClose() ? MergeStatisticsCollector.MergeResult.SAVED : MergeStatisticsCollector.MergeResult.CANCELED;
       case RESOLVED -> MergeStatisticsCollector.MergeResult.SUCCESS;
       case LEFT, RIGHT -> null;
     };
     if (statsResult == null) return;
     if (myAggregator != null) {
       myAggregator.setUnresolved(getChanges().size());
-      MergeStatisticsCollector.logMergeFinished(myProject, statsResult, source, myAggregator);
+      MergeStatisticsCollector.logMergeFinished(myProject, statsResult, source, myAggregator, getMergeFlow());
     }
   }
 

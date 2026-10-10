@@ -22,6 +22,9 @@ object InlineDataKeys {
     @JvmStatic
     val NEW_DECLARATION_KEY = Key<Unit>("NEW_DECLARATION")
 
+    @JvmStatic
+    val SIDE_EFFECTS = Key<Boolean>("SIDE_EFFECTS")
+
     // these keys are used on KtValueArgument
     @JvmStatic
     val MAKE_ARGUMENT_NAMED_KEY = Key<Unit>("MAKE_ARGUMENT_NAMED")
@@ -35,6 +38,9 @@ object InlineDataKeys {
     @JvmStatic
     val NON_LOCAL_JUMP_KEY = Key<NonLocalJumpToken>("NON_LOCAL_JUMP")
 
+    @JvmStatic
+    val GENERATED_LABEL_KEY = Key<Unit>("GENERATED_LABEL")
+
     fun clearUserData(it: KtElement) {
         it.putCopyableUserData(CommentHolder.COMMENTS_TO_RESTORE_KEY, null)
         it.putCopyableUserData(USER_CODE_KEY, null)
@@ -45,6 +51,7 @@ object InlineDataKeys {
         it.putCopyableUserData(RECEIVER_VALUE_KEY, null)
         it.putCopyableUserData(WAS_FUNCTION_LITERAL_ARGUMENT_KEY, null)
         it.putCopyableUserData(NEW_DECLARATION_KEY, null)
+        it.putCopyableUserData(SIDE_EFFECTS, null)
         it.putCopyableUserData(MAKE_ARGUMENT_NAMED_KEY, null)
         it.putCopyableUserData(DEFAULT_PARAMETER_VALUE_KEY, null)
         it.putCopyableUserData(PARAMETER_VALUE_KEY, null)

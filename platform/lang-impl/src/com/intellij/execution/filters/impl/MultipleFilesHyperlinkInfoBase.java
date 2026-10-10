@@ -1,19 +1,18 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.filters.impl;
 
 import com.intellij.codeInsight.navigation.PsiTargetNavigator;
-import com.intellij.execution.ExecutionBundle;
 import com.intellij.execution.filters.FileHyperlinkInfo;
 import com.intellij.execution.filters.HyperlinkInfoBase;
 import com.intellij.execution.filters.HyperlinkInfoFactory;
 import com.intellij.ide.DataManager;
 import com.intellij.ide.util.gotoByName.GotoFileCellRenderer;
+import com.intellij.lang.LangBundle;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.DataContext;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.ex.EditorEx;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.project.Project;
@@ -59,9 +58,9 @@ public abstract class MultipleFilesHyperlinkInfoBase extends HyperlinkInfoBase i
     GotoFileCellRenderer renderer = new GotoFileCellRenderer(width);
 
     boolean navigated = new PsiTargetNavigator<>(() -> getFiles(project))
-      .title(ExecutionBundle.message("popup.title.choose.target.file"))
+      .title(LangBundle.message("popup.title.choose.target.file"))
       .presentationProvider(element -> renderer.computePresentation(element))
-      .navigate(hyperlinkLocationPoint, ExecutionBundle.message("popup.title.choose.target.file"), project, file -> {
+      .navigate(hyperlinkLocationPoint, LangBundle.message("popup.title.choose.target.file"), project, file -> {
         open(file.getVirtualFile(), originalEditor);
         return true;
       });
@@ -76,7 +75,7 @@ public abstract class MultipleFilesHyperlinkInfoBase extends HyperlinkInfoBase i
   public abstract @NotNull List<PsiFile> getFiles(@NotNull Project project);
 
   private void open(@NotNull VirtualFile file, Editor originalEditor) {
-    Document document = FileDocumentManager.getInstance().getDocument(file, myProject);
+    Document document = MultiPsiElementHyperlinkInfo.loadDocument(myProject, file);
     int offset = 0;
     if (document != null && myLineNumber >= 0 && myLineNumber < document.getLineCount()) {
       offset = document.getLineStartOffset(myLineNumber);

@@ -1,34 +1,21 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.conda
 
-import com.intellij.execution.Platform
-import com.intellij.execution.process.CapturingProcessHandler
-import com.intellij.execution.process.ProcessIOExecutorService
-import com.intellij.execution.process.ProcessOutput
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.execution.target.FullPathOnTarget
 import com.intellij.execution.target.TargetEnvironmentConfiguration
-import com.intellij.execution.target.TargetEnvironmentRequest
-import com.intellij.execution.target.TargetPlatform
-import com.intellij.execution.target.TargetProgressIndicator
-import com.intellij.execution.target.TargetedCommandLineBuilder
-import com.intellij.execution.target.local.LocalTargetEnvironmentRequest
-import com.intellij.openapi.application.edtWriteAction
-import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.ProjectJdkTable
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.projectRoots.impl.SdkConfigurationUtil
 import com.intellij.python.community.execService.BinOnEel
 import com.intellij.python.community.execService.BinOnTarget
-import com.jetbrains.python.conda.loadLocalPythonCondaPath
-import com.jetbrains.python.conda.saveLocalPythonCondaPath
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
+import com.jetbrains.python.conda.savePythonCondaPath
 import com.jetbrains.python.errorProcessing.PyResult
-import com.jetbrains.python.getOrThrow
 import com.jetbrains.python.psi.LanguageLevel
-import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.PythonSdkType
+import com.jetbrains.python.sdk.SdkCreationRequest
 import com.jetbrains.python.sdk.conda.execution.CondaExecutor
+import com.jetbrains.python.sdk.createSdk
 import com.jetbrains.python.sdk.flavors.PyFlavorAndData
 import com.jetbrains.python.sdk.flavors.conda.CondaEnvSdkFlavor
 import com.jetbrains.python.sdk.flavors.conda.NewCondaEnvRequest
@@ -37,15 +24,8 @@ import com.jetbrains.python.sdk.flavors.conda.PyCondaEnv
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnvIdentity
 import com.jetbrains.python.sdk.flavors.conda.PyCondaFlavorData
 import com.jetbrains.python.target.PyTargetAwareAdditionalData
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.future.await
-import kotlinx.coroutines.withContext
-import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
-import java.util.concurrent.CompletableFuture
 import kotlin.io.path.Path
-import kotlin.io.path.isExecutable
-import kotlin.io.path.pathString
 
 /**
  * Levels to be used for new conda envs
@@ -55,58 +35,46 @@ internal val condaSupportedLanguages: List<LanguageLevel>
     .asReversed()
     .filter { it < LanguageLevel.PYTHON314 }
 
-val condaLatestSupportedLanguage: LanguageLevel
-  @ApiStatus.Internal get() =
-    condaSupportedLanguages.maxWith(LanguageLevel.VERSION_COMPARATOR)
-
-
-@Deprecated("Use `createCondaSdkFromExistingEnvironment` instead")
-suspend fun PyCondaCommand.createCondaSdkFromExistingEnv(
-  condaIdentity: PyCondaEnvIdentity,
-  existingSdks: List<Sdk>,
-  project: Project?,
-): Sdk = createCondaSdkFromExistingEnvironment(condaIdentity, existingSdks, project).getOrThrow()
 
 
 /**
  * See `com.jetbrains.env.python.conda.PyCondaSdkTest`
  */
-suspend fun PyCondaCommand.createCondaSdkFromExistingEnvironment(
+internal suspend fun PyCondaCommand.createCondaSdkFromExistingEnvironment(
+  moduleOrProject: ModuleOrProject,
   condaIdentity: PyCondaEnvIdentity,
-  existingSdks: List<Sdk>,
-  project: Project?,
-): PyResult<Sdk> {
+  workingDirectory: Path,
+): PyResult<PythonInterpreter> {
   val condaEnv = PyCondaEnv(condaIdentity, fullCondaPathOnTarget)
   val flavorAndData = PyFlavorAndData(PyCondaFlavorData(condaEnv), CondaEnvSdkFlavor)
   val interpreterPath = getCondaPythonBinaryPath(condaEnv, targetConfig).getOr { return it }
 
-  val (additionalData, customSdkSuggestedName) = when (targetConfig) {
-    null -> PythonSdkAdditionalData(flavorAndData) to condaIdentity.userReadableName
-    else -> {
-      val data = PyTargetAwareAdditionalData(flavorAndData, targetConfig)
-      data.interpreterPath = interpreterPath
-      val name = PythonInterpreterTargetEnvironmentFactory.findDefaultSdkName(project, data, condaIdentity.userReadableName)
-      data to name
+  val targetConfig = targetConfig
+  val creationRequest = if (targetConfig == null) {
+    SdkCreationRequest.EelSdk(Path(interpreterPath), PythonSdkAdditionalData(flavorAndData, workingDirectory))
+  }
+  else {
+    val addData = PyTargetAwareAdditionalData(flavorAndData, workingDirectory, targetConfig).also {
+      it.interpreterPath = interpreterPath
     }
+    SdkCreationRequest.TargetSdk(interpreterPath, addData)
   }
 
-  val sdk = ProjectJdkTable.getInstance().createSdk(
-    SdkConfigurationUtil.createUniqueSdkName(customSdkSuggestedName, existingSdks),
-    PythonSdkType.getInstance()
-  )
-  val sdkModificator = sdk.sdkModificator
-  sdkModificator.sdkAdditionalData = additionalData
-  // homePath is not required by conda, but used by lots of tools all over the code and required by CondaPathFix
-  // Because homePath is not set yet, CondaPathFix does not work
-  sdkModificator.homePath = interpreterPath
-  edtWriteAction {
-    sdkModificator.commitChanges()
-  }
+  val sdkType = PythonSdkType.getInstance()
+  // The registry makes the name unique.
+  val name = sdkType.suggestSdkName(null, interpreterPath)
+  val pythonInterpreter = creationRequest.createSdk(moduleOrProject, name).getOr { return it }
+
   if (targetConfig == null) {
-    saveLocalPythonCondaPath(Path.of(fullCondaPathOnTarget))
+    savePythonCondaPath(Path.of(fullCondaPathOnTarget))
   }
-  return PyResult.success(sdk)
+  sdkType.setupSdkPaths(pythonInterpreter.getSdkAPI())
+  return PyResult.success(pythonInterpreter)
 }
+
+/** The SDK data of the existing conda env [condaEnv], for the project in [workingDirectory]. */
+internal fun condaSdkDataOf(condaEnv: PyCondaEnv, workingDirectory: Path): PythonSdkAdditionalData =
+  PythonSdkAdditionalData(PyFlavorAndData(PyCondaFlavorData(condaEnv), CondaEnvSdkFlavor), workingDirectory)
 
 private const val PRINT_SYS_EXECUTABLE_SCRIPT = "import sys; print(sys.executable)"
 
@@ -129,19 +97,19 @@ private suspend fun getCondaPythonBinaryPath(
 /**
  * See `com.jetbrains.env.python.conda.PyCondaSdkTest`
  */
-suspend fun PyCondaCommand.createCondaSdkAlongWithNewEnv(
+internal suspend fun PyCondaCommand.createCondaSdkAlongWithNewEnv(
+  moduleOrProject: ModuleOrProject,
   newCondaEnvInfo: NewCondaEnvRequest,
-  existingSdks: List<Sdk>,
-  project: Project,
-): PyResult<Sdk> {
+  workingDirectory: Path,
+): PyResult<PythonInterpreter> {
   PyCondaEnv.createEnv(this, newCondaEnvInfo).getOr { return it }
   val sdk = createCondaSdkFromExistingEnvironment(
+    moduleOrProject = moduleOrProject,
     condaIdentity = newCondaEnvInfo.toIdentity(),
-    existingSdks = existingSdks,
-    project = project,
+    workingDirectory = workingDirectory,
   ).getOr { return it }
   if (targetConfig == null) {
-    saveLocalPythonCondaPath(Path.of(this@createCondaSdkAlongWithNewEnv.fullCondaPathOnTarget))
+    savePythonCondaPath(Path.of(this@createCondaSdkAlongWithNewEnv.fullCondaPathOnTarget))
   }
 
   return PyResult.success(sdk)
@@ -152,112 +120,4 @@ private fun NewCondaEnvRequest.toIdentity(): PyCondaEnvIdentity =
     is NewCondaEnvRequest.EmptyNamedEnv, is NewCondaEnvRequest.LocalEnvByLocalEnvironmentFile -> PyCondaEnvIdentity.NamedEnv(envName)
     is NewCondaEnvRequest.EmptyUnnamedEnv -> PyCondaEnvIdentity.UnnamedEnv(envPath = envName, isBase = false)
   }
-
-/**
- * Detects conda binary in well-known locations on the local machine.
- */
-suspend fun suggestCondaPath(filter: (FullPathOnTarget) -> Boolean = { true }): FullPathOnTarget? {
-  return suggestCondaPath(TargetEnvironmentRequestCommandExecutor(LocalTargetEnvironmentRequest()), filter)
-}
-
-/**
- * Detects conda binary in well-known locations on target
- */
-internal suspend fun suggestCondaPath(
-  targetCommandExecutor: TargetCommandExecutor,
-  filter: (FullPathOnTarget) -> Boolean = { true },
-): FullPathOnTarget? {
-  val targetPlatform = withContext(Dispatchers.IO) {
-    targetCommandExecutor.targetPlatform.await()
-  }
-  var possiblePaths: Array<FullPathOnTarget> = when (targetPlatform.platform) {
-    Platform.UNIX -> arrayOf(
-      "~/anaconda3/bin/conda",
-      "~/miniconda3/bin/conda",
-      "/usr/local/bin/conda",
-      "~/opt/miniconda3/condabin/conda",
-      "~/opt/anaconda3/condabin/conda",
-      "/opt/miniconda3/condabin/conda",
-      "/opt/conda/bin/conda",
-      "/opt/anaconda3/condabin/conda",
-      "/opt/homebrew/anaconda3/bin/conda",
-    )
-    Platform.WINDOWS -> arrayOf(
-      "%ALLUSERSPROFILE%\\Anaconda3\\condabin\\conda.bat",
-      "%ALLUSERSPROFILE%\\Miniconda3\\condabin\\conda.bat",
-      "%USERPROFILE%\\Anaconda3\\condabin\\conda.bat",
-      "%USERPROFILE%\\Miniconda3\\condabin\\conda.bat",
-    )
-  }
-  // If conda is local then store path
-  if (targetCommandExecutor.isLocalMachineExecutor) {
-    loadLocalPythonCondaPath()?.let {
-      possiblePaths = arrayOf(it.pathString) + possiblePaths
-    }
-  }
-  return possiblePaths.firstNotNullOfOrNull { targetCommandExecutor.getExpandedPathIfExecutable(it)?.takeIf { filter(it) } }
-}
-
-private val TargetCommandExecutor.isLocalMachineExecutor: Boolean
-  get() = this is TargetEnvironmentRequestCommandExecutor && request is LocalTargetEnvironmentRequest
-
-private fun TargetCommandExecutor.executeShellCommand(command: String): CompletableFuture<ProcessOutput> =
-  targetPlatform
-    .thenApply { targetPlatform -> command.asCommandInShell(targetPlatform) }
-    .thenCompose { commandInShell -> execute(commandInShell) }
-
-private fun String.asCommandInShell(targetPlatform: TargetPlatform): List<String> =
-  if (targetPlatform.platform == Platform.WINDOWS) listOf("cmd.exe", "/c", this)
-  else listOf("sh", "-c", this)
-
-/**
- * If [file] is executable returns it in expanded (env vars resolved) manner.
- */
-private suspend fun TargetCommandExecutor.getExpandedPathIfExecutable(file: FullPathOnTarget): FullPathOnTarget? = withContext(
-  Dispatchers.IO) {
-  if (isLocalMachineExecutor) {
-    val expandedPath = expandPathLocally(file)
-    return@withContext if (Path.of(expandedPath).isExecutable()) expandedPath else null
-  }
-  else {
-    val expandedPath = executeShellCommand("echo $file").thenApply(ProcessOutput::getStdout).thenApply(String::trim).await()
-    // TODO: Should we test with browsable target as well?
-
-    if (targetPlatform.await().platform == Platform.WINDOWS) {
-      logger<TargetCommandExecutor>().warn("Remote windows target not supported")
-      return@withContext null
-    }
-    return@withContext if (executeShellCommand("test -x $expandedPath").await().exitCode == 0) expandedPath
-    else null
-  }
-}
-
-@ApiStatus.Internal
-interface TargetCommandExecutor {
-  val targetPlatform: CompletableFuture<TargetPlatform>
-  fun execute(command: List<String>): CompletableFuture<ProcessOutput>
-
-  /**
-   * Command will be executed on local machine
-   */
-  val local: Boolean
-}
-
-@ApiStatus.Internal
-class TargetEnvironmentRequestCommandExecutor(internal val request: TargetEnvironmentRequest) : TargetCommandExecutor {
-  override val targetPlatform: CompletableFuture<TargetPlatform> = CompletableFuture.completedFuture(request.targetPlatform)
-  override val local: Boolean = request is LocalTargetEnvironmentRequest
-  override fun execute(command: List<String>): CompletableFuture<ProcessOutput> {
-    val commandLineBuilder = TargetedCommandLineBuilder(request)
-    commandLineBuilder.setExePath(command.first())
-    commandLineBuilder.addParameters(command.subList(fromIndex = 1, toIndex = command.size))
-    val process = request.prepareEnvironment(TargetProgressIndicator.EMPTY).createProcess(commandLineBuilder.build())
-    return CompletableFuture.supplyAsync({ process.captureProcessOutput(command) }, ProcessIOExecutorService.INSTANCE)
-  }
-}
-
-private fun Process.captureProcessOutput(commandLine: List<String>): ProcessOutput {
-  val commandLineString = commandLine.joinToString(separator = " ")
-  return CapturingProcessHandler(this, Charsets.UTF_8, commandLineString).runProcess()
-}
 

@@ -16,15 +16,12 @@
  */
 package com.intellij.diagnostic.report
 
-internal enum class MemoryReportReason {
+import org.jetbrains.annotations.ApiStatus
+
+@ApiStatus.Internal
+enum class MemoryReportReason {
   None,
-  UserInvoked,
   InternalUserInvoked,
   FrequentLowMemoryNotification,
-  LowMemory,
-  OutOfMemory;
-
-  fun isUserInvoked(): Boolean {
-    return this == UserInvoked || this == InternalUserInvoked
-  }
+  OutOfMemory
 }

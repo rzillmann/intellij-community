@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.documentation.doctest
 
 import com.intellij.formatting.Block
@@ -11,7 +12,7 @@ import com.intellij.psi.formatter.common.AbstractBlock
 
 class PyDocstringFormattingModelBuilder : CustomFormattingModelBuilder {
   override fun isEngagedToFormat(context: PsiElement): Boolean =
-    context.containingFile?.language == PyDocstringLanguageDialect.getInstance()
+    context.containingFile?.language == PyDoctestLanguageDialect.getInstance()
 
   override fun createModel(formattingContext: FormattingContext): FormattingModel {
     return DocumentBasedFormattingModel(PyDocstringBlock(formattingContext),

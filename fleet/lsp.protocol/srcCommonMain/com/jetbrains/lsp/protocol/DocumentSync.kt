@@ -52,7 +52,7 @@ data class TextDocumentSyncOptions(
      * Open and close notifications are sent to the server. If omitted open
      * close notifications should not be sent.
      */
-    val openClose: Boolean?,
+    val openClose: Boolean? = null,
 
     /**
      * Change notifications are sent to the server. See
@@ -60,31 +60,32 @@ data class TextDocumentSyncOptions(
      * TextDocumentSyncKind.Incremental. If omitted it defaults to
      * TextDocumentSyncKind.None.
      */
-    val change: TextDocumentSyncKind?,
+    val change: TextDocumentSyncKind? = null,
 
     /**
      * If present will save notifications are sent to the server. If omitted
      * the notification should not be sent.
      */
-    val willSave: Boolean?,
+    val willSave: Boolean? = null,
 
     /**
      * If present will save wait until requests are sent to the server. If
      * omitted the request should not be sent.
      */
-    val willSaveWaitUntil: Boolean?,
+    val willSaveWaitUntil: Boolean? = null,
 
     /**
      * If present save notifications are sent to the server. If omitted the
      * notification should not be sent.
      */
-    val save: OrBoolean<SaveOptions>?,
+    val save: OrBoolean<SaveOptions>? = null,
 ) : TextDocumentSync
 
 class TextDocumentSyncKindSerializer : EnumAsIntSerializer<TextDocumentSyncKind>(
     serialName = "TextDocumentSyncKind",
     serialize = TextDocumentSyncKind::value,
-    deserialize = { TextDocumentSyncKind.entries[it] },
+    deserialize = { TextDocumentSyncKind.entries.getOrNull(it) },
+    fallback = TextDocumentSyncKind.Full,
 )
 
 @Serializable(TextDocumentSyncKindSerializer::class)
@@ -138,13 +139,13 @@ data class TextDocumentContentChangeEvent(
     /**
      * The range of the document that changed.
      */
-    val range: Range?,
+    val range: Range? = null,
     /**
      * The optional length of the range that got replaced.
      *
      * @deprecated use range instead.
      */
-    val rangeLength: Int?,
+    val rangeLength: Int? = null,
     /**
      * The new text for the provided range.
      * if range is absent, it's the new text of the document.
@@ -171,7 +172,8 @@ data class WillSaveTextDocumentParams(
 class TextDocumentSaveReasonSerializer : EnumAsIntSerializer<TextDocumentSaveReason>(
     serialName = "TextDocumentSaveReason",
     serialize = TextDocumentSaveReason::code,
-    deserialize = { TextDocumentSaveReason.entries[it - 1] },
+    deserialize = { TextDocumentSaveReason.entries.getOrNull(it - 1) },
+    fallback = TextDocumentSaveReason.Manual,
 )
 
 /**
@@ -219,6 +221,9 @@ object DocumentSync {
 
     val DidChange: NotificationType<DidChangeTextDocumentParams> =
         NotificationType("textDocument/didChange", DidChangeTextDocumentParams.serializer())
+
+    val WillSave: NotificationType<WillSaveTextDocumentParams> =
+        NotificationType("textDocument/willSave", WillSaveTextDocumentParams.serializer())
 
     val WillSaveWaitUntil: RequestType<WillSaveTextDocumentParams, List<TextEdit>, Unit> =
         RequestType(

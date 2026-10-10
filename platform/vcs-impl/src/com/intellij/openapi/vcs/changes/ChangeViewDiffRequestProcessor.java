@@ -1,10 +1,9 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.vcs.changes;
 
 import com.intellij.diff.chains.DiffRequestProducer;
 import com.intellij.diff.contents.DiffContent;
 import com.intellij.diff.contents.FileContent;
-import com.intellij.diff.impl.CacheDiffRequestProcessor;
 import com.intellij.diff.requests.ContentDiffRequest;
 import com.intellij.diff.requests.DiffRequest;
 import com.intellij.diff.requests.ErrorDiffRequest;
@@ -22,11 +21,12 @@ import com.intellij.openapi.util.UserDataHolder;
 import com.intellij.openapi.vcs.FilePath;
 import com.intellij.openapi.vcs.FileStatus;
 import com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer;
+import com.intellij.openapi.vcs.changes.actions.diff.GoToChangePopupController;
 import com.intellij.openapi.vcs.changes.actions.diff.PresentableGoToChangePopupAction;
 import com.intellij.openapi.vcs.changes.actions.diff.UnversionedDiffRequestProducer;
 import com.intellij.openapi.vcs.changes.ui.ChangesBrowserNode;
 import com.intellij.openapi.vcs.changes.ui.PresentableChange;
-import com.intellij.platform.vcs.impl.shared.changes.DiffPreviewUpdateProcessor;
+import com.intellij.platform.vcs.impl.shared.changes.UpdatableMultipleChangesDiffRequestProcessor;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.JBIterable;
@@ -36,17 +36,17 @@ import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.function.Supplier;
 
-public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestProcessor.Simple
-  implements DiffPreviewUpdateProcessor, DiffRequestProcessorWithProducers {
+import static com.intellij.platform.vcs.changes.ChangesUtil.MANY_CHANGES_THRESHOLD;
+import static com.intellij.platform.vcs.changes.ChangesUtil.isScopeNavigationToGroupEnabled;
 
-  private static final int MANY_CHANGES_THRESHOLD = 10000;
+public abstract class ChangeViewDiffRequestProcessor extends UpdatableMultipleChangesDiffRequestProcessor {
 
-  private @Nullable Wrapper myCurrentChange;
+  private volatile @Nullable Wrapper myCurrentChange;
 
   public ChangeViewDiffRequestProcessor(@NotNull Project project, @NotNull String place) {
     super(project, place);
@@ -56,40 +56,22 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
   // Abstract
   //
 
-  @Override
-  public ListSelection<? extends DiffRequestProducer> collectDiffProducers(boolean selectedOnly) {
-    Project project = getProject();
-    Wrapper change = getCurrentChange();
-    List<? extends Wrapper> changes = ContainerUtil.newArrayList(selectedOnly ? iterateSelectedChanges() : iterateAllChanges());
-    return ListSelection.create(changes, change)
-      .withExplicitSelection(selectedOnly)
-      .map(wrapper -> wrapper.createProducer(project));
+  protected @NotNull Iterable<? extends Wrapper> iterateSelectedChanges() {
+    throw new UnsupportedOperationException();
   }
 
-  /**
-   * @deprecated Use {@link #iterateSelectedChanges()}
-   */
-  @Deprecated(forRemoval = true)
-  @ApiStatus.OverrideOnly
-  public @NotNull Stream<? extends Wrapper> getSelectedChanges() {
+  protected @NotNull Iterable<? extends Wrapper> iterateAllChanges() {
     throw new UnsupportedOperationException();
   }
 
   /**
-   * @deprecated Use {@link #iterateAllChanges()}
+   * Changes that belong to the same group (e.g. changelist) as the given change.
+   * Used to scope the diff file counter / "Go to change" popup to the current change's group.
+   * Defaults to all changes; overridden where the tree exposes grouping (e.g. changelists).
    */
-  @Deprecated(forRemoval = true)
-  @ApiStatus.OverrideOnly
-  public @NotNull Stream<? extends Wrapper> getAllChanges() {
-    throw new UnsupportedOperationException();
-  }
-
-  public @NotNull Iterable<? extends Wrapper> iterateSelectedChanges() {
-    return JBIterable.from(getSelectedChanges().collect(Collectors.toList()));
-  }
-
-  public @NotNull Iterable<? extends Wrapper> iterateAllChanges() {
-    return JBIterable.from(getAllChanges().collect(Collectors.toList()));
+  @ApiStatus.Internal
+  protected @NotNull Iterable<? extends Wrapper> iterateChangesInSameGroup(@NotNull Wrapper change) {
+    return iterateAllChanges();
   }
 
   /**
@@ -119,7 +101,8 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
 
   @Override
   protected DiffRequestProducer getCurrentRequestProvider() {
-    return myCurrentChange != null ? myCurrentChange.createProducer(getProject()) : null;
+    Wrapper currentChange = myCurrentChange;
+    return currentChange != null ? currentChange.createProducer(getProject()) : null;
   }
 
   @Override
@@ -128,7 +111,7 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     return isRequestValid(request) ? request : null;
   }
 
-  private static boolean isRequestValid(@Nullable DiffRequest request) {
+  static boolean isRequestValid(@Nullable DiffRequest request) {
     if (request instanceof ContentDiffRequest) {
       for (DiffContent content : ((ContentDiffRequest)request).getContents()) {
         // We compare CurrentContentRevision by their FilePath in cache map
@@ -196,16 +179,17 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     List<? extends Wrapper> selectedChanges = ContainerUtil.newArrayList(iterateSelectedChanges());
     if (selectedChanges.isEmpty() && showAllChangesForEmptySelection()) selectedChanges = ContainerUtil.newArrayList(iterateAllChanges());
 
-    Wrapper selectedChange = myCurrentChange != null ? ContainerUtil.find(selectedChanges, myCurrentChange) : null;
+    Wrapper currentChange = myCurrentChange;
+    Wrapper selectedChange = currentChange != null ? ContainerUtil.find(selectedChanges, currentChange) : null;
     if (fromModelRefresh &&
         selectedChange == null &&
-        myCurrentChange != null &&
+        currentChange != null &&
         forceKeepCurrentFileWhileFocused() &&
         getContext().isWindowFocused() &&
         getContext().isFocusedInWindow()) {
       // Do not automatically switch focused viewer
-      if (selectedChanges.size() == 1 && ContainerUtil.exists(iterateAllChanges(), it -> myCurrentChange.equals(it))) {
-        selectChange(myCurrentChange); // Restore selection if necessary
+      if (selectedChanges.size() == 1 && ContainerUtil.exists(iterateAllChanges(), it -> currentChange.equals(it))) {
+        selectChange(currentChange); // Restore selection if necessary
       }
       return;
     }
@@ -223,12 +207,14 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     setCurrentChange(selectedChange);
   }
 
-  @RequiresEdt
+  @Override
+  @CalledInAny
   public @Nullable @Nls String getCurrentChangeName() {
-    if (myCurrentChange == null) {
+    Wrapper currentChange = myCurrentChange;
+    if (currentChange == null) {
       return null;
     }
-    return myCurrentChange.getPresentableName();
+    return currentChange.getPresentableName();
   }
 
   @RequiresEdt
@@ -242,26 +228,90 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     return myCurrentChange;
   }
 
+  /**
+   * 0-based position of {@link #getCurrentChange()} among all changes, or {@code -1} if it cannot be determined:
+   * there is no current change, it is not among all changes, or there are too many changes to count.
+   */
   @Override
-  protected @Nullable AnAction createGoToChangeAction() {
-    return new MyGoToChangePopupAction();
+  @RequiresEdt
+  public int getCurrentChangeIndex() {
+    if (myCurrentChange == null) return -1;
+    List<? extends Wrapper> allChanges = toListIfNotMany(iterateAllChanges(), true);
+    return allChanges != null ? allChanges.indexOf(myCurrentChange) : -1;
   }
 
-  private class MyGoToChangePopupAction extends PresentableGoToChangePopupAction.Default<Wrapper> {
-    @Override
-    protected @NotNull ListSelection<? extends Wrapper> getChanges() {
-      List<? extends Wrapper> allChanges = ContainerUtil.newArrayList(iterateAllChanges());
+  @ApiStatus.Internal
+  @Override
+  @RequiresEdt
+  public @NotNull List<FilePath> getAllChangePaths() {
+    return ContainerUtil.map(iterateAllChanges(), Wrapper::getFilePath);
+  }
+
+  @ApiStatus.Internal
+  @Override
+  @RequiresEdt
+  public boolean showChange(@NotNull FilePath path) {
+    Wrapper change = ContainerUtil.find(iterateAllChanges(), it -> path.equals(it.getFilePath()));
+    if (change == null) return false;
+    setCurrentChange(change);
+    selectChange(change);
+    return true;
+  }
+
+  @Override
+  protected @Nullable AnAction createGoToChangeAction() {
+    Supplier<ListSelection<? extends Wrapper>> changesSupplier =
+      isScopeNavigationToGroupEnabled()
+      ? this::getGroupOrMultiSelectionListSelection
+      : this::getChanges;
+    return PresentableGoToChangePopupAction.create(changesSupplier::get, new MyGoToChangePopupController());
+  }
+
+  private @NotNull ListSelection<? extends Wrapper> getGroupOrMultiSelectionListSelection() {
+    Wrapper currentChange = getCurrentChange();
+    if (currentChange == null) {
+      return ListSelection.empty();
+    }
+    // If there is an explicit multiple selection (2+ items), scope the navigation to it.
+    List<? extends Wrapper> selectedChanges = ContainerUtil.newArrayList(iterateSelectedChanges());
+    if (selectedChanges.size() > 1) {
+      return ListSelection.create(selectedChanges, currentChange);
+    }
+    List<? extends Wrapper> groupChanges = toListIfNotMany(iterateChangesInSameGroup(currentChange), true);
+    if (groupChanges == null) {
+      return ListSelection.empty();
+    }
+    return ListSelection.create(groupChanges, currentChange);
+  }
+
+  private @NotNull ListSelection<? extends Wrapper> getChanges() {
+    List<? extends Wrapper> allChanges = toListIfNotMany(iterateAllChanges(), true);
+    if (allChanges == null) {
+      return ListSelection.empty();
+    }
+    else {
       return ListSelection.create(allChanges, getCurrentChange());
     }
+  }
 
+  private class MyGoToChangePopupController implements GoToChangePopupController<Wrapper> {
     @Override
-    protected boolean canNavigate() {
-      List<? extends Wrapper> allChanges = toListIfNotMany(iterateAllChanges(), true);
-      return allChanges == null || allChanges.size() > 1;
+    public @Nullable PresentableChange getPresentation(@NotNull Wrapper change) {
+      return change;
     }
 
     @Override
-    protected void onSelected(@NotNull Wrapper change) {
+    public @NotNull List<AnAction> createToolbarActions() {
+      return Collections.emptyList();
+    }
+
+    @Override
+    public @NotNull List<AnAction> createPopupMenuActions() {
+      return Collections.emptyList();
+    }
+
+    @Override
+    public void onSelected(@NotNull Wrapper change) {
       setCurrentChange(change);
       selectChange(change);
     }
@@ -298,8 +348,7 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     return true;
   }
 
-  @ApiStatus.Internal
-  protected @Nullable PrevNextDifferenceIterable getSelectionStrategy(boolean fromUpdate) {
+  private @Nullable PrevNextDifferenceIterable getSelectionStrategy(boolean fromUpdate) {
     if (myCurrentChange == null) return null;
 
     List<? extends Wrapper> selectedChanges = toListIfNotMany(iterateSelectedChanges(), fromUpdate);
@@ -555,7 +604,8 @@ public abstract class ChangeViewDiffRequestProcessor extends CacheDiffRequestPro
     }
 
     @Override
-    public @NotNull DiffRequest process(@NotNull UserDataHolder context, @NotNull ProgressIndicator indicator) throws ProcessCanceledException {
+    public @NotNull DiffRequest process(@NotNull UserDataHolder context, @NotNull ProgressIndicator indicator)
+      throws ProcessCanceledException {
       return myRequest;
     }
   }

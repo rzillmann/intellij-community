@@ -22,6 +22,7 @@ class InjectedFilesAnalysisPromoter : KotlinIdeInjectedFilesAnalysisPromoter {
  * For analysis to be performed, [InjectedFilesAnalysisPromoter] should be registered.
  */
 abstract class AbstractK2IntentionInInjectionTest : AbstractK2IntentionTest() {
+
     private fun <T : KotlinIdeInjectedFilesAnalysisPromoter> registerExtensionPoint(
         provider: T,
         testRootDisposable: Disposable

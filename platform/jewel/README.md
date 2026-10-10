@@ -1,37 +1,50 @@
-[![JetBrains incubator](https://img.shields.io/badge/JetBrains-incubator-yellow?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGhlaWdodD0iMzIuMDAwMDEiIHZpZXdCb3g9IjAgMCAzMiAzMi4wMDAwMSIgd2lkdGg9IjMyIj48c2NyaXB0IHhtbG5zPSIiLz48cGF0aCBkPSJtMCAwaDMydjMyLjAwMDAxaC0zMnoiLz48cGF0aCBkPSJtNCAyNi4wMDAwMWgxMnYyaC0xMnoiIGZpbGw9IiNmZmYiLz48L3N2Zz4=)](https://github.com/JetBrains#jetbrains-on-github) [![CI checks](https://img.shields.io/github/actions/workflow/status/JetBrains/jewel/build.yml?logo=github)](https://github.com/JetBrains/jewel/actions/workflows/build.yml) [![Licensed under Apache 2.0](https://img.shields.io/github/license/JetBrains/jewel?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRiIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS13aWR0aD0iMiIgZD0ibTMgNiAzIDFtMCAwLTMgOWE1LjAwMiA1LjAwMiAwIDAgMCA2LjAwMSAwTTYgN2wzIDlNNiA3bDYtMm02IDIgMy0xbS0zIDEtMyA5YTUuMDAyIDUuMDAyIDAgMCAwIDYuMDAxIDBNMTggN2wzIDltLTMtOS02LTJtMC0ydjJtMCAxNlY1bTAgMTZIOW0zIDBoMyIvPjwvc3ZnPg==)](https://github.com/JetBrains/jewel/blob/main/LICENSE) [![Latest release](https://img.shields.io/github/v/release/JetBrains/jewel?include_prereleases&label=Latest%20Release&logo=github)](https://github.com/JetBrains/jewel/releases/latest) ![Compose for Desktop version](https://img.shields.io/badge/Compose%20for%20Desktop-1.6.0-dev1369?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB2aWV3Qm94PSIwIDAgNjcgNzQiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI%2BPHBhdGggZmlsbC1ydWxlPSJldmVub2RkIiBjbGlwLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik0zNS45OTkgMi42NjNhNS4wMSA1LjAxIDAgMCAwLTQuOTk4IDBsLTI2LjUgMTUuMjUzYTQuOTk0IDQuOTk0IDAgMCAwLTEuMTk4Ljk2MmwxMS4xMDggNi4zNjZjLjI2OC0uMjkuNTgtLjU0LjkzMS0uNzQ0bDE2LjE1Ni05LjM0MmE0IDQgMCAwIDEgNC4wMDQgMEw1MS42NTcgMjQuNWMuMzUxLjIwMy42NjQuNDU1LjkzMi43NDRsMTEuMTA4LTYuMzY2YTQuOTkxIDQuOTkxIDAgMCAwLTEuMTk4LS45NjJsLTI2LjUtMTUuMjUzWm0yOC43MjMgMTcuOTMzLTExLjE4MyA2LjQwOGMuMDc2LjMxLjExNi42MzIuMTE2Ljk1OXYxNy43OTRhNCA0IDAgMCAxLTEuOTU4IDMuNDRsLTE2LjIzNSA5LjYzOGEzLjk5OCAzLjk5OCAwIDAgMS0uOTYyLjQxMnYxMi42M2E1LjAwNSA1LjAwNSAwIDAgMCAxLjQyOC0uNTY5bDI2LjYyLTE1LjczQTQuOTg2IDQuOTg2IDAgMCAwIDY1IDUxLjI4NFYyMi4yMzdjMC0uNTY3LS4wOTctMS4xMi0uMjc4LTEuNjRaTTIgMjIuMjM3YzAtLjU2Ny4wOTctMS4xMi4yNzgtMS42NGwxMS4xODMgNi40MDdjLS4wNzYuMzEtLjExNi42MzItLjExNi45NTl2MTguNjMzYTQgNCAwIDAgMCAyLjA4IDMuNTA5bDE2LjA3NCA4LjhjLjMyLjE3NC42NTYuMzAyIDEuMDAxLjM4NHYxMi42MzhhNS4wMDUgNS4wMDUgMCAwIDEtMS41MTctLjUzM0w0LjYwMyA1Ny4wMkE0Ljk4NyA0Ljk4NyAwIDAgMSAyIDUyLjY0MlYyMi4yMzdaTTMwLjAwMi45MzVhNy4wMTQgNy4wMTQgMCAwIDEgNi45OTYgMGwyNi41IDE1LjI1M0E2Ljk4IDYuOTggMCAwIDEgNjcgMjIuMjM4djI5LjA0N2E2Ljk4IDYuOTggMCAwIDEtMy40MzMgNi4wMDlsLTI2LjYyIDE1LjczMWE3LjAxNCA3LjAxNCAwIDAgMS02LjkyMy4xMkwzLjY0NCA1OC43NzFBNi45ODEgNi45ODEgMCAwIDEgMCA1Mi42NDFWMjIuMjM4YTYuOTggNi45OCAwIDAgMSAzLjUwMi02LjA1TDMwLjAwMi45MzZabS04LjYwNCAyNy41NTIgMTAuNTgyLTYuMTFjLjk0LS41NDIgMi4xLS41NDIgMy4wNCAwbDEwLjU4MiA2LjExYTIuOTk2IDIuOTk2IDAgMCAxIDEuNTAzIDIuNTkzdjExLjY1M2MwIDEuMDU2LS41NiAyLjAzNC0xLjQ3MyAyLjU3NmwtMTAuNjQzIDYuMzA4YTMuMDQ0IDMuMDQ0IDAgMCAxLTMuMDA5LjA1MmwtMTAuNTItNS43NWEyLjk5NiAyLjk5NiAwIDAgMS0xLjU2NS0yLjYyN1YzMS4wOGMwLTEuMDY4LjU3My0yLjA1NiAxLjUwMy0yLjU5M1oiIGZpbGw9IiNmZmYiLz48L3N2Zz4%3D)
+[![JetBrains incubator](https://img.shields.io/badge/JetBrains-incubator-yellow?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGhlaWdodD0iMzIuMDAwMDEiIHZpZXdCb3g9IjAgMCAzMiAzMi4wMDAwMSIgd2lkdGg9IjMyIj48c2NyaXB0IHhtbG5zPSIiLz48cGF0aCBkPSJtMCAwaDMydjMyLjAwMDAxaC0zMnoiLz48cGF0aCBkPSJtNCAyNi4wMDAwMWgxMnYyaC0xMnoiIGZpbGw9IiNmZmYiLz48L3N2Zz4=)](https://github.com/JetBrains#jetbrains-on-github)
+[![Licensed under Apache 2.0](https://img.shields.io/github/license/JetBrains/jewel?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRiIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS13aWR0aD0iMiIgZD0ibTMgNiAzIDFtMCAwLTMgOWE1LjAwMiA1LjAwMiAwIDAgMCA2LjAwMSAwTTYgN2wzIDlNNiA3bDYtMm02IDIgMy0xbS0zIDEtMyA5YTUuMDAyIDUuMDAyIDAgMCAwIDYuMDAxIDBNMTggN2wzIDltLTMtOS02LTJtMC0ydjJtMCAxNlY1bTAgMTZIOW0zIDBoMyIvPjwvc3ZnPg==)](https://github.com/JetBrains/intellij-community/blob/master/LICENSE.txt)
+[![Latest release](https://img.shields.io/maven-central/v/org.jetbrains.jewel/jewel-int-ui-standalone?label=Latest%20release&color=orange)](RELEASE%20NOTES.md)
 
-# Jewel: a Compose for Desktop theme
+# Jewel: a Compose Multiplatform desktop theme
 
 <img alt="Jewel logo" src="art/jewel-logo.svg" width="20%"/>
 
-Jewel aims at recreating the IntelliJ Platform's _New UI_ Swing Look and Feel in Compose for Desktop, providing a
-desktop-optimized theme and set of components.
+Jewel aims at recreating the IntelliJ Platform's _New UI_ Swing Look and Feel in Compose Multiplatform for desktop,
+providing a desktop-optimized theme and set of components.
+
+**Website: [jewel-ui.dev](https://jewel-ui.dev)**
 
 ---
 
+> [!IMPORTANT]
+>
+> Jewel is below 1.0 and still in active development, but that does not mean anything can move at any time.
+> What you can rely on:
+>
+> * **Stable APIs** — binary compatibility is guaranteed. Code compiled against a stable API keeps working
+>   across releases.
+> * **Experimental APIs** — kept binary-compatible wherever we can, but with no hard promise. They are
+>   annotated, so you always know which side of the line you are on.
+> * **Deprecated APIs** — typically removed after about two major IntelliJ Platform bumps, with a migration
+>   guide in the [release notes](RELEASE%20NOTES.md).
+> * **Source compatibility** — best effort, and mainly guaranteed for named-parameter usage.
+>
+> Both API surfaces are tracked per release, and an unintended change fails the build.
+
 > [!WARNING]
 >
-> This project is in active development, and caution is advised when considering it for production uses. You _can_ use
-> it, but you should expect APIs to change often, things to move around and/or break, and all that jazz. Binary
-> compatibility is not guaranteed across releases, and APIs are still in flux and subject to change.
->
-> Writing 3rd party IntelliJ Plugins in Compose for Desktop is currently **not officially supported** by the IntelliJ
+> Writing 3rd party IntelliJ Plugins in Compose Multiplatform is currently **not officially supported** by the IntelliJ
 > Platform. It should work, but your mileage may vary, and if things break you're on your own.
->
-> Use at your own risk!
 
-Jewel provides an implementation of the IntelliJ Platform themes that can be used in any Compose for Desktop
+Jewel provides an implementation of the IntelliJ Platform themes that can be used in any Compose Multiplatform desktop
 application. Additionally, it has a Swing LaF Bridge that only works in the IntelliJ Platform (i.e., used to create IDE
 plugins), but automatically mirrors the current Swing LaF into Compose for a native-looking, consistent UI.
 
 > [!TIP]
-> <a href="https://www.droidcon.com/2023/11/15/meet-jewelcreate-ide-plugins-in-compose/">
-> <img src="https://i.vimeocdn.com/video/1749849437-f275e0337faca5cedab742ea157abbafe5a0207d3a59db891a72b6180ce13a6c-d?mh=120" align="left" />
+> <a href="https://www.youtube.com/watch?v=2H1jMn_SGcA">
+> <img src="https://i3.ytimg.com/vi/2H1jMn_SGcA/hqdefault.jpg?" align="left" width="150" />
 > </a>
 >
-> If you want to learn more about Jewel and Compose for Desktop and why they're a great, modern solution for your
+> If you want to learn more about Jewel and Compose Multiplatform and why they're a great, modern solution for your
 > desktop
-> UI needs, check out [this talk](https://www.droidcon.com/2023/11/15/meet-jewelcreate-ide-plugins-in-compose/) by Jewel
+> UI needs, check out [this talk](https://www.youtube.com/watch?v=2H1jMn_SGcA) by Jewel
 > contributors Sebastiano and Chris.
 >
 > It covers why Compose is a viable choice, and an overview of the Jewel project, plus
@@ -41,34 +54,41 @@ plugins), but automatically mirrors the current Swing LaF into Compose for a nat
 
 ## Getting started
 
-The first thing to add is the necessary Gradle plugins, including the Compose Multiplatform plugin. You need to add a
-custom repository for it in `settings.gradle.kts`:
+Jewel can be used in two scenarios:
+
+1. A **standalone** Compose Multiplatform desktop app
+2. An **IntelliJ Platform** plugin
+
+The setup differs significantly between the two.
+
+### Standalone app
+
+Add the Compose Multiplatform repository to your `settings.gradle.kts`:
 
 ```kotlin
 pluginManagement {
     repositories {
         google()
         gradlePluginPortal()
-        maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
         mavenCentral()
     }
 }
 ```
 
-Then, in your app's `build.gradle.kts`:
+Then add the necessary plugins in your `build.gradle.kts`:
 
 ```kotlin
 plugins {
     // MUST align with the Kotlin and Compose dependencies in Jewel
-    kotlin("jvm") version "..."
-    id("org.jetbrains.compose") version "..."
-}
-
-repositories {
-    maven("https://packages.jetbrains.team/maven/p/kpm/public/")
-    // Any other repositories you need (e.g., mavenCentral())
+    kotlin("jvm") version "..."                             // Kotlin version
+    id("org.jetbrains.compose") version "..."               // Compose Multiplatform version
+    id("org.jetbrains.kotlin.plugin.compose") version "..." // Kotlin version, not Compose
 }
 ```
+
+Both Compose plugins are needed. Since Kotlin 2.0 the Compose compiler ships in the Kotlin repository rather than
+with Compose Multiplatform, so `org.jetbrains.kotlin.plugin.compose` is applied separately and takes the **Kotlin**
+version, not the Compose one.
 
 > [!WARNING]
 > If you use convention plugins to configure your project you might run into issues such as
@@ -76,18 +96,16 @@ repositories {
 > plugins are only initialized once — for example, by declaring them in the root `build.gradle.kts`
 > with `apply false`, and then applying them in all the submodules that need them.
 
-To use Jewel in your app, you only need to add the relevant dependency. There are two scenarios: standalone Compose for
-Desktop app, and IntelliJ Platform plugin.
-
-If you're writing a **standalone app**, then you should depend on the latest `int-ui-standalone` artifact:
+And the dependency:
 
 ```kotlin
 dependencies {
-    // See https://github.com/JetBrains/Jewel/releases for the release notes
-    implementation("org.jetbrains.jewel:jewel-int-ui-standalone:[jewel version]")
+    // Standalone versions follow the format [jewel-version]-[ijp-build] — see the release notes for the mapping
+    // See https://github.com/JetBrains/intellij-community/blob/master/platform/jewel/RELEASE%20NOTES.md for the release notes
+    implementation("org.jetbrains.jewel:jewel-int-ui-standalone:[jewel-version]-[ijp-build]")
 
     // Optional, for custom decorated windows:
-    implementation("org.jetbrains.jewel:jewel-int-ui-decorated-window:[jewel version]")
+    implementation("org.jetbrains.jewel:jewel-decorated-window:[jewel-version]-[ijp-build]")
 
     // Do not bring in Material (we use Jewel)
     implementation(compose.desktop.currentOs) {
@@ -96,7 +114,10 @@ dependencies {
 }
 ```
 
-For an **IntelliJ Platform plugin**, then you should depend on the bundled modules in IntelliJ Platform:
+### IntelliJ Platform Plugin
+
+No additional repository or plugin setup is needed. Jewel ships bundled with the IntelliJ Platform since 251.2+.
+Just declare the bundled modules:
 
 ```kotlin
 dependencies {
@@ -137,6 +158,16 @@ your plugin, but that is not a supported scenario.
 
 The minimum supported Kotlin version is dictated by the minimum supported IntelliJ IDEA platform.
 
+### Version scheme
+
+Standalone Jewel versions follow the format `[jewel-version]-[ijp-build]`, where `[ijp-build]` is the IntelliJ Platform
+build number the artifact was compiled against. For example, `0.34.0-253.31033.149` is Jewel 0.34 targeting IJP
+build `253.31033.149`.
+
+Each entry in the [release notes](RELEASE%20NOTES.md) records the minimum supported IntelliJ Platform version and the
+Compose Multiplatform version that release was built against. The published artifacts on
+[Maven Central](https://central.sonatype.com/namespace/org.jetbrains.jewel) are the authoritative list of what exists.
+
 ## Project structure
 
 The project is split in modules:
@@ -149,12 +180,12 @@ The project is split in modules:
    * A few other primitives
 2. `ui` contains all the styled components and custom painters logic
    * `ui-tests` contains all the tests for the `ui` module
-3. `decorated-window` contains basic, unstyled functionality to have custom window decoration on the JetBrains Runtime
+3. `decorated-window` contains the custom window decoration for the JetBrains Runtime, along with its Int UI styling
 4. `int-ui` contains two modules:
-   * `int-ui-standalone` has a standalone version of the Int UI styling values that can be used in any Compose for
-     Desktop app
-   * `int-ui-decorated-window` has a standalone version of the Int UI styling values for the custom window decoration
-     that can be used in any Compose for Desktop app
+   * `int-ui-standalone` has a standalone version of the Int UI styling values that can be used in any Compose
+     Multiplatform desktop app
+   * `int-ui-decorated-window` is an older module kept only for compatibility. It carries no code of its own and
+     simply brings in `decorated-window`; new code should depend on `decorated-window` directly
 5. `ide-laf-bridge` contains the Swing LaF bridge to use in IntelliJ Platform plugins (see more below)
 6. `markdown` contains a few modules:
    * `core` the core logic for parsing and rendering Markdown documents with Jewel, using GitHub-like styling
@@ -162,7 +193,8 @@ The project is split in modules:
    * `ide-laf-bridge-styling` contains the IntelliJ Platform bridge theming for the Markdown renderer
    * `int-ui-standalone-styling` contains the standalone Int UI theming for the Markdown renderer
 7. `samples` contains the example apps, which showcase the available components:
-   * `standalone` is a regular CfD app, using the standalone theme definitions and custom window decoration. See DevKit plugin for demo inside IntelliJ IDEA plugin.
+   * `standalone` is a regular Compose Multiplatform desktop app, using the standalone theme definitions and custom
+     window decoration. See DevKit plugin for demo inside IntelliJ IDEA plugin.
    * `showcase` contains the shared component showcase code, used by both the IDE plugin and the standalone sample
 
 ## Branching strategy and IJ Platforms
@@ -186,14 +218,15 @@ as `[mainTag]-xxx`, and used to publish the artifacts for that major IJP version
 
 > [!CAUTION]
 > When you target Android Studio, you might encounter issues due to Studio shipping its own (older) version of Jewel
-> and Compose for Desktop. If you want to target Android Studio, you'll need to shadow the CfD and Jewel dependencies
+> and Compose Multiplatform. If you want to target Android Studio, you'll need to shadow the Compose Multiplatform and
+> Jewel dependencies
 > until that dependency isn't leaked on the classpath by Studio anymore. You can look at how the
 > [Package Search](https://github.com/JetBrains/package-search-intellij-plugin) plugin implements shadowing.
 
 ## Int UI Standalone theme
 
-The standalone theme can be used in any Compose for Desktop app. You use it as a normal theme, and you can customise it
-to your heart's content. By default, it matches the official Int UI specs.
+The standalone theme can be used in any Compose Multiplatform desktop app. You use it as a normal theme, and you can
+customise it to your heart's content. By default, it matches the official Int UI specs.
 
 For an example on how to set up a standalone app, you can refer to
 the [`standalone` sample](samples/standalone/build.gradle.kts).
@@ -326,7 +359,7 @@ In your holders, you can choose which implementation of `IconKey` to use:
 
 ### Painter hints
 
-Jewel has an API to influence the loading and drawing of icons, called `PainterHint`. `Icon` composables have overloads
+Jewel has an API to influence the loading and drawing of icons, called `PainterHint`. `IconDescriptor` composables have overloads
 that take zero, one or more `PainterHint`s that will be used to compute the end result that shows up on screen.
 
 `PainterHint`s can change the icon path (by adding a prefix/suffix, or changing it completely), tweak the contents of an
@@ -354,9 +387,7 @@ val indeterminateHint =
 Icon(
     key = myKey,
     contentDescription = "My icon",
-    indeterminateHint,
-    Selected(myState),
-    Stateful(myState),
+    hints = arrayOf(indeterminateHint, Selected(myState), Stateful(myState)),
 )
 ```
 
@@ -364,7 +395,7 @@ Where the `IndeterminateHint` looks like this:
 
 ```kotlin
 private object IndeterminateHint : PainterSuffixHint() {
-    override fun suffix(): String = "Indeterminate"
+    override fun PainterProviderScope.suffix(): String = "Indeterminate"
 }
 ```
 
@@ -389,6 +420,11 @@ and for bitmap icons it will try to pick the 2x variants based on the `LocalDens
 
 ## Fonts
 
+The font APIs below come from Compose Multiplatform, not from Jewel: `FontFamily` and
+`EmbeddedFontFamily` are in `androidx.compose.ui.text.font`, and `asComposeFontFamily()` is in
+`androidx.compose.ui.text.platform`. Jewel only ships the `Inter` and `JetBrainsMono` families used by
+the Int UI defaults, in `org.jetbrains.jewel.intui.standalone`.
+
 To load a system font, you can obtain it by its family name:
 
 ```kotlin
@@ -398,8 +434,6 @@ val myFamily = FontFamily("My Family")
 If you want to use a font embedded in the JetBrains Runtime, you can use the `EmbeddedFontFamily` API instead:
 
 ```kotlin
-import javax.swing.text.StyledEditorKit.FontFamilyAction
-
 // Will return null if no matching font family exists in the JBR
 val myEmbeddedFamily = EmbeddedFontFamily("Embedded family")
 
@@ -423,8 +457,8 @@ val myLabelFamily = JBFont.label().asComposeFontFamily()
 
 ## Swing interoperability
 
-As this is Compose for Desktop, you get a good degree of interoperability with Swing. To avoid glitches and z-order
-issues, you should enable the
+As this is Compose Multiplatform for desktop, you get a good degree of interoperability with Swing. To avoid glitches
+and z-order issues, you should enable the
 [experimental Swing rendering pipeline](https://blog.jetbrains.com/kotlin/2023/08/compose-multiplatform-1-5-0-release/#enhanced-swing-interop)
 before you initialize Compose content.
 
@@ -439,7 +473,7 @@ you. However, if you want to also enable it in other scenarios and in standalone
 
 ## Written with Jewel
 
-Here is a small selection of projects that use Compose for Desktop and Jewel:
+Here is a small selection of projects that use Compose Multiplatform and Jewel:
 
 * [Junie](https://jetbrains.com/junie)
 * [Journeys](https://developer.android.com/studio/preview/gemini/journeys)

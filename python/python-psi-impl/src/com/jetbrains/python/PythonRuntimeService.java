@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python;
 
 import com.intellij.lang.ASTNode;
@@ -6,6 +7,7 @@ import com.intellij.openapi.module.Module;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiPolyVariantReference;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.jetbrains.python.documentation.docstrings.DocStringFormat;
 import com.jetbrains.python.parsing.console.PythonConsoleData;
 import com.jetbrains.python.psi.LanguageLevel;
@@ -46,6 +48,7 @@ public class PythonRuntimeService {
     return null;
   }
 
+  @RequiresBackgroundThread
   public String formatDocstring(@NotNull Module module,
                                 @NotNull DocStringFormat format,
                                 @NotNull String input,

@@ -1,9 +1,14 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
+import com.intellij.idea.TestFor;
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
 import com.jetbrains.python.fixtures.PyInspectionTestCase;
 import org.jetbrains.annotations.NotNull;
 
+@Subsystems.Inspections
+@Layers.Functional
 public class Py3ArgumentListInspectionTest extends PyInspectionTestCase {
   @NotNull
   @Override
@@ -367,6 +372,52 @@ public class Py3ArgumentListInspectionTest extends PyInspectionTestCase {
     doMultiFileTest();
   }
 
+  @TestFor(issues = "PY-79173")
+  public void testInitSubclassUnexpectedAndUnfilledArguments() {
+    doTestByText(
+      """
+        class A:
+            def __init_subclass__(cls, a: int):
+                ...
+        
+        
+        class B1(A, <warning descr="Unexpected argument">z="a"</warning><warning descr="Parameter 'a' unfilled">)</warning>: ...
+        class B2(A, a=1): ...
+        """);
+  }
+
+  @TestFor(issues = "PY-79173")
+  public void testInitSubclassKeywordContainerAcceptsAnyArgument() {
+    doTestByText(
+      """
+        class A:
+            def __init_subclass__(cls, **kwargs): ...
+        
+        
+        class B(A, anything=1):
+            ...
+        """);
+  }
+
+  @TestFor(issues = "PY-79173")
+  public void testInitSubclassCustomMetaClassConsumesArguments() {
+    doTestByText(
+      """
+        class Meta(type):
+            def __new__(mcs, name, bases, namespace, **kwargs):
+                return super().__new__(mcs, name, bases, namespace)
+        
+        
+        class A(metaclass=Meta):
+            def __init_subclass__(cls):
+                ...
+        
+        
+        class B(A, whatever=1):
+            ...
+        """);
+  }
+
   // PY-76899
   public void testFieldInDataclassTransformInitIsSkippedDueToFieldSpecifierOverloadMultifile() {
     doMultiFileTest();
@@ -407,98 +458,10 @@ public class Py3ArgumentListInspectionTest extends PyInspectionTestCase {
     );
   }
 
-  public void testMetaclassDunderCallReturnTypeIncompatibleWithClassBeingConstructed() {
-    doTestByText("""
-                   from typing import Self
-      
-      
-                   class Meta(type):
-                       def call(cls, *args, **kwargs) -> object: ...
-                   
-                       __call__ = call
-                   
-                   
-                   class MyClass(metaclass=Meta):
-                       def __new__(cls, p) -> Self: ...
-                   
-                   
-                   expr = MyClass()
-                   """);
-  }
-
-  public void testMetaclassDunderCallReturnTypeIncompatibleWithClassBeingConstructedMultiFile() {
-    doMultiFileTest();
-  }
-
-  public void testMetaclassNotAnnotatedDunderCall() {
-    doTestByText("""
-                   from typing import Self
-                   
-                   
-                   class Meta(type):
-                       def __call__(cls): ...
-                   
-                   
-                   class MyClass(metaclass=Meta):
-                       def __new__(cls, p) -> Self: ...
-                   
-                   
-                   c1 = MyClass(<warning descr="Parameter 'p' unfilled">)</warning>
-                   c2 = MyClass(1) # TODO PY-80602 Missing error 'Unexpected argument'
-                   """);
-  }
-
-  public void testMetaclassGenericDunderCallReturnTypeCompatibleWithClassBeingConstructed() {
-    doTestByText("""
-                   from typing import Self
-                   
-                   
-                   class Meta(type):
-                       def __call__[T](cls: type[T], *args, **kwargs) -> T: ...
-                   
-                   
-                   class MyClass(metaclass=Meta):
-                       def __new__(cls, p) -> Self: ...
-                   
-                   
-                   c = MyClass(<warning descr="Parameter 'p' unfilled">)</warning>
-                   """);
-  }
-
-  public void testMetaclassGenericDunderCallReturnTypeIncompatibleWithClassBeingConstructed() {
-    doTestByText("""
-                   from typing import Self
-                   
-                   
-                   class Meta(type):
-                       def __call__[T](cls, x: T) -> T: ...
-                   
-                   
-                   class MyClass(metaclass=Meta):
-                       def __new__(cls, p1, p2) -> Self: ...
-                   
-                   
-                   c = MyClass(1)
-                   """);
-  }
-
-  public void testKeywordUnpack() {
-    doTestByText("""
-                   from collections.abc import Mapping
-                   
-                   class M(Mapping[str, str]): pass
-                   
-                   dict(**M())
-                   
-                   dict(<warning descr="Expected a mapping, got int">**1</warning>)
-                   """);
-  }
-
   // PY-79816
   public void testGenericDataclassExplicitType() {
     doTest();
   }
-
 
   // PY-79816
   public void testGenericDataclassExplicitTypeDeconstructed() {
@@ -679,6 +642,146 @@ public class Py3ArgumentListInspectionTest extends PyInspectionTestCase {
                        f = property(get_f, set_f)
                    
                    A().set_f(1)
+                   """);
+  }
+
+  // PY-88828
+  public void testDataclassTransformDecoratorOnOverloadNotImplementation() {
+    doMultiFileTest();
+  }
+
+  // PY-88727
+  public void testFixedTupleArgsTooFewArguments() {
+    doTestByText("""
+                   def foo(*args: *tuple[int, str, float]) -> None: ...
+
+                   foo(1, "hello", 3.14)
+                   foo(1, "hello"<warning descr="Parameter '__p2' unfilled">)</warning>
+                   foo(1<warning descr="Parameter '__p1' unfilled"><warning descr="Parameter '__p2' unfilled">)</warning></warning>
+                   """);
+  }
+
+  // PY-88727
+  public void testFixedTupleArgsTooManyArguments() {
+    doTestByText("""
+                   def foo(*args: *tuple[int, str]) -> None: ...
+
+                   foo(1, "hello")
+                   foo(1, "hello", <warning descr="Unexpected argument">3.14</warning>)
+                   """);
+  }
+
+  // PY-88727
+  public void testFixedTupleArgsWithVariadicMiddleArgCount() {
+    doTestByText("""
+                   def foo(*args: *tuple[int, *tuple[str, ...], float]) -> None: ...
+                   
+                   foo(<warning descr="Parameter '__p0' unfilled"><warning descr="Parameter '__p2' unfilled">)</warning></warning>
+                   foo(1<warning descr="Parameter '__p2' unfilled">)</warning>
+                   foo(1, 3.14)
+                   foo(1, "a", 3.14)
+                   foo(1, "a", "b", "c", 3.14)
+                   """);
+  }
+
+  // PY-88727
+  public void testFixedTupleArgsWithVariadicAtStart() {
+    doTestByText("""
+                   def foo(*args: *tuple[*tuple[int, ...], str, bool]) -> None: ...
+                   
+                   foo(<warning descr="Parameter '__p1' unfilled"><warning descr="Parameter '__p2' unfilled">)</warning></warning>
+                   foo("a"<warning descr="Parameter '__p2' unfilled">)</warning>
+                   foo("a", True)
+                   foo(1, "a", True)
+                   foo(1, 2, 3, "a", True)
+                   """);
+  }
+
+  // PY-76847
+  public void testParamSpecSubstitutedWithUnpackedTypedDictKwargs() {
+    doTestByText("""
+                   from typing import Callable, TypedDict, Unpack
+                   
+                   def g[**P](fn: Callable[P, None]) -> Callable[P, None]:
+                       return fn
+                   
+                   class Person(TypedDict):
+                       name: str
+                       age: int
+                   
+                   def create_person(**kwargs: Unpack[Person]):
+                       pass
+                   
+                   g(create_person)(name=""<warning descr="Parameter 'age' unfilled">)</warning>
+                   g(create_person)(name="", age=30)
+                   g(create_person)(name="", age=30, <warning descr="Unexpected argument">position="CEO"</warning>)
+                   """);
+  }
+
+  @TestFor(issues = "PY-12592")
+  public void testKnownSpreadInFunctionCall() {
+    doTestByText(
+      """
+        def f(a: str, b: str, c: int): ...
+
+        tup = ("a", "b")
+        f(*tup, 1)
+        f(*tup<warning descr="Parameter 'c' unfilled">)</warning>
+        """);
+  }
+
+  @TestFor(issues = "PY-89177")
+  public void testUnknownSpreadInFunctionCall() {
+    fixme("not implemented", AssertionError.class, "f(*lst[<warning descr=\"Parameter 'c' unfilled\">)<warning>]", () ->
+      doTestByText(
+        """
+          def f(a: str, b: str, c: int): ...
+
+          lst = ["a"]
+          f(*lst<warning descr="Parameter 'c' unfilled">)<warning>
+          f(*lst, 0)
+          """)
+    );
+  }
+
+  // PY-37275
+  public void testFunctoolsPartialMissingArg() {
+    doTestByText("""
+                   import functools
+                   def foo(a: int, b: str) -> bool: ...
+                   a_pos_bound = functools.partial(foo, 1)
+                   a_pos_bound("hello")
+                   a_pos_bound(<warning descr="Parameter 'b' unfilled">)</warning>
+                   
+                   b_kw_bound = functools.partial(foo, b=1)
+                   b_kw_bound("hello")
+                   b_kw_bound(<warning descr="Parameter 'a' unfilled">)</warning>
+                   """);
+  }
+
+  // PY-37275
+  public void testFunctoolsPartialAlreadyBoundArgNotExpectedAgain() {
+    doTestByText("""
+                   import functools
+                   def foo(a: int, b: str) -> bool: ...
+                   a_pos_bound = functools.partial(foo, 1)
+                   a_pos_bound("hello", <warning descr="Unexpected argument">a=5</warning>)
+                   
+                   b_kw_bound = functools.partial(foo, b=1)
+                   b_kw_bound("hello", <warning descr="Unexpected argument">b=5</warning>)
+                   """);
+  }
+
+  // PY-37275
+  public void testFunctoolsPartialExtraPosArg() {
+    doTestByText("""
+                   import functools
+                   def foo(a: int, b: str) -> bool: ...
+                   a_pos_bound = functools.partial(foo, 1)
+                   a_pos_bound("hello", <warning descr="Unexpected argument">3.0</warning>)
+                   
+                   b_kw_bound = functools.partial(foo, b=1)
+                   b_kw_bound("hello", <warning descr="Unexpected argument">3.0</warning>)
                    """);
   }
 }

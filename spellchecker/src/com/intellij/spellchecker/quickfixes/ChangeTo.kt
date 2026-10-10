@@ -26,6 +26,7 @@ import com.intellij.spellchecker.statistics.SpellcheckerRateTracker
 import com.intellij.spellchecker.util.SpellCheckerBundle
 import com.intellij.util.concurrency.ThreadingAssertions
 
+@Deprecated("Non-code like text constructs should be spellchecked via text level. See `SpellcheckingStrategy#useTextLevelSpellchecking()`")
 internal class ChangeTo @JvmOverloads constructor(
   typo: String,
   element: PsiElement,
@@ -50,7 +51,7 @@ internal class ChangeTo @JvmOverloads constructor(
   private open inner class ChangeToVariantAction(
     override val index: Int,
     private val tracker: SpellcheckerRateTracker? = null,
-  ) : ChoiceVariantIntentionAction(), HighPriorityAction, EventTrackingIntentionAction {
+  ) : ChoiceVariantIntentionAction(), HighPriorityAction, DumbAware, EventTrackingIntentionAction {
 
     private var suggestion: @NlsSafe String? = null
 

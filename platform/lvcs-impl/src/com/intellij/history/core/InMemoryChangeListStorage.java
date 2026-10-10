@@ -2,45 +2,59 @@
 package com.intellij.history.core;
 
 import com.intellij.history.core.changes.ChangeSet;
-import com.intellij.util.Consumer;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import org.jetbrains.annotations.ApiStatus;
-import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.concurrent.atomic.AtomicLong;
 
 @ApiStatus.Internal
 public final class InMemoryChangeListStorage implements ChangeListStorage {
-  private int myCurrentId;
+  private final AtomicLong myCurrentId = new AtomicLong(0);
   private final List<ChangeSet> mySets = new ArrayList<>();
 
   @Override
-  public void close() {
+  public void close(boolean drop) {
   }
 
   @Override
-  public void force() {
+  public void flush() {
   }
 
   @Override
   public long nextId() {
-    return myCurrentId++;
+    return myCurrentId.incrementAndGet();
   }
 
   @Override
-  public @Nullable ChangeSetHolder readPrevious(int id, IntSet recursionGuard) {
-    if (mySets.isEmpty()) return null;
-    if (id == -1) return new ChangeSetHolder(mySets.size() - 1, mySets.get(mySets.size() - 1));
-    return id == 0 ? null : new ChangeSetHolder(id - 1, mySets.get(id - 1));
+  public @NotNull Iterator<@NotNull ChangeSet> iterate() {
+    return new Iterator<>() {
+      private int index = mySets.size() - 1;
+
+      @Override
+      public boolean hasNext() {
+        return index >= 0;
+      }
+
+      @Override
+      public ChangeSet next() {
+        if (!hasNext()) {
+          throw new NoSuchElementException();
+        }
+        return mySets.get(index--);
+      }
+    };
   }
 
   @Override
-  public void writeNextSet(ChangeSet changeSet) {
+  public void writeNextSet(@NotNull ChangeSet changeSet) {
     mySets.add(changeSet);
   }
 
   @Override
-  public void purge(long period, int intervalBetweenActivities, Consumer<? super ChangeSet> processor) {
+  public void purge(long period, long intervalBetweenActivities) {
   }
 }

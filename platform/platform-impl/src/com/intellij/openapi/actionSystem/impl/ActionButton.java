@@ -20,6 +20,7 @@ import com.intellij.openapi.actionSystem.AnActionHolder;
 import com.intellij.openapi.actionSystem.AnActionResult;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.DataContext;
+import com.intellij.openapi.actionSystem.ExperimentalIcons;
 import com.intellij.openapi.actionSystem.Presentation;
 import com.intellij.openapi.actionSystem.Toggleable;
 import com.intellij.openapi.actionSystem.ex.ActionButtonLook;
@@ -40,6 +41,10 @@ import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.text.HtmlChunk;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.util.text.Strings;
+import com.intellij.platform.icons.AllIconDescriptors;
+import com.intellij.platform.icons.IconDescriptor;
+import com.intellij.platform.icons.scale.IconScale;
+import com.intellij.platform.icons.swing.SwingIconKt;
 import com.intellij.ui.ExperimentalUI;
 import com.intellij.ui.codeFloatingToolbar.CodeFloatingToolbar;
 import com.intellij.ui.popup.ActionPopupOptions;
@@ -102,6 +107,10 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
   private Supplier<? extends @NotNull Dimension> myMinimumButtonSizeFunction;
   private Icon myDisabledIcon;
   private Icon myIcon;
+  // experimental icons pipeline: createSwingIcon is expensive, so cache the bridge per descriptor
+  private IconDescriptor myIconDescriptor;
+  private Icon myDescriptorSwingIcon;
+  private Icon myDescriptorDisabledSwingIcon;
   protected final Presentation myPresentation;
   protected final AnAction myAction;
   protected final String myPlace;
@@ -165,7 +174,9 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
     addKeyListener(new KeyAdapter() {
       @Override
       public void keyReleased(KeyEvent e) {
-        if (e.getModifiers() == 0 && e.getKeyCode() == KeyEvent.VK_SPACE) {
+        if (e.getModifiersEx() == 0 &&
+            (e.getKeyCode() == KeyEvent.VK_SPACE ||
+             (e.getKeyCode() == KeyEvent.VK_DOWN && shallPaintDownArrow()))) {
           click();
         }
       }
@@ -183,6 +194,14 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
     });
 
     putClientProperty(UIUtil.CENTER_TOOLTIP_DEFAULT, Boolean.TRUE);
+
+    // Re-applied on every construction on purpose: a toolbar rebuild replaces this button with a new one built
+    // from the same action, and a name that did not come along would leave the control unaddressable exactly
+    // when the toolbar changed. See ActionUtil.COMPONENT_NAME.
+    String componentName = ActionUtil.getComponentName(myAction, myPresentation);
+    if (componentName != null) {
+      setName(componentName);
+    }
   }
 
   private void updateMinimumSize() {
@@ -348,7 +367,7 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
   public void addNotify() {
     super.addNotify();
     if (ActionToolbar.findToolbarBy(this) == null) {
-      ActionManagerEx.withLazyActionManager(null, __ -> { update(); return Unit.INSTANCE; });
+      ActionManagerEx.withLazyActionManager(null, _ -> { update(); return Unit.INSTANCE; });
     }
     else {
       updateToolTipText();
@@ -440,7 +459,7 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
   public Icon getIcon() {
     boolean enabled = isEnabled();
     int popState = getPopState();
-    Icon hoveredIcon = (popState == POPPED || popState == PUSHED) ? myPresentation.getHoveredIcon() : null;
+    Icon hoveredIcon = !ExperimentalIcons.isEnabled() && (popState == POPPED || popState == PUSHED) ? myPresentation.getHoveredIcon() : null;
     Icon icon = enabled ? (hoveredIcon == null ? myIcon : hoveredIcon) : myDisabledIcon;
     return icon == null ? getFallbackIcon(enabled) : icon;
   }
@@ -458,6 +477,10 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
   }
 
   public void updateIcon() {
+    if (ExperimentalIcons.isEnabled()) {
+      updateDescriptorIcons();
+      return;
+    }
     myIcon = myPresentation.getIcon();
     // set disabled icon if it is specified
     if (myPresentation.getDisabledIcon() != null) {
@@ -473,6 +496,18 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
       myDisabledIcon = null;
       Logger.getInstance(ActionButton.class).error("invalid icon (" + myIcon + ") for action " + myAction.getClass());
     }
+  }
+
+  private void updateDescriptorIcons() {
+    IconDescriptor descriptor = myPresentation.getIconDescriptor();
+    IconDescriptor effective = descriptor != null ? descriptor : AllIconDescriptors.Toolbar.getUnknown();
+    if (!Objects.equals(effective, myIconDescriptor) || myDescriptorSwingIcon == null) {
+      myIconDescriptor = effective;
+      myDescriptorSwingIcon = SwingIconKt.createSwingIcon(effective, IconScale.Default);
+      myDescriptorDisabledSwingIcon = myLook.getDisabledIcon(myDescriptorSwingIcon);
+    }
+    myIcon = myDescriptorSwingIcon;
+    myDisabledIcon = myDescriptorDisabledSwingIcon;
   }
 
   protected void updateToolTipText() {
@@ -554,7 +589,9 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
 
   @Override
   protected void processMouseEvent(MouseEvent e) {
-    IdeMouseEventDispatcher.requestFocusInNonFocusedWindow(e);
+    if (isRequestFocusEnabled()) {
+      IdeMouseEventDispatcher.requestFocusInNonFocusedWindow(e);
+    }
     super.processMouseEvent(e);
     if (e.isConsumed()) return;
     boolean skipPress = checkSkipPressForEvent(e);
@@ -636,12 +673,15 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
     if (Presentation.PROP_TEXT.equals(propertyName) || Presentation.PROP_DESCRIPTION.equals(propertyName)) {
       updateToolTipText();
     }
-    else if (Presentation.PROP_ENABLED.equals(propertyName) || Presentation.PROP_ICON.equals(propertyName)) {
+    else if (Presentation.PROP_ENABLED.equals(propertyName) || Presentation.PROP_ICON.equals(propertyName)
+             || Presentation.PROP_ICON_DESCRIPTOR.equals(propertyName)) {
       updateIcon();
       repaint();
     }
     else if (Presentation.PROP_DISABLED_ICON.equals(propertyName)) {
-      myDisabledIcon = myPresentation.getDisabledIcon();
+      if (!ExperimentalIcons.isEnabled()) {
+        myDisabledIcon = myPresentation.getDisabledIcon();
+      }
       repaint();
     }
     else if ("selected".equals(propertyName)) {
@@ -662,12 +702,11 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
 
   @Override
   public @NotNull AccessibleContext getAccessibleContext() {
-    AccessibleContext context = accessibleContext;
-    if(context == null) {
-      accessibleContext = context = new AccessibleActionButton();
+    if (accessibleContext == null) {
+      accessibleContext = new AccessibleActionButton();
     }
 
-    return context;
+    return accessibleContext;
   }
 
   protected class AccessibleActionButton extends JComponent.AccessibleJComponent implements AccessibleAction, AccessibleValue {
@@ -731,7 +770,7 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
       //  var1.add(AccessibleState.?);
       //}
 
-      if (state == ActionButtonComponent.PUSHED) {
+      if (state == PUSHED) {
         accessibleStateSet.add(AccessibleState.PRESSED);
       }
       if (isSelected()) {
@@ -740,6 +779,10 @@ public class ActionButton extends JComponent implements ActionButtonComponent, A
 
       if (isFocusOwner()) {
         accessibleStateSet.add(AccessibleState.FOCUSED);
+      }
+
+      if (shallPaintDownArrow()) {
+        accessibleStateSet.add(AccessibleState.EXPANDABLE);
       }
     }
 

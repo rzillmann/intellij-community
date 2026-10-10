@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:JvmName("PythonConsoleClientUtil")
 
 package com.jetbrains.python.console
@@ -16,7 +16,7 @@ import java.util.concurrent.TimeoutException
 
 private const val PYTHON_CONSOLE_COMMAND_THREAD_FACTORY_NAME: String = "Python Console Command Executor"
 
-fun synchronizedPythonConsoleClient(loader: ClassLoader,
+internal fun synchronizedPythonConsoleClient(loader: ClassLoader,
                                     delegate: PythonConsoleBackendService.Iface,
                                     pythonConsoleProcess: Process): PythonConsoleBackendServiceDisposable {
   // DO NOT replace this ExecutorService with `SequentialTaskExecutor.createSequentialApplicationPoolExecutor()`!
@@ -56,7 +56,9 @@ fun synchronizedPythonConsoleClient(loader: ClassLoader,
     override fun dispose() {
       executorService.shutdownNow()
       try {
-        while (!executorService.awaitTermination(1L, TimeUnit.SECONDS)) Unit
+        while (!executorService.awaitTermination(1L, TimeUnit.SECONDS)) {
+          // wait for the executor to terminate
+        }
       }
       catch (e: InterruptedException) {
         Thread.currentThread().interrupt()

@@ -1,9 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:JvmName("StartupUtil")
 @file:OptIn(LowLevelLocalMachineAccess::class)
+
 package com.intellij.platform.ide.bootstrap
 
 import com.intellij.BundleBase
+import com.intellij.accessibility.LinuxAccessibilitySupport
 import com.intellij.diagnostic.LoadingState
 import com.intellij.ide.BootstrapBundle
 import com.intellij.ide.CliResult
@@ -15,7 +17,6 @@ import com.intellij.idea.AppExitCodes
 import com.intellij.idea.AppMode
 import com.intellij.idea.ApplicationStartArguments
 import com.intellij.idea.LoggerFactory
-import com.intellij.jna.JnaLoader
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ApplicationNamesInfo
@@ -26,10 +27,11 @@ import com.intellij.openapi.application.ex.ApplicationInfoEx
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.impl.ApplicationImpl
 import com.intellij.openapi.application.impl.ApplicationInfoImpl
-import com.intellij.openapi.diagnostic.ExceptionWithAttachments
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.progress.util.awaitWithCheckCanceled
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.ShutDownTracker
 import com.intellij.platform.diagnostic.telemetry.impl.span
@@ -59,6 +61,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.future.asCompletableFuture
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -72,12 +75,15 @@ import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.Random
 import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BiConsumer
+import java.util.function.Supplier
 import java.util.logging.ConsoleHandler
 import java.util.logging.Level
 import kotlin.system.exitProcess
@@ -123,6 +129,7 @@ fun startApplication(
     mainClassLoaderDeferred?.await()
     coroutineScope {
       // required for logging essential info about the IDE
+      @Suppress("DeferredResultUnused")
       async(CoroutineName("app name info")) {
         ApplicationNamesInfo.getInstance()
       }
@@ -155,7 +162,7 @@ fun startApplication(
 
   val initAwtToolkitJob = scheduleInitAwtToolkit(scope, lockSystemDirsJob, busyThread)
   val initBaseLafJob = scope.launch {
-    initUi(initAwtToolkitJob, isHeadless, asyncScope = scope)
+    initUi(initAwtToolkitJob, isHeadless, scope)
   }
 
   var initUiScale: Job? = null
@@ -192,10 +199,9 @@ fun startApplication(
     result
   }
 
-  scope.launch {
-    initLafJob.join()
-
-    if (!isHeadless) {
+  if (!isHeadless) {
+    scope.launch {
+      initAwtToolkitJob.join()
       // preload native lib
       JBR.getWindowDecorations()
       if (OS.CURRENT == OS.macOS) {
@@ -220,22 +226,31 @@ fun startApplication(
   }
 
   shellEnvDeferred = scope.async {
-    // EnvironmentUtil wants logger
-    logDeferred.join()
+    logDeferred.join()  // environment loading needs a logger
     span("environment loading", Dispatchers.IO) {
       val log = logger<AppStarter>()
-      if (shouldLoadShellEnv(log)) loadEnvironment(coroutineContext.job, log) else null
+      if (shouldLoadShellEnv(log)) {
+        loadEnvironment(coroutineContext.job, log)
+      }
+      else null
     }
   }
 
-  scheduleLoadSystemLibsAndLogInfoAndInitMacApp(scope, logDeferred, appInfoDeferred, initLafJob, args, mainScope)
+  scheduleSystemLibSetupAndLogInfoAndInitMacApp(
+    scope = scope,
+    logDeferred = logDeferred,
+    appInfoDeferred = appInfoDeferred,
+    initUiDeferred = initLafJob,
+    args = args,
+    mainScope = mainScope,
+  )
 
   val euaDocumentDeferred = scope.async { loadEuaDocument(appInfoDeferred) }
 
   val configImportDeferred = scope.async {
     importConfigIfNeeded(
-      scope, isHeadless, configImportNeededDeferred, lockSystemDirsJob, logDeferred, args,
-      customTargetDirectoryToImportConfig, appStarterDeferred, euaDocumentDeferred, initLafJob
+      scope, isHeadless, configImportNeededDeferred, lockSystemDirsJob, logDeferred, args, customTargetDirectoryToImportConfig,
+      appStarterDeferred, euaDocumentDeferred, initLafJob
     )
   }
 
@@ -373,6 +388,14 @@ fun startApplication(
 
       ClassicUiToIslandsMigration.migrateSchemeAndUiSettingsIfNeeded()
       applyIslandsTheme(afterImportSettings = false)
+
+      if (OS.CURRENT == OS.Linux && InitialConfigImportState.isFirstSession()) {
+        LinuxAccessibilitySupport.showLinuxAccessibilityDialog()
+        if (LinuxAccessibilitySupport.applyRequestedChanges()) {
+          ApplicationManagerEx.getApplicationEx().restart(true)
+        }
+      }
+
       executeApplicationStarter(starter, args)
     }
     // no need to use a pool once started
@@ -380,7 +403,7 @@ fun startApplication(
   }
 }
 
-private fun scheduleLoadSystemLibsAndLogInfoAndInitMacApp(
+private fun scheduleSystemLibSetupAndLogInfoAndInitMacApp(
   scope: CoroutineScope,
   logDeferred: Deferred<Logger>,
   appInfoDeferred: Deferred<ApplicationInfoEx>,
@@ -392,7 +415,7 @@ private fun scheduleLoadSystemLibsAndLogInfoAndInitMacApp(
     if (OS.CURRENT == OS.Windows) {
       span("system libs setup") {
         if (System.getProperty("winp.folder.preferred") == null) {
-          System.setProperty("winp.folder.preferred", PathManager.getTempPath())
+          System.setProperty("winp.folder.preferred", PathManager.getTempDir().toString())
         }
       }
     }
@@ -400,8 +423,13 @@ private fun scheduleLoadSystemLibsAndLogInfoAndInitMacApp(
     // this must happen after locking system dirs
     val log = logDeferred.await()
 
-    span("system libs loading", Dispatchers.IO) {
-      JnaLoader.load(log)
+    if (OS.CURRENT == OS.Windows && java.lang.Boolean.getBoolean("ide.native.launcher")) {
+      val windowsDirectory = System.getenv("SystemRoot")
+      if (windowsDirectory != null) {
+        val libraryPath = System.getProperty("jna.platform.library.path")
+        val systemDirectory = "$windowsDirectory\\System32"
+        System.setProperty("jna.platform.library.path", if (libraryPath == null) systemDirectory else "$libraryPath;$systemDirectory")
+      }
     }
 
     val appInfo = appInfoDeferred.await()
@@ -410,9 +438,8 @@ private fun scheduleLoadSystemLibsAndLogInfoAndInitMacApp(
     }
 
     if (OS.CURRENT == OS.macOS && !AppMode.isHeadless() && !AppMode.isRemoteDevHost()) {
-      // JNA and Swing are used - invoke only after both are loaded
       initUiDeferred.join()
-      launch(CoroutineName("mac app init")) {
+      launch(CoroutineName("macOS app init")) {
         runCatching {
           initMacApplication(mainScope)
         }.getOrLogException(log)
@@ -428,7 +455,7 @@ fun setActivationListener(processor: (List<String>) -> Deferred<CliResult>) {
 }
 
 private suspend fun runPreAppClass(args: List<String>, classBeforeAppProperty: String) {
-  span("pre app class running") {
+  span("pre-app class running") {
     try {
       val aClass = AppStarter::class.java.classLoader.loadClass(classBeforeAppProperty)
       MethodHandles.lookup()
@@ -519,7 +546,8 @@ private fun checkDirectory(dir: Path, kind: Int, property: String): Boolean {
     try {
       Files.deleteIfExists(tempFile)
     }
-    catch (_: Exception) { }
+    catch (_: Exception) {
+    }
   }
 
   return true
@@ -591,13 +619,16 @@ private fun setupLogger(scope: CoroutineScope, consoleLoggerJob: Job, checkSyste
   }
 }
 
+@ApiStatus.Internal
 fun logEssentialInfoAboutIde(log: Logger, appInfo: ApplicationInfo, args: List<String>) {
   val buildTimeString = DateTimeFormatter.RFC_1123_DATE_TIME.format(appInfo.buildTime)
+  val launchDateTime = ZonedDateTime.now()
   log.info("IDE: ${ApplicationNamesInfo.getInstance().fullProductName} (build #${appInfo.build.asString()}, $buildTimeString)")
   log.info("OS: ${OS.CURRENT.name} (${OS.CURRENT.version()})")
   log.info("JRE: ${System.getProperty("java.runtime.version", "-")}, ${System.getProperty("os.arch")} (${System.getProperty("java.vendor", "-")})")
   log.info("JVM: ${System.getProperty("java.vm.version", "-")} (${System.getProperty("java.vm.name", "-")})")
   log.info("PID: ${ProcessHandle.current().pid()}")
+  log.info("Timezone: ${launchDateTime.zone.id} (${launchDateTime.offset})")
   if (OS.isGenericUnix()) {
     log.info("desktop: ${System.getenv("XDG_CURRENT_DESKTOP")}")
     log.info("toolkit: ${Toolkit.getDefaultToolkit().javaClass.name}")
@@ -663,8 +694,13 @@ private fun shouldLoadShellEnv(log: Logger): Boolean {
   }
 
   val shLvl = System.getenv("SHLVL")
-  if (shLvl != null && @Suppress("RemoveUnnecessaryParentheses") (shLvl.toIntOrNull() ?: 1) > 0) {
+  if (shLvl != null && (shLvl.toIntOrNull() ?: 1) > 0) {
     log.info("skipping shell environment: the IDE is likely launched from a terminal (SHLVL=${shLvl})")
+    return false
+  }
+
+  if (AppMode.isRunningFromDevBuild()) {
+    log.info("skipping shell environment: dev mode")
     return false
   }
 
@@ -673,29 +709,45 @@ private fun shouldLoadShellEnv(log: Logger): Boolean {
 
 private fun loadEnvironment(parentJob: Job, log: Logger): Boolean {
   val envFuture = CompletableDeferred<Map<String, String>>(parentJob)
-  EnvironmentUtil.setEnvironmentLoader(envFuture)
+
+  EnvironmentUtil.setEnvironmentLoader(object : Supplier<Map<String, String>> {
+    private var env: Map<String, String>? = null
+
+    override fun get(): Map<String, String> {
+      if (env == null) {
+        env = awaitWithIndicatorIfPossible(envFuture.asCompletableFuture())
+      }
+      return env!!
+    }
+  })
 
   try {
-    val timeoutMillis = System.getProperty(LOAD_SHELL_ENV_TIMEOUT_PROPERTY)?.toLongOrNull() ?: 0
+    val timeoutMillis = System.getProperty(LOAD_SHELL_ENV_TIMEOUT_PROPERTY)?.toLongOrNull() ?: 0  // `0` means `ShellEnvironmentReader.DEFAULT_TIMEOUT_MILLIS`
     val env = ShellEnvironmentReader.readEnvironment(ShellEnvironmentReader.shellCommand(null, null, null), timeoutMillis).first
-    if ("LANG" !in env && "LC_ALL" !in env && @Suppress("SpellCheckingInspection") "LC_CTYPE" !in env) {
+    if ("LANG" !in env && "LC_ALL" !in env && "LC_CTYPE" !in env) {
       val value = EnvironmentUtil.setLocaleEnv(env, Charset.defaultCharset())
-      log.info(@Suppress("SpellCheckingInspection") "LC_CTYPE=${value}")
+      log.info("LC_CTYPE=${value}")
     }
     envFuture.complete(env.toImmutableMap())
     return true
   }
   catch (e: Throwable) {
     log.warn("can't get shell environment", e)
-    (e as? ExceptionWithAttachments)?.attachments?.forEach { log.warn("${it.path}:\n${it.displayText}") }
-    envFuture.complete(emptyMap())
+    envFuture.complete(EnvironmentUtil.getSystemEnv())
     return false
   }
+}
+
+private fun <T> awaitWithIndicatorIfPossible(future: Future<T?>): T? {
+  // Can be called before Application has started, services may be unavailable
+  val indicator = ProgressManager.getInstanceOrNull()?.getProgressIndicator()
+  return future.awaitWithCheckCanceled(indicator)
 }
 
 interface AppStarter {
   fun prepareStart(args: List<String>) {}
 
+  @ApiStatus.Internal
   suspend fun start(context: InitAppContext)
 
   /* called from IDE init thread */
@@ -705,7 +757,6 @@ interface AppStarter {
   fun importFinished(newConfigDir: Path) {}
 }
 
-/** action script file contains commands for plugin (un-)installation/updates; may contain third-party commands */
 private fun runActionScript() {
   try {
     val scriptFile = PathManager.getStartupScriptDir().resolve(StartupActionScriptManager.ACTION_SCRIPT_FILE)

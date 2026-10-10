@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.tools.build.bazel.jvmIncBuilder.impl;
 
+import com.dynatrace.hash4j.hashing.Hashing;
 import com.intellij.tools.build.bazel.jvmIncBuilder.BuildContext;
 import com.intellij.tools.build.bazel.jvmIncBuilder.BuildProcessLogger;
 import com.intellij.tools.build.bazel.jvmIncBuilder.BuilderOptions;
@@ -20,6 +21,9 @@ import org.jetbrains.jps.util.Pair;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -34,6 +38,8 @@ import java.util.Objects;
 import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import static org.jetbrains.jps.util.Iterators.asIterable;
 import static org.jetbrains.jps.util.Iterators.find;
@@ -124,6 +130,17 @@ public class BuildContextImpl implements BuildContext {
       assert isSourceDependency(inputPath);
       sourcesMap.put(myPathMapper.toNodeSource(inputPath), getDigest.apply(src));
     }
+    // Per-target srcjar extraction dir, sibling to the output jar. Not under myDataDir so it survives
+    // cleanBuildState() on full rebuild; still per-target because each target's output jar name is unique,
+    // which is required because the multiplex worker may compile several targets concurrently.
+    Path srcJarsExtractDir = DataPaths.getSrcJarsExtractDir(myOutJar);
+    for (String srcJar : CLFlags.SRC_JARS.getValue(flags)) {
+      // consume the jar-level digest per the convention used by getDigest above;
+      // per-entry digests computed below become the source-of-truth for incremental invalidation
+      Objects.requireNonNull(digestsMap.remove(srcJar));
+      Path srcJarPath = baseDir.resolve(srcJar).normalize();
+      extractSrcJarSources(srcJarPath, srcJarsExtractDir, sourcesMap, myPathMapper);
+    }
     mySources = new SourceSnapshotImpl(sourcesMap);
 
     Map<NodeSource, String> libsMap = new LinkedHashMap<>(); // for the classpath order is important
@@ -139,6 +156,10 @@ public class BuildContextImpl implements BuildContext {
       String stripPrefix = parts[0];
       String addPrefix = parts[1];
       Map<NodeSource, String> resourcesMap = new HashMap<>();
+      if (parts.length == 2) {
+        // no resource files after strip_prefix:add_prefix, ignore empty tree artifacts from fleet_plugin_services_resources rule
+        continue;
+      }
       for (String file : parts[2].split(":")) {
         Path path = baseDir.resolve(file).normalize();
         String digest = getDigest.apply(file);
@@ -204,8 +225,13 @@ public class BuildContextImpl implements BuildContext {
 
     String jvmTarget = CLFlags.JVM_TARGET.getOptionalScalarValue(flags);
     if (jvmTarget != null) {
+      String platformVersion = "8".equals(jvmTarget)? "1.8" : jvmTarget;
+      // generate compatible bytecode
       options.add("-jvm-target");
-      options.add("8".equals(jvmTarget)? "1.8" : jvmTarget);
+      options.add(platformVersion);
+      // limit the API of the JDK in the classpath to the specified Java version
+      options.add("-Xjdk-release");
+      options.add(platformVersion);
     }
 
     StringBuilder optIns = new StringBuilder();
@@ -233,8 +259,20 @@ public class BuildContextImpl implements BuildContext {
     if (CLFlags.X_STRICT_JAVA_NULLABILITY_ASSERTIONS.isFlagSet(flags)) {
       options.add("-Xstrict-java-nullability-assertions");
     }
+    // One comma-joined flag, not repeated: kotlinc parses with overrideArguments=true, where a repeated
+    // array arg overwrites (last wins); warningLevels' default ',' delimiter splits it back into an array.
+    Iterable<String> warningLevels = CLFlags.X_WARNING_LEVEL.getValue(flags);
+    if (warningLevels.iterator().hasNext()) {
+      options.add("-Xwarning-level=" + String.join(",", warningLevels));
+    }
     if (CLFlags.X_WASM_ATTACH_JS_EXCEPTION.isFlagSet(flags)) {
       options.add("-Xwasm-attach-js-exception");
+    }
+    if (CLFlags.X_WASM_GENERATE_CLOSED_WORLD_MULTIMODULE.isFlagSet(flags)) {
+      options.add("-Xwasm-generate-closed-world-multimodule");
+    }
+    if (CLFlags.X_WASM_KCLASS_FQN.isFlagSet(flags)) {
+      options.add("-Xwasm-kclass-fqn");
     }
     for (String flag : CLFlags.X_XLANGUAGE.getValue(flags)) {
       options.add("-XXLanguage:" + flag);
@@ -267,10 +305,16 @@ public class BuildContextImpl implements BuildContext {
 
     String warn = CLFlags.WARN.getOptionalScalarValue(flags);
     if ("off".equals(warn)) {
-      options.add("-nowarn");
+      if (find(CLFlags.X_WARNING_LEVEL.getValue(flags), level -> level.endsWith(":error") || level.endsWith(":warning")) == null) {
+        // only add global -nowarn flag if there are no overrides for specific warning categories
+        options.add("-nowarn");
+      }
     }
     else if ("error".equals(warn)) {
-      options.add("-Werror");
+      if (find(CLFlags.X_WARNING_LEVEL.getValue(flags), level -> level.endsWith(":disabled") || level.endsWith(":warning")) == null) {
+        // only add global -Werror flag if there are no overrides for specific warning categories
+        options.add("-Werror");
+      }
     }
     else if (warn != null && !"report".equals(warn)) {
       throw new IllegalArgumentException("Unsupported javac warning option: " + warn);
@@ -349,6 +393,62 @@ public class BuildContextImpl implements BuildContext {
     return path != null && RunnerRegistry.isCompilableSource(path);
   }
 
+  private static boolean isCompilableSrcJarEntry(String name) {
+    return name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".form");
+  }
+
+  /**
+   * Extracts Kotlin/Java/form sources from a srcjar into {@code extractDir}, following rules_kotlin's
+   * SourceJarExtractor pattern: a flat shared destination (see {@link DataPaths#SOURCE_JARS_DIR_NAME_SUFFIX})
+   * where entries from all srcjars coexist and later jars overwrite earlier ones on path collisions. Per-entry
+   * content digests are computed locally (Bazel only provides a jar-level digest for a srcjar) so the JPS
+   * incremental compiler can track per-source invalidation; these digests are persisted via ConfigurationState
+   * across builds.
+   */
+  private static void extractSrcJarSources(Path jarPath, Path extractDir, Map<NodeSource, String> sourcesMap, NodeSourcePathMapper pathMapper) {
+    try {
+      try (ZipFile zip = new ZipFile(jarPath.toFile())) {
+        for (ZipElement element : ZipElement.fromZipFile(zip)) {
+          ZipEntry entry = element.getEntry();
+          if (entry.isDirectory()) {
+            continue;
+          }
+          String name = entry.getName();
+          if (!isCompilableSrcJarEntry(name)) {
+            continue;
+          }
+          Path outFile = extractDir.resolve(name).normalize();
+          if (!outFile.startsWith(extractDir)) {
+            throw new IOException("Zip slip in " + jarPath + ": " + name);
+          }
+          byte[] bytes = element.getContent();
+          storeBytes(outFile, bytes);
+          sourcesMap.put(pathMapper.toNodeSource(outFile), Long.toHexString(Hashing.xxh3_64().hashBytesToLong(bytes)));
+        }
+      }
+    }
+    catch (IOException e) {
+      throw new RuntimeException("Failed to extract srcjar " + jarPath, e);
+    }
+  }
+
+  private static void storeBytes(Path outFile, byte[] bytes) throws IOException {
+    OutputStream out;
+    try {
+      out = Files.newOutputStream(outFile);
+    }
+    catch (NoSuchFileException e) {
+      Files.createDirectories(outFile.getParent());
+      out = Files.newOutputStream(outFile);
+    }
+    try {
+      out.write(bytes);
+    }
+    finally {
+      out.close();
+    }
+  }
+  
   @Override
   public String getTargetName() {
     return myTargetName;
@@ -467,6 +567,9 @@ public class BuildContextImpl implements BuildContext {
       }
       if (msg.getKind() == Message.Kind.ERROR) {
         myMessageSink.append("Error: ");
+      }
+      else if (msg.getKind() == Message.Kind.WARNING) {
+        myMessageSink.append("Warning: ");
       }
       myMessageSink.append(msg.getText()).append("\n");
     }

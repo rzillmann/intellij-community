@@ -1,5 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:OptIn(IntellijInternalApi::class)
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.startup.importSettings.jb
 
 import com.intellij.configurationStore.ComponentStoreImpl
@@ -51,7 +50,6 @@ import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.updateSettings.impl.UpdateCheckerFacade
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.registry.RegistryManager
@@ -417,12 +415,8 @@ internal class JbSettingsImporter(private val configDirPath: Path, private val p
       val importOptions = configImportOptions(progressIndicator, pluginsMap.keys)
       ImportSettingsEventsCollector.jbPluginsOldImport()
       ConfigImportHelper.migratePlugins(
-        pluginsPath,
-        configDirPath,
-        PathManager.getPluginsDir(),
-        PathManager.getConfigDir(),
-        importOptions
-      ) { false }
+        pluginsPath, configDirPath, PathManager.getPluginsDir(), PathManager.getConfigDir(), importOptions, emptySet()
+      )
       return
     }
     ImportSettingsEventsCollector.jbPluginsNewImport()
@@ -438,7 +432,7 @@ internal class JbSettingsImporter(private val configDirPath: Path, private val p
     for (pluginDownloader in internalPluginUpdates.pluginUpdates.all) {
       LOG.info("Downloading ${pluginDownloader.id}")
       if (pluginDownloader.prepareToInstall(progressIndicator)) {
-        PluginInstaller.unpackPlugin(pluginDownloader.filePath, PathManager.getPluginsDir())
+        PluginInstaller.unpackPlugin(pluginDownloader.getFilePath(), PathManager.getPluginsDir())
         LOG.info("Downloaded and unpacked newer version of plugin '${pluginDownloader.id}' : ${pluginDownloader.pluginVersion}")
       }
       else {
@@ -469,10 +463,8 @@ internal class JbSettingsImporter(private val configDirPath: Path, private val p
     val updates = MarketplaceRequests.getNearestUpdate(updateablePluginsMap.keys)
     for (update in updates) {
       if (!update.compatible && !update.products.contains(myIdeData.marketplaceCode)) {
-        @Suppress("DEPRECATION")
-        val pluginId = PluginId.findId(update.pluginId) ?: continue
         LOG.info("Plugins ${update.pluginId} is incompatible with ${myIdeData.fullName}. Will not migrate it")
-        updateablePluginsMap.remove(pluginId)
+        updateablePluginsMap.remove(PluginId(update.pluginId))
       }
     }
   }

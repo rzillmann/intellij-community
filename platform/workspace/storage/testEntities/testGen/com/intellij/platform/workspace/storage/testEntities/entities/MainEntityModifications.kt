@@ -6,9 +6,10 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.MainEntityImpl
 
 @GeneratedCodeApiVersion(3)
 interface MainEntityBuilder : WorkspaceEntityBuilder<MainEntity> {
@@ -17,7 +18,8 @@ interface MainEntityBuilder : WorkspaceEntityBuilder<MainEntity> {
 }
 
 internal object MainEntityType : EntityType<MainEntity, MainEntityBuilder>() {
-  override val entityClass: Class<MainEntity> get() = MainEntity::class.java
+  override val entityImplClass: Class<*> get() = MainEntityImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = MainEntityImpl.Builder::class.java
   operator fun invoke(
     x: String,
     entitySource: EntitySource,
@@ -38,7 +40,6 @@ fun MutableEntityStorage.modifyMainEntity(
 
 var MainEntityBuilder.child: AttachedEntityBuilder?
   by WorkspaceEntity.extensionBuilder(AttachedEntity::class.java)
-
 
 @JvmOverloads
 @JvmName("createMainEntity")

@@ -9,7 +9,7 @@ import com.intellij.find.FindSettings;
 import com.intellij.find.FindUsagesCollector;
 import com.intellij.find.actions.FindInPathAction;
 import com.intellij.find.findInProject.FindInProjectManager;
-import com.intellij.find.impl.FindAndReplaceExecutor;
+import com.intellij.find.impl.FindAndReplaceService;
 import com.intellij.find.impl.FindInProjectUtil;
 import com.intellij.find.impl.FindManagerImpl;
 import com.intellij.history.LocalHistory;
@@ -58,6 +58,7 @@ import com.intellij.usages.impl.UsageViewImpl;
 import com.intellij.usages.rules.UsageDocumentProcessor;
 import com.intellij.usages.rules.UsageInFile;
 import com.intellij.util.AdapterProcessor;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.UIUtil;
 import org.jetbrains.annotations.Nls;
@@ -159,7 +160,7 @@ public class ReplaceInProjectManager {
     FindUsagesCollector.findPopupShown(dataContext, findModel, stringToFindChanged);
     findManager.showFindDialog(findModel, () -> {
       FindUsagesCollector.replaceAllInvoked();
-      FindAndReplaceExecutor.getInstance().performFindAllOrReplaceAll(findModel, myProject);
+      FindAndReplaceService.getInstance(myProject).performFindAllOrReplaceAll(findModel, myProject);
     });
   }
 
@@ -479,6 +480,7 @@ public class ReplaceInProjectManager {
     return true;
   }
 
+  @RequiresEdt
   private void replaceUsagesUnderCommand(@NotNull ReplaceContext replaceContext, @NotNull Set<? extends Usage> usagesSet,
                                          boolean replaceAll, boolean disposeUsageView) {
     if (usagesSet.isEmpty()) {

@@ -9,13 +9,10 @@
     <orderEntry type="sourceFolder" forTests="false" />
     <orderEntry type="module-library" exported="">
       <library name="ktor-utils" type="repository">
-        <properties maven-id="io.ktor:ktor-utils-jvm:3.3.2">
+        <properties include-transitive-deps="false" maven-id="io.ktor:ktor-utils-jvm:3.6.0">
           <verification>
-            <artifact url="file://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2.jar">
-              <sha256sum>cdb1b7188f2e55bb7d7a93b5ef64025946f9e9f420cdba0a09560c1c04d9eedd</sha256sum>
-            </artifact>
-            <artifact url="file://$MAVEN_REPOSITORY$/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.9.0/kotlinx-serialization-core-jvm-1.9.0.jar">
-              <sha256sum>1f0afa172110e45a7231ef1b44ae8fd84c1ebaff96f3fc3ad68ef8c48120b59c</sha256sum>
+            <artifact url="file://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0.jar">
+              <sha256sum>05698e23c0539c7042676a98557e3358e77e19efa9fa4fc2145f20ad8721aefc</sha256sum>
             </artifact>
           </verification>
           <exclude>
@@ -26,16 +23,15 @@
           </exclude>
         </properties>
         <CLASSES>
-          <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2.jar!/" />
-          <root url="jar://$MAVEN_REPOSITORY$/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.9.0/kotlinx-serialization-core-jvm-1.9.0.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0.jar!/" />
         </CLASSES>
         <JAVADOC />
         <SOURCES>
-          <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2-sources.jar!/" />
-          <root url="jar://$MAVEN_REPOSITORY$/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.9.0/kotlinx-serialization-core-jvm-1.9.0-sources.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0-sources.jar!/" />
         </SOURCES>
       </library>
     </orderEntry>
+    <orderEntry type="module" module-name="intellij.libraries.kotlinx.serialization.core" exported="" />
     <orderEntry type="module" module-name="intellij.libraries.ktor.io" scope="RUNTIME" />
   </component>
 </module>

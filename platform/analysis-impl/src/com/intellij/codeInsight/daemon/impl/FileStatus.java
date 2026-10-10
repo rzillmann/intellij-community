@@ -1,8 +1,6 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.daemon.impl;
 
-import com.intellij.codeHighlighting.DirtyScopeTrackingHighlightingPassFactory;
-import com.intellij.codeHighlighting.Pass;
 import com.intellij.codeHighlighting.TextEditorHighlightingPassRegistrar;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
@@ -12,18 +10,20 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.UnfairTextRange;
 import com.intellij.openapi.util.text.StringUtil;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
+
 final class FileStatus {
   static final TextRange WHOLE_FILE_TEXT_RANGE = new UnfairTextRange(-1, -1);
-  static final Logger LOG = Logger.getInstance(FileStatus.class);
+  private static final Logger LOG = Logger.getInstance(FileStatus.class);
 
   /**
    * The file was marked dirty without knowledge of specific dirty region. Subsequent markScopeDirty can refine dirty scope, not extend it
@@ -44,12 +44,7 @@ final class FileStatus {
   }
 
   static int @NotNull [] getAllKnownPassIds(@NotNull Project project) {
-    IntList r = IntArrayList.of(Pass.UPDATE_ALL, Pass.EXTERNAL_TOOLS, Pass.LOCAL_INSPECTIONS, Pass.LINE_MARKERS, Pass.SLOW_LINE_MARKERS, Pass.INJECTED_GENERAL);
-    TextEditorHighlightingPassRegistrarEx registrar = (TextEditorHighlightingPassRegistrarEx)TextEditorHighlightingPassRegistrar.getInstance(project);
-    for (DirtyScopeTrackingHighlightingPassFactory factory : registrar.getDirtyScopeTrackingFactories()) {
-      r.add(factory.getPassId());
-    }
-    return r.toIntArray();
+    return ((TextEditorHighlightingPassRegistrarImpl)TextEditorHighlightingPassRegistrar.getInstance(project)).getAllPassIds();
   }
   private void markWholeFileDirty(@NotNull Project project) {
     for (int passId : getAllKnownPassIds(project)) {
@@ -69,17 +64,15 @@ final class FileStatus {
     return defensivelyMarked.contains(passId);
   }
 
-  void setDefensivelyMarked(boolean defensivelyMarked, int passId) {
-    if (defensivelyMarked) {
-      this.defensivelyMarked.add(passId);
-    }
-    else {
-      this.defensivelyMarked.remove(passId);
-    }
+  private void setDefensivelyMarked(int passId) {
+    defensivelyMarked.add(passId);
+  }
+  void clearDefensivelyMarked(int passId) {
+    defensivelyMarked.remove(passId);
   }
   void markDefensivelyForAllPasses(@NotNull Project project) {
     for (int passId : getAllKnownPassIds(project)) {
-      setDefensivelyMarked(true, passId);
+      setDefensivelyMarked(passId);
     }
   }
   void clearDefensivelyMarkedForAllPasses() {
@@ -96,8 +89,17 @@ final class FileStatus {
     return true;
   }
 
-  void combineScopesWith(@NotNull TextRange newScope, @NotNull Document document) {
-    dirtyScopes.replaceAll((__, oldScope) -> combineScopes(oldScope, newScope, document));
+  // return true if myFileStatusMap has changed and we need restart
+  boolean combineScopesWith(@NotNull TextRange newScope, @NotNull Document document) {
+    boolean changed = false;
+    for (ObjectIterator<Int2ObjectMap.Entry<RangeMarker>> it = Int2ObjectMaps.fastIterator(dirtyScopes); it.hasNext(); ) {
+      Int2ObjectMap.Entry<RangeMarker> e = it.next();
+      RangeMarker oldScope = e.getValue();
+      RangeMarker newMarker = combineScopes(oldScope, newScope, document);
+      changed |= !Objects.equals(oldScope, newMarker);
+      e.setValue(newMarker);
+    }
+    return changed;
   }
 
   @Nullable RangeMarker getDirtyScope(int passId) {

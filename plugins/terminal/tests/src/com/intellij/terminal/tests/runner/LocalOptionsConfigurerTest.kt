@@ -1,24 +1,30 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.terminal.tests.runner
 
 import com.intellij.execution.Platform
 import com.intellij.execution.configuration.EnvironmentVariablesData
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.idea.TestFor
+import com.intellij.openapi.components.PathMacroManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.impl.wsl.WslConstants
+import com.intellij.testFramework.ExtensionTestUtil
+import com.intellij.testFramework.TrustedProjectsTestUtil
+import com.intellij.testFramework.common.withEnvVars
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.utils.io.deleteRecursively
-import com.intellij.util.EnvironmentUtil
 import com.intellij.util.containers.CollectionFactory
+import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
-import kotlinx.coroutines.CompletableDeferred
 import org.assertj.core.api.Assertions.assertThat
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider
 import org.jetbrains.plugins.terminal.runner.LocalOptionsConfigurer
 import org.jetbrains.plugins.terminal.runner.LocalTerminalStartCommandBuilder.convertShellPathToCommand
 import org.jetbrains.plugins.terminal.startup.TerminalProcessType
+import org.jetbrains.plugins.terminal.startup.TerminalWorkingDirectoryCustomizer
 import org.jetbrains.plugins.terminal.util.TerminalEnvironment
 import org.jetbrains.plugins.terminal.util.TerminalEnvironment.TERMINAL_EMULATOR
 import org.jetbrains.plugins.terminal.util.TerminalEnvironment.TERM_SESSION_ID
@@ -29,6 +35,7 @@ import kotlin.io.path.pathString
 import kotlin.reflect.KMutableProperty0
 
 @TestFor(classes = [LocalOptionsConfigurer::class])
+@OptIn(LowLevelLocalMachineAccess::class)
 internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
   private lateinit var tempDirectory: Path
 
@@ -40,6 +47,7 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
   }
 
   override fun tearDown() {
+    @Suppress("SSBasedInspection")
     try {
       tempDirectory.deleteRecursively()
     }
@@ -67,7 +75,7 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     assertEquals(listOf("/bin/zsh"), actual.shellCommand)
     assertEquals(tempDirectory.pathString, actual.workingDirectory)
     assertEquals("JetBrains-JediTerm", actual.envVariables["TERMINAL_EMULATOR"])
-    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { it != null && it.isNotBlank() })
+    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { !it.isNullOrBlank() })
     assertEquals("MY_CUSTOM_ENV_VALUE1", actual.envVariables["MY_CUSTOM_ENV1"])
   }
 
@@ -87,13 +95,13 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     assertEquals(listOf("/bin/bash"), actual.shellCommand)
     assertEquals(tempDirectory.pathString, actual.workingDirectory)
     assertEquals("JetBrains-JediTerm", actual.envVariables["TERMINAL_EMULATOR"])
-    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { it != null && it.isNotBlank() })
+    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { !it.isNullOrBlank() })
     assertEquals("MY_CUSTOM_ENV_VALUE1", actual.envVariables["MY_CUSTOM_ENV1"])
   }
 
   fun testBashDefaults() {
-    TerminalProjectOptionsProvider.getInstance(project).startingDirectory = tempDirectory.pathString
-    TerminalProjectOptionsProvider.getInstance(project).shellPath = "/bin/bash"
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    setDefaultShellPath("/bin/bash")
 
     val actual = LocalOptionsConfigurer.configureStartupOptions(
       ShellStartupOptions.Builder()
@@ -107,7 +115,7 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     assertEquals(convertShellPathToCommand("/bin/bash"), actual.shellCommand)
     assertEquals(tempDirectory.pathString, actual.workingDirectory)
     assertEquals("JetBrains-JediTerm", actual.envVariables["TERMINAL_EMULATOR"])
-    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { it != null && it.isNotBlank() })
+    assertTrue(actual.envVariables["TERM_SESSION_ID"].let { !it.isNullOrBlank() })
     assertEquals("MY_CUSTOM_ENV_VALUE1", actual.envVariables["MY_CUSTOM_ENV1"])
   }
 
@@ -116,17 +124,18 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
 
     val probeName = "TERMINAL_MINIMAL_ENV_PROBE_${System.nanoTime()}"
     assertThat(System.getenv()).doesNotContainKey(probeName)
-    setEnvironmentMapForTest(EnvironmentUtil.getEnvironmentMap() + (probeName to "DEFAULT_ENV_VALUE"))
+    withEnvVars(probeName to "DEFAULT_ENV_VALUE") {
 
-    val actual = LocalOptionsConfigurer.configureStartupOptions(
-      ShellStartupOptions.Builder()
-        .shellCommand(listOf("some-shell"))
-        .processType(TerminalProcessType.SHELL)
-        .build(),
-      project
-    )
+      val actual = LocalOptionsConfigurer.configureStartupOptions(
+        ShellStartupOptions.Builder()
+          .shellCommand(listOf("some-shell"))
+          .processType(TerminalProcessType.SHELL)
+          .build(),
+        project
+      )
 
-    assertThat(actual.envVariables).doesNotContainKey(probeName)
+      assertThat(actual.envVariables).doesNotContainKey(probeName)
+    }
   }
 
   fun testNonShellTerminalProcessTypeUsesEnvironmentMap() {
@@ -135,17 +144,17 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     val probeName = "TERMINAL_DEFAULT_ENV_PROBE_${System.nanoTime()}"
     val probeValue = "DEFAULT_ENV_VALUE"
     assertThat(System.getenv()).doesNotContainKey(probeName)
-    setEnvironmentMapForTest(EnvironmentUtil.getEnvironmentMap() + (probeName to probeValue))
+    withEnvVars(probeName to probeValue) {
+      val actual = LocalOptionsConfigurer.configureStartupOptions(
+        ShellStartupOptions.Builder()
+          .shellCommand(listOf("non-shell"))
+          .processType(TerminalProcessType.NON_SHELL)
+          .build(),
+        project
+      )
 
-    val actual = LocalOptionsConfigurer.configureStartupOptions(
-      ShellStartupOptions.Builder()
-        .shellCommand(listOf("non-shell"))
-        .processType(TerminalProcessType.NON_SHELL)
-        .build(),
-      project
-    )
-
-    assertEquals(probeValue, actual.envVariables[probeName])
+      assertEquals(probeValue, actual.envVariables[probeName])
+    }
   }
 
   fun testEnvVariableIsAddedToResultingEnv() {
@@ -167,18 +176,56 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
 
     val probeName = "TERMINAL_ENV_OVERRIDE_PROBE_${System.nanoTime()}"
     assertThat(System.getenv()).doesNotContainKey(probeName)
-    setEnvironmentMapForTest(EnvironmentUtil.getEnvironmentMap() + (probeName to "BASE_VALUE"))
+    withEnvVars(probeName to "BASE_VALUE") {
+
+      val actual = LocalOptionsConfigurer.configureStartupOptions(
+        ShellStartupOptions.Builder()
+          .shellCommand(listOf("non-shell"))
+          .processType(TerminalProcessType.NON_SHELL)
+          .envVariables(mapOf(probeName to "OVERRIDE_VALUE"))
+          .build(),
+        project
+      )
+
+      assertThat(actual.envVariables).containsEntry(probeName, "OVERRIDE_VALUE")
+    }
+  }
+
+  fun testUserDefinedEnvValueIsMacroExpanded() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    setEnvDataForTest(EnvironmentVariablesData.create(mapOf("MY_ENV_WITH_MACRO" to $$"$PROJECT_DIR$/sub"), true))
 
     val actual = LocalOptionsConfigurer.configureStartupOptions(
       ShellStartupOptions.Builder()
-        .shellCommand(listOf("non-shell"))
-        .processType(TerminalProcessType.NON_SHELL)
-        .envVariables(mapOf(probeName to "OVERRIDE_VALUE"))
+        .shellCommand(listOf("some-shell"))
         .build(),
       project
     )
 
-    assertThat(actual.envVariables).containsEntry(probeName, "OVERRIDE_VALUE")
+    val expanded = PathMacroManager.getInstance(project).expandPath($$"$PROJECT_DIR$/sub")
+    assertThat(expanded).doesNotContain("PROJECT_DIR")
+    assertThat(actual.envVariables).containsEntry("MY_ENV_WITH_MACRO", expanded)
+  }
+
+  fun testUserDefinedEnvsNotPassedForUntrustedProject() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    setEnvDataForTest(EnvironmentVariablesData.create(mapOf("MY_UNTRUSTED_ENV" to "value"), true))
+    TrustedProjectsTestUtil.withTrustedProjectsCheckEnabled {
+      TrustedProjects.setProjectTrusted(project, false)
+      try {
+        val actual = LocalOptionsConfigurer.configureStartupOptions(
+          ShellStartupOptions.Builder()
+            .shellCommand(listOf("some-shell"))
+            .build(),
+          project
+        )
+        assertThat(actual.envVariables).doesNotContainKey("MY_UNTRUSTED_ENV")
+      }
+      finally {
+        // the light project is shared between tests, and the explicit trusted state is application-level
+        TrustedProjects.setProjectTrusted(project, true)
+      }
+    }
   }
 
   fun testPlatformEnvVariablesCannotBeOverridden() {
@@ -312,6 +359,85 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     )
   }
 
+  fun testContextualWorkingDirectoryOverridesConfiguredDirectory() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    val contextualDirectory = createTmpDirectory("contextual-dir")
+    maskWorkingDirectoryCustomizers(contextualDirectory)
+
+    val actual = configureWorkingDirectory(requestedWorkingDirectory = null)
+
+    assertEquals(contextualDirectory.pathString, actual)
+  }
+
+  fun testContextualWorkingDirectoryIsSkippedWhenNull() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    maskWorkingDirectoryCustomizers(null)
+
+    val actual = configureWorkingDirectory(requestedWorkingDirectory = null)
+
+    assertEquals(tempDirectory.pathString, actual)
+  }
+
+  fun testNonExistentContextualWorkingDirectoryFallsBackToConfiguredDirectory() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    maskWorkingDirectoryCustomizers(tempDirectory.resolve("does-not-exist"))
+
+    val actual = configureWorkingDirectory(requestedWorkingDirectory = null)
+
+    assertEquals(tempDirectory.pathString, actual)
+  }
+
+  fun testRequestedWorkingDirectoryOverridesContextualDirectory() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    val requestedDirectory = createTmpDirectory("requested-dir")
+    maskWorkingDirectoryCustomizers(createTmpDirectory("contextual-dir"))
+
+    val actual = configureWorkingDirectory(requestedWorkingDirectory = requestedDirectory.pathString)
+
+    assertEquals(requestedDirectory.pathString, actual)
+  }
+
+  fun testFirstNonNullContextualWorkingDirectoryWins() {
+    setDefaultStartingDirectory(tempDirectory.pathString)
+    val firstDirectory = createTmpDirectory("first-dir")
+    maskWorkingDirectoryCustomizers(null, firstDirectory, createTmpDirectory("second-dir"))
+
+    val actual = configureWorkingDirectory(requestedWorkingDirectory = null)
+
+    assertEquals(firstDirectory.pathString, actual)
+  }
+
+  fun testContextualWorkingDirectoryIsNotShownInDefaultStartingDirectory() {
+    val contextualDirectory = createTmpDirectory("contextual-dir")
+    maskWorkingDirectoryCustomizers(contextualDirectory)
+
+    assertThat(TerminalProjectOptionsProvider.getInstance(project).defaultStartingDirectory)
+      .isNotEqualTo(contextualDirectory.pathString)
+  }
+
+  private fun configureWorkingDirectory(requestedWorkingDirectory: String?): String? {
+    return LocalOptionsConfigurer.configureStartupOptions(
+      ShellStartupOptions.Builder()
+        .shellCommand(listOf("some-shell"))
+        .workingDirectory(requestedWorkingDirectory)
+        .build(),
+      project
+    ).workingDirectory
+  }
+
+  private fun maskWorkingDirectoryCustomizers(vararg contextualDirectories: Path?) {
+    ExtensionTestUtil.maskExtensions(
+      TerminalWorkingDirectoryCustomizer.EP_NAME,
+      contextualDirectories.map { directory ->
+        object : TerminalWorkingDirectoryCustomizer {
+          override fun getDefaultStartWorkingDirectory(project: Project): Path? = null
+          override suspend fun getContextualStartWorkingDirectory(project: Project): Path? = directory
+        }
+      },
+      testRootDisposable
+    )
+  }
+
   private fun doTestShellPathAndWorkingDirectory(
     requestedShellCommand: List<String>?,
     requestedWorkingDirectory: String?,
@@ -334,7 +460,7 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     val dir = createTempDirectory(prefix)
     Disposer.register(testRootDisposable) {
       try {
-        tempDirectory.deleteRecursively()
+        dir.deleteRecursively()
       }
       catch (e: Throwable) {
         LOG.warn(e)
@@ -359,11 +485,13 @@ internal class LocalOptionsConfigurerTest : BasePlatformTestCase() {
     }
   }
 
-  private fun setEnvironmentMapForTest(environmentMap: Map<String, String>) {
-    val previous = EnvironmentUtil.getEnvironmentMap()
-    EnvironmentUtil.setEnvironmentLoader(CompletableDeferred(environmentMap))
+  private fun setEnvDataForTest(envData: EnvironmentVariablesData) {
+    val provider = TerminalProjectOptionsProvider.getInstance(project)
+    val prevValue = provider.getEnvData()
+    provider.setEnvData(envData)
     Disposer.register(testRootDisposable) {
-      EnvironmentUtil.setEnvironmentLoader(CompletableDeferred(previous))
+      provider.setEnvData(prevValue)
     }
   }
+
 }

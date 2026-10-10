@@ -8,6 +8,7 @@ import com.intellij.openapi.diagnostic.IdeaLogRecordFormatter;
 import com.intellij.openapi.diagnostic.JulLogger;
 import com.intellij.openapi.diagnostic.LogLevel;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.diagnostic.UnhandledException;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.text.LineTokenizer;
@@ -65,8 +66,12 @@ public final class TestLoggerFactory implements Logger.Factory {
   private static final char FAILED_TEST_DEBUG_OUTPUT_MARKER = '\u2003';
   private static final int MAX_BUFFER_LENGTH = Math.max(1024, Integer.getInteger("idea.single.test.log.max.length", 10_000_000));
 
-  // store log contents here, as a list of (timestamp, message) records, to optimize for append speed
+  /** If true, print '[threadName]' (30 chars max) on each log line. Default is false to keep a legacy log format. */
+  private static final boolean LOG_THREAD_NAME = Boolean.getBoolean("idea.test.log.thread.name");
+
+  // store log contents here, as a list of (timestamp, message) records, to optimize for appending speed
   private final Deque<Record> myBuffer = new ArrayDeque<>(8192); // guarded by myBuffer
+  @SuppressWarnings("FieldAccessedSynchronizedAndUnsynchronized")
   private int length; // total length of myBuffer in characters, approx
   private long myTestStartedMillis;
   private boolean myInitialized;
@@ -106,7 +111,10 @@ public final class TestLoggerFactory implements Logger.Factory {
       var customConfigPath = System.getProperty(PathManager.PROPERTY_LOG_CONFIG_FILE);
       var logProperties = customConfigPath != null ? Path.of(customConfigPath) : PathManager.getHomeDir().resolve("test-log.properties");
       if (Files.exists(logProperties)) {
-        if (customConfigPath != null) System.out.println("Configuring j.u.l.LogManager from file: " + logProperties);
+        if (customConfigPath != null) {
+          //noinspection JavaPrintToLogpoint
+          System.out.println("Configuring j.u.l.LogManager from file: " + logProperties);
+        }
         try (var in = new BufferedInputStream(Files.newInputStream(logProperties))) {
           LogManager.getLogManager().readConfiguration(in);
         }
@@ -118,7 +126,7 @@ public final class TestLoggerFactory implements Logger.Factory {
       var logDir = Files.createDirectories(getTestLogDir());
       var logFile = logDir.resolve(LOG_FILE_NAME);
       JulLogger.clearHandlers();
-      JulLogger.configureLogFileAndConsole(logFile, false, true, false, true, null, null, null);
+      JulLogger.configureStandardLoggers(LogLevel.WARNING, false, logFile, false, true, null);
 
       if (myEchoDebugToStdout) {
         addConsoleAppenderForDebugRecords();
@@ -208,10 +216,16 @@ public final class TestLoggerFactory implements Logger.Factory {
     }
   }
 
-  private record Record(long timeStamp, @NotNull LogLevel level, @NotNull String category, @Nullable CharSequence message, @Nullable Throwable t) {
+  private record Record(long timeStamp,
+                        @NotNull LogLevel level,
+                        @NotNull String category,
+                        @Nullable CharSequence message,
+                        @Nullable Throwable t,
+                        @NotNull String threadName) {
     private int estimateSize() {
       return 12 + 1 + 6 + 1 + 30 + 3 + // header
-             (message==null?0:message.length()) +
+             (message == null ? 0 : message.length()) +
+             (LOG_THREAD_NAME ? threadName.length() : 0) +
              (t == null ? 0 : 4096) +
              System.lineSeparator().length();
     }
@@ -219,15 +233,25 @@ public final class TestLoggerFactory implements Logger.Factory {
     @Override
     public @NotNull String toString() {
       var source = category().substring(Math.max(category().length() - 30, 0));
-      String format = String.format("%1$tH:%1$tM:%1$tS,%1$tL %2$-6s %3$30s - ", timeStamp(), level().getLevelName(), source);
+      String prefix;
+      if (LOG_THREAD_NAME) {
+        var threadNameTruncated = threadName.substring(Math.max(threadName.length() - 20, 0));
+        prefix = String.format("%1$tH:%1$tM:%1$tS,%1$tL %2$-6s %3$30s [%4$20s] - ",
+                               timeStamp, level.getLevelName(), source, threadNameTruncated);
+      }
+      else {
+        prefix = String.format("%1$tH:%1$tM:%1$tS,%1$tL %2$-6s %3$30s - ",
+                               timeStamp, level.getLevelName(), source);
+      }
       String message = message() == null ? "" : message() + System.lineSeparator();
-      String throwable = t() == null ? "" : ExceptionUtil.getThrowableText(t()) + System.lineSeparator();
-      return format + message + throwable;
+      String throwable = t == null ? "" : ExceptionUtil.getThrowableText(t) + System.lineSeparator();
+      return prefix + message + throwable;
     }
   }
+
   private void buffer(@NotNull LogLevel level, @NotNull String category, @Nullable String message, @Nullable Throwable t) {
     synchronized (myBuffer) {
-      Record logRecord = new Record(System.currentTimeMillis(), level, category, message, t);
+      Record logRecord = new Record(System.currentTimeMillis(), level, category, message, t, Thread.currentThread().getName());
       myBuffer.add(logRecord);
       length += logRecord.estimateSize();
       while (length >= MAX_BUFFER_LENGTH && !myBuffer.isEmpty()) {
@@ -243,11 +267,12 @@ public final class TestLoggerFactory implements Logger.Factory {
 
     var sb = new StringBuilder();
     ExceptionUtil.causeAndSuppressed(t, ComparisonFailure.class).forEach(e ->
-      logComparisonFailure(sb, e.getExpected(), e.getActual())
+                                                                           logComparisonFailure(sb, e.getExpected(), e.getActual())
     );
 
     ExceptionUtil.causeAndSuppressed(t, junit.framework.ComparisonFailure.class).forEach(e ->
-      logComparisonFailure(sb, e.getExpected(), e.getActual())
+                                                                                           logComparisonFailure(sb, e.getExpected(),
+                                                                                                                e.getActual())
     );
 
     return sb.isEmpty() ? null : sb.toString();
@@ -331,7 +356,10 @@ public final class TestLoggerFactory implements Logger.Factory {
 
   private @NotNull CharSequence myBufferStaticFixtureInit = ""; // guarded by myBuffer
   private @NotNull CharSequence myBufferFixtureInit = ""; // guarded by myBuffer
-  public static <T extends Throwable> void fixtureInitialization(boolean isStatic, @NotNull String testName, @NotNull ThrowableRunnable<T> runnable) throws T {
+
+  public static <T extends Throwable> void fixtureInitialization(boolean isStatic,
+                                                                 @NotNull String testName,
+                                                                 @NotNull ThrowableRunnable<T> runnable) throws T {
     try {
       runnable.run();
     }
@@ -340,8 +368,8 @@ public final class TestLoggerFactory implements Logger.Factory {
       if (factory != null) {
         factory.saveFixtureLogs(isStatic);
         factory.dumpLogBuffer(false, testName);
-        // JUnit5 dumps logs even when fixture fails, which is different with JUnit4 setUp behavior.
-        // So we want to clear both logs to not print myBufferStaticFixtureInit twice when instance fixture failed
+        // JUnit 5 dumps logs even when a fixture fails, which is different with JUnit 4 `setUp` behavior.
+        // So we want to clear both logs to not print `myBufferStaticFixtureInit` twice when the instance fixture failed.
         factory.clearFixtureLogs(true);
         factory.clearFixtureLogs(false);
       }
@@ -357,11 +385,11 @@ public final class TestLoggerFactory implements Logger.Factory {
   private void saveFixtureLogs(boolean isStatic) {
     synchronized (myBuffer) {
       if (isStatic) {
-        buffer(LogLevel.TRACE, "","---Static Fixtures Initialization End---", null);
+        buffer(LogLevel.TRACE, "", "---Static Fixtures Initialization End---", null);
         myBufferStaticFixtureInit = toBuffer();
       }
       else {
-        buffer(LogLevel.TRACE, "","---Instance Fixtures Initialization End---", null);
+        buffer(LogLevel.TRACE, "", "---Instance Fixtures Initialization End---", null);
         myBufferFixtureInit = toBuffer();
       }
       clear();
@@ -408,7 +436,8 @@ public final class TestLoggerFactory implements Logger.Factory {
     }
   }
 
-  /// Publishes `artifactPath` as a build artifact if the current test fails on TeamCity under 'debug-artifacts' directory.
+  /// Publishes `artifactPath` as a build artifact if the current test fails on TeamCity under the 'debug-artifacts' directory.
+  ///
   /// @param artifactPath path to a file or directory to be published
   /// @param artifactName meaningful name under which the artifact will be published; the name of the current test will be added as a prefix
   ///                     automatically; and if multiple artifacts with the same `artifactName` are added during execution of the test,
@@ -477,7 +506,8 @@ public final class TestLoggerFactory implements Logger.Factory {
       try {
         return Files.createFile(logDir.resolve(testName + i + ".log"));
       }
-      catch (FileAlreadyExistsException ignored) { }
+      catch (FileAlreadyExistsException ignored) {
+      }
     }
   }
 
@@ -505,7 +535,7 @@ public final class TestLoggerFactory implements Logger.Factory {
           onTestStarted();
         }
       })
-      .around((base, description) -> new Statement() {
+      .around((base, _) -> new Statement() {
         @Override
         public void evaluate() {
           recordErrorsLoggedInTheCurrentThreadAndReportThemAsFailures(() -> base.evaluate());
@@ -530,6 +560,7 @@ public final class TestLoggerFactory implements Logger.Factory {
 
     @Override
     public void error(String message, @Nullable Throwable t, String @NotNull ... details) {
+      t = t != null ? UnhandledException.unwrapIfUnhandled(t).getRealCause() : t;
       var actions = LoggedErrorProcessor.getInstance().processError(getLoggerName(), requireNonNullElse(message, ""), details, t);
 
       var errorLog = TestLoggerKt.getErrorLog();
@@ -608,6 +639,7 @@ public final class TestLoggerFactory implements Logger.Factory {
     }
 
     @Override
+    @SuppressWarnings("TestOnlyProblems")
     public boolean isDebugEnabled() {
       return !isInStressTest() || super.isDebugEnabled();
     }
@@ -652,8 +684,7 @@ public final class TestLoggerFactory implements Logger.Factory {
   private static class FilteringLogToStdoutJulHandler extends LogToStdoutJulHandler {
     FilteringLogToStdoutJulHandler(Level level) {
       super();
-
-      // we'd like to capture all records with level or finer than the level
+      // we'd like to capture all records with level or finer than the level,
       // so we set level to all and do actual level filtering with the filter
       setFilter(record -> record.getLevel().intValue() <= level.intValue());
     }

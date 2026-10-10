@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.intentions
 
 import com.intellij.codeInsight.TargetElementUtilBase
@@ -21,7 +21,8 @@ class PyHideTypeAnnotationsIntention : PyBaseIntentionAction() {
 
   override fun isAvailable(project: Project, editor: Editor?, psiFile: PsiFile?): Boolean {
     if (psiFile !is PyFile) return false
-    val offset = TargetElementUtilBase.adjustOffset(psiFile, editor?.document ?: return false, editor.caretModel.offset)
+    val document = editor?.document ?: return false
+    val offset = TargetElementUtilBase.adjustOffset(psiFile, document, editor.caretModel.offset)
     val element = PyUtil.findNonWhitespaceAtOffset(psiFile, offset)
     val annotation = PsiTreeUtil.getParentOfType(element, PyAnnotation::class.java)
     text = PyPsiBundle.message("INTN.hide.type.annotations")

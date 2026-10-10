@@ -14,6 +14,7 @@ import com.intellij.lang.LanguageExtension;
 import com.intellij.lang.LanguageExtensionPoint;
 import com.intellij.lang.LanguageParserDefinitions;
 import com.intellij.lang.MetaLanguage;
+import com.intellij.lang.MetaLanguageProvider;
 import com.intellij.lang.ParserDefinition;
 import com.intellij.lang.PsiBuilderFactory;
 import com.intellij.lang.impl.PsiBuilderFactoryImpl;
@@ -62,17 +63,14 @@ import com.intellij.platform.syntax.util.log.LogProvider;
 import com.intellij.pom.PomModel;
 import com.intellij.pom.core.impl.PomModelImpl;
 import com.intellij.pom.tree.TreeAspect;
-import com.intellij.pom.tree.events.impl.TreeChangeEventImpl;
 import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiElementVisitor;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
 import com.intellij.psi.PsiRecursiveElementWalkingVisitor;
 import com.intellij.psi.impl.BlockSupportImpl;
 import com.intellij.psi.impl.DebugUtil;
-import com.intellij.psi.impl.DiffLog;
 import com.intellij.psi.impl.PsiCachedValuesFactory;
 import com.intellij.psi.impl.PsiFileFactoryImpl;
 import com.intellij.psi.impl.source.resolve.reference.ReferenceProvidersRegistry;
@@ -174,6 +172,7 @@ public abstract class ParsingTestCase extends UsefulTestCase {
     project.registerService(StartupManager.class, new StartupManagerImpl(project, project.getCoroutineScope()));
     registerExtensionPoint(app.getExtensionArea(), FileTypeFactory.FILE_TYPE_FACTORY_EP, FileTypeFactory.class);
     registerExtensionPoint(app.getExtensionArea(), MetaLanguage.EP_NAME, MetaLanguage.class);
+    registerExtensionPoint(app.getExtensionArea(), MetaLanguage.PROVIDER_EP_NAME, MetaLanguageProvider.class);
 
     addExplicitExtensionForAnyLanguage(ElementTypeConverters.getInstance(), new CommonElementTypeConverterFactory());
 
@@ -379,7 +378,7 @@ public abstract class ParsingTestCase extends UsefulTestCase {
   private void doSanityChecks(PsiFile root) {
     assertEquals("psi text mismatch", root.getViewProvider().getContents().toString(), root.getText());
     ensureParsed(root);
-    ensureCorrectReparse(root, isCheckNoPsiEventsOnReparse());
+    ParsingTestUtil.ensureCorrectReparse(root, isCheckNoPsiEventsOnReparse());
     checkRangeConsistency(root);
   }
 
@@ -603,34 +602,10 @@ public abstract class ParsingTestCase extends UsefulTestCase {
   }
 
   public static void ensureParsed(@NotNull PsiFile file) {
-    file.accept(new PsiElementVisitor() {
-      @Override
-      public void visitElement(@NotNull PsiElement element) {
-        element.acceptChildren(this);
-      }
-    });
+    ParsingTestUtil.ensureParsed(file);
   }
 
   public static void ensureCorrectReparse(@NotNull PsiFile file) {
-    ensureCorrectReparse(file, true);
-  }
-
-  private static void ensureCorrectReparse(@NotNull PsiFile file, boolean isCheckNoPsiEventsOnReparse) {
-    final String psiToStringDefault = DebugUtil.psiToString(file, true, false);
-
-    TreeChangeEventImpl event = DebugUtil.performPsiModification("ensureCorrectReparse", () -> {
-      String fileText = file.getText();
-      DiffLog diffLog = new BlockSupportImpl().reparseRange(
-        file, file.getNode(), TextRange.allOf(fileText), fileText, new EmptyProgressIndicator(), fileText
-      );
-      return diffLog.performActualPsiChange(file);
-    });
-
-    assertEquals(psiToStringDefault, DebugUtil.psiToString(file, true, false));
-
-    // this if-check is only for compatibility reasons! Please fix your parser instead of employing the flag!
-    if (isCheckNoPsiEventsOnReparse) {
-      assertEmpty(event.getChangedElements());
-    }
+    ParsingTestUtil.ensureCorrectReparse(file);
   }
 }

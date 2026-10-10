@@ -180,6 +180,7 @@ IS_PY314_OR_GREATER = sys.version_info >= (3, 14)
 # Bug affecting Python 3.13.0 specifically makes some tests crash the interpreter!
 # Hopefully it'll be fixed in 3.13.1.
 IS_PY313_0 = sys.version_info[:3] == (3, 13, 0)
+IS_PY313_1 = sys.version_info[:3] == (3, 13, 1)
 
 # Mark tests that need to be fixed with this.
 TODO_PY313_OR_GREATER = IS_PY313_OR_GREATER
@@ -802,6 +803,11 @@ HTTP_JSON_PROTOCOL = "http_json"
 ARGUMENT_HTTP_JSON_PROTOCOL = "json-dap-http"
 
 ARGUMENT_PPID = "ppid"
+
+# JetBrains extension (PY-92476): what the DAP message reader accepts as one message body --
+# MAX_BODY_SIZE in debugpy/common/messaging.py. Spelled out rather than imported, because pydevd runs
+# without debugpy around it; the two have to be moved together.
+DAP_MAX_BODY_SIZE = 0x3FFFFFF  # 64 MiB
 
 
 class _GlobalSettings:

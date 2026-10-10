@@ -1,18 +1,20 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.base.codeInsight
 
+import com.intellij.codeInsight.Nullability
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.DefaultTypeClassIds
-import org.jetbrains.kotlin.analysis.api.components.buildClassType
-import org.jetbrains.kotlin.analysis.api.components.expressionType
-import org.jetbrains.kotlin.analysis.api.components.isSubtypeOf
-import org.jetbrains.kotlin.analysis.api.components.resolveToCall
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
 import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundArrayAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.calls
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.types.KaTypeNullability
+import org.jetbrains.kotlin.analysis.api.types.hasFlexibleNullability
+import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
+import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
+import org.jetbrains.kotlin.analysis.api.types.typeCreation.typeCreator
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
@@ -30,17 +32,26 @@ import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.isNull
 import org.jetbrains.kotlin.types.Variance
 
-class ExpectedExpressionMatcher(val types: List<KaType>? = null, val nullability: KaTypeNullability? = null) {
+class ExpectedExpressionMatcher(val types: List<KaType>? = null, val nullability: Nullability? = null) {
 
     context(_: KaSession)
     fun match(candidateType: KaType): Boolean {
         if (types != null && types.none { candidateType.isSubtypeOf(it) }) {
             return false
         }
-        if (nullability != null && nullability != candidateType.nullability) {
+        if (nullability != null && nullability != candidateType.computeNullability()) {
             return false
         }
         return true
+    }
+
+    context(_: KaSession)
+    private fun KaType.computeNullability(): Nullability {
+        return when {
+            hasFlexibleNullability -> Nullability.UNKNOWN
+            isMarkedNullable -> Nullability.NULLABLE
+            else -> Nullability.NOT_NULL
+        }
     }
 }
 
@@ -112,9 +123,9 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
         val containerNode = target.parent as? KtContainerNode ?: return null
         val arrayAccessExpression = (containerNode.parent as? KtArrayAccessExpression) ?: return null
 
-        for (call in arrayAccessExpression.resolveToCall()?.calls.orEmpty()) {
+        for (call in arrayAccessExpression.tryResolveCall()?.calls.orEmpty()) {
             if (call is KaFunctionCall<*>) {
-                for ((argumentExpression, sig) in call.argumentMapping) {
+                for ((argumentExpression, sig) in call.valueArgumentMapping) {
                     if (argumentExpression == target) {
                         return ExpectedExpressionMatcher(types = listOf(sig.returnType))
                     }
@@ -122,7 +133,7 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
             } else if (call is KaCompoundArrayAccessCall) {
                 val argumentIndex = call.indexArguments.indexOf(target)
                 if (argumentIndex >= 0) {
-                    val valueParameter = call.getPartiallyAppliedSymbol.signature.valueParameters.getOrNull(argumentIndex)
+                    val valueParameter = call.getterCall.signature.valueParameters.getOrNull(argumentIndex)
                     if (valueParameter != null) {
                         return ExpectedExpressionMatcher(types = listOf(valueParameter.returnType))
                     }
@@ -135,9 +146,9 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
 
     context(_: KaSession)
     private fun getForArgument(callElement: KtCallElement, argument: ValueArgument): ExpectedExpressionMatcher? {
-        for (call in callElement.resolveToCall()?.calls.orEmpty()) {
+        for (call in callElement.tryResolveCall()?.calls.orEmpty()) {
             if (call is KaFunctionCall<*>) {
-                for ((argumentExpression, sig) in call.argumentMapping) {
+                for ((argumentExpression, sig) in call.valueArgumentMapping) {
                     if (argumentExpression == argument) {
                         return ExpectedExpressionMatcher(types = listOf(sig.returnType))
                     }
@@ -164,7 +175,7 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
 
         if (otherOperand != null) {
             if (otherOperand.isNull()) {
-                return ExpectedExpressionMatcher(nullability = KaTypeNullability.NULLABLE)
+                return ExpectedExpressionMatcher(nullability = Nullability.NULLABLE)
             }
         }
 
@@ -178,8 +189,8 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
 
         if (target == ifExpression.condition) {
             return ExpectedExpressionMatcher(
-                types = listOf(buildClassType(DefaultTypeClassIds.BOOLEAN)),
-                nullability = KaTypeNullability.NON_NULLABLE
+                types = listOf(typeCreator.classType(KaStandardTypeClassIds.BOOLEAN)),
+                nullability = Nullability.NOT_NULL
             )
         }
 
@@ -204,12 +215,12 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
 
             val elementType = when {
                 loopParameter != null && loopParameter.typeReference != null -> loopParameter.symbol.returnType
-                else -> buildClassType(DefaultTypeClassIds.ANY)
+                else -> typeCreator.classType(KaStandardTypeClassIds.ANY)
             }
 
             fun constructType(classId: ClassId): KaType {
-                return buildClassType(classId) {
-                    argument(elementType, Variance.OUT_VARIANCE)
+                return typeCreator.classType(classId) {
+                    typeArgument(Variance.OUT_VARIANCE, elementType)
                 }
             }
 
@@ -217,7 +228,7 @@ private fun getForElvis(target: KtElement): ExpectedExpressionMatcher? {
                 constructType(KOTLIN_ITERABLE_CLASS_ID),
                 constructType(KOTLIN_SEQUENCE_CLASS_ID),
                 constructType(JAVA_STREAM_CLASS_ID),
-                buildClassType(DefaultTypeClassIds.CHAR_SEQUENCE)
+                typeCreator.classType(KaStandardTypeClassIds.CHAR_SEQUENCE)
             )
 
             return ExpectedExpressionMatcher(types = possibleTypes)

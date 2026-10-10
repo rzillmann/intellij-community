@@ -1,20 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
 import com.intellij.platform.workspace.storage.impl.containers.MutableWorkspaceList
 import com.intellij.platform.workspace.storage.impl.containers.toMutableWorkspaceList
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.NotNullToNullEntity
@@ -23,16 +23,8 @@ import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersio
 @GeneratedCodeApiVersion(3)
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
-internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEntityData) : NotNullToNullEntity, WorkspaceEntityBase(
-  dataSource) {
-
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
+internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEntityData) : NotNullToNullEntity,
+                                                                                          WorkspaceEntityBase(dataSource) {
 
   override val nullInt: Int?
     get() {
@@ -44,13 +36,11 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
       readField("notNullString")
       return dataSource.notNullString
     }
-
   override val notNullList: List<Int>
     get() {
       readField("notNullList")
       return dataSource.notNullList
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -58,38 +48,14 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: NotNullToNullEntityData?) : ModifiableWorkspaceEntityBase<NotNullToNullEntity, NotNullToNullEntityData>(
-    result), NotNullToNullEntityBuilder {
+  internal class Builder(result: NotNullToNullEntityData?) :
+    ModifiableWorkspaceEntityBase<NotNullToNullEntity, NotNullToNullEntityData>(result), NotNullToNullEntityBuilder {
     internal constructor() : this(NotNullToNullEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity NotNullToNullEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -103,7 +69,7 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     override fun afterModification() {
@@ -117,12 +83,11 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
     override fun relabel(dataSource: WorkspaceEntity, parents: Set<WorkspaceEntity>?) {
       dataSource as NotNullToNullEntity
       if (this.entitySource != dataSource.entitySource) this.entitySource = dataSource.entitySource
-      if (this.nullInt != dataSource?.nullInt) this.nullInt = dataSource.nullInt
+      if (this.nullInt != dataSource.nullInt) this.nullInt = dataSource.nullInt
       if (this.notNullString != dataSource.notNullString) this.notNullString = dataSource.notNullString
       if (this.notNullList != dataSource.notNullList) this.notNullList = dataSource.notNullList.toMutableList()
       updateChildToParentReferences(parents)
     }
-
 
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
@@ -130,9 +95,7 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var nullInt: Int??
       get() = getEntityData().nullInt
       set(value) {
@@ -140,7 +103,6 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
         getEntityData(true).nullInt = value
         changedProperty.add("nullInt")
       }
-
     override var notNullString: String
       get() = getEntityData().notNullString
       set(value) {
@@ -148,9 +110,7 @@ internal class NotNullToNullEntityImpl(private val dataSource: NotNullToNullEnti
         getEntityData(true).notNullString = value
         changedProperty.add("notNullString")
       }
-
     private val notNullListUpdater: (value: List<Int>) -> Unit = { value ->
-
       changedProperty.add("notNullList")
     }
     override var notNullList: MutableList<Int>
@@ -180,31 +140,12 @@ internal class NotNullToNullEntityData : WorkspaceEntityData<NotNullToNullEntity
   var nullInt: Int? = null
   lateinit var notNullString: String
   lateinit var notNullList: MutableList<Int>
-
   internal fun isNotNullStringInitialized(): Boolean = ::notNullString.isInitialized
   internal fun isNotNullListInitialized(): Boolean = ::notNullList.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<NotNullToNullEntity> {
-    val modifiable = NotNullToNullEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): NotNullToNullEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = NotNullToNullEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): NotNullToNullEntity = NotNullToNullEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<NotNullToNullEntity, *> = NotNullToNullEntityImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.NotNullToNullEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.NotNullToNullEntity") as EntityMetadata
   }
 
   override fun clone(): NotNullToNullEntityData {
@@ -232,9 +173,7 @@ internal class NotNullToNullEntityData : WorkspaceEntityData<NotNullToNullEntity
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as NotNullToNullEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.nullInt != other.nullInt) return false
     if (this.notNullString != other.notNullString) return false
@@ -245,9 +184,7 @@ internal class NotNullToNullEntityData : WorkspaceEntityData<NotNullToNullEntity
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as NotNullToNullEntityData
-
     if (this.nullInt != other.nullInt) return false
     if (this.notNullString != other.notNullString) return false
     if (this.notNullList != other.notNullList) return false

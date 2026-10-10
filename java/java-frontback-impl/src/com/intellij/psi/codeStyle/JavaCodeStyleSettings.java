@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.codeStyle;
 
 import com.intellij.application.options.CodeStyle;
@@ -147,6 +147,7 @@ public class JavaCodeStyleSettings extends CustomCodeStyleSettings implements Ja
 
   public int CLASS_NAMES_IN_JAVADOC = FULLY_QUALIFY_NAMES_IF_NOT_IMPORTED;
   public boolean SPACE_BEFORE_COLON_IN_FOREACH = true;
+  public boolean STRIP_WHITESPACE_FROM_BLANK_LINES_IN_TEXT_BLOCKS = false;
   public boolean SPACE_INSIDE_ONE_LINE_ENUM_BRACES = false;
   /**
    * "Java | Spaces | Within | Code Braces" option provides a way to regulate spaces in simple (one-line) code blocks with empty body
@@ -181,6 +182,7 @@ public class JavaCodeStyleSettings extends CustomCodeStyleSettings implements Ja
   public boolean LAYOUT_ON_DEMAND_IMPORT_FROM_SAME_PACKAGE_FIRST = true;
   public boolean PRESERVE_MODULE_IMPORTS = true;
   public boolean DELETE_UNUSED_MODULE_IMPORTS = false;
+  public boolean KEEP_BLANK_LINES_BETWEEN_IMPORTS = false;
   public boolean USE_FQ_CLASS_NAMES;
   public boolean USE_SINGLE_CLASS_IMPORTS = true;
   public boolean INSERT_INNER_CLASS_IMPORTS;
@@ -374,6 +376,14 @@ public class JavaCodeStyleSettings extends CustomCodeStyleSettings implements Ja
 
   public void setDeleteUnusedModuleImports(boolean value) {
     this.DELETE_UNUSED_MODULE_IMPORTS = value;
+  }
+
+  public boolean isKeepBlankLinesBetweenImports() {
+    return KEEP_BLANK_LINES_BETWEEN_IMPORTS;
+  }
+
+  public void setKeepBlankLinesBetweenImports(boolean value) {
+    this.KEEP_BLANK_LINES_BETWEEN_IMPORTS = value;
   }
 
   @Override

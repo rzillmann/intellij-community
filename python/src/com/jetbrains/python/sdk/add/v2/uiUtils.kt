@@ -2,13 +2,16 @@
 package com.jetbrains.python.sdk.add.v2
 
 import com.intellij.icons.AllIcons
+import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.observable.properties.AtomicBooleanProperty
+import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.openapi.observable.properties.ObservableMutableProperty
 import com.intellij.openapi.observable.properties.ObservableProperty
 import com.intellij.openapi.observable.properties.PropertyGraph
+import com.intellij.openapi.observable.util.transform
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.ui.validation.DialogValidationRequestor
@@ -16,10 +19,10 @@ import com.intellij.openapi.ui.validation.WHEN_PROPERTY_CHANGED
 import com.intellij.openapi.ui.validation.and
 import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.platform.eel.provider.localEel
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.python.community.impl.installer.CondaInstallManager
+import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.SimpleColoredComponent
@@ -32,9 +35,10 @@ import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.RowsRange
 import com.intellij.ui.dsl.builder.bindItem
+import com.intellij.ui.dsl.builder.components.ValidationType
+import com.intellij.ui.dsl.builder.components.validationTooltip
 import com.intellij.util.SystemProperties
 import com.intellij.util.ui.JBUI
-import com.jetbrains.python.PyBundle
 import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyResult
@@ -48,7 +52,7 @@ import com.jetbrains.python.sdk.add.v2.PythonSupportedEnvironmentManagers.VIRTUA
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnv
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnvIdentity
-import com.jetbrains.python.util.ShowingMessageErrorSync
+import com.jetbrains.python.ui.badgeIcon
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -184,7 +188,11 @@ class PythonNewEnvironmentDialogNavigator {
 }
 
 
-internal fun <P : PathHolder> SimpleColoredComponent.customizeForPythonInterpreter(isLoading: Boolean, interpreter: PythonSelectableInterpreter<P>?) {
+internal fun <P : PathHolder> SimpleColoredComponent.customizeForPythonInterpreter(
+  isLoading: Boolean,
+  interpreter: PythonSelectableInterpreter<P>?,
+  validation: ValidationInfo? = null,
+) {
   when {
     isLoading -> {
       append(message("sdk.create.custom.hatch.environment.loading"), SimpleTextAttributes.GRAYED_ITALIC_ATTRIBUTES)
@@ -199,29 +207,40 @@ internal fun <P : PathHolder> SimpleColoredComponent.customizeForPythonInterpret
   when (interpreter) {
     is DetectedSelectableInterpreter, is ManuallyAddedSelectableInterpreter -> {
       icon = IconLoader.getTransparentIcon(interpreter.ui?.icon ?: PythonParserIcons.PythonFile)
-      val title = interpreter.ui?.toolName ?:
-      if (interpreter.isBase) {
+      val title = interpreter.ui?.toolName ?: if (interpreter.isBase) {
         message("sdk.rendering.detected.grey.text.system")
-      }else {
+      }
+      else {
         message("sdk.rendering.detected.grey.text.venv")
       }
       append(String.format("Python %-4s", interpreter.pythonInfo.languageLevel))
-      append(" (" + replaceHomePathToTilde(interpreter.homePath.toString()) + ") $title", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+      append(" (" + replaceHomePathToTilde(interpreter.homePath.toStringForUI()) + ") $title", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
     is InstallableSelectableInterpreter -> {
       icon = AllIcons.Actions.Download
-      append(interpreter.sdk.name)
+      append(interpreter.installableSdk.name)
       append(" " + message("sdk.rendering.installable.grey.text"), SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
     is ExistingSelectableInterpreter -> {
       icon = PythonParserIcons.PythonFile
       // This is a dirty hack, but version string might be null for invalid pythons
       // We must fix it after PythonInterpreterService will make sdk needless
-      append(interpreter.sdkWrapper.sdk.versionString ?: "broken interpreter")
-      append(" " + replaceHomePathToTilde(interpreter.homePath.toString()), SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+      append(interpreter.pythonInterpreterWrapper.pythonInterpreter.getSdkAPI().versionString ?: "broken interpreter")
+      append(" " + replaceHomePathToTilde(interpreter.homePath.toStringForUI()), SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
   }
+
+  if (validation != null) {
+    icon?.let { base -> icon = interpreterBadgeIcon(base, warning = validation.warning) }
+  }
 }
+
+/**
+ * Decorates an interpreter icon with a small corner badge: a warning mark for non-blocking warnings,
+ * or an error mark for blocking errors.
+ */
+private fun interpreterBadgeIcon(icon: javax.swing.Icon, warning: Boolean): javax.swing.Icon =
+  badgeIcon(icon, if (warning) AllIcons.General.Warning else AllIcons.General.Error)
 
 private val userHomePath = lazy {
   try {
@@ -254,14 +273,30 @@ fun replaceHomePathToTilde(sdkHomePath: @NonNls String): @NlsSafe String {
 }
 
 
-class PythonSdkComboBoxListCellRenderer<P : PathHolder>(val isLoading: () -> Boolean) : ColoredListCellRenderer<PythonSelectableInterpreter<P>?>() {
+class PythonSdkComboBoxListCellRenderer<P : PathHolder>(
+  val isLoading: () -> Boolean,
+  private val validator: ((PythonSelectableInterpreter<*>) -> ValidationInfo?)? = null,
+) : ColoredListCellRenderer<PythonSelectableInterpreter<P>?>() {
 
-  override fun getListCellRendererComponent(list: JList<out PythonSelectableInterpreter<P>?>?, value: PythonSelectableInterpreter<P>?, index: Int, selected: Boolean, hasFocus: Boolean): Component {
+  override fun getListCellRendererComponent(
+    list: JList<out PythonSelectableInterpreter<P>?>?,
+    value: PythonSelectableInterpreter<P>?,
+    index: Int,
+    selected: Boolean,
+    hasFocus: Boolean,
+  ): Component {
     return super.getListCellRendererComponent(list, value, index, selected, hasFocus)
   }
 
-  override fun customizeCellRenderer(list: JList<out PythonSelectableInterpreter<P>?>, value: PythonSelectableInterpreter<P>?, index: Int, selected: Boolean, hasFocus: Boolean) {
-    customizeForPythonInterpreter(isLoading.invoke(), value)
+  override fun customizeCellRenderer(
+    list: JList<out PythonSelectableInterpreter<P>?>,
+    value: PythonSelectableInterpreter<P>?,
+    index: Int,
+    selected: Boolean,
+    hasFocus: Boolean,
+  ) {
+    val validation = if (value != null) validator?.invoke(value) else null
+    customizeForPythonInterpreter(isLoading.invoke(), value, validation)
   }
 }
 
@@ -299,9 +334,16 @@ internal fun <P : PathHolder> Panel.pythonInterpreterComboBox(
   selectedSdkProperty: ObservableMutableProperty<PythonSelectableInterpreter<P>?>, // todo not sdk
   validationRequestor: DialogValidationRequestor,
   onPathSelected: suspend (P) -> PyResult<PythonSelectableInterpreter<P>>,
+  /**
+   * Optional extra validation for the selected interpreter, e.g. to reject base pythons the created
+   * environment cannot support. Return an error [ValidationInfo] to invalidate the field (which also
+   * disables the dialog's action button and badges the icon), a warning ([ValidationInfo.asWarning]) for
+   * a non-blocking hint, or `null` if the selection is acceptable. Defaults to no extra check.
+   */
+  additionalValidation: ((PythonSelectableInterpreter<*>) -> ValidationInfo?)? = null,
   customizer: RowsRange.() -> Unit = {},
 ): PythonInterpreterComboBox<P> {
-  val comboBox = PythonInterpreterComboBox(onPathSelected, fileSystem, ShowingMessageErrorSync)
+  val comboBox = PythonInterpreterComboBox(onPathSelected, fileSystem, ErrorSink(), additionalValidation)
     .apply {
       setBusy(true)
     }
@@ -319,14 +361,41 @@ internal fun <P : PathHolder> Panel.pythonInterpreterComboBox(
             and WHEN_PROPERTY_CHANGED(comboBox.isLoading)
         )
         .validationInfo {
+          val selected = selectedSdkProperty.get()
           when {
             !it.isVisible -> null
             it.isLoading.get() -> ValidationInfo(message("python.add.sdk.panel.wait"))
-            selectedSdkProperty.get() == null -> ValidationInfo("")
-            else -> null
+            selected == null -> ValidationInfo("")
+            // Only gate the action button here (empty, silent error); the human-readable text is rendered
+            // inline below the field via validationTooltip. Warnings don't gate, so return null.
+            else -> additionalValidation?.invoke(selected)?.takeIf { vi -> !vi.warning }?.let { ValidationInfo("") }
           }
         }
         .align(Align.FILL)
+    }
+
+    if (additionalValidation != null) {
+      val errorMessage = AtomicProperty("")
+      val warningMessage = AtomicProperty("")
+      fun refreshValidationMessages() {
+        val info = selectedSdkProperty.get()?.let(additionalValidation)
+        errorMessage.set(if (info != null && !info.warning) info.message else "")
+        warningMessage.set(if (info != null && info.warning) info.message else "")
+      }
+      selectedSdkProperty.afterChange { refreshValidationMessages() }
+      refreshValidationMessages()
+
+      // An external-link "Learn more" per tooltip (a Swing component can't be shared) opening the supported-versions docs.
+      fun versionsHelpLink() = ActionLink(message("sdk.create.python.versions.help.link")) {
+        BrowserUtil.browse(message("sdk.create.python.versions.help.url"))
+      }.apply { setExternalLinkIcon() }
+
+      row("") {
+        validationTooltip(errorMessage, firstActionLink = versionsHelpLink(), validationType = ValidationType.ERROR, inline = true).align(Align.FILL)
+      }.visibleIf(errorMessage.transform { it.isNotEmpty() })
+      row("") {
+        validationTooltip(warningMessage, firstActionLink = versionsHelpLink(), validationType = ValidationType.WARNING, inline = true).align(Align.FILL)
+      }.visibleIf(warningMessage.transform { it.isNotEmpty() })
     }
   }.also { customizer(it) }
 
@@ -337,11 +406,12 @@ internal class PythonInterpreterComboBox<P : PathHolder>(
   val onPathSelected: suspend (P) -> PyResult<PythonSelectableInterpreter<P>>,
   val fileSystem: FileSystem<P>,
   private val errorSink: ErrorSink,
+  interpreterValidator: ((PythonSelectableInterpreter<*>) -> ValidationInfo?)? = null,
 ) : ComboBox<PythonSelectableInterpreter<P>?>() {
   val isLoading: ObservableMutableProperty<Boolean> = AtomicBooleanProperty(true)
 
   init {
-    renderer = PythonSdkComboBoxListCellRenderer { isLoading.get() }
+    renderer = PythonSdkComboBoxListCellRenderer({ isLoading.get() }, interpreterValidator)
     preferredSize = preferredSize.withAdjustedWidth
     val newOnPathSelected: (String) -> Unit = { rawPath ->
       runWithModalProgressBlocking(ModalTaskOwner.guess(), message("python.sdk.validating.environment")) {
@@ -362,7 +432,7 @@ internal class PythonInterpreterComboBox<P : PathHolder>(
         }
       }
     }
-    editor = ComboBoxWithBrowseButtonEditor(this, fileSystem, PyBundle.message("sdk.select.path"), newOnPathSelected)
+    editor = ComboBoxWithBrowseButtonEditor(this, fileSystem, message("sdk.select.path"), interpreterValidator, newOnPathSelected)
   }
 
   fun initialize(scope: CoroutineScope, flow: Flow<List<PythonSelectableInterpreter<P>>?>) {
@@ -385,7 +455,7 @@ internal class PythonInterpreterComboBox<P : PathHolder>(
   // Both these methods are abstraction leakage and should be rewritten
 
   fun setBusy(busy: Boolean) {
-    (editor as ComboBoxWithBrowseButtonEditor<*, P>).setBusy(busy)
+    (editor as ComboBoxWithBrowseButtonEditor<*>).setBusy(busy)
   }
 
 }
@@ -450,7 +520,7 @@ private fun ExtendableTextComponent.removeLoadingExtension() {
 }
 
 internal fun <P : PathHolder> createInstallCondaFix(model: PythonAddInterpreterModel<P>): ActionLink? {
-  if ((model.fileSystem as? FileSystem.Eel)?.eelApi != localEel) return null
+  if (!model.fileSystem.isLocal) return null
 
   return ActionLink(message("sdk.create.custom.venv.install.fix.title", "Miniconda")) {
     PythonSdkFlavor.clearExecutablesCache()

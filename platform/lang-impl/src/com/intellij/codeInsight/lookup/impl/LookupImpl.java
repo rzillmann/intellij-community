@@ -17,6 +17,10 @@ import com.intellij.codeInsight.completion.PrefixMatcher;
 import com.intellij.codeInsight.completion.ShowHideIntentionIconLookupAction;
 import com.intellij.codeInsight.completion.impl.CamelHumpMatcher;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
+import com.intellij.codeInsight.editorActions.smartEnter.SmartEnterProcessor;
+import com.intellij.codeInsight.editorActions.smartEnter.SmartEnterProcessors;
+import com.intellij.codeInsight.hint.HintManager;
+import com.intellij.codeInsight.hint.HintManagerImpl;
 import com.intellij.codeInsight.lookup.LookupActionProvider;
 import com.intellij.codeInsight.lookup.LookupArranger;
 import com.intellij.codeInsight.lookup.LookupElement;
@@ -36,10 +40,9 @@ import com.intellij.codeInsight.template.impl.actions.NextVariableAction;
 import com.intellij.codeWithMe.ClientId;
 import com.intellij.featureStatistics.FeatureUsageTracker;
 import com.intellij.ide.PowerSaveMode;
-import com.intellij.injected.editor.DocumentWindow;
-import com.intellij.injected.editor.EditorWindow;
 import com.intellij.internal.statistic.service.fus.collectors.UIEventLogger;
 import com.intellij.lang.LangBundle;
+import com.intellij.lang.Language;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.modcommand.ActionContext;
 import com.intellij.modcommand.ModCommand;
@@ -90,7 +93,8 @@ import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
-import com.intellij.psi.impl.source.tree.injected.InjectedLanguageUtil;
+import com.intellij.psi.util.PsiUtilBase;
+import com.intellij.psi.util.PsiVersioningService;
 import com.intellij.ui.ClickListener;
 import com.intellij.ui.CollectionListModel;
 import com.intellij.ui.ComponentUtil;
@@ -120,7 +124,6 @@ import com.intellij.util.ui.update.UiNotifyConnector;
 import kotlinx.coroutines.CoroutineScope;
 import kotlinx.coroutines.CoroutineScopeKt;
 import kotlinx.coroutines.Dispatchers;
-import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -162,6 +165,8 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.intellij.codeInsight.completion.FusCompletionKeys.LOOKUP_ELEMENT_SHOW_TIMESTAMP_MILLIS;
 import static kotlinx.coroutines.SupervisorKt.SupervisorJob;
@@ -204,7 +209,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
   /**
    * An arranger that is used for rendering. It's synchronized (i.e., replaced) with {@link #myArranger} during rendering.
    * See {@link #checkReused()}.
-   * Accessed on EDT only. Note though, that {@link #myArranger} is usually the same instance, but it is accessed on any thread.
+   * Accessed on EDT only. Note, {@link #myArranger} is usually the same instance, but it is accessed on any thread.
    */
   private LookupArranger myPresentableArranger;
 
@@ -218,7 +223,6 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
   private final EmptyLookupItem myDummyItem = new EmptyLookupItem(CommonBundle.message("tree.node.loading"), true);
   private boolean myFirstElementAdded = false;
   private boolean myShowIfMeaningless = false;
-  private final LookupDisplayStrategy myDisplayStrategy;
 
   final CoroutineScope coroutineScope = CoroutineScopeKt.CoroutineScope(SupervisorJob(null).plus(Dispatchers.getDefault()));
 
@@ -234,7 +238,6 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     myArranger = arranger;
     myPresentableArranger = arranger;
     this.editor.getColorsScheme().getFontPreferences().copyTo(myFontPreferences);
-    myDisplayStrategy = LookupDisplayStrategy.getStrategy(editor);
 
     DaemonCodeAnalyzer.getInstance(session.getProject()).disableUpdateByTimer(this);
 
@@ -278,7 +281,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
   @ApiStatus.Internal
   protected @NotNull Color getBackgroundColor() {
-    return myDisplayStrategy.getBackgroundColor();
+    return LookupCellRenderer.BACKGROUND_COLOR;
   }
 
   private @NotNull CollectionListModelWithBatchUpdate<LookupElement> getListModel() {
@@ -636,11 +639,22 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
     updateListHeight(listModel);
 
+    int previousSelectedIndex = list.getSelectedIndex();
+
     list.setSelectedIndex(toSelect);
-    if (ScreenReader.isActive()) {
-      AccessibleContext context = list.getAccessibleContext();
-      Accessible child = context.getAccessibleChild(list.getSelectedIndex());
-      context.firePropertyChange(AccessibleContext.ACCESSIBLE_ACTIVE_DESCENDANT_PROPERTY, null, child);
+
+    // The batch update above mutes the list listeners, so a refiltered model can put another item under an
+    // unchanged index with no event. AccessibleJList reports every other case itself.
+    if (ScreenReader.isActive() && list.getSelectedIndex() == previousSelectedIndex) {
+      LookupElement previousSelectedItem = previousSelectedIndex >= 0 && previousSelectedIndex < oldModel.size()
+                                           ? oldModel.get(previousSelectedIndex)
+                                           : null;
+      LookupElement selectedItem = toSelect < items.size() ? items.get(toSelect) : null;
+      if (selectedItem != previousSelectedItem) {
+        AccessibleContext context = list.getAccessibleContext();
+        Accessible child = context.getAccessibleChild(previousSelectedIndex);
+        context.firePropertyChange(AccessibleContext.ACCESSIBLE_ACTIVE_DESCENDANT_PROPERTY, null, child);
+      }
     }
     return !ContainerUtil.equalsIdentity(oldModel, items);
   }
@@ -749,6 +763,8 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     ModCompletionItem.InsertionContext insertionContext = new ModCompletionItem.InsertionContext(
       completionChar == REPLACE_SELECT_CHAR ? ModCompletionItem.InsertionMode.OVERWRITE : ModCompletionItem.InsertionMode.INSERT,
       completionChar);
+    PsiFile topLevelFile = InjectedLanguageManager.getInstance(psiFile.getProject()).getTopLevelFile(psiFile);
+    psiFile = topLevelFile == null ? psiFile : topLevelFile;
     ActionContext actionContext = ActionContext.from(editor, psiFile);
     ActionContext finalActionContext = actionContext
       .withOffset(start)
@@ -771,6 +787,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
       return;
     }
     if (item.getUserData(CodeCompletionHandlerBase.DIRECT_INSERTION) != null) {
+      item.putUserData(CodeCompletionHandlerBase.DIRECT_INSERTION_START_OFFSET, getLookupStart());
       hideWithItemSelected(item, completionChar);
       return;
     }
@@ -786,10 +803,11 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     }
 
     myFinishingCompletionATM = true;
+    PsiFile file = getPsiFile();
     if (fireBeforeItemSelected(item, completionChar)) {
       if (item instanceof CompletionItemLookupElement wrapper) {
-        PsiFile file = Objects.requireNonNull(getPsiFile(), "PsiFile must be known for ModCommand completion");
-        editor.getCaretModel().runForEachCaret(__ -> {
+        Objects.requireNonNull(file, "PsiFile must be known for ModCommand completion");
+        editor.getCaretModel().runForEachCaret(_ -> {
           insertItem(completionChar, editor, editor.getCaretModel().getOffset() - getPrefixLength(item), file, wrapper);
         });
       } else {
@@ -812,6 +830,21 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     doHide(false, true);
 
     fireItemSelected(item, completionChar);
+
+    if (completionChar == COMPLETE_STATEMENT_SELECT_CHAR && item instanceof CompletionItemLookupElement && file != null) {
+      processSmartEnter(file);
+    }
+  }
+
+  private void processSmartEnter(@NotNull PsiFile file) {
+    Language language = PsiUtilBase.getLanguageInEditor(editor, file.getProject());
+    if (language != null) {
+      ApplicationManager.getApplication().runWriteAction(() -> {
+        for (SmartEnterProcessor processor : SmartEnterProcessors.INSTANCE.allForLanguage(language)) {
+          if (processor.processAfterCompletion(editor, file)) break;
+        }
+      });
+    }
   }
 
   @ApiStatus.Internal
@@ -839,7 +872,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
     item.putUserData(CodeCompletionHandlerBase.ITEM_PATTERN_AND_PREFIX_LENGTH, new FinishCompletionInfo(itemPattern, prefixLength));
 
-    editor.getCaretModel().runForEachCaret(__ -> {
+    editor.getCaretModel().runForEachCaret(_ -> {
       EditorModificationUtilEx.deleteSelectedText(editor);
       int caretOffset = editor.getCaretModel().getOffset();
       LookupElementInsertStopper element = item.as(LookupElementInsertStopper.class);
@@ -862,11 +895,11 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
   private static void reportErrorAfterInsert(@NotNull LookupElement item, @NotNull AssertionError ae) {
     @SuppressWarnings("RedundantTypeArguments") // type argument is needed to suppress incorrect nullability issue
-    String classes = StreamEx
+    String classes = Stream
       .<LookupElement>iterate(item, Objects::nonNull, i -> {
         return i instanceof LookupElementDecorator ? ((LookupElementDecorator<?>)i).getDelegate() : null;
       })
-      .map(le -> le.getClass().getName()).joining(" -> ");
+      .map(le -> le.getClass().getName()).collect(Collectors.joining(" -> "));
     LOG.error("When completing " + item + " (" + classes + ")", ae);
   }
 
@@ -910,7 +943,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
   @ApiStatus.Internal
   protected void updateLocation(@NotNull Point p) {
-    myDisplayStrategy.updateLocation(this, editor, p);
+    HintManagerImpl.updateLocation(this, editor, p);
   }
 
   @Override
@@ -1006,7 +1039,14 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
       delegateActionToEditor(IdeActions.ACTION_RENAME, null, actionEvent);
     }
     try {
-      myDisplayStrategy.showLookup(this, editor, p);
+      HintManagerImpl.getInstanceImpl().showEditorHint(
+        this,
+        editor,
+        p,
+        HintManager.HIDE_BY_ESCAPE | HintManager.UPDATE_BY_SCROLLING,
+        0,
+        false,
+        HintManagerImpl.createHintHint(editor, p, this, HintManager.UNDER).setRequestFocus(ScreenReader.isActive()).setAwtTooltip(false));
     }
     catch (Exception e) {
       LOG.error(e);
@@ -1033,7 +1073,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
                                       @Nullable Supplier<? extends AnAction> delegateActionSupplier,
                                       @NotNull AnActionEvent actionEvent) {
     AnAction action = ActionManager.getInstance().getAction(actionID);
-    DumbAwareAction.create(e -> ActionUtil.performAction(
+    DumbAwareAction.create(_ -> ActionUtil.performAction(
       delegateActionSupplier == null ? action : delegateActionSupplier.get(), actionEvent)
     ).registerCustomShortcutSet(action.getShortcutSet(), list);
   }
@@ -1112,7 +1152,10 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
       public void valueChanged(@NotNull ListSelectionEvent e) {
         if (!myUpdating) {
           LookupElement item = getCurrentItem();
-          fireCurrentItemChanged(oldItem, item);
+          PsiVersioningService.freezePsiVersion(() -> {
+            fireCurrentItemChanged(oldItem, item);
+            return null;
+          });
           oldItem = item;
         }
       }
@@ -1275,15 +1318,35 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     if (currentItem instanceof CompletionItemLookupElement wrapper && !PowerSaveMode.isEnabled()) {
       PsiFile file = getPsiFile();
       if (file != null) {
+        int prefixLength = getPrefixLength(currentItem);
+        // getPrefixLength() can become negative in a transient state when the user deletes a character
+        // that belonged to the base completion prefix (for example, typed "a.", invoked completion,
+        // then pressed Backspace to delete the dot). LookupOffsets.truncatePrefix()
+        // increments myRemovedPrefix and signals that completion must restart; before the
+        // restart runs, scheduleRestart -> hideAutopopupIfMeaningless -> refreshUi ->
+        // fireCurrentItemChanged -> this method is invoked while the currently selected
+        // item still has an itemPattern shorter than myRemovedPrefix (for example, for postfix
+        // templates whose matcher prefix is "" right after the dot). At that moment the
+        // "prefix length" is logically meaningless
+        if (prefixLength < 0) return;
+        PsiFile topLevelFile = InjectedLanguageManager.getInstance(getProject()).getTopLevelFile(file);
+        file = topLevelFile == null ? file : topLevelFile;
         ActionContext actionContext = ActionContext.from(editor, file);
-        int start = actionContext.offset() - getPrefixLength(currentItem);
+        int start = actionContext.offset() - prefixLength;
+        // it can happen when an external change
+        // (split-mode RD-sync or direct caretModel/selectionModel API) bypasses
+        // LookupOffsets state updates; skip for this transient state.
+        if (start < 0) return;
         ActionContext finalActionContext = actionContext
           .withOffset(start)
           .withSelection(TextRange.create(start, actionContext.offset()));
+        long stamp = file.getFileDocument().getModificationStamp();
         // Cache current item result
         ReadAction.nonBlocking(
           () -> wrapper.computeCommand(finalActionContext, ModCompletionItem.DEFAULT_INSERTION_CONTEXT))
+          .withDocumentsCommitted(getProject())
           .expireWith(this)
+          .expireWhen(() -> stamp != finalActionContext.file().getFileDocument().getModificationStamp())
           .submit(AppExecutorUtil.getAppExecutorService());
       }
     }
@@ -1312,7 +1375,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
   @Override
   public @Nullable PsiFile getPsiFile() {
-    return PsiDocumentManager.getInstance(mySession.getProject()).getPsiFile(getEditor().getDocument());
+    return LookupImplUtil.getPsiFile(this);
   }
 
   @Override
@@ -1322,42 +1385,12 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
 
   @Override
   public @Nullable PsiElement getPsiElement() {
-    PsiFile file = getPsiFile();
-    if (file == null) return null;
-
-    int offset = getLookupStart();
-    Editor editor = getEditor();
-    if (editor instanceof EditorWindow) {
-      offset = editor.logicalPositionToOffset(((EditorWindow)editor).hostToInjected(this.editor.offsetToLogicalPosition(offset)));
-    }
-    if (offset > 0) return file.findElementAt(offset - 1);
-
-    return file.findElementAt(0);
-  }
-
-  private static @Nullable DocumentWindow getInjectedDocument(Project project, Editor editor, int offset) {
-    PsiFile hostFile = PsiDocumentManager.getInstance(project).getPsiFile(editor.getDocument());
-    if (hostFile != null) {
-      // inspired by com.intellij.codeInsight.editorActions.TypedHandler.injectedEditorIfCharTypedIsSignificant()
-      List<DocumentWindow> injected = InjectedLanguageManager.getInstance(project)
-        .getCachedInjectedDocumentsInRange(hostFile, TextRange.create(offset, offset));
-      for (DocumentWindow documentWindow : injected) {
-        if (documentWindow.isValid() && documentWindow.containsRange(offset, offset)) {
-          return documentWindow;
-        }
-      }
-    }
-    return null;
+    return LookupImplUtil.getPsiElement(this);
   }
 
   @Override
   public @NotNull Editor getEditor() {
-    DocumentWindow documentWindow = getInjectedDocument(mySession.getProject(), editor, editor.getCaretModel().getOffset());
-    if (documentWindow != null) {
-      PsiFile injectedFile = PsiDocumentManager.getInstance(mySession.getProject()).getPsiFile(documentWindow);
-      return InjectedLanguageUtil.getInjectedEditorForInjectedFile(editor, injectedFile);
-    }
-    return editor;
+    return LookupImplUtil.getEditor(getProject(), editor);
   }
 
   @Override
@@ -1419,7 +1452,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
   }
 
   @Override
-  public @Unmodifiable List<String> getAdvertisements() {
+  public @Unmodifiable @NotNull List<String> getAdvertisements() {
     return myAdComponent.getAdvertisements();
   }
 
@@ -1453,7 +1486,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
       myHidden = true;
 
       try {
-        myDisplayStrategy.hideLookup(this, editor);
+        hide(false);
 
         Disposer.dispose(this);
         ToolTipManager.sharedInstance().unregisterComponent(list);
@@ -1482,8 +1515,9 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     ThreadingAssertions.assertEventDispatchThread();
     assert myHidden;
 
+    // set the trace before the markers go away, so that a concurrent reader of the offsets sees it
+    disposeTrace = new Throwable("the lookup was disposed here");
     myOffsets.disposeMarkers();
-    disposeTrace = new Throwable();
     if (LOG.isDebugEnabled()) {
       LOG.debug("Disposing lookup:", disposeTrace);
     }
@@ -1497,21 +1531,24 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     assert !myUpdating;
     LookupElement prevItem = getCurrentItem();
     myUpdating = true;
-    try {
-      boolean reused = mayCheckReused && checkReused();
-      boolean selectionVisible = isSelectionVisible();
-      boolean itemsChanged = updateList(onExplicitAction, reused);
-      if (isVisible()) {
-        LOG.assertTrue(!ApplicationManager.getApplication().isUnitTestMode());
-        cellRenderer.refreshUi();
-        myUi.refreshUi(selectionVisible, itemsChanged, reused, onExplicitAction);
+    PsiVersioningService.freezePsiVersion(() -> {
+      try {
+        boolean reused = mayCheckReused && checkReused();
+        boolean selectionVisible = isSelectionVisible();
+        boolean itemsChanged = updateList(onExplicitAction, reused);
+        if (isVisible()) {
+          LOG.assertTrue(!ApplicationManager.getApplication().isUnitTestMode());
+          cellRenderer.refreshUi();
+          myUi.refreshUi(selectionVisible, itemsChanged, reused, onExplicitAction);
+        }
       }
-    }
-    finally {
-      myUpdating = false;
-      fireCurrentItemChanged(prevItem, getCurrentItem());
-      fireUiRefreshed();
-    }
+      finally {
+        myUpdating = false;
+        fireCurrentItemChanged(prevItem, getCurrentItem());
+        fireUiRefreshed();
+      }
+      return null;
+    });
   }
 
   public void markReused() {
@@ -1577,6 +1614,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     listPopup.show(new RelativePoint(getComponent(), p));
   }
 
+  @ApiStatus.Internal
   public @NotNull Map<LookupElement, List<Pair<String, Object>>> getRelevanceObjects(@NotNull Iterable<? extends LookupElement> items,
                                                                                      boolean hideSingleValued) {
     return myPresentableArranger.getRelevanceObjects(items, hideSingleValued);

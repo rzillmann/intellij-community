@@ -16,7 +16,7 @@ import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.JarFileSystem;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.testFramework.EdtTestUtil;
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture;
@@ -314,7 +314,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
   protected void toggleBreakpointInEgg(final String file, final String innerPath, final int line) {
     UIUtil.invokeAndWaitIfNeeded(() -> {
-      VirtualFile f = LocalFileSystem.getInstance().findFileByPath(file);
+      VirtualFile f = StandardFileSystems.local().findFileByPath(file);
       Assert.assertNotNull(f);
       final VirtualFile jarRoot = JarFileSystem.getInstance().getJarRootForLocalFile(f);
       Assert.assertNotNull(jarRoot);
@@ -482,11 +482,24 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
    * @return text range that will be highlighted on hover and evaluated on click
    */
   protected TextRange getQuickEvaluationTextRange(int offset) {
+    return getEvaluationTextRange(offset, true);
+  }
+
+  /**
+   * Calculates text range that will be shown on plain mouse hover (no Alt).
+   * @param offset The document offset under a mouse cursor
+   * @return text range that will be highlighted and evaluated on hover
+   */
+  protected TextRange getHoverEvaluationTextRange(int offset) {
+    return getEvaluationTextRange(offset, false);
+  }
+
+  private TextRange getEvaluationTextRange(int offset, boolean sideEffectsAllowed) {
     var file = getFileByPath(getFilePath(getScriptName()));
     var document = ReadAction.compute(() -> FileDocumentManager.getInstance().getDocument(file));
     var project = getProject();
     var evaluator = new PyDebuggerEvaluator(project, myDebugProcess);
-    return evaluator.getExpressionRangeAtOffset(project, document, offset, true);
+    return evaluator.getExpressionRangeAtOffset(project, document, offset, sideEffectsAllowed);
   }
 
   /**

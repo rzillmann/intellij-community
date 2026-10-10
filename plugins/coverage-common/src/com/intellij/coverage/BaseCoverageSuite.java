@@ -4,13 +4,17 @@ package com.intellij.coverage;
 import com.intellij.execution.configurations.ModuleBasedConfiguration;
 import com.intellij.execution.configurations.RunConfigurationBase;
 import com.intellij.openapi.application.PathManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.module.Module;
+import com.intellij.openapi.module.ModuleManager;
+import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.InvalidDataException;
 import com.intellij.openapi.util.JDOMExternalizable;
 import com.intellij.openapi.util.WriteExternalException;
 import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.util.io.NioFiles;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.GlobalSearchScopesCore;
 import com.intellij.rt.coverage.data.ProjectData;
@@ -19,9 +23,13 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
-import java.io.File;
 import java.lang.ref.SoftReference;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternalizable {
@@ -150,6 +158,28 @@ public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternaliz
     myConfiguration = configuration;
   }
 
+  @ApiStatus.Internal
+  public @NotNull @Unmodifiable List<Module> getRelatedModules(@NotNull Project project) {
+    return getRelatedModules(getConfiguration(), project);
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull @Unmodifiable List<Module> getRelatedModules(@NotNull RunConfigurationBase<?> configuration) {
+    return getRelatedModules(configuration, configuration.getProject());
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull @Unmodifiable List<Module> getRelatedModules(@Nullable RunConfigurationBase<?> configuration,
+                                                                      @NotNull Project project) {
+    Module module = getConfigurationModule(configuration);
+    if (module != null) {
+      LinkedHashSet<Module> modules = new LinkedHashSet<>();
+      ReadAction.runBlocking(() -> ModuleUtilCore.getDependencies(module, modules));
+      return List.copyOf(modules);
+    }
+    return List.of(ModuleManager.getInstance(project).getModules());
+  }
+
   @Override
   public @Nullable ProjectData getCoverageData(final CoverageDataManager coverageDataManager) {
     ProjectData data = getCoverageData();
@@ -181,8 +211,8 @@ public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternaliz
   protected @Nullable ProjectData loadProjectInfo() {
     String sessionDataFileName = myCoverageDataFileProvider.getCoverageDataFilePath();
     if (sessionDataFileName == null) return null;
-    File sessionDataFile = new File(sessionDataFileName);
-    if (!sessionDataFile.exists()) {
+    Path sessionDataFile = Path.of(sessionDataFileName);
+    if (!Files.exists(sessionDataFile)) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Nonexistent file given +" + sessionDataFileName);
       }
@@ -226,7 +256,8 @@ public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternaliz
   @Override
   public void writeExternal(final Element element) throws WriteExternalException {
     String absolutePath = myCoverageDataFileProvider.getCoverageDataFilePath();
-    String pathInSystemDir = FileUtil.getRelativePath(new File(PathManager.getSystemPath()), new File(absolutePath));
+    String pathInSystemDir = FileUtil.getRelativePath(FileUtil.toSystemIndependentName(PathManager.getSystemPath()),
+                                                      FileUtil.toSystemIndependentName(absolutePath), '/');
     element.setAttribute(FILE_PATH, pathInSystemDir != null ? FileUtil.toSystemIndependentName(pathInSystemDir) : absolutePath);
     element.setAttribute(NAME_ATTRIBUTE, myName);
     element.setAttribute(MODIFIED_STAMP, String.valueOf(myTimestamp));
@@ -262,23 +293,25 @@ public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternaliz
 
   @ApiStatus.Internal
   public GlobalSearchScope getSearchScope(Project project) {
-    RunConfigurationBase<?> configuration = getConfiguration();
     GlobalSearchScope scope = isTrackTestFolders() ? GlobalSearchScope.projectScope(project)
                                                    : GlobalSearchScopesCore.projectProductionScope(project);
-    if (configuration instanceof ModuleBasedConfiguration<?, ?> moduleConfig) {
-      Module module = moduleConfig.getConfigurationModule().getModule();
-      if (module != null) {
-        return GlobalSearchScope.moduleWithDependenciesScope(module).intersectWith(scope);
-      }
+    Module module = getConfigurationModule(getConfiguration());
+    if (module != null) {
+      return GlobalSearchScope.moduleWithDependenciesScope(module).intersectWith(scope);
     }
     return scope;
   }
 
+  private static @Nullable Module getConfigurationModule(@Nullable RunConfigurationBase<?> configuration) {
+    return configuration instanceof ModuleBasedConfiguration<?, ?> moduleConfiguration
+           ? moduleConfiguration.getConfigurationModule().getModule()
+           : null;
+  }
+
   private static String generateName(String path) {
-    String text = path;
-    int i = text.lastIndexOf(File.separatorChar);
-    if (i >= 0) text = text.substring(i + 1);
-    i = text.lastIndexOf('.');
+    Path file = NioFiles.toPath(path);
+    String text = file != null ? NioFiles.getFileName(file) : path;
+    int i = text.lastIndexOf('.');
     if (i >= 0) text = text.substring(0, i);
     return text;
   }
@@ -295,9 +328,9 @@ public abstract class BaseCoverageSuite implements CoverageSuite, JDOMExternaliz
     }
 
     String relativeOrAbsolutePath = FileUtil.toSystemDependentName(element.getAttributeValue(FILE_PATH));
-    File file = new File(relativeOrAbsolutePath);
-    if (!file.exists()) {
-      file = new File(PathManager.getSystemPath(), relativeOrAbsolutePath);
+    Path file = Path.of(relativeOrAbsolutePath);
+    if (!file.isAbsolute() && !Files.exists(file)) {
+      file = PathManager.getSystemDir().resolve(relativeOrAbsolutePath);
     }
     return new DefaultCoverageFileProvider(file, sourceProvider);
   }

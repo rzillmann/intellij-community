@@ -6,7 +6,6 @@ import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.diagnostic.DefaultLogger;
-import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.EmptyProgressIndicator;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -38,9 +37,11 @@ import javax.swing.SwingUtilities;
 import java.awt.Container;
 import java.awt.Dialog;
 import java.awt.Frame;
+import java.awt.GraphicsEnvironment;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -55,9 +56,7 @@ import static org.junit.Assert.assertNotEquals;
 
 @SkipInHeadlessEnvironment
 public class LaterInvocatorTest extends HeavyPlatformTestCase {
-  private static final Logger LOG = Logger.getInstance(LaterInvocatorTest.class);
-  
-  private final ArrayList<String> myOrder = new ArrayList<>();
+  private final List<String> myOrder = new ArrayList<>();
 
   private Container myWindow1;
   private Container myWindow2;
@@ -101,11 +100,9 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
     };
     EdtTestUtil.runInEdtAndWait(() -> {
       super.setUp();
-      final Object[] modalEntities = LaterInvocator.getCurrentModalEntities();
-      if (modalEntities.length > 0) {
-        LOG.error(
-          "Expect no modal entries. Probably some of the previous tests didn't left their entries. Top entry is: " + modalEntities[0]);
-      }
+      Object[] modalEntities = LaterInvocator.getCurrentModalEntities();
+      assertEmpty("Probably some of the previous tests didn't left their entries, Expect no modal entries but got: " +
+                  Arrays.toString(modalEntities), Arrays.asList(modalEntities));
     });
     EdtTestUtil.runInEdtAndWait(() -> TestCase.assertFalse("Can't run test " + ModalityState.current(), LaterInvocator.isInModalContext()));
 
@@ -300,7 +297,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
     UIUtil.invokeAndWaitIfNeeded(new Runnable() {
       @Override
       public void run() {
-        final ArrayList<String> consumed = new ArrayList<>();
+        ArrayList<String> consumed = new ArrayList<>();
         synchronized (LaterInvocatorTest.this) {
           blockSwingThread();
           ApplicationManager.getApplication().invokeLater(new Runnable() {
@@ -323,7 +320,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
         }
         flushSwingQueue();
 
-        TestCase.assertEquals(consumed.toString(), 2, consumed.size());
+        assertSize(2, consumed);
       }
     });
   }
@@ -352,9 +349,9 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   }
 
   public void testDeadLock() throws InterruptedException, ExecutionException {
-    final Object lock = new Object();
-    final boolean[] started = { false };
-    final AtomicReference<Future<?>> thread = new AtomicReference<>();
+    Object lock = new Object();
+    boolean[] started = { false };
+    AtomicReference<Future<?>> thread = new AtomicReference<>();
 
     UIUtil.invokeAndWaitIfNeeded(() -> {
       synchronized (this) {
@@ -559,6 +556,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   public void testDispatchInvocationEventsWorksForJustSubmitted() {
     Application app = ApplicationManager.getApplication();
     app.invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       app.invokeLater(() -> {
         myOrder.add("1");
         assertOrderedEquals(myOrder, "1");
@@ -574,6 +572,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   public void testDispatchInvocationEventsVsInvokeLaterFromBgThreadRace() {
     Application app = ApplicationManager.getApplication();
     app.invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       for (int i = 0; i < 20; i++) {
         AtomicBoolean executed = new AtomicBoolean();
         app.executeOnPooledThread(() -> app.invokeLater(EmptyRunnable.INSTANCE));
@@ -601,7 +600,8 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   }
 
   public void testStateForComponentIdentity() {
-    ApplicationManager.getApplication().invokeAndWait(() ->
+    ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       UITestUtil.runWithHeadlessProperty(false, () -> {
         myWindow1 = new Frame();
         myWindow2 = new Frame();
@@ -616,7 +616,8 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
         LaterInvocator.enterModal(myWindow1);
         assertSame(state1, ModalityState.stateForComponent(panel));
         assertNotSame(state1, ModalityState.stateForComponent(myWindow2));
-      })
+      });
+      }
     );
   }
 
@@ -693,10 +694,23 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
     }).start();
   }
 
-  private final JDialog myModalDialog = new JDialog((Dialog)null, true);
+  private JDialog myModalDialog;
+
+  /**
+   * A real {@link java.awt.Window} cannot be instantiated in a headless environment, and doing that in a field initializer
+   * breaks the very discovery of this class (before {@link SkipInHeadlessEnvironment} has a chance to skip it),
+   * so the dialog is created lazily.
+   */
+  private void initModalDialog() {
+    if (myModalDialog == null) {
+      myModalDialog = new JDialog((Dialog)null, true);
+    }
+  }
 
   public void testModalityStateForNonDisplayedDialogGetsActualizedWhenItIsDisplayed() {
+    initModalDialog();
     ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       ModalityState state = ModalityState.stateForComponent(myModalDialog);
       AtomicBoolean invoked = new AtomicBoolean();
       ApplicationManager.getApplication().invokeLater(() -> invoked.set(true), state);
@@ -714,7 +728,9 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   }
 
   public void testModalityStateWorksImmediately() {
+    initModalDialog();
     ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       ModalityState state = ModalityState.stateForComponent(myModalDialog);
       AtomicBoolean invoked = new AtomicBoolean();
       ApplicationManager.getApplication().invokeLater(() -> invoked.set(true), state);
@@ -726,6 +742,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
 
   public void testInvokeLaterGoesIntoTransparentModality() {
     ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       AtomicBoolean invoked = new AtomicBoolean();
       ApplicationManager.getApplication().invokeLater(() -> invoked.set(true), ModalityState.nonModal());
       LaterInvocator.enterModal(myWindow1);
@@ -740,7 +757,9 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
   }
 
   public void testInvokeLaterGoesIntoModalityDeclaredTransparentBeforeEntering() {
+    initModalDialog();
     ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       AtomicBoolean invoked = new AtomicBoolean();
       LaterInvocator.markTransparent(ModalityState.stateForComponent(myModalDialog));
       ApplicationManager.getApplication().invokeLater(() -> invoked.set(true), ModalityState.nonModal());
@@ -752,6 +771,7 @@ public class LaterInvocatorTest extends HeavyPlatformTestCase {
 
   public void testInvokeAndWaitIsCancellable() {
     ApplicationManager.getApplication().invokeAndWait(() -> {
+      NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
       AtomicBoolean executed = new AtomicBoolean();
       Runnable testRunnable = () -> {
         executed.set(true);

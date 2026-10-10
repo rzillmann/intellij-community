@@ -21,6 +21,7 @@ import com.intellij.openapi.projectRoots.JavaSdkVersion;
 import com.intellij.openapi.projectRoots.JavaSdkVersionUtil;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.projectRoots.ex.JavaSdkUtil;
+import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiClass;
@@ -85,6 +86,11 @@ public class TestNGRunnableState extends JavaTestFrameworkRunnableState<TestNGCo
   }
 
   @Override
+  protected boolean isIdBasedTestTree() {
+    return true;
+  }
+
+  @Override
   protected JavaParameters createJavaParameters() throws ExecutionException {
     final JavaParameters javaParameters = super.createJavaParameters();
     if (javaParameters.getMainClass() == null) { // for custom main class, e.g. overridden by JUnitDevKitUnitTestingSettings.Companion#apply
@@ -115,6 +121,9 @@ public class TestNGRunnableState extends JavaTestFrameworkRunnableState<TestNGCo
 
     createServerSocket(javaParameters);
     createTempFiles(javaParameters);
+    if (!Registry.is("test.use.suite.duration")) {
+      javaParameters.getVMParametersList().addProperty("test.use.suite.duration", "false");
+    }
     return javaParameters;
   }
 

@@ -10,7 +10,7 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -22,7 +22,6 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.OrderEnumerator
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.registry.Registry
@@ -41,16 +40,16 @@ import com.intellij.openapi.vcs.changes.ui.SelectFilesDialog
 import com.intellij.openapi.vcs.ignore.IgnoredToExcludedSynchronizerConstants.ASKED_MARK_IGNORED_FILES_AS_EXCLUDED_PROPERTY
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.backend.workspace.WorkspaceModel
+import com.intellij.platform.backend.workspace.virtualFile
+import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.ide.progress.withModalProgress
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.EditorNotificationProvider
 import com.intellij.ui.EditorNotifications
-import com.intellij.util.Alarm
 import com.intellij.util.messages.impl.subscribeAsFlow
-import com.intellij.util.ui.update.MergingUpdateQueue
-import com.intellij.util.ui.update.Update
+import com.intellij.util.ui.update.DebouncedUpdates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +73,9 @@ private val LOG = logger<IgnoredToExcludedSynchronizer>()
  */
 @Service(Service.Level.PROJECT)
 class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineScope) : FilesProcessorImpl(project, project) {
-  private val queue = MergingUpdateQueue("IgnoredToExcludedSynchronizer", 1000, true, null, this, null, Alarm.ThreadToUse.POOLED_THREAD)
+  private val queue = DebouncedUpdates.forScope<Unit>(cs, "IgnoredToExcludedSynchronizer", 1000)
+    .withContext(Dispatchers.Default)
+    .runLatest { performUpdate() }
 
   init {
     cs.launch {
@@ -96,22 +97,24 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
     if (synchronizationTurnOff()) return
     if (isFilesEmpty()) return
 
-    queue.queue(Update.create("update") {
-      val fileIndex = ProjectFileIndex.getInstance(project)
-      val sourceRoots = getProjectSourceRoots(project)
+    queue.queue(Unit)
+  }
 
-      val acquiredFiles = selectValidFiles()
-      LOG.debug("updateNotificationState, acquiredFiles", acquiredFiles)
-      val filesToRemove = acquiredFiles
-        .asSequence()
-        .filter { file -> runReadAction { fileIndex.isExcluded(file) } || sourceRoots.contains(file) }
-        .toList()
-      LOG.debug("updateNotificationState, filesToRemove", filesToRemove)
+  private fun performUpdate() {
+    val fileIndex = ProjectFileIndex.getInstance(project)
+    val sourceRoots = getProjectSourceRoots(project)
 
-      if (removeFiles(filesToRemove)) {
-        EditorNotifications.getInstance(project).updateAllNotifications()
-      }
-    })
+    val acquiredFiles = selectValidFiles()
+    LOG.debug("updateNotificationState, acquiredFiles", acquiredFiles)
+    val filesToRemove = acquiredFiles
+      .asSequence()
+      .filter { file -> runReadActionBlocking { fileIndex.isExcluded(file) } || sourceRoots.contains(file) }
+      .toList()
+    LOG.debug("updateNotificationState, filesToRemove", filesToRemove)
+
+    if (removeFiles(filesToRemove)) {
+      EditorNotifications.getInstance(project).updateAllNotifications()
+    }
   }
 
   fun isNotEmpty() = !isFilesEmpty()
@@ -135,8 +138,6 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
     markIgnoredAsExcluded(project, files)
   }
 
-  override fun doFilterFiles(files: Collection<VirtualFile>) = files.filter(VirtualFile::isValid)
-
   override fun needDoForCurrentProject() = VcsConfiguration.getInstance(project).MARK_IGNORED_AS_EXCLUDED
 
   fun onIgnoredFilesUpdate(ignoredFilePaths: Set<FilePath>, previouslyIgnoredFilePaths: Set<FilePath>) {
@@ -155,8 +156,7 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
   }
 
   private fun processIgnored(ignoredPaths: Collection<FilePath>) {
-    val ignoredDirs =
-      determineIgnoredDirsToExclude(project, ignoredPaths)
+    val ignoredDirs = determineValidIgnoredDirsToExclude(project, ignoredPaths)
 
     if (allowShowNotification()) {
       processFiles(ignoredDirs)
@@ -169,7 +169,7 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
         }
     }
     else if (needDoForCurrentProject()) {
-      doActionOnChosenFiles(doFilterFiles(ignoredDirs))
+      doActionOnChosenFiles(ignoredDirs)
     }
   }
 
@@ -188,7 +188,7 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
         val dirsToExclude = withModalProgress(project, ActionsBundle.message("action.CheckIgnoredAndNotExcludedDirectories.progress")) {
           awaitIgnoredFilesUpdate(project)
           val ignoredFilePaths = ChangeListManager.getInstance(project).ignoredFilePaths
-          determineIgnoredDirsToExclude(project, ignoredFilePaths)
+          determineValidIgnoredDirsToExclude(project, ignoredFilePaths)
         }
 
         if (dirsToExclude.isEmpty()) {
@@ -212,7 +212,7 @@ class IgnoredToExcludedSynchronizer(project: Project, private val cs: CoroutineS
 }
 
 private fun markIgnoredAsExcluded(project: Project, files: Collection<VirtualFile>) {
-  val ignoredDirsByModule = runReadAction {
+  val ignoredDirsByModule = runReadActionBlocking {
     files
       .groupBy { ModuleUtil.findModuleForFile(it, project) }
       //if the directory already excluded then ModuleUtil.findModuleForFile return null and this will filter out such directories from processing.
@@ -228,8 +228,10 @@ private fun markIgnoredAsExcluded(project: Project, files: Collection<VirtualFil
   }
 }
 
-private fun getProjectSourceRoots(project: Project): Set<VirtualFile> = runReadAction {
-  OrderEnumerator.orderEntries(project).withoutSdk().withoutLibraries().sources().usingCache().roots.toHashSet()
+private fun getProjectSourceRoots(project: Project): Set<VirtualFile> {
+  return project.workspaceModel.currentSnapshot.entities(SourceRootEntity::class.java).mapNotNull {
+    it.url.virtualFile
+  }.toSet()
 }
 
 private fun containsShelfDirectoryOrUnderIt(filePath: FilePath, shelfPath: String) =
@@ -250,7 +252,7 @@ private suspend fun awaitIgnoredFilesUpdate(project: Project) {
   }
 }
 
-private fun determineIgnoredDirsToExclude(project: Project, ignoredPaths: Collection<FilePath>): List<VirtualFile> {
+private fun determineValidIgnoredDirsToExclude(project: Project, ignoredPaths: Collection<FilePath>): List<VirtualFile> {
   val sourceRoots = getProjectSourceRoots(project)
   val fileIndex = ProjectFileIndex.getInstance(project)
   val shelfPath = ShelveChangesManager.getShelfPath(project)
@@ -261,7 +263,7 @@ private fun determineIgnoredDirsToExclude(project: Project, ignoredPaths: Collec
     //shelf directory usually contains in project and excluding it prevents local history to work on it
     .filterNot { containsShelfDirectoryOrUnderIt(it, shelfPath) }
     .mapNotNull(FilePath::getVirtualFile)
-    .filterNot { runReadAction { fileIndex.isExcluded(it) } }
+    .filterNot { runReadActionBlocking { fileIndex.isExcluded(it) } }
     //do not propose to exclude if there is a source root inside
     .filterNot { ignored -> sourceRoots.contains(ignored) }
     .toList()

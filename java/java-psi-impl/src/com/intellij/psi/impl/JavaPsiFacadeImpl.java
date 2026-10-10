@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.impl;
 
 import com.intellij.lang.jvm.JvmClass;
@@ -20,6 +20,7 @@ import com.intellij.openapi.util.RecursionGuard;
 import com.intellij.openapi.util.RecursionManager;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JvmPsiConversionHelper;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiClassOwner;
@@ -85,7 +86,7 @@ public final class JavaPsiFacadeImpl extends JavaPsiFacadeEx {
 
   public JavaPsiFacadeImpl(@NotNull Project project, @Nullable CoroutineScope coroutineScope) {
     myProject = project;
-    myFileManager = JavaFileManager.getInstance(myProject);
+    myFileManager = JavaOptionalServices.getJavaFileManager(myProject);
     myConstantEvaluationHelper = new PsiConstantEvaluationHelperImpl();
     myJvmFacade = NotNullLazyValue.atomicLazy(() -> (JvmFacadeImpl)JvmFacade.getInstance(project));
     myConversionHelper = JvmPsiConversionHelper.getInstance(myProject);
@@ -303,13 +304,12 @@ public final class JavaPsiFacadeImpl extends JavaPsiFacadeEx {
 
   @Override
   public @NotNull Collection<PsiJavaModule> findModules(@NotNull String moduleName, @NotNull GlobalSearchScope scope) {
-    JavaFileManager javaFileManager = JavaFileManager.getInstance(myProject);
     //it can be called in dumb mode
     //see com.intellij.psi.impl.JavaPlatformModuleSystem.accessibleFromLoadedModules
     //but in this case it must not be cached!
     if (DumbService.isDumb(myProject)) {
-      if (DumbUtil.getInstance(myProject).mayUseIndices()) {
-        return javaFileManager.findModules(moduleName, scope);
+      if (DumbUtil.getInstance().mayUseIndices(myProject)) {
+        return myFileManager.findModules(moduleName, scope);
       }
       else {
         //no options
@@ -320,7 +320,7 @@ public final class JavaPsiFacadeImpl extends JavaPsiFacadeEx {
       .getCachedValue(myProject, () -> {
         Map<GlobalSearchScope, Map<String, Collection<PsiJavaModule>>> scope2ModulesMap =
           ConcurrentFactoryMap.create(searchScope ->
-                                        ConcurrentFactoryMap.create(name -> javaFileManager.findModules(name, searchScope), () -> CollectionFactory.createConcurrentWeakValueMap()),
+                                        ConcurrentFactoryMap.create(name -> myFileManager.findModules(name, searchScope), () -> CollectionFactory.createConcurrentWeakValueMap()),
                                       () -> ContainerUtil.createConcurrentSoftKeySoftValueMap());
         return new CachedValueProvider.Result<>(scope2ModulesMap, 
                                                 PsiJavaModuleModificationTracker.getInstance(myProject),
@@ -453,10 +453,23 @@ public final class JavaPsiFacadeImpl extends JavaPsiFacadeEx {
    */
   public void processPackageFiles(@NotNull PsiPackage psiPackage,
                                   @NotNull GlobalSearchScope scope,
-                                  @NotNull Processor<? super PsiFile> consumer) {
+                                  @NotNull Processor<? super VirtualFile> consumer) {
+    processPackageFiles(psiPackage, scope, false, consumer);
+  }
+
+  /**
+   * @param psiPackage package to process
+   * @param scope scope to filter
+   * @param includeSubpackages whether the files of the subpackages of {@code psiPackage} should be processed as well
+   * @param consumer consumer that accepts single file source roots that belong to the specified package
+   */
+  public void processPackageFiles(@NotNull PsiPackage psiPackage,
+                                  @NotNull GlobalSearchScope scope,
+                                  boolean includeSubpackages,
+                                  @NotNull Processor<? super VirtualFile> consumer) {
     for (PsiElementFinder finder : filteredFinders()) {
       try {
-        if (!finder.processPackageFiles(psiPackage, scope, consumer)) {
+        if (!finder.processPackageFiles(psiPackage, scope, includeSubpackages, consumer)) {
           return;
         }
       }

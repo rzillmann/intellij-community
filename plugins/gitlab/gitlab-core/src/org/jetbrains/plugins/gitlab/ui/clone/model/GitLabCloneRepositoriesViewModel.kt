@@ -90,10 +90,7 @@ internal class GitLabCloneRepositoriesViewModelImpl(
 
   override val shallowCloneVm = GitShallowCloneViewModel()
 
-  override val accountDetailsProvider = GitLabAccountsDetailsProvider(cs, accountManager) { account ->
-    val token = accountManager.findCredentials(account) ?: return@GitLabAccountsDetailsProvider null
-    apiManager.getClient(account.server) { token }
-  }
+  override val accountDetailsProvider = GitLabAccountsDetailsProvider(cs, apiManager, accountManager)
 
   override fun selectItem(item: GitLabCloneListItem?) {
     selectedItem.value = item

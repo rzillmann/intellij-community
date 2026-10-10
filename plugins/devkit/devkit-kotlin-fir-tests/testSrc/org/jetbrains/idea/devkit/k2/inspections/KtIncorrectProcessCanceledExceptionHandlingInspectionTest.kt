@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.idea.devkit.k2.inspections
 
 import com.intellij.testFramework.TestDataPath
@@ -7,22 +7,28 @@ import com.intellij.testFramework.runInEdtAndWait
 import org.intellij.lang.annotations.Language
 import org.jetbrains.idea.devkit.inspections.IncorrectCancellationExceptionHandlingInspectionTestBase
 import org.jetbrains.idea.devkit.kotlin.DevkitKtTestsUtil
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
 import org.jetbrains.kotlin.idea.test.ConfigLibraryUtil
-import org.jetbrains.kotlin.idea.test.ExpectedPluginModeProvider
-import org.jetbrains.kotlin.idea.test.setUpWithKotlinPlugin
 import org.jetbrains.kotlin.test.util.invalidateCaches
 
-abstract class KtIncorrectCancellationExceptionHandlingInspectionTestBase : IncorrectCancellationExceptionHandlingInspectionTestBase(), ExpectedPluginModeProvider {
-  override val pluginMode: KotlinPluginMode = KotlinPluginMode.K2
+abstract class KtIncorrectCancellationExceptionHandlingInspectionTestBase : IncorrectCancellationExceptionHandlingInspectionTestBase() {
 
   override fun setUp() {
-    setUpWithKotlinPlugin { super.setUp() }
+    super.setUp()
     ConfigLibraryUtil.configureKotlinRuntime(module)
+    addKotlinFile("SomeControlFlowException.kt", """
+        package com.example
+        import com.intellij.openapi.diagnostic.ControlFlowException
+        class SomeControlFlowException : ControlFlowException()
+      """.trimIndent())
     addKotlinFile("SubclassOfProcessCanceledException.kt", """
         package com.example
         import com.intellij.openapi.progress.ProcessCanceledException
         class SubclassOfProcessCanceledException : ProcessCanceledException()
+      """.trimIndent())
+    addKotlinFile("CancellationException.kt", """
+        package kotlinx.coroutines
+        @SinceKotlin("1.4")
+        typealias CancellationException = java.util.concurrent.CancellationException
       """.trimIndent())
   }
 
@@ -46,6 +52,10 @@ abstract class KtIncorrectCancellationExceptionHandlingInspectionTestBase : Inco
 @TestDataPath("\$CONTENT_ROOT/testData/inspections/incorrectCeHandling")
 class KtIncorrectProcessCanceledExceptionHandlingInspectionTest : KtIncorrectCancellationExceptionHandlingInspectionTestBase() {
 
+  fun testIncorrectCeLoggedTests() {
+    doTest()
+  }
+
   fun testIncorrectPceHandlingTests() {
     doTest()
   }
@@ -65,7 +75,7 @@ Ignored: Analysis API doesn't work correctly with K1, and tests on Aggregator ar
 @TestDataPath("/inspections/incorrectCeHandling")
 class KtIncorrectCancellationExceptionHandlingInspectionTest : KtIncorrectCancellationExceptionHandlingInspectionTestBase() {
 
-  private val USE_K1_KEY = "idea.kotlin.plugin.use.k1"
+  private val USE_K1_KEY = "idea.kotlin.plugin.use.k1.obsolete"
   private var previousK1Property: String? = null
 
   override fun setUp() {

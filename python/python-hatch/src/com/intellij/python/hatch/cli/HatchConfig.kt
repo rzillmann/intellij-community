@@ -2,13 +2,16 @@
 package com.intellij.python.hatch.cli
 
 import com.intellij.python.community.execService.ZeroCodeStdoutTransformer
-import com.intellij.python.hatch.runtime.HatchRuntime
+import com.intellij.python.pytools.backend.runtime.PyToolRuntime
+import com.intellij.python.pytools.backend.runtime.cliArg
+import com.intellij.python.pytools.backend.runtime.cliArgs
 import com.jetbrains.python.errorProcessing.PyResult
+import com.jetbrains.python.sdk.add.v2.PathHolder
 
 /**
  * Manage environment dependencies
  */
-class HatchConfig(runtime: HatchRuntime) : HatchCommand("config", runtime) {
+class HatchConfig<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("config", runtime) {
   /**
    * Open the config location in your file manager
    */
@@ -43,8 +46,10 @@ class HatchConfig(runtime: HatchRuntime) : HatchCommand("config", runtime) {
    * @param all Do not scrub secret fields
    */
   suspend fun show(all: Boolean? = null): PyResult<String> {
-    val options = listOf(all to "--all").makeOptions()
-    return executeAndHandleErrors("show", *options, transformer = ZeroCodeStdoutTransformer)
+    val arguments = cliArgs(
+      cliArg("--all".takeIf { all == true }),
+    )
+    return executeAndHandleErrors("show", *arguments, transformer = ZeroCodeStdoutTransformer)
   }
 
   /**

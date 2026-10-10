@@ -2,9 +2,8 @@
 package com.intellij.codeInsight.daemon.impl;
 
 import com.intellij.codeInsight.daemon.AnnotatorStatisticsCollector;
-import com.intellij.codeInspection.ex.GlobalInspectionContextBase;
 import com.intellij.concurrency.JobLauncher;
-import com.intellij.diagnostic.PluginException;
+import com.intellij.diagnostic.PluginExceptionUtil;
 import com.intellij.injected.editor.DocumentWindow;
 import com.intellij.lang.Language;
 import com.intellij.lang.LanguageAnnotators;
@@ -12,7 +11,6 @@ import com.intellij.lang.annotation.Annotation;
 import com.intellij.lang.annotation.AnnotationSession;
 import com.intellij.lang.annotation.Annotator;
 import com.intellij.lang.injection.InjectedLanguageManager;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
@@ -27,6 +25,8 @@ import com.intellij.psi.PsiFile;
 import com.intellij.psi.impl.source.tree.injected.InjectedFileViewProvider;
 import com.intellij.util.Processor;
 import com.intellij.util.ReflectionUtil;
+import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.HashingStrategy;
@@ -63,20 +63,20 @@ final class AnnotatorRunner {
 
   // run annotators on PSI elements inside/outside while running `runnable` in parallel
   @ApiStatus.Internal
+  @RequiresBackgroundThread
   boolean runAnnotatorsAsync(@NotNull Document document,
                              @NotNull List<? extends PsiElement> inside,
                              @NotNull List<? extends PsiElement> outside,
                              @NotNull Runnable runnable,
                              @NotNull ResultSink resultSink) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
-    DaemonProgressIndicator indicator = GlobalInspectionContextBase.assertUnderDaemonProgress();
+    ThreadingAssertions.assertBackgroundThread();
 
     // TODO move inside Divider to calc only once
     List<PsiElement> insideThenOutside = ContainerUtil.concat(inside, outside);
     Map<Annotator, Set<Language>> supportedLanguages = calcSupportedLanguages(insideThenOutside);
     Processor<? super Annotator> processor = annotator ->
       ApplicationManagerEx.getApplicationEx().tryRunReadAction(() -> runAnnotator(document, annotator, insideThenOutside, supportedLanguages, resultSink));
-    boolean result = JobLauncher.getInstance().processConcurrentlyAsync(indicator, new ArrayList<>(supportedLanguages.keySet()), processor, runnable);
+    boolean result = JobLauncher.getInstance().processConcurrentlyAsync(new ArrayList<>(supportedLanguages.keySet()), processor, runnable);
     myAnnotatorStatisticsCollector.reportAnalysisFinished(myProject, myAnnotationSession, myPsiFile);
     return result;
   }
@@ -120,7 +120,7 @@ final class AnnotatorRunner {
 
   private void runAnnotator(@NotNull Document document,
                             @NotNull Annotator annotator,
-                            @NotNull List<? extends PsiElement> insideThenOutside,
+                            @NotNull @Unmodifiable List<? extends PsiElement> insideThenOutside,
                             @NotNull @Unmodifiable Map<Annotator, Set<Language>> supportedLanguages,
                             @NotNull ResultSink result) {
     Set<Language> supported = supportedLanguages.get(annotator);
@@ -229,14 +229,6 @@ final class AnnotatorRunner {
   }
 
   private static Annotator cloneTemplate(@NotNull Annotator template) {
-    Annotator annotator;
-    try {
-      annotator = ReflectionUtil.newInstance(template.getClass());
-    }
-    catch (Exception e) {
-      LOG.error(PluginException.createByClass(e, template.getClass()));
-      return null;
-    }
-    return annotator;
+    return PluginExceptionUtil.computeOrLogPluginException(template.getClass(), () -> ReflectionUtil.newInstance(template.getClass()));
   }
 }

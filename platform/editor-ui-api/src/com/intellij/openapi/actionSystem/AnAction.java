@@ -10,10 +10,11 @@ import com.intellij.openapi.project.PossiblyDumbAware;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Key;
+import com.intellij.platform.icons.IconDescriptor;
 import com.intellij.ui.ClientProperty;
-import com.intellij.ui.ComponentUtil;
 import com.intellij.util.SmartFMap;
 import com.intellij.util.SmartList;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.ui.JdkConstants;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
@@ -139,6 +140,34 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
     presentation.setIconSupplier(icon);
   }
 
+  /**
+   * Creates a new action with the given text, description and both icon flavors.
+   * {@code iconDescriptor} is rendered when the experimental icons pipeline is on
+   * ({@link ExperimentalIcons}), {@code icon} otherwise; pass both during the migration.
+   *
+   * @param text           serves as a tooltip when the presentation is a button,
+   *                       and the name of the menu item when the presentation is a menu item (with mnemonic)
+   * @param description    describes the current action,
+   *                       this description will appear on the status bar when the presentation has the focus
+   * @param iconDescriptor the action's icon for the experimental icons pipeline
+   * @param icon           the action's icon for the legacy pipeline
+   */
+  @ApiStatus.Experimental
+  public AnAction(@NotNull @ActionText Supplier<String> text,
+                  @Nullable @ActionDescription Supplier<String> description,
+                  @Nullable IconDescriptor iconDescriptor,
+                  @Nullable Icon icon) {
+    Presentation presentation = getTemplatePresentation();
+    presentation.setText(text);
+    if (description != null) {
+      presentation.setDescription(description);
+    }
+    presentation.setIconDescriptor(iconDescriptor);
+    if (icon != null) {
+      presentation.setIcon(icon);
+    }
+  }
+
   @ApiStatus.Experimental
   public AnAction(@NotNull @ActionText Supplier<String> text, @NotNull @ActionDescription Supplier<String> description) {
     Presentation presentation = getTemplatePresentation();
@@ -243,12 +272,15 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
   }
 
   public final void registerCustomShortcutSet(@Nullable JComponent component, @Nullable Disposable parentDisposable) {
-    if (component == null) return;
-    List<AnAction> actionList = ComponentUtil.getClientProperty(component, ACTIONS_KEY);
+    if (component == null) {
+      return;
+    }
+
+    List<AnAction> actionList = ClientProperty.get(component, ACTIONS_KEY);
     if (actionList == null) {
       List<AnAction> value = new CopyOnWriteArrayList<>();
-      ComponentUtil.putClientProperty(component, ACTIONS_KEY, value);
-      actionList = Objects.requireNonNullElse(ComponentUtil.getClientProperty(component, ACTIONS_KEY), value);
+      component.putClientProperty(ACTIONS_KEY, value);
+      actionList = Objects.requireNonNullElse(ClientProperty.get(component, ACTIONS_KEY), value);
     }
     if (!actionList.contains(this)) {
       actionList.add(this);
@@ -261,7 +293,7 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
   }
 
   public final void unregisterCustomShortcutSet(@NotNull JComponent component) {
-    List<AnAction> actionList = ComponentUtil.getClientProperty(component, ACTIONS_KEY);
+    List<AnAction> actionList = ClientProperty.get(component, ACTIONS_KEY);
     if (actionList != null) {
       if (actionList.remove(this)) {
         updateCustomActionsModCount(component);
@@ -427,11 +459,13 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
    * @see AnActionEvent#getCoroutineScope for running suspend computations in Kotlin implementations.
    */
   @ApiStatus.OverrideOnly
+  @RequiresEdt(generateAssertion = false)
   public abstract void actionPerformed(@NotNull AnActionEvent e);
 
   @ApiStatus.Internal
   public void setShortcutSet(@NotNull ShortcutSet shortcutSet) {
     if (myShortcutSet != shortcutSet &&
+        !myShortcutSet.equals(shortcutSet) &&
         myShortcutSet != CustomShortcutSet.EMPTY &&
         LoadingState.PROJECT_OPENED.isOccurred()) {
       ActionManager actionManager = ApplicationManager.getApplication().getServiceIfCreated(ActionManager.class);

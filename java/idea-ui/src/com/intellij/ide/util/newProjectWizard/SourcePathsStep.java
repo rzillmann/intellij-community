@@ -21,7 +21,7 @@ import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.io.FileUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -202,8 +202,8 @@ public class SourcePathsStep extends AbstractStepWithProgress<List<JavaModuleSou
     panel.add(unmarkAllButton, new GridBagConstraints(1, GridBagConstraints.RELATIVE, 1, 1, 1.0, 0.0, GridBagConstraints.NORTHWEST, GridBagConstraints.NONE,
                                                       JBUI.insets(0, 0, 8, 10), 0, 0));
 
-    markAllButton.addActionListener(__ -> mySourcePathsChooser.setAllElementsMarked(true));
-    unmarkAllButton.addActionListener(__ -> mySourcePathsChooser.setAllElementsMarked(false));
+    markAllButton.addActionListener(_ -> mySourcePathsChooser.setAllElementsMarked(true));
+    unmarkAllButton.addActionListener(_ -> mySourcePathsChooser.setAllElementsMarked(false));
 
     return panel;
   }
@@ -372,7 +372,7 @@ public class SourcePathsStep extends AbstractStepWithProgress<List<JavaModuleSou
       final String contentEntryPath = getContentRootPath();
       if (contentEntryPath != null) {
         return WriteAction
-          .compute(() -> LocalFileSystem.getInstance().refreshAndFindFileByPath(contentEntryPath));
+          .compute(() -> StandardFileSystems.local().refreshAndFindFileByPath(contentEntryPath));
       }
       return null;
     }
@@ -386,7 +386,7 @@ public class SourcePathsStep extends AbstractStepWithProgress<List<JavaModuleSou
         super.actionPerformed(e);
         if (!textBefore.equals(myField.getText().trim())) {
           final String fullPath = myField.getText().trim().replace(File.separatorChar, '/');
-          final VirtualFile fileByPath = LocalFileSystem.getInstance().findFileByPath(fullPath);
+          final VirtualFile fileByPath = StandardFileSystems.local().findFileByPath(fullPath);
           LOG.assertTrue(fileByPath != null);
           myField.setText(VfsUtilCore.getRelativePath(fileByPath, contentEntryDir, File.separatorChar));
         }

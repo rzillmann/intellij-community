@@ -1,8 +1,9 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.idea.maven.server;
 
 import com.intellij.ide.plugins.PluginManager;
 import com.intellij.ide.plugins.PluginManagerCore;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.extensions.PluginDescriptor;
@@ -11,7 +12,7 @@ import com.intellij.openapi.util.ClearableLazyValue;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.io.FileUtilRt;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.util.PathUtil;
 import com.intellij.util.containers.CollectionFactory;
@@ -37,6 +38,7 @@ import java.util.Collection;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import static org.jetbrains.idea.maven.server.MavenWrapperSupport.extractVersionFromDistributionUrl;
 import static org.jetbrains.idea.maven.utils.MavenUtil.extractMvnFromDaemon;
 import static org.jetbrains.idea.maven.utils.MavenUtil.isValidMavenDaemon;
 import static org.jetbrains.idea.maven.utils.MavenUtil.isValidMavenHome;
@@ -118,6 +120,29 @@ public final class MavenDistributionsCache {
     return myVmSettingsMap.computeIfAbsent(multiModuleDir, MavenExternalParameters::readJvmConfigOptions);
   }
 
+  public @Nullable String getMavenVersion(@Nullable VirtualFile file) {
+    if (!useWrapper() || file == null) {
+      return mySettingsDistribution.getValue().getVersion();
+    }
+
+    VirtualFile workingDirectory = file.isDirectory() ? file : file.getParent();
+    String workingDirectoryString = workingDirectory == null ? null : workingDirectory.getPath();
+    if (workingDirectoryString == null) {
+      return mySettingsDistribution.getValue().getVersion();
+    }
+
+    String multiModuleDir = myWorkingDirToMultiModuleMap.computeIfAbsent(workingDirectoryString, this::resolveMultiModuleDirectory);
+    String distributionUrl = getWrapperDistributionUrl(multiModuleDir);
+
+    if (distributionUrl != null) {
+      String version = extractVersionFromDistributionUrl(distributionUrl);
+      if (version != null) return version;
+    }
+
+    return myMultimoduleDirToWrapperedMavenDistributionsMap
+      .computeIfAbsent(multiModuleDir, _ -> resolveEmbeddedMavenHome())
+      .getVersion();
+  }
 
   public @NotNull MavenDistribution getMavenDistribution(@Nullable VirtualFile file) {
     if (!useWrapper() || file == null) {
@@ -167,11 +192,12 @@ public final class MavenDistributionsCache {
   public static @NotNull LocalMavenDistribution resolveEmbeddedMavenHome() {
     PluginDescriptor mavenPlugin = PluginManager.getPluginByClass(MavenDistributionsCache.class);
 
-    if (PluginManagerCore.isRunningFromSources()) { // running from sources
+    if (PluginManagerCore.isRunningFromSources()) { // JPS module outputs only - no assembled plugin layout to read from
       Path mavenPath = mySourcePath.getValue();
       return new LocalMavenDistribution(mavenPath, BundledMaven3.INSTANCE.getTitle());
     }
-    else if (mavenPlugin != null) { // running with production classloading. Use maven3 folder inside maven plugin layout
+    // an installed IDE *and* a dev build: both ship `lib/maven3` inside the maven plugin layout
+    else if (mavenPlugin != null) {
       Path pathToBundledMaven = mavenPlugin.getPluginPath().resolve("lib").resolve("maven3");
       return new LocalMavenDistribution(pathToBundledMaven, BundledMaven3.INSTANCE.getTitle());
     }
@@ -184,6 +210,9 @@ public final class MavenDistributionsCache {
 
   private static Path getSourceMavenPath() {
     BuildDependenciesCommunityRoot communityRoot = new BuildDependenciesCommunityRoot(Path.of(PathManager.getCommunityHomePath()));
+    if (ApplicationManager.getApplication().isUnitTestMode()) {
+      return BundledMavenDownloader.INSTANCE.downloadMavenDistributionSync(communityRoot, true);
+    }
     return BundledMavenDownloader.INSTANCE.downloadMavenDistributionSync(communityRoot);
   }
 
@@ -210,7 +239,7 @@ public final class MavenDistributionsCache {
   }
 
   private @NotNull String calculateMultimoduleDirUpToFileTree(String directory) {
-    VirtualFile path = LocalFileSystem.getInstance().findFileByPath(directory);
+    VirtualFile path = StandardFileSystems.local().findFileByPath(directory);
     if (path == null) return directory;
     Collection<String> knownWorkingDirs = myWorkingDirToMultiModuleMap.values();
     for (String known : knownWorkingDirs) {

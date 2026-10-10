@@ -1,7 +1,6 @@
 // Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.ui.laf
 
-import com.intellij.jna.JnaLoader
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.UiWithModelAccess
@@ -13,26 +12,28 @@ import com.intellij.openapi.util.registry.RegistryManager
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.ui.mac.foundation.Foundation
 import com.intellij.ui.mac.foundation.ID
-import com.sun.jna.Callback
-import com.sun.jna.platform.win32.Advapi32Util
-import com.sun.jna.platform.win32.WinReg
+import com.intellij.util.system.WindowsRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
 import java.awt.Toolkit
 import java.beans.PropertyChangeEvent
+import java.lang.foreign.MemorySegment
+import java.lang.invoke.MethodHandles
 import java.util.Locale
+import java.util.UUID
 import java.util.function.BiConsumer
-import java.util.function.Consumer
 
+@ApiStatus.Internal
+fun isSystemThemeDark(): Boolean? = SystemDarkThemeDetector.createParametrizedDetector(null).isDark()
+
+@ApiStatus.Internal
 sealed class SystemDarkThemeDetector {
+  @ApiStatus.Internal
   companion object {
-    fun createDetector(syncFunction: Consumer<Boolean>): SystemDarkThemeDetector {
-      return createParametrizedDetector { isDark, _ -> syncFunction.accept(isDark) }
-    }
-
-    fun createParametrizedDetector(syncFunction: BiConsumer<Boolean, Boolean?>): SystemDarkThemeDetector {
+    fun createParametrizedDetector(syncFunction: BiConsumer<Boolean, Boolean?>?): SystemDarkThemeDetector {
       return when {
         SystemInfoRt.isMac -> MacOSDetector(syncFunction)
         SystemInfo.isWin10OrNewer -> WindowsDetector(syncFunction)
@@ -48,33 +49,35 @@ sealed class SystemDarkThemeDetector {
 
   /**
    * The following method is executed on a polled thread. Maybe computationally intense.
+   *
+   * @return the detected state, or `null` if it can't be detected (because of an error or lack of environment support)
    */
-  abstract fun isDark(): Boolean
+  abstract fun isDark(): Boolean?
 
   abstract val detectionSupported: Boolean
 }
 
 private abstract class AsyncDetector : SystemDarkThemeDetector() {
-  abstract val syncFunction: BiConsumer<Boolean, Boolean?>
+  abstract val syncFunction: BiConsumer<Boolean, Boolean?>?
 
   override fun check(parameter: Boolean?) {
     service<CoreUiCoroutineScopeHolder>().coroutineScope.launch {
       RegistryManager.getInstance()
-      val isDark = isDark()
+      val isDark = isDark() ?: return@launch
       withContext(Dispatchers.UiWithModelAccess + ModalityState.any().asContextElement()) {
-        syncFunction.accept(isDark, parameter)
+        syncFunction?.accept(isDark, parameter)
       }
     }
   }
 }
 
-private class MacOSDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>) : AsyncDetector() {
+private class MacOSDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>?) : AsyncDetector() {
   override val detectionSupported: Boolean
-    get() = SystemInfoRt.isMac && JnaLoader.isLoaded()
+    get() = SystemInfoRt.isMac && Foundation.isAvailable()
 
-  val themeChangedCallback = object : Callback {
+  val themeChangedCallback = object {
     @Suppress("unused")
-    fun callback() { // self: ID, selector: Pointer, id: ID
+    fun callback() {
       check(null)
     }
   }
@@ -85,16 +88,19 @@ private class MacOSDetector(override val syncFunction: BiConsumer<Boolean, Boole
       val selector = if (useAppearanceApi()) Foundation.createSelector("observeValueForKeyPath:ofObject:change:context:")
       else Foundation.createSelector("handleAppleThemeChanged:")
 
-      val delegateClass = Foundation.allocateObjcClassPair(Foundation.getObjcClass("NSObject"), "NSColorChangesObserver")
+      val className = "NSColorChangesObserver_" + UUID.randomUUID().toString().replace("-", "")
+      val delegateClass = Foundation.allocateObjcClassPair(Foundation.getObjcClass("NSObject"), className)
+      val callback = MethodHandles.dropArguments(Foundation.callback(themeChangedCallback, "callback"), 0,
+                                                 List(if (useAppearanceApi()) 6 else 3) { MemorySegment::class.java })
 
       if (ID.NIL != delegateClass) {
-          if (!Foundation.addMethod(delegateClass, selector, themeChangedCallback, "v@")) {
-            throw RuntimeException("Cannot add observer method")
-          }
-          Foundation.registerObjcClassPair(delegateClass)
+        if (!Foundation.addMethod(delegateClass, selector, callback, if (useAppearanceApi()) "v@:@@@^v" else "v@:@")) {
+          throw RuntimeException("Cannot add observer method")
         }
+        Foundation.registerObjcClassPair(delegateClass)
+      }
 
-      val delegate = Foundation.invoke("NSColorChangesObserver", "new")
+      val delegate = Foundation.invoke(delegateClass, "new")
 
       if (useAppearanceApi()) {
         val app = Foundation.invoke("NSApplication", "sharedApplication")
@@ -137,9 +143,9 @@ private class MacOSDetector(override val syncFunction: BiConsumer<Boolean, Boole
   private fun useAppearanceApi() = SystemInfo.isMacOSCatalina && "system".equals(System.getProperty("apple.awt.application.appearance"), true)
 }
 
-private class WindowsDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>) : AsyncDetector() {
+private class WindowsDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>?) : AsyncDetector() {
   override val detectionSupported: Boolean
-    get() = SystemInfo.isWin10OrNewer && JnaLoader.isLoaded()
+    get() = SystemInfo.isWin10OrNewer
 
   companion object {
     @NonNls const val REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
@@ -148,43 +154,39 @@ private class WindowsDetector(override val syncFunction: BiConsumer<Boolean, Boo
 
   init {
     Toolkit.getDefaultToolkit().addPropertyChangeListener("win.lightTheme.on") { e: PropertyChangeEvent ->
-      ApplicationManager.getApplication().invokeLater({ syncFunction.accept(e.newValue != true, null) }, ModalityState.any())
+      ApplicationManager.getApplication().invokeLater({ syncFunction?.accept(e.newValue != true, null) }, ModalityState.any())
     }
   }
 
   override fun isDark(): Boolean {
     try {
-      return Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, REGISTRY_PATH, REGISTRY_VALUE) &&
-             Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, REGISTRY_PATH, REGISTRY_VALUE) == 0
+      return WindowsRegistry.getInt(WindowsRegistry.Hive.CURRENT_USER, REGISTRY_PATH, REGISTRY_VALUE) == 0
     }
     catch (_: Throwable) {}
     return false
   }
 }
 
-private class LinuxThemeDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>) : AsyncDetector() {
+private class LinuxThemeDetector(override val syncFunction: BiConsumer<Boolean, Boolean?>?) : AsyncDetector() {
 
   private val service: DBusSettingsMonitorService
     get() = service()
 
   override val detectionSupported: Boolean
     get() {
-      return service.isServiceAllowed && isDarkScheme() != null
+      return service.isServiceAllowed && isDark() != null
     }
 
   init {
     service.setDarkSchemeListener {
-      syncFunction.accept(it, null)
+      syncFunction?.accept(it, null)
     }
   }
 
-  override fun isDark(): Boolean {
-    return isDarkScheme() == true
-  }
-
-  private fun isDarkScheme(): Boolean? {
+  override fun isDark(): Boolean? {
     return service.darkScheme.value
   }
+
 }
 
 private object EmptyDetector : SystemDarkThemeDetector() {

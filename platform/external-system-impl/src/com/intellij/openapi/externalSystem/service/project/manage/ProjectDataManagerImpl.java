@@ -174,6 +174,7 @@ public final class ProjectDataManagerImpl implements ProjectDataManager {
       ProjectDataService.EP_NAME.forEachExtensionSafe(dataService -> allKeys.add(dataService.getTargetDataKey()));
       WorkspaceDataService.EP_NAME.forEachExtensionSafe(dataService -> allKeys.add(dataService.getTargetDataKey()));
 
+      ProjectDataImportExtension.EP_NAME.forEachExtensionSafe(listener -> listener.prepareImportData(projectData, modelsProvider));
       final ProgressIndicator indicator = ProgressManager.getInstance().getProgressIndicator();
       if (indicator != null) {
         indicator.setIndeterminate(false);
@@ -198,6 +199,7 @@ public final class ProjectDataManagerImpl implements ProjectDataManager {
           postImportTask.run();
         }
       });
+      ProjectDataImportExtension.EP_NAME.forEachExtensionSafe(listener -> listener.finalizeImportData(projectData, modelsProvider));
 
       commit(modelsProvider, project, true, "Imported data", activityId, projectSystemId);
       if (indicator != null) {
@@ -220,11 +222,11 @@ public final class ProjectDataManagerImpl implements ProjectDataManager {
     finally {
       if (importSucceeded) {
         ExternalSystemTelemetryUtil.runWithSpan(projectSystemId, "runFinalTasks",
-                                                __ -> runFinalTasks(project, projectPath, onSuccessImportTasks));
+                                                _ -> runFinalTasks(project, projectPath, onSuccessImportTasks));
       }
       else {
         ExternalSystemTelemetryUtil.runWithSpan(projectSystemId, "runFinalTasks",
-                                                __ -> runFinalTasks(project, projectPath, onFailureImportTasks));
+                                                _ -> runFinalTasks(project, projectPath, onFailureImportTasks));
       }
       if (!importSucceeded) {
         dispose(modelsProvider, project, true);
@@ -310,7 +312,9 @@ public final class ProjectDataManagerImpl implements ProjectDataManager {
 
     ensureTheDataIsReadyToUse(toImport);
 
-    @NotNull List<ProjectDataService<?, ?>> services = findService(key);
+    @NotNull List<ProjectDataService<?, ?>> services = ContainerUtil.filter(findService(key), service ->
+      ProjectDataImportExtension.EP_NAME.findFirstSafe(listener -> listener.ignoreDataService(service, projectSystemId)) == null
+    );
     @NotNull List<WorkspaceDataService<?>> workspaceServices = findWorkspaceService(key);
     if (services.isEmpty() && workspaceServices.isEmpty()) {
       LOG.debug(String.format("No data service is registered for %s", key));

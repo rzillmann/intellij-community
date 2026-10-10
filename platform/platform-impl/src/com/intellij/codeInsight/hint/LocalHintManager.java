@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.hint;
 
 import com.intellij.ide.IdeTooltip;
@@ -113,7 +113,7 @@ public final class LocalHintManager implements ClientHintManager {
     myEditorMouseListener = new EditorMouseListener() {
       @Override
       public void mousePressed(@NotNull EditorMouseEvent event) {
-        hideAllHints();
+        hideHints(HintManager.HIDE_BY_ANY_KEY, false, false);
       }
     };
 
@@ -403,28 +403,29 @@ public final class LocalHintManager implements ClientHintManager {
                                final @NotNull Point p,
                                final int offset1,
                                final int offset2,
+                               final @Nullable TextAttributes attributesOverride,
                                final @NotNull LightweightHint hint,
                                int flags,
                                final @NotNull QuestionAction action,
                                @HintManager.PositionFlags short constraint) {
     ThreadingAssertions.assertEventDispatchThread();
     hideQuestionHint();
-    RangeHighlighter highlighter;
-    if (offset1 != offset2) {
-      TextAttributes attributes = new TextAttributes();
-      attributes.setEffectColor(HintUtil.QUESTION_UNDERSCORE_COLOR);
-      attributes.setEffectType(EffectType.LINE_UNDERSCORE);
-      highlighter = editor.getMarkupModel()
-        .addRangeHighlighter(offset1, offset2, HighlighterLayer.ERROR + 1, attributes, HighlighterTargetArea.EXACT_RANGE);
-    }
-    else {
-      highlighter = null;
+
+    TextAttributes attributesCandidate = attributesOverride;
+
+    if (attributesCandidate == null && offset1 != offset2) {
+      attributesCandidate = new TextAttributes();
+      attributesCandidate.setEffectColor(HintUtil.QUESTION_UNDERSCORE_COLOR);
+      attributesCandidate.setEffectType(EffectType.LINE_UNDERSCORE);
     }
 
+    TextAttributes attributes = attributesCandidate;
+
     hint.addHintListener(new HintListener() {
+      private RangeHighlighter highlighter;
+
       @Override
       public void hintHidden(@NotNull EventObject event) {
-        hint.removeHintListener(this);
         if (highlighter != null) {
           highlighter.dispose();
         }
@@ -434,12 +435,29 @@ public final class LocalHintManager implements ClientHintManager {
           myQuestionHint = null;
         }
       }
+
+      @Override
+      public void beforeShow(@NotNull EventObject event) {
+        if (offset1 == offset2) return;
+
+        highlighter = editor.getMarkupModel()
+          .addRangeHighlighter(offset1, offset2, HighlighterLayer.ERROR + 1, attributes, HighlighterTargetArea.EXACT_RANGE);
+      }
     });
 
     showEditorHint(hint, editor, HintManagerImpl.createHintHint(editor, p, hint, constraint),
                    p, flags, 0, false, null);
     myQuestionAction = action;
     myQuestionHint = hint;
+  }
+
+  @Override
+  public void dismissCurrentQuestionHint() {
+    ThreadingAssertions.assertEventDispatchThread();
+    if (myQuestionHint != null) {
+      myQuestionHint.setDismissedByEscape();
+    }
+    hideQuestionHint();
   }
 
   private void hideQuestionHint() {
@@ -500,6 +518,8 @@ public final class LocalHintManager implements ClientHintManager {
       if (!info.hint().isVisible()) {
         if (isEDT) {
           myHintsStack.remove(info);
+          // only EscapeHandler asks this, so the Escape key causes this hide
+          info.hint().setDismissedByEscape();
           info.hint().hide();
         }
         continue;
@@ -527,6 +547,9 @@ public final class LocalHintManager implements ClientHintManager {
 
       if ((info.flags() & mask) != 0 || editorChanged && !info.reviveOnEditorChange()) {
         myHintsStack.remove(info);
+        if (BitUtil.isSet(mask, HintManager.HIDE_BY_ESCAPE)) {
+          info.hint().setDismissedByEscape();
+        }
         info.hint().hide();
         if ((mask & HintManager.HIDE_BY_ESCAPE) == 0 || (info.flags() & HintManager.DONT_CONSUME_ESCAPE) == 0) {
           result = true;

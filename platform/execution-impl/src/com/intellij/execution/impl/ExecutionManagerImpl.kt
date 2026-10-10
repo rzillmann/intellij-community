@@ -20,12 +20,12 @@ import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.RunProfileStarter
 import com.intellij.execution.RunnerAndConfigurationSettings
+import com.intellij.execution.actions.ExecutionSafeMode
 import com.intellij.execution.configuration.CompatibilityAwareRunProfile
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.configurations.RunConfiguration.RestartSingletonResult
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RunProfileState
-import com.intellij.execution.dashboard.RunDashboardManager
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.impl.ExecutionManagerImpl.Companion.DELEGATED_RUN_PROFILE_KEY
@@ -38,6 +38,7 @@ import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessOutputType
 import com.intellij.execution.process.ProcessTerminatedListener
+import com.intellij.execution.process.initiateProcessTermination
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder
 import com.intellij.execution.runners.ExecutionUtil
@@ -49,6 +50,7 @@ import com.intellij.execution.target.getEffectiveTargetName
 import com.intellij.execution.ui.ConsoleView
 import com.intellij.execution.ui.RunContentDescriptor
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.execution.ui.RunContentManagerExtension
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.internal.statistic.StructuredIdeActivity
@@ -87,6 +89,7 @@ import com.intellij.util.SlowOperations
 import com.intellij.util.SmartList
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.containers.ContainerUtil
+import com.intellij.util.messages.Topic
 import com.intellij.util.ui.EDT
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -162,7 +165,10 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
 
     internal val TERMINATING_FOR_RERUN = Key.create<Boolean>("TERMINATING_FOR_RERUN")
     internal val REPORT_NEXT_START_AS_RERUN = Key.create<Boolean>("REPORT_NEXT_START_AS_RERUN")
-    internal val PARENT_PROFILE_IDE_ACTIVITY = Key.create<StructuredIdeActivity>("PARENT_PROFILE_IDE_ACTIVITY")
+
+    @ApiStatus.Internal
+    @JvmField
+    val PARENT_PROFILE_IDE_ACTIVITY: Key<StructuredIdeActivity> = Key.create("PARENT_PROFILE_IDE_ACTIVITY")
 
     @JvmStatic
     fun getInstance(project: Project): ExecutionManagerImpl {
@@ -185,31 +191,13 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
       stopProcess(descriptor?.processHandler)
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     @JvmStatic
     fun stopProcess(processHandler: ProcessHandler?) {
       if (processHandler == null) {
         return
       }
 
-      processHandler.putUserData(ProcessHandler.TERMINATION_REQUESTED, true)
-      GlobalScope.childScope("Destroy " + processHandler.javaClass.name, Dispatchers.Default, true).launch {
-        if (processHandler is KillableProcess && processHandler.isProcessTerminating) {
-          // process termination was requested, but it's still alive
-          // in this case 'force quit' will be performed
-          processHandler.killProcess()
-        }
-        else {
-          if (!processHandler.isProcessTerminated) {
-            if (processHandler.detachIsDefault()) {
-              processHandler.detachProcess()
-            }
-            else {
-              processHandler.destroyProcess()
-            }
-          }
-        }
-      }
+      initiateProcessTermination(processHandler)
     }
 
     @JvmStatic
@@ -792,9 +780,21 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
   @ApiStatus.Internal
   fun executeConfiguration(environment: ExecutionEnvironment, showSettings: Boolean, assignNewId: Boolean = true) {
     withEnvironmentDataContext(environment.dataContext) {
+      environment.project.messageBus.syncPublisher(ExecutionEnvironmentListener.TOPIC).executionRequested(environment)
       val runnerAndConfigurationSettings = environment.runnerAndConfigurationSettings
       val project = environment.project
       val runner = environment.runner
+
+      val untrustedFile = ExecutionSafeMode.findUntrustedTargetFile(project, environment.runProfile)
+      if (untrustedFile != null) {
+        handleProgramRunnerExecutionError(
+          project, environment,
+          ExecutionException(ExecutionBundle.message("run.configuration.untrusted.target.file", untrustedFile.name)),
+          runnerAndConfigurationSettings?.configuration)
+        processNotStarted(environment, null)
+        return@withEnvironmentDataContext
+      }
+
       if (runnerAndConfigurationSettings != null) {
         val targetManager = ExecutionTargetManager.getInstance(project)
         if (!targetManager.doCanRun(runnerAndConfigurationSettings.configuration, environment.executionTarget)) {
@@ -1006,6 +1006,22 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
         }
       }
     }
+
+  @Internal
+  interface ExecutionEnvironmentListener {
+    /**
+     * Called synchronously when an already constructed environment is submitted for execution,
+     * before validation or execution can continue on another thread.
+     */
+    fun executionRequested(environment: ExecutionEnvironment) {}
+
+    companion object {
+      @JvmField
+      @Topic.ProjectLevel
+      val TOPIC: Topic<ExecutionEnvironmentListener> =
+        Topic("execution requested", ExecutionEnvironmentListener::class.java, Topic.BroadcastDirection.TO_PARENT)
+    }
+  }
 }
 
 @ApiStatus.Internal
@@ -1022,10 +1038,15 @@ fun RunnerAndConfigurationSettings.isOfSameType(runnerAndConfigurationSettings: 
     return this.filePathIfRunningCurrentFile == runnerAndConfigurationSettings.filePathIfRunningCurrentFile
   }
 
-  if (thisConfiguration is UserDataHolder) {
-    val originalRunProfile = DELEGATED_RUN_PROFILE_KEY[thisConfiguration] ?: return false
-    if (originalRunProfile === thatConfiguration) return true
-    if (thatConfiguration is UserDataHolder) return originalRunProfile === DELEGATED_RUN_PROFILE_KEY[thatConfiguration]
+  val thisOriginalRunProfile = if (thisConfiguration is UserDataHolder) DELEGATED_RUN_PROFILE_KEY[thisConfiguration] else null
+  val thatOriginalRunProfile = if (thatConfiguration is UserDataHolder) DELEGATED_RUN_PROFILE_KEY[thatConfiguration] else null
+
+  if (thisOriginalRunProfile != null &&
+      (thisOriginalRunProfile === thatConfiguration || thisOriginalRunProfile === thatOriginalRunProfile)) {
+    return true
+  }
+  if (thatOriginalRunProfile === thisConfiguration) {
+    return true
   }
   return false
 }
@@ -1035,7 +1056,7 @@ private fun triggerUsage(environment: ExecutionEnvironment): StructuredIdeActivi
   val runConfiguration = environment.runnerAndConfigurationSettings?.configuration
   val configurationFactory = runConfiguration?.factory ?: return null
   val isRerun = environment.getUserData(ExecutionManagerImpl.REPORT_NEXT_START_AS_RERUN) == true
-  val isServiceView = RunDashboardManager.getInstance(environment.project).isShowInDashboard(runConfiguration)
+  val isServiceView = RunContentManagerExtension.isShownInServicesIfAvailable(environment.project, runConfiguration)
 
   // The 'Rerun' button in the Run tool window will reuse the same ExecutionEnvironment object again.
   // If there are no processes to stop, the REPORT_NEXT_START_AS_RERUN won't be set in restartRunProfile(), so need to set it here.

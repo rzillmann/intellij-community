@@ -7,11 +7,18 @@ import com.intellij.util.EventDispatcher
 import kotlinx.serialization.serializer
 import org.jetbrains.annotations.ApiStatus.Experimental
 import org.jetbrains.annotations.ApiStatus.Internal
+import java.lang.reflect.Modifier
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty
 import kotlin.reflect.KType
-import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.typeOf
+
+/**
+ * `kotlin.collections.List` has no runtime class of its own: it is a mapped type erased to [java.util.List],
+ * so the raw Java interface is referenced here explicitly.
+ */
+@Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+private val JAVA_LIST_CLASS: Class<*> = java.util.List::class.java
 
 fun <T : ObservableState> T.init(): T {
   refreshAll()
@@ -59,17 +66,19 @@ abstract class ObservableState {
   inline fun <reified T> property(initialValue: T,
                                   defaultValueCalculator: SyncDefaultValueCalculator<T>? = null,
                                   outValueModifier: CustomOutValueModifier<T>? = null,
-                                  customPropertySerializer: CustomPropertySerializer<T>? = null): StateProperty<T> = property(
-    typeOf<T>(), initialValue, defaultValueCalculator, outValueModifier, customPropertySerializer)
+                                  customPropertySerializer: CustomPropertySerializer<T>? = null,
+                                  alwaysTransfer: Boolean = false): StateProperty<T> = property(
+    typeOf<T>(), initialValue, defaultValueCalculator, outValueModifier, customPropertySerializer, alwaysTransfer)
 
   fun <T> property(clazz: KType,
                    initialValue: T,
                    defaultValueCalculator: SyncDefaultValueCalculator<T>? = null,
                    outValueModifier: CustomOutValueModifier<T>? = null,
-                   customPropertySerializer: CustomPropertySerializer<T>? = null): StateProperty<T> {
+                   customPropertySerializer: CustomPropertySerializer<T>? = null,
+                   alwaysTransfer: Boolean = false): StateProperty<T> {
     val property = createProperty(clazz, initialValue,
                                   defaultValueCalculator ?: FixedDefaultValue(initialValue),
-                                  outValueModifier, customPropertySerializer)
+                                  outValueModifier, customPropertySerializer, alwaysTransfer)
     return addProperty(property)
   }
 
@@ -77,9 +86,11 @@ abstract class ObservableState {
                                  initialValue: T,
                                  defaultValueCalculator: SyncDefaultValueCalculator<T>,
                                  outValueModifier: CustomOutValueModifier<T>?,
-                                 customPropertySerializer: CustomPropertySerializer<T>?): ObjectStateProperty<T> {
+                                 customPropertySerializer: CustomPropertySerializer<T>?,
+                                 alwaysTransfer: Boolean = false): ObjectStateProperty<T> {
     if (customPropertySerializer != null)
-      return TransferableObjectStateProperty(clazz, initialValue, defaultValueCalculator, outValueModifier, customPropertySerializer)
+      return TransferableObjectStateProperty(clazz, initialValue, defaultValueCalculator, outValueModifier, customPropertySerializer,
+                                             alwaysTransfer)
 
     val defaultSerializer = if (isNotRecommendedForSerialization(clazz)) null
     else try {
@@ -90,7 +101,7 @@ abstract class ObservableState {
     }
 
     return if (defaultSerializer != null)
-      TransferableObjectStateProperty(clazz, initialValue, defaultValueCalculator, outValueModifier, null)
+      TransferableObjectStateProperty(clazz, initialValue, defaultValueCalculator, outValueModifier, null, alwaysTransfer)
     else
       ObjectStateProperty(initialValue, defaultValueCalculator, outValueModifier)
   }
@@ -99,10 +110,17 @@ abstract class ObservableState {
     val classifier = clazz.classifier
     if (classifier !is KClass<*>) return true
 
-    // Lists work fine, CharSequences - no
-    if (classifier.isSubclassOf(List::class)) return false
+    // plain java.lang.Class API is used here on purpose: kotlin-reflect members like `isSubclassOf`/`isAbstract`
+    // deserialize the whole class metadata and may freeze the EDT (IJPL-251839)
+    val javaClass = classifier.java
 
-    return classifier.isAbstract
+    // Lists work fine, CharSequences - no
+    if (JAVA_LIST_CLASS.isAssignableFrom(javaClass)) return false
+
+    // the JVM marks primitives, arrays and enums with constant-specific bodies as abstract, while they are final in Kotlin terms
+    if (javaClass.isPrimitive || javaClass.isArray || javaClass.isEnum) return false
+
+    return Modifier.isAbstract(javaClass.modifiers)
   }
 
   fun refreshAll() {

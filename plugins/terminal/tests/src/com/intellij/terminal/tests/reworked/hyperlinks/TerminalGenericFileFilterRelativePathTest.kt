@@ -2,88 +2,41 @@ package com.intellij.terminal.tests.reworked.hyperlinks
 
 import com.intellij.execution.filters.Filter
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.vfs.isFile
-import com.intellij.openapi.vfs.newvfs.NewVirtualFile
-import com.intellij.platform.eel.EelDescriptor
-import com.intellij.platform.eel.EelOsFamily
+import com.intellij.platform.eel.path.EelPath
+import com.intellij.terminal.backend.hyperlinks.TerminalHyperlinkFilterContextImpl
+import com.intellij.terminal.backend.hyperlinks.filter.FILENAME_MAX
+import com.intellij.terminal.backend.hyperlinks.filter.TerminalFileKind
+import com.intellij.terminal.backend.hyperlinks.filter.TerminalGenericFileFilter
 import org.assertj.core.api.Assertions
-import org.jetbrains.plugins.terminal.block.hyperlinks.TerminalHyperlinkFilterContext
-import org.jetbrains.plugins.terminal.block.reworked.hyperlinks.TerminalGenericFileFilter
-import org.jetbrains.plugins.terminal.block.reworked.hyperlinks.TerminalOpenFileHyperlinkInfo
+import org.jetbrains.plugins.terminal.hyperlinks.TerminalFileHyperlinkInfo
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.whenever
 
 internal class TerminalGenericFileFilterRelativePathTest {
 
-  private val localFileSystem: LocalFileSystem = Mockito.mock()
   private val project: Project = Mockito.mock()
-  private val filterContext: TerminalHyperlinkFilterContext = Mockito.mock()
-  private val eelDescriptor: EelDescriptor = Mockito.mock()
-  private val osFamily: EelOsFamily = EelOsFamily.Posix
+  private val descriptor = TestEelDescriptor.POSIX
+  private val fileLookup = FakeTerminalFileLookup(descriptor)
+  private val filterContext = TerminalHyperlinkFilterContextImpl(descriptor, fileLookup.path("/home/user"))
 
-  // Mock virtual file system structure
-  private val rootDir: NewVirtualFile = Mockito.mock()
-  private val srcDir: NewVirtualFile = Mockito.mock()
-  private val mainKt: NewVirtualFile = Mockito.mock()
-  private val testDir: NewVirtualFile = Mockito.mock()
-  private val testKt: NewVirtualFile = Mockito.mock()
-  private val libDir: NewVirtualFile = Mockito.mock()
-  private val utilKt: NewVirtualFile = Mockito.mock()
-  private val readmeMd: NewVirtualFile = Mockito.mock()
+  // The fake file tree; parent directories are added implicitly.
+  private val srcDir: EelPath = fileLookup.addFile("/project/src", TerminalFileKind.DIRECTORY)
+  private val mainKt: EelPath = fileLookup.addFile("/project/src/Main.kt")
+  private val testKt: EelPath = fileLookup.addFile("/project/test/Test.kt")
+  private val libDir: EelPath = fileLookup.addFile("/project/lib", TerminalFileKind.DIRECTORY)
+  private val utilKt: EelPath = fileLookup.addFile("/project/lib/Util.kt")
+  private val readmeMd: EelPath = fileLookup.addFile("/project/README.md")
 
-  private lateinit var filter: TerminalGenericFileFilter
+  private val filter = TerminalGenericFileFilter(project, descriptor, filterContext, fileLookup)
 
   @Before
   fun setUp() {
-    // setup Unix-like system
-    whenever(eelDescriptor.osFamily).thenReturn(osFamily)
-    whenever(filterContext.eelDescriptor).thenReturn(eelDescriptor)
-
-    setupVirtualFile(rootDir, "/project", true)
-    setupVirtualFile(srcDir, "/project/src", true)
-    setupVirtualFile(mainKt, "/project/src/Main.kt", false)
-    setupVirtualFile(testDir, "/project/test", true)
-    setupVirtualFile(testKt, "/project/test/Test.kt", false)
-    setupVirtualFile(libDir, "/project/lib", true)
-    setupVirtualFile(utilKt, "/project/lib/Util.kt", false)
-    setupVirtualFile(readmeMd, "/project/README.md", false)
-
-    setupNewVirtualFileChildren(rootDir, mapOf(
-      "src" to srcDir,
-      "test" to testDir,
-      "lib" to libDir,
-      "README.md" to readmeMd
-    ))
-    setupNewVirtualFileChildren(srcDir, mapOf("Main.kt" to mainKt))
-    setupNewVirtualFileChildren(testDir, mapOf("Test.kt" to testKt))
-    setupNewVirtualFileChildren(libDir, mapOf("Util.kt" to utilKt))
-
-    whenever(filterContext.currentWorkingDirectory).thenReturn(rootDir)
-
-    filter = TerminalGenericFileFilter(project, filterContext, localFileSystem)
-  }
-
-  private fun setupVirtualFile(file: VirtualFile, path: String, isDirectory: Boolean) {
-    whenever(file.path).thenReturn(path)
-    whenever(file.isValid).thenReturn(true)
-    whenever(file.isDirectory).thenReturn(isDirectory)
-    whenever(localFileSystem.findFileByPathIfCached(eq(path))).thenReturn(file)
-  }
-
-  private fun setupNewVirtualFileChildren(parent: NewVirtualFile, children: Map<String, NewVirtualFile>) {
-    children.forEach { (name, child) ->
-      whenever(parent.findChildIfCached(eq(name))).thenReturn(child)
-      whenever(child.parent).thenReturn(parent)
-    }
+    filterContext.updateCurrentDirectory("/project")
   }
 
   private class ExpectedLink(
-    val file: VirtualFile,
+    val file: EelPath,
     val startOffset: Int,
     val endOffset: Int,
     val oneBasedLine: Int = 1,
@@ -98,10 +51,10 @@ internal class TerminalGenericFileFilterRelativePathTest {
   private fun assertEqualLinks(actualLink: Filter.ResultItem, expectedLink: ExpectedLink) {
     Assertions.assertThat(actualLink.highlightStartOffset).isEqualTo(expectedLink.startOffset)
     Assertions.assertThat(actualLink.highlightEndOffset).isEqualTo(expectedLink.endOffset)
-    Assertions.assertThat(actualLink.hyperlinkInfo).isInstanceOf(TerminalOpenFileHyperlinkInfo::class.java)
-    val hyperlinkInfo = actualLink.hyperlinkInfo as TerminalOpenFileHyperlinkInfo
-    Assertions.assertThat(hyperlinkInfo.virtualFile).isEqualTo(expectedLink.file)
-    if (expectedLink.file.isFile) {
+    Assertions.assertThat(actualLink.hyperlinkInfo).isInstanceOf(TerminalFileHyperlinkInfo::class.java)
+    val hyperlinkInfo = actualLink.hyperlinkInfo as TerminalFileHyperlinkInfo
+    Assertions.assertThat(hyperlinkInfo.path).isEqualTo(expectedLink.file)
+    if (fileLookup.kindOf(expectedLink.file) == TerminalFileKind.FILE) {
       Assertions.assertThat(hyperlinkInfo.lineNumber + 1).isEqualTo(expectedLink.oneBasedLine)
       Assertions.assertThat(hyperlinkInfo.columnNumber + 1).isEqualTo(expectedLink.oneBasedColumn)
     }
@@ -109,7 +62,7 @@ internal class TerminalGenericFileFilterRelativePathTest {
 
   private fun assertSingleLink(
     result: Filter.Result?,
-    expectedFile: VirtualFile,
+    expectedFile: EelPath,
     expectedLinkStartOffset: Int,
     expectedLinkEndOffset: Int,
     oneBasedLine: Int = 1,
@@ -176,8 +129,17 @@ internal class TerminalGenericFileFilterRelativePathTest {
   }
 
   @Test
+  fun `a named pipe gets no link`() {
+    fileLookup.addFile("/project/fifo", TerminalFileKind.OTHER)
+    assertNoLinks("fifo")
+    assertNoLinks("./fifo")
+    assertNoLinks("fifo/README.md")
+    assertSingleLink(applyFilter("fifo README.md"), readmeMd, 5, 14)
+  }
+
+  @Test
   fun `ignore paths that exceed FILENAME_MAX per segment`() {
-    val longSegment = "a".repeat(TerminalGenericFileFilter.FILENAME_MAX + 1)
+    val longSegment = "a".repeat(FILENAME_MAX + 1)
     assertNoLinks("src/$longSegment.kt")
   }
 
@@ -231,7 +193,7 @@ internal class TerminalGenericFileFilterRelativePathTest {
 
   @Test
   fun `recognize paths with two dots slash prefix`() {
-    whenever(filterContext.currentWorkingDirectory).thenReturn(srcDir)
+    filterContext.updateCurrentDirectory("/project/src")
     val result = applyFilter("../test/Test.kt")
     assertSingleLink(result, testKt, 0, 15)
 
@@ -244,20 +206,32 @@ internal class TerminalGenericFileFilterRelativePathTest {
 
   @Test
   fun `recognize mixed paths with dots slash prefixes`() {
-    whenever(filterContext.currentWorkingDirectory).thenReturn(srcDir)
+    filterContext.updateCurrentDirectory("/project/src")
     val result = applyFilter("test ./Main.kt -> ../test/Test.kt")
     assertLinks(result, ExpectedLink(mainKt, 5, 14), ExpectedLink(testKt, 18, 33))
   }
 
   @Test
   fun `no context means no relative paths`() {
-    assertNoLinks("src/Main.kt", TerminalGenericFileFilter(project, null, localFileSystem))
+    assertNoLinks("src/Main.kt", TerminalGenericFileFilter(project, descriptor, null, fileLookup))
   }
 
   @Test
   fun `no current working directory means no relative paths`() {
-    whenever(filterContext.currentWorkingDirectory).thenReturn(null)
+    filterContext.updateCurrentDirectory(null)
     assertNoLinks("src/Main.kt")
+  }
+
+  @Test
+  fun `relative paths can be disabled`() {
+    assertNoLinks("src/Main.kt", TerminalGenericFileFilter(project, descriptor, filterContext, fileLookup, relativePaths = false))
+  }
+
+  @Test
+  fun `console configuration links absolute paths only`() {
+    // TerminalGenericFileFilterProvider.createConsoleFilter
+    val consoleFilter = TerminalGenericFileFilter(project, descriptor, context = null, fileLookup, relativePaths = false)
+    assertSingleLink(applyFilter("see /project/src/Main.kt and src/Main.kt", consoleFilter), mainKt, 4, 24)
   }
 
   @Test
@@ -317,5 +291,53 @@ internal class TerminalGenericFileFilterRelativePathTest {
   fun `directory path with trailing slash`() {
     val result = applyFilter("cp -r ./lib/ src/")
     assertLinks(result, ExpectedLink(libDir, 6, 12), ExpectedLink(srcDir, 13, 17))
+  }
+
+  @Test
+  fun `recognize relative path with line range`() {
+    val result = applyFilter("src/Main.kt:10-14")
+    assertSingleLink(result, mainKt, 0, 17, 10)
+  }
+
+  @Test
+  fun `recognize relative path with single digit line range`() {
+    val result = applyFilter("src/Main.kt:1-5")
+    assertSingleLink(result, mainKt, 0, 15, 1)
+  }
+
+  @Test
+  fun `recognize relative path with line range at end of sentence`() {
+    val result = applyFilter("error in src/Main.kt:10-20.")
+    assertSingleLink(result, mainKt, 9, 26, 10)
+  }
+
+  @Test
+  fun `recognize relative path with line range in middle of text`() {
+    val result = applyFilter("see lib/Util.kt:5-10 for details")
+    assertSingleLink(result, utilKt, 4, 20, 5)
+  }
+
+  @Test
+  fun `recognize multiple relative paths with line ranges`() {
+    val result = applyFilter("Compare src/Main.kt:1-5 with test/Test.kt:10-20")
+    assertLinks(result, ExpectedLink(mainKt, 8, 23, 1), ExpectedLink(testKt, 29, 47, 10))
+  }
+
+  @Test
+  fun `recognize mixed formats with line ranges and line column`() {
+    val result = applyFilter("src/Main.kt:10-20 and lib/Util.kt:5:10")
+    assertLinks(result, ExpectedLink(mainKt, 0, 17, 10), ExpectedLink(utilKt, 22, 38, 5, 10))
+  }
+
+  @Test
+  fun `recognize relative path with line range inside brackets`() {
+    val result = applyFilter("[./src/Main.kt:10-14]")
+    assertSingleLink(result, mainKt, 1, 20, 10)
+  }
+
+  @Test
+  fun `recognize relative path with line range in real world test output`() {
+    val result = applyFilter("AssertionError at test/Test.kt:20-25")
+    assertSingleLink(result, testKt, 18, 36, 20)
   }
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.integrations.maven.codeInsight.completion
 
 import com.intellij.codeInsight.completion.CompletionParameters
@@ -12,28 +12,33 @@ import com.intellij.codeInsight.completion.CompletionUtil.DUMMY_IDENTIFIER
 import com.intellij.codeInsight.completion.CompletionUtil.DUMMY_IDENTIFIER_TRIMMED
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.gradle.java.groovy.codeInsight.AbstractGradleGroovyCompletionContributor
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.progress.ProgressManager
+import com.intellij.maven.completion.getCompletionContext
+import com.intellij.openapi.components.service
+import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.patterns.PatternCondition
 import com.intellij.patterns.PlatformPatterns.psiElement
+import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.repository.search.completion.api.DependencyArtifactCompletionRequest
+import com.intellij.repository.search.completion.api.DependencyCompletionEvent
+import com.intellij.repository.search.completion.api.DependencyCompletionRequest
+import com.intellij.repository.search.completion.api.DependencyCompletionService
+import com.intellij.repository.search.completion.api.DependencyVersionCompletionRequest
 import com.intellij.util.ProcessingContext
-import org.jetbrains.concurrency.Promise
 import org.jetbrains.idea.maven.dom.converters.MavenDependencyCompletionUtil
 import org.jetbrains.idea.maven.dom.model.completion.MavenVersionNegatingWeigher
-import org.jetbrains.idea.maven.onlinecompletion.model.MavenRepositoryArtifactInfo
-import org.jetbrains.idea.reposearch.DependencySearchService
-import org.jetbrains.idea.reposearch.RepositoryArtifactData
-import org.jetbrains.idea.reposearch.SearchParameters
+import org.jetbrains.idea.maven.model.MavenDependencyCompletionItem
+import org.jetbrains.idea.maven.model.MavenRepoArtifactInfo
 import org.jetbrains.plugins.groovy.lang.completion.GrDummyIdentifierProvider.DUMMY_IDENTIFIER_DECAPITALIZED
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.arguments.GrArgumentList
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.arguments.GrNamedArgument
+import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.GrMethodCall
+import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.GrReferenceExpression
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.literals.GrLiteral
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.path.GrMethodCallExpression
 import org.jetbrains.plugins.groovy.lang.psi.api.util.GrNamedArgumentsOwner
-import java.util.concurrent.ConcurrentLinkedDeque
 
 /**
  * @author Vladislav.Soroka
@@ -46,50 +51,85 @@ class MavenDependenciesGradleCompletionContributor : AbstractGradleGroovyComplet
     //    runtime([group:'junit', name:'junit-dep', version:'4.7'])
     //    compile(group:'junit', name:'junit-dep', version:'4.7')
     extend(CompletionType.BASIC, IN_MAP_DEPENDENCY_NOTATION, object : CompletionProvider<CompletionParameters>() {
-      override fun addCompletions(params: CompletionParameters,
-                                  context: ProcessingContext,
-                                  result: CompletionResultSet) {
-        val parent = params.position.parent?.parent
-        if (parent !is GrNamedArgument || parent.parent !is GrNamedArgumentsOwner) {
-          return
-        }
-        result.stopHere()
+      override fun addCompletions(
+        params: CompletionParameters,
+        context: ProcessingContext,
+        result: CompletionResultSet,
+      ) {
+        val namedArgument = params.position.parent?.parent
+        if (namedArgument !is GrNamedArgument) return
+        val argumentsOwner = namedArgument.parent
+        if (argumentsOwner !is GrNamedArgumentsOwner) return
+        // Named arguments of nested calls like project(path: ':path') are not
+        // dependency coordinates; leave them to other completion contributors.
+        if (isNonCoordinateNotation(argumentsOwner.parent)) return
 
-        val searchParameters = createSearchParameters(params)
-        val cld = ConcurrentLinkedDeque<MavenRepositoryArtifactInfo>()
-        val dependencySearch = DependencySearchService.getInstance(parent.project)
+        result.stopHere()
         result.restartCompletionOnAnyPrefixChange()
-        if (GROUP_LABEL == parent.labelName) {
-          val groupId = trimDummy(findNamedArgumentValue(parent.parent as GrNamedArgumentsOwner, GROUP_LABEL))
-          val searchPromise = dependencySearch.fulltextSearch(groupId, searchParameters) {
-            (it as? MavenRepositoryArtifactInfo)?.let { cld.add(it) }
-          }
-          waitAndAdd(searchPromise, cld) {
-            result.addElement(MavenDependencyCompletionUtil.lookupElement(it).withInsertHandler(GradleMapStyleInsertGroupHandler.INSTANCE))
+
+        val completionContext = params.getCompletionContext()
+        if (GROUP_LABEL == namedArgument.labelName) {
+          val groupId = trimDummy(findNamedArgumentValue(argumentsOwner, GROUP_LABEL))
+          runBlockingCancellable {
+            val seen = mutableSetOf<String>()
+            service<DependencyCompletionService>()
+              .suggestCompletions(DependencyCompletionRequest(groupId, completionContext))
+              .collect { event ->
+                if (event !is DependencyCompletionEvent.Item) return@collect
+                val depResult = event.result
+                if (seen.add(depResult.groupId)) {
+                  result.addElement(
+                    MavenDependencyCompletionUtil.lookupElement(
+                      MavenRepoArtifactInfo(depResult.groupId, depResult.artifactId, emptyList())
+                    ).withInsertHandler(GradleMapStyleInsertGroupHandler.INSTANCE)
+                  )
+                }
+              }
           }
         }
-        else if (NAME_LABEL == parent.labelName) {
-          val groupId = trimDummy(findNamedArgumentValue(parent.parent as GrNamedArgumentsOwner, GROUP_LABEL))
-          val artifactId = trimDummy(findNamedArgumentValue(parent.parent as GrNamedArgumentsOwner, NAME_LABEL))
-          val searchPromise = searchArtifactId(groupId, artifactId, dependencySearch,
-                                               searchParameters) { (it as? MavenRepositoryArtifactInfo)?.let { cld.add(it) } }
-          waitAndAdd(searchPromise, cld) {
-            result.addElement(
-              MavenDependencyCompletionUtil.lookupElement(it).withInsertHandler(GradleMapStyleInsertArtifactIdHandler.INSTANCE))
-          }
-        }
-        else if (VERSION_LABEL == parent.labelName) {
-          val groupId = trimDummy(findNamedArgumentValue(parent.parent as GrNamedArgumentsOwner, GROUP_LABEL))
-          val artifactId = trimDummy(findNamedArgumentValue(parent.parent as GrNamedArgumentsOwner, NAME_LABEL))
-          val searchPromise = searchArtifactId(groupId, artifactId, dependencySearch,
-                                               searchParameters) { (it as? MavenRepositoryArtifactInfo)?.let { cld.add(it) } }
-          val newResult = result.withRelevanceSorter(CompletionService.getCompletionService().emptySorter().weigh(
-            MavenVersionNegatingWeigher()))
-          waitAndAdd(searchPromise, cld) { repo ->
-            repo.items.forEach {
-              val version = it.version ?: return@forEach
-              newResult.addElement(MavenDependencyCompletionUtil.lookupElement(it, version))
+        else if (NAME_LABEL == namedArgument.labelName) {
+          val groupId = trimDummy(findNamedArgumentValue(argumentsOwner, GROUP_LABEL))
+          val artifactId = trimDummy(findNamedArgumentValue(argumentsOwner, NAME_LABEL))
+          runBlockingCancellable {
+            if (groupId.isBlank()) {
+              service<DependencyCompletionService>()
+                .suggestCompletions(DependencyCompletionRequest(artifactId, completionContext))
+                .collect { event ->
+                  if (event !is DependencyCompletionEvent.Item) return@collect
+                  val depResult = event.result
+                  result.addElement(
+                    MavenDependencyCompletionUtil.lookupElement(
+                      MavenRepoArtifactInfo(depResult.groupId, depResult.artifactId, emptyList())
+                    ).withInsertHandler(GradleMapStyleInsertArtifactIdHandler.INSTANCE)
+                  )
+                }
             }
+            else {
+              service<DependencyCompletionService>()
+                .suggestArtifactCompletions(DependencyArtifactCompletionRequest(groupId, artifactId, completionContext))
+                .collect { event ->
+                  if (event !is DependencyCompletionEvent.Item) return@collect
+                  val depResult = event.result
+                  result.addElement(
+                    MavenDependencyCompletionUtil.lookupElement(
+                      MavenRepoArtifactInfo(groupId, depResult.result, emptyList())
+                    ).withInsertHandler(GradleMapStyleInsertArtifactIdHandler.INSTANCE)
+                  )
+                }
+            }
+          }
+        }
+        else if (VERSION_LABEL == namedArgument.labelName) {
+          val groupId = trimDummy(findNamedArgumentValue(argumentsOwner, GROUP_LABEL))
+          val artifactId = trimDummy(findNamedArgumentValue(argumentsOwner, NAME_LABEL))
+          val newResult = result.withRelevanceSorter(CompletionService.getCompletionService().emptySorter().weigh(MavenVersionNegatingWeigher()))
+          runBlockingCancellable {
+            service<DependencyCompletionService>()
+              .suggestVersionCompletions(DependencyVersionCompletionRequest(groupId, artifactId, "", completionContext))
+              .collect { event ->
+                if (event !is DependencyCompletionEvent.Item) return@collect
+                newResult.addElement(LookupElementBuilder.create(event.result.result))
+              }
           }
         }
       }
@@ -100,15 +140,23 @@ class MavenDependenciesGradleCompletionContributor : AbstractGradleGroovyComplet
     //    compile 'junit:junit:4.11'
     //    compile('junit:junit:4.11')
     extend(CompletionType.BASIC, IN_METHOD_DEPENDENCY_NOTATION, object : CompletionProvider<CompletionParameters>() {
-      override fun addCompletions(params: CompletionParameters,
-                                  context: ProcessingContext,
-                                  result: CompletionResultSet) {
+      override fun addCompletions(
+        params: CompletionParameters,
+        context: ProcessingContext,
+        result: CompletionResultSet,
+      ) {
         val element = params.position.parent
-        if (element !is GrLiteral || element.parent !is GrArgumentList) {
-          //try
+        val literal = if (element is GrLiteral && element.parent is GrArgumentList) {
+          element
+        }
+        else {
           val parent = element?.parent
           if (parent !is GrLiteral || parent.parent !is GrArgumentList) return
+          parent
         }
+        // Arguments of nested calls like project(':path') or files('libs/dep.jar') are not
+        // dependency coordinates; leave them to other completion contributors.
+        if (isNonCoordinateNotation(literal.parent.parent)) return
 
         result.stopHere()
 
@@ -116,80 +164,49 @@ class MavenDependenciesGradleCompletionContributor : AbstractGradleGroovyComplet
         val quote = params.position.text.firstOrNull() ?: '\''
         val suffix = params.originalPosition?.text?.let { StringUtil.unquoteString(it).substring(completionPrefix.length) }
 
-        val cld = ConcurrentLinkedDeque<MavenRepositoryArtifactInfo>()
         val splitted = completionPrefix.split(":")
         val groupId = splitted[0]
         val artifactId = splitted.getOrNull(1)
         val version = splitted.getOrNull(2)
-        val dependencySearch = DependencySearchService.getInstance(element.project)
-        val searchPromise = searchStringDependency(groupId, artifactId, dependencySearch, createSearchParameters(params)) {
-          (it as? MavenRepositoryArtifactInfo)?.let {
-            cld.add(it)
-          }
-        }
+        val completionContext = params.getCompletionContext()
         result.restartCompletionOnAnyPrefixChange()
         val additionalData = CompletionData(completionPrefix, suffix, quote)
         if (version != null) {
           val newResult = result.withRelevanceSorter(CompletionSorter.emptySorter().weigh(MavenVersionNegatingWeigher()))
-          waitAndAdd(searchPromise, cld, completeVersions(newResult, additionalData))
+          runBlockingCancellable {
+            service<DependencyCompletionService>()
+              .suggestVersionCompletions(DependencyVersionCompletionRequest(groupId, artifactId ?: "", version, completionContext))
+              .collect { event ->
+                if (event !is DependencyCompletionEvent.Item) return@collect
+                val depResult = event.result
+                val item = MavenDependencyCompletionItem(groupId, artifactId, depResult.result)
+                newResult.addElement(
+                  MavenDependencyCompletionUtil.lookupElement(item, MavenDependencyCompletionUtil.getLookupString(item))
+                    .withPresentableText(depResult.result)
+                    .withInsertHandler(GradleStringStyleVersionHandler)
+                    .also { it.putUserData(COMPLETION_DATA_KEY, additionalData) }
+                )
+              }
+          }
         }
         else {
-          waitAndAdd(searchPromise, cld, completeGroupAndArtifact(result, additionalData))
+          runBlockingCancellable {
+            service<DependencyCompletionService>()
+              .suggestCompletions(DependencyCompletionRequest(completionPrefix, completionContext))
+              .collect { event ->
+                if (event !is DependencyCompletionEvent.Item) return@collect
+                val depResult = event.result
+                val info = MavenRepoArtifactInfo(depResult.groupId, depResult.artifactId, emptyList())
+                result.addElement(
+                  MavenDependencyCompletionUtil.lookupElement(info)
+                    .withInsertHandler(GradleStringStyleGroupAndArtifactHandler)
+                    .also { it.putUserData(COMPLETION_DATA_KEY, additionalData) }
+                )
+              }
+          }
         }
       }
     })
-  }
-
-  private fun completeVersions(result: CompletionResultSet, data: CompletionData): (MavenRepositoryArtifactInfo) -> Unit = { info ->
-    result.addAllElements(info.items.filter { it.version != null }.map { item ->
-      LookupElementBuilder.create(item, MavenDependencyCompletionUtil.getLookupString(item))
-        .withPresentableText(item.version!!)
-        .withInsertHandler(GradleStringStyleVersionHandler)
-        .also { it.putUserData(COMPLETION_DATA_KEY, data) }
-    })
-  }
-
-  private fun completeGroupAndArtifact(result: CompletionResultSet, data: CompletionData): (MavenRepositoryArtifactInfo) -> Unit = { info ->
-    result.addElement(MavenDependencyCompletionUtil.lookupElement(info)
-                        .withInsertHandler(GradleStringStyleGroupAndArtifactHandler)
-                        .also { it.putUserData(COMPLETION_DATA_KEY, data) })
-  }
-
-  private fun searchStringDependency(groupId: String,
-                                     artifactId: String?,
-                                     service: DependencySearchService,
-                                     searchParameters: SearchParameters,
-                                     consumer: (RepositoryArtifactData) -> Unit): Promise<Int> {
-    if (artifactId == null) {
-      return service.fulltextSearch(groupId, searchParameters, consumer)
-    }
-    else {
-      return service.suggestPrefix(groupId, artifactId, searchParameters, consumer)
-    }
-
-  }
-
-  private fun searchArtifactId(groupId: String,
-                               artifactId: String,
-                               service: DependencySearchService,
-                               searchParameters: SearchParameters,
-                               consumer: (RepositoryArtifactData) -> Unit): Promise<Int> {
-    if (groupId.isBlank()) {
-      return service.fulltextSearch(artifactId, searchParameters, consumer)
-    }
-    return service.suggestPrefix(groupId, artifactId, searchParameters, consumer)
-  }
-
-  private fun waitAndAdd(searchPromise: Promise<Int>,
-                         cld: ConcurrentLinkedDeque<MavenRepositoryArtifactInfo>,
-                         handler: (MavenRepositoryArtifactInfo) -> Unit) {
-    while (searchPromise.state == Promise.State.PENDING || !cld.isEmpty()) {
-      ProgressManager.checkCanceled()
-      val item = cld.poll()
-      if (item != null) {
-        handler.invoke(item)
-      }
-    }
   }
 
   companion object {
@@ -227,8 +244,17 @@ class MavenDependenciesGradleCompletionContributor : AbstractGradleGroovyComplet
       .and(GRADLE_FILE_PATTERN)
       .and(DEPENDENCIES_CALL_PATTERN)
 
-    private fun createSearchParameters(params: CompletionParameters): SearchParameters {
-      return SearchParameters(params.invocationCount < 2, ApplicationManager.getApplication().isUnitTestMode)
+    /**
+     * Method calls nested inside a dependencies block whose arguments are project paths or
+     * file paths rather than maven coordinates, e.g. `project(':path')` or `files('libs/dep.jar')`.
+     */
+    private val NON_COORDINATE_NOTATION_METHODS = setOf("project", "files", "fileTree", "file")
+
+    private fun isNonCoordinateNotation(call: PsiElement?): Boolean {
+      if (call !is GrMethodCall) return false
+      val invoked = call.invokedExpression
+      val methodName = (invoked as? GrReferenceExpression)?.referenceName ?: invoked.text
+      return methodName in NON_COORDINATE_NOTATION_METHODS
     }
 
     private fun trimDummy(value: String?): String {
@@ -241,3 +267,4 @@ class MavenDependenciesGradleCompletionContributor : AbstractGradleGroovyComplet
     }
   }
 }
+

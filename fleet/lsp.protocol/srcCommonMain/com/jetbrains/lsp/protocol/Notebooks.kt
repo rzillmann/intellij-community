@@ -103,7 +103,8 @@ data class NotebookCell(
 class NotebookCellKindSerializer : EnumAsIntSerializer<NotebookCellKind>(
     serialName = "NotebookCellKind",
     serialize = NotebookCellKind::value,
-    deserialize = { NotebookCellKind.entries[it - 1] },
+    deserialize = { NotebookCellKind.entries.getOrNull(it - 1) },
+    fallback = NotebookCellKind.Code,
 )
 
 /**
@@ -111,7 +112,7 @@ class NotebookCellKindSerializer : EnumAsIntSerializer<NotebookCellKind>(
  *
  * @since 3.17.0
  */
-@Serializable
+@Serializable(NotebookCellKindSerializer::class)
 enum class NotebookCellKind(val value: Int) {
     /**
      * A markup-cell is formatted source that is used for display.
@@ -215,7 +216,7 @@ data class NotebookDocumentSyncOptions(
      * the server. Will only be honored if mode === `notebook`.
      */
     val save: Boolean? = null,
-    override val id: String?,
+    override val id: String? = null,
 ) : StaticRegistrationOptions
 
 @Serializable
@@ -229,7 +230,7 @@ data class NotebookSelector(
     /**
      * The cells of the matching notebook to be synced.
      */
-    val cells: List<Cell>?
+    val cells: List<Cell>? = null
 )
 
 @Serializable

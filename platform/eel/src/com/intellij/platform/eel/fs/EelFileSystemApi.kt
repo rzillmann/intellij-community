@@ -48,6 +48,26 @@ interface LocalEelFileSystemApi : EelFileSystemApi
 
 // TODO Integrate case-(in)sensitiveness into the interface.
 
+/**
+ * Low-level access to the file system of the environment this [com.intellij.platform.eel.EelApi] is bound to.
+ *
+ * It provides low-level I/O — open, read, write, stat — as well as batched operations. A batched operation lets the implementation
+ * make many system calls on its side and stream the results back as a flow. That avoids one request per file, saving round-trips to
+ * the environment. For example, [listDirectoryWithAttrs] streams a directory's entries with their attributes, [readFile] reads a whole
+ * file's content, and [DirectoryPrefetcher] streams entire directory trees — each in a single call. Against a remote IJent this can
+ * turn O(N) round-trips into one RPC, crucial for bulk traversals such as scanning and indexing projects and libraries.
+ *
+ * It is also the engine behind routed NIO `Path`s: for a non-local environment the platform's routing `FileSystemProvider` implements
+ * its operations on top of this API, so ordinary `java.nio.file.Files` calls on such a path execute here. The legacy `java.io.File`
+ * API is routed through the same NIO layer by the JetBrains Runtime, so even `File`-based code reaches this API indirectly for WSL and
+ * Dev Container paths.
+ *
+ * Because it is reached mostly through those standard Java APIs, it is currently an internal, less-polished surface rather than
+ * something to call directly.
+ *
+ * Operations report failures as typed [EelResult] errors rather than throwing, and take and return [EelPath]s within the environment.
+ * [EelFileSystemPosixApi] and [EelFileSystemWindowsApi] add the OS-family-specific surface.
+ */
 @ApiStatus.Internal
 interface EelFileSystemApi {
 
@@ -69,10 +89,10 @@ interface EelFileSystemApi {
 
   /**
    * Returns names of files in a directory and the attributes of the corresponding files.
-   * If [path] is a symlink, it will be resolved regardless of [symlinkPolicy].
+   * If `path` is a symlink, it will be resolved regardless of `symlinkPolicy`.
    *  TODO Is it an expected behaviour?
    *
-   * [symlinkPolicy] controls resolution of symlinks among children.
+   * `symlinkPolicy` controls resolution of symlinks among children.
    *  TODO The behaviour is different from resolveSymlinks in [stat]. To be fixed.
    */
   @CheckReturnValue
@@ -86,10 +106,10 @@ interface EelFileSystemApi {
 
   /**
    * Returns names of files in a directory and the attributes of the corresponding files.
-   * If [path] is a symlink, it will be resolved regardless of [symlinkPolicy].
+   * If `path` is a symlink, it will be resolved regardless of `symlinkPolicy`.
    *  TODO Is it an expected behaviour?
    *
-   * [symlinkPolicy] controls resolution of symlinks among children.
+   * `symlinkPolicy` controls resolution of symlinks among children.
    *  TODO The behaviour is different from resolveSymlinks in [stat]. To be fixed.
    */
   @CheckReturnValue
@@ -136,14 +156,14 @@ interface EelFileSystemApi {
   }
 
   /**
-   * Similar to stat(2) and lstat(2). [symlinkPolicy] has an impact only on [EelFileInfo.type] if [path] points on a symlink.
+   * Similar to stat(2) and lstat(2). `symlinkPolicy` has an impact only on [EelFileInfo.type] if `path` points on a symlink.
    */
   @CheckReturnValue
   @Deprecated("Use the method with the builder")
   suspend fun stat(path: EelPath, symlinkPolicy: SymlinkPolicy): EelResult<EelFileInfo, StatError>
 
   /**
-   * Similar to stat(2) and lstat(2). [symlinkPolicy] has an impact only on [EelFileInfo.type] if [path] points on a symlink.
+   * Similar to stat(2) and lstat(2). `symlinkPolicy` has an impact only on [EelFileInfo.type] if `path` points on a symlink.
    */
   @CheckReturnValue
   suspend fun stat(@GeneratedBuilder args: StatArgs): EelResult<EelFileInfo, StatError> =
@@ -236,6 +256,16 @@ interface EelFileSystemApi {
      */
     @EelDelicateApi
     val autoCloseAfterLastChunk: Boolean get() = false
+
+    /**
+     * When enabled, the implementation closes its internal file descriptor as soon as a read reaches the end of the file.
+     * It reopens the file and restores the cursor position if the caller uses the file again.
+     * This differs from [autoCloseAfterLastChunk], which closes the descriptor and never reopens the file.
+     *
+     * `null` means that the caller did not specify the behavior, so the implementation uses its own default.
+     */
+    @EelDelicateApi
+    val autoCloseAfterEof: Boolean? get() = null
 
     /**
      * An optimization suitable for reading into memory.
@@ -509,6 +539,9 @@ interface EelFileSystemApi {
     val truncateExisting: Boolean get() = true
     val creationMode: FileWriterCreationMode get() = FileWriterCreationMode.ALLOW_CREATE
 
+    /** Creates missing parent directories before opening the file. */
+    val createParents: Boolean get() = false
+
     interface Builder {
       /**
        * Whether to append new data to the end of file.
@@ -527,6 +560,9 @@ interface EelFileSystemApi {
        * Default: [FileWriterCreationMode.ONLY_OPEN_EXISTING]
        */
       fun creationMode(v: FileWriterCreationMode): Builder
+
+      /** Creates missing parent directories before opening the file. The default is `false`. */
+      fun createParents(v: Boolean): Builder
 
       fun build(): WriteOptions
     }
@@ -553,7 +589,7 @@ interface EelFileSystemApi {
   suspend fun openForReadingAndWriting(@GeneratedBuilder options: WriteOptions): EelResult<EelOpenedFile.ReaderWriter, FileWriterError>
 
   @CheckReturnValue
-  suspend fun delete(path: EelPath, removeContent: Boolean): EelResult<Unit, DeleteError>
+  suspend fun delete(path: EelPath, recursive: Boolean): EelResult<Unit, DeleteError>
 
   sealed interface DeleteError : EelFsError {
     interface DoesNotExist : DeleteError, EelFsError.DoesNotExist
@@ -1028,6 +1064,9 @@ sealed interface EelOpenedFile {
 @ApiStatus.Internal
 interface LocalEelFileSystemPosixApi : EelFileSystemPosixApi, LocalEelFileSystemApi
 
+/**
+ * POSIX-specific surface of [EelFileSystemApi] (POSIX file info and operations).
+ */
 @ApiStatus.Internal
 interface EelFileSystemPosixApi : EelFileSystemApi {
   override val user: EelUserPosixInfo
@@ -1159,6 +1198,9 @@ interface EelFileSystemPosixApi : EelFileSystemApi {
 @ApiStatus.Internal
 interface LocalEelFileSystemWindowsApi : EelFileSystemWindowsApi, LocalEelFileSystemApi
 
+/**
+ * Windows-specific surface of [EelFileSystemApi] (Windows file info and operations).
+ */
 @ApiStatus.Internal
 interface EelFileSystemWindowsApi : EelFileSystemApi {
   override val user: EelUserWindowsInfo

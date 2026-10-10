@@ -9,6 +9,7 @@ import com.intellij.database.settings.CsvSettings;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.notification.NotificationGroupManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComponentValidator;
@@ -18,8 +19,8 @@ import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.ui.ValidationInfo;
 import com.intellij.openapi.util.io.OSAgnosticPathUtil;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.ReadonlyStatusHandler;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.DocumentAdapter;
 import com.intellij.util.ObjectUtils;
@@ -187,7 +188,7 @@ public abstract class DumpDataDialog extends DialogWrapper {
 
   private boolean checkFileWritable(@NotNull File file) {
     if (file.isDirectory()) return true;
-    VirtualFile virtualFile = LocalFileSystem.getInstance().findFileByIoFile(file);
+    VirtualFile virtualFile = StandardFileSystems.local().findFileByPath(file.getAbsolutePath());
     if (virtualFile == null || !ReadonlyStatusHandler.ensureFilesWritable(myProject, virtualFile)) {
       showError(file);
       return false;
@@ -197,7 +198,8 @@ public abstract class DumpDataDialog extends DialogWrapper {
 
   private void showError(@NotNull File file) {
     String message = DataGridBundle.message("settings.database.DumpDialog.CannotWriteFile", file.getPath());
-    DataGridNotifications.EXTRACTORS_GROUP.createNotification(message, MessageType.WARNING).setDisplayId("DumpDataDialog.write.failed")
+    NotificationGroupManager.getInstance().getNotificationGroup(DataGridNotifications.EXTRACTORS_GROUP_ID)
+      .createNotification(message, MessageType.WARNING).setDisplayId("DumpDataDialog.write.failed")
       .notify(myProject);
   }
 

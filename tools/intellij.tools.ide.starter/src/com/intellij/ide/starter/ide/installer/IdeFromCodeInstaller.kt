@@ -34,19 +34,35 @@ import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.appendLines
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
+import kotlin.io.path.pathString
 
 class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : IdeInstaller {
   private val projectRoot by lazy { Path.of(PathManager.getHomePath(false)) }
+
+  // community is a subdirectory only in an Ultimate checkout; in a standalone community checkout the project
+  // root already is the community root. Mirrors IdeaProjectLoaderUtil.guessCommunityHome.
+  private val communityRoot by lazy {
+    projectRoot.resolve("community").takeIf { Files.isDirectory(it) } ?: projectRoot
+  }
+
+  private data class InstallationCacheKey(
+    val ideInfo: IdeInfo,
+    val useDockerContainer: Boolean,
+  )
 
   private fun getClassPath(ideInfo: IdeInfo, installationDirectory: Path): List<String> {
     val coreClassPathFile = installationDirectory.resolve("core-classpath.txt")
 
     return if (ideInfo.platformPrefix == PlatformUtils.JETBRAINS_CLIENT_PREFIX) {
       val moduleRepository = RuntimeModuleRepository.create(installationDirectory.resolve("modules").resolve("module-descriptors.jar"))
-      moduleRepository.getModule(RuntimeModuleId.module("intellij.platform.runtime.loader")).moduleClasspath.map { it.toString() }
+      moduleRepository.computeModuleClasspath(RuntimeModuleId.legacyJpsModule("intellij.platform.runtime.loader")).map { it.pathString }
     }
     else {
-      Files.readAllLines(coreClassPathFile)
+      // entries are relative to the IDE home dir, unless they point outside of it
+      Files.readAllLines(coreClassPathFile).map { line ->
+        val path = Path.of(line)
+        (if (path.isAbsolute) path else installationDirectory.resolve(path)).pathString
+      }
     }
   }
 
@@ -71,7 +87,7 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
   /**
    * Resolve all the things necessary to run tests on a locally built IDE instance.
    */
-  private suspend fun resolveLocallyBuiltIDE(ideInfo: IdeInfo, installationDirectory: Path): InstalledIde {
+  private fun resolveLocallyBuiltIDE(ideInfo: IdeInfo, installationDirectory: Path): InstalledIde {
     val runTimeVersion = JBRResolver.getRuntimeBuildVersion()
     logOutput("Found following JBR version: $runTimeVersion ")
     val javaHome = JBRResolver.downloadAndUnpackJbrFromSourcesIfNeeded(runTimeVersion)
@@ -92,7 +108,7 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
       override val vmOptions: VMOptions = VMOptions(ide = this, data = defaultVmOptions, env = emptyMap())
 
       override val build: String
-        get() = Files.readString(projectRoot.resolve("community/build.txt")).trim()
+        get() = Files.readString(communityRoot.resolve("build.txt")).trim()
 
       override val os = OS.CURRENT
       override val productCode: String = ideInfo.productCode
@@ -120,8 +136,10 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
         }
         finalVMOptions.writeJavaArgsFile(argsFile)
 
-        val openedPackages = GlobalPaths.instance.checkoutDir
-          .resolve("community/platform/platform-impl/resources/META-INF/OpenedPackages.txt")
+        val openedPackagesRoot = GlobalPaths.instance.checkoutDir
+          .let { it.resolve("community").takeIf { c -> Files.isDirectory(c) } ?: it }
+        val openedPackages = openedPackagesRoot
+          .resolve("platform/platform-impl/resources/META-INF/OpenedPackages.txt")
           .let { JavaModuleOptions.readOptions(it, if (ConfigurationStorage.useDockerContainer()) OS.Linux else OS.CURRENT) }
 
         val otherArgs = buildList {
@@ -196,12 +214,17 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
   }
 
   companion object {
-    private val cachedInstallationDirectories = mutableMapOf<IdeInfo, Path>()
+    private val cachedInstallationDirectories = mutableMapOf<InstallationCacheKey, Path>()
 
     // usually is only needed to save agent's space
     @OptIn(ExperimentalPathApi::class)
     fun cleanUpCachedInstallationDirectories(filter: (IdeInfo) -> Boolean = { true }) {
-      cachedInstallationDirectories.filter { filter(it.key) }.forEach {
+      if (!DevBuildServerRunner.instance.ownsInstallationDirectory) {
+        // The cached directory is a build artifact this test only borrowed - see `DevBuildServerRunner.ownsInstallationDirectory`.
+        logOutput("Keeping ${cachedInstallationDirectories.size} installation directories: they are not this test run's to delete")
+        return
+      }
+      cachedInstallationDirectories.filter { filter(it.key.ideInfo) }.forEach {
         logOutput("Cleaning up cached installation directory: ${it.value}")
         it.value.deleteRecursively()
         cachedInstallationDirectories.remove(it.key)
@@ -209,15 +232,16 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
     }
   }
 
-  override suspend fun install(ideInfo: IdeInfo): Pair<String, InstalledIde> {
+  override fun install(ideInfo: IdeInfo): Pair<String, InstalledIde> {
     if (DevBuildServerRunner.instance.isDevBuildSupported().not()) {
       error("Dev build is not supported. Add dependency on intellij.tools.ide.starter.build.server module.")
     }
 
     val ideWithProvidedAdditionalModules =
       ideInfo.copy(additionalModules = ideInfo.additionalModules + AdditionalModulesForDevBuildServer.getAdditionalModules(ideInfo))
+    val installationCacheKey = InstallationCacheKey(ideWithProvidedAdditionalModules, ConfigurationStorage.useDockerContainer())
 
-    val existingInstallationPath = cachedInstallationDirectories[ideWithProvidedAdditionalModules]
+    val existingInstallationPath = cachedInstallationDirectories[installationCacheKey]
     val hasCachedInstallation =
       useInstallationCache && existingInstallationPath != null && existingInstallationPath.exists() && !ConfigurationStorage.isScramblingEnabled()
     val isFingerprintDebugRequested = System.getProperty(FINGERPRINT_DEBUG_PROPERTY).toBoolean()
@@ -238,7 +262,7 @@ class IdeFromCodeInstaller(private val useInstallationCache: Boolean = true) : I
         }
         logOutput("startDevBuild IDE: $ideWithProvidedAdditionalModules")
         DevBuildServerRunner.instance.startDevBuild(ideWithProvidedAdditionalModules).also {
-          cachedInstallationDirectories[ideWithProvidedAdditionalModules] = it
+          cachedInstallationDirectories[installationCacheKey] = it
         }
       }
     val suffix = if (ConfigurationStorage.useDockerContainer()) "-DOCKER" else ""

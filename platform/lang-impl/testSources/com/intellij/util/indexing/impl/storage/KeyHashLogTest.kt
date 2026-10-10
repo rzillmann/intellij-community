@@ -8,6 +8,9 @@ import com.intellij.testFramework.UsefulTestCase
 import com.intellij.util.indexing.IdFilter
 import com.intellij.util.indexing.IdFilter.FilterScopeType
 import com.intellij.util.io.EnumeratorStringDescriptor
+import com.intellij.util.io.ResizeableMappedFile
+import com.intellij.util.io.StorageLockContext
+import com.intellij.util.io.keyStorage.AppendableStorageBackedByResizableMappedFile
 import junit.framework.TestCase
 import org.junit.ClassRule
 import org.junit.Rule
@@ -35,6 +38,22 @@ class KeyHashLogTest {
 
       val hashes = it.getSuitableKeyHashes(setOf(1, 2).toFilter(), project)
       TestCase.assertEquals(setOf("qwe", "asd").toHashes(), hashes)
+    }
+  }
+
+  @Test
+  fun testGetSuitableKeyHashesIncludesMappingsFromAppendBuffer() {
+    val dir = temporaryDirectory.createDir()
+    KeyHashLog(EnumeratorStringDescriptor.INSTANCE, dir.resolve("keyHashLog")).use { keyHashLog ->
+      val mapping = keyHashLog.getFieldValue<AppendableStorageBackedByResizableMappedFile<IntArray>>("myKeyHashToVirtualFileMapping")
+
+      keyHashLog.addKeyHashToVirtualFileMapping("qwe", 1)
+
+      TestCase.assertTrue("The test mapping must contain changes that were not forced explicitly", mapping.isDirty)
+      TestCase.assertNotNull("The test entry must remain in the append buffer", mapping.getFieldValue<Any?>("appendBuffer"))
+
+      val hashes = keyHashLog.getSuitableKeyHashes(setOf(1).toFilter())
+      TestCase.assertEquals("The scan must include entries that it flushes from the append buffer", setOf("qwe").toHashes(), hashes)
     }
   }
 
@@ -178,9 +197,32 @@ class KeyHashLogTest {
     }
   }
 
+  @Test
+  fun testVfsAwareStoragePropagatesStorageLockContextToKeyHashMapping() {
+    val dir = temporaryDirectory.createDir()
+    val storageLockContext = StorageLockContext(false)
+    val enumeratorStringDescriptor = EnumeratorStringDescriptor.INSTANCE
+
+    VfsAwareMapIndexStorage(
+      dir.resolve("index"),
+      enumeratorStringDescriptor,
+      enumeratorStringDescriptor,
+      16,
+      false,
+      true,
+      storageLockContext,
+    ).use { storage ->
+      val keyHashLog = storage.getFieldValue<KeyHashLog<String>>("myKeyHashToVirtualFileMapping")
+      val mapping = keyHashLog.getFieldValue<AppendableStorageBackedByResizableMappedFile<IntArray>>("myKeyHashToVirtualFileMapping")
+      val mappedFile = mapping.getFieldValue<ResizeableMappedFile>("storage")
+
+      TestCase.assertSame(storageLockContext, mappedFile.storageLockContext)
+    }
+  }
+
   private val project = ProjectManager.getInstance().defaultProject
 
-  private fun Set<Int>.toFilter(type: FilterScopeType = FilterScopeType.PROJECT) : IdFilter = object : IdFilter() {
+  private fun Set<Int>.toFilter(type: FilterScopeType = FilterScopeType.PROJECT): IdFilter = object : IdFilter() {
     override fun containsFileId(id: Int): Boolean {
       return contains(id)
     }
@@ -192,5 +234,19 @@ class KeyHashLogTest {
 
   private fun Set<String>.toHashes(): Set<Int> {
     return map { it.hashCode() }.toSet()
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  private fun <T> Any.getFieldValue(fieldName: String): T {
+    var currentClass: Class<*>? = javaClass
+    while (currentClass != null) {
+      try {
+        return currentClass.getDeclaredField(fieldName).also { it.isAccessible = true }.get(this) as T
+      }
+      catch (_: NoSuchFieldException) {
+        currentClass = currentClass.superclass
+      }
+    }
+    throw NoSuchFieldException(fieldName)
   }
 }

@@ -1,7 +1,6 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.console;
 
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Pair;
@@ -17,6 +16,7 @@ import com.jetbrains.python.console.pydev.PydevCompletionVariant;
 import com.jetbrains.python.debugger.PyDebugProcessWithConsole;
 import com.jetbrains.python.debugger.PyDebuggerEditorsProvider;
 import com.jetbrains.python.debugger.PyDebuggerException;
+import com.jetbrains.python.debugger.PyDebuggerOptionsProvider;
 import com.jetbrains.python.debugger.pydev.PyDebugCallback;
 import com.jetbrains.python.psi.impl.PyExpressionCodeFragmentImpl;
 import org.jetbrains.annotations.ApiStatus;
@@ -27,6 +27,7 @@ import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.util.List;
 
+@ApiStatus.Internal
 public class PythonDebugConsoleCommunication<T extends XDebugProcess & PyDebugProcessWithConsole> extends AbstractConsoleCommunication {
   private static final Logger LOG = Logger.getInstance(PythonDebugConsoleCommunication.class);
   private final T myDebugProcess;
@@ -34,7 +35,9 @@ public class PythonDebugConsoleCommunication<T extends XDebugProcess & PyDebugPr
   private boolean firstExecution = true;
   private final @NotNull PythonConsoleView myConsoleView;
   private boolean isExecuting = false;
-  // Set after stdin is written so that the pydevd "input ended" notification is ignored.
+  // Set true after stdin is written. Cleared by the next "input ended" notification:
+  //  - pydevd path -> via notifyInputReceived() (see PyDebugProcess.consoleInputRequested(false))
+  //  - DAP path    -> via notifyInputRequested() (DAP collapses started=true/false into one event)
   private volatile boolean inputRecentlyConsumed = false;
 
   @ApiStatus.Internal
@@ -85,9 +88,8 @@ public class PythonDebugConsoleCommunication<T extends XDebugProcess & PyDebugPr
       @Override
       public void ok(String value) {
         callback.ok(parseExecResponseString(value));
-        if (PyConsoleUtil.isCommandQueueEnabled(myProject)) {
-          ApplicationManager.getApplication()
-            .getService(CommandQueueForPythonConsoleService.class)
+        if (PyDebuggerOptionsProvider.getInstance(myProject).isDebugConsoleCommandQueueEnabled()) {
+          myProject.getService(CommandQueueForPythonConsoleService.class)
             .removeCommand(PythonDebugConsoleCommunication.this, false);
         }
       }
@@ -95,9 +97,8 @@ public class PythonDebugConsoleCommunication<T extends XDebugProcess & PyDebugPr
       @Override
       public void error(PyDebuggerException exception) {
         callback.error(exception);
-        if (PyConsoleUtil.isCommandQueueEnabled(myProject)) {
-          ApplicationManager.getApplication()
-            .getService(CommandQueueForPythonConsoleService.class)
+        if (PyDebuggerOptionsProvider.getInstance(myProject).isDebugConsoleCommandQueueEnabled()) {
+          myProject.getService(CommandQueueForPythonConsoleService.class)
             .removeCommand(PythonDebugConsoleCommunication.this, true);
         }
       }
@@ -155,11 +156,22 @@ public class PythonDebugConsoleCommunication<T extends XDebugProcess & PyDebugPr
   @Override
   public void notifyInputRequested() {
     if (inputRecentlyConsumed) {
+      // DAP path: "input ended" notification arrives here too because the JSON
+      // factory does not carry the started flag. Swallow exactly one such notification.
       inputRecentlyConsumed = false;
       return;
     }
     waitingForInput = true;
     super.notifyInputRequested();
+  }
+
+  @Override
+  public void notifyInputReceived() {
+    // pydevd routes the "input ended" notification here (not through notifyInputRequested),
+    // so this is where the one-shot flag set in execInterpreter must be cleared.
+    // Without this, subsequent input() calls in the pydevd path are filtered out and stall.
+    inputRecentlyConsumed = false;
+    super.notifyInputReceived();
   }
 
   @Override

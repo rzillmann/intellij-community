@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2014 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.completion;
 
 import com.intellij.codeInsight.TailTypes;
@@ -29,14 +15,13 @@ import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiWhiteSpace;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.util.ProcessingContext;
-import com.jetbrains.python.PyNames;
 import com.jetbrains.python.PyTokenTypes;
-import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyAnnotation;
 import com.jetbrains.python.psi.PyClass;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyParameterList;
 import com.jetbrains.python.psi.PyRecursiveElementVisitor;
+import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import com.jetbrains.python.refactoring.PyPsiRefactoringUtil;
 import com.jetbrains.python.refactoring.classes.PyClassRefactoringUtil;
@@ -71,8 +56,6 @@ public final class PySuperMethodCompletionContributor extends CompletionContribu
                for (PyFunction function : containingClass.getMethods()) {
                  seenNames.add(function.getName());
                }
-               LanguageLevel languageLevel = LanguageLevel.forElement(parameters.getOriginalFile());
-               seenNames.addAll(PyNames.getBuiltinMethods(languageLevel).keySet());
                TypeEvalContext typeEvalContext = TypeEvalContext.codeCompletion(containingClass.getProject(),
                                                                                 containingClass.getContainingFile());
                for (PyFunction superMethod : PyPsiRefactoringUtil.getAllSuperMethods(containingClass, typeEvalContext)) {
@@ -91,7 +74,7 @@ public final class PySuperMethodCompletionContributor extends CompletionContribu
                      parameterList = stripAnnotations(superMethod.getParameterList());
                    }
                    builder.append(parameterList.getText());
-                   if (superMethod.getAnnotation() != null && copyAnnotations) {
+                   if (superMethod.getAnnotation() != null && copyAnnotations && !superMethod.getName().equals("__init__")) {
                      builder.append(" ")
                        .append(superMethod.getAnnotation().getText())
                        .append(":");
@@ -110,12 +93,24 @@ public final class PySuperMethodCompletionContributor extends CompletionContribu
                      if (methodName == null || !(methodName.getParent() instanceof PyFunction insertedMethod)) return;
                      WriteCommandAction.writeCommandAction(insertionContext.getFile()).run(() -> {
                        PyClassRefactoringUtil.transplantImportsFromSignature(superMethod, insertedMethod);
+                       addFunctionModifier(superMethod, insertedMethod);
                      });
-                   });
+                   })
+                   .withIcon(superMethod.getIcon(0));
                  result.addElement(TailTypeDecorator.withTail(element, TailTypes.noneType()));
                }
              }
            });
+  }
+
+  private static void addFunctionModifier(PyFunction superMethod, PyFunction insertedMethod) {
+    var newModifier = insertedMethod.getModifier();
+    if (newModifier != null) return;
+
+    var modifier = superMethod.getModifier();
+    if (modifier == null) return;
+
+    PyUtil.addDecorator(insertedMethod, "@" + modifier.getDecoratorName());
   }
 
   private static <T extends PsiElement> @NotNull T stripAnnotations(@NotNull T element) {

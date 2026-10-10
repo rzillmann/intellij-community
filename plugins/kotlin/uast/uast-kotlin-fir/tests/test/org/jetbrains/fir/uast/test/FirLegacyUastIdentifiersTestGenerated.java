@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.fir.uast.test;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -20,14 +19,13 @@ import org.junit.runner.RunWith;
 @RunWith(JUnit3RunnerWithInners.class)
 @TestMetadata("../../uast-kotlin/tests/testData")
 public class FirLegacyUastIdentifiersTestGenerated extends AbstractFirLegacyUastIdentifiersTest {
-    @java.lang.Override
-    @org.jetbrains.annotations.NotNull
-    public final KotlinPluginMode getPluginMode() {
-        return KotlinPluginMode.K2;
-    }
-
     private void runTest(String testDataFilePath) throws Exception {
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
+    }
+
+    @TestMetadata("AnnotatedBlockStringTemplateEntry.kt")
+    public void testAnnotatedBlockStringTemplateEntry() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/AnnotatedBlockStringTemplateEntry.kt");
     }
 
     @TestMetadata("AnnotatedExpressions.kt")
@@ -108,6 +106,16 @@ public class FirLegacyUastIdentifiersTestGenerated extends AbstractFirLegacyUast
     @TestMetadata("Constructors.kt")
     public void testConstructors() throws Exception {
         runTest("../../uast-kotlin/tests/testData/Constructors.kt");
+    }
+
+    @TestMetadata("ContextProperties.kt")
+    public void testContextProperties() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/ContextProperties.kt");
+    }
+
+    @TestMetadata("Contexts.kt")
+    public void testContexts() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/Contexts.kt");
     }
 
     @TestMetadata("CycleInTypeParameters.kt")
@@ -215,6 +223,11 @@ public class FirLegacyUastIdentifiersTestGenerated extends AbstractFirLegacyUast
         runTest("../../uast-kotlin/tests/testData/Lambdas.kt");
     }
 
+    @TestMetadata("LocalContextFunction.kt")
+    public void testLocalContextFunction() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/LocalContextFunction.kt");
+    }
+
     @TestMetadata("LocalDeclarations.kt")
     public void testLocalDeclarations() throws Exception {
         runTest("../../uast-kotlin/tests/testData/LocalDeclarations.kt");
@@ -243,6 +256,11 @@ public class FirLegacyUastIdentifiersTestGenerated extends AbstractFirLegacyUast
     @TestMetadata("NonTrivialIdentifiers.kt")
     public void testNonTrivialIdentifiers() throws Exception {
         runTest("../../uast-kotlin/tests/testData/NonTrivialIdentifiers.kt");
+    }
+
+    @TestMetadata("ObjectExpressionExplicitTypeReference.kt")
+    public void testObjectExpressionExplicitTypeReference() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/ObjectExpressionExplicitTypeReference.kt");
     }
 
     @TestMetadata("ObjectExpressionMultipleInterfaces.kt")
@@ -413,6 +431,11 @@ public class FirLegacyUastIdentifiersTestGenerated extends AbstractFirLegacyUast
     @TestMetadata("WhenAndDestructing.kt")
     public void testWhenAndDestructing() throws Exception {
         runTest("../../uast-kotlin/tests/testData/WhenAndDestructing.kt");
+    }
+
+    @TestMetadata("WhenElse.kt")
+    public void testWhenElse() throws Exception {
+        runTest("../../uast-kotlin/tests/testData/WhenElse.kt");
     }
 
     @TestMetadata("WhenIs.kt")

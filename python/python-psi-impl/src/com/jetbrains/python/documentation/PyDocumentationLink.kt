@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.documentation
 
 import com.intellij.codeInsight.documentation.DocumentationManagerProtocol
@@ -22,21 +8,30 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.QualifiedName
+import com.jetbrains.python.documentation.PyDocumentationLink.toPossibleClass
+import com.jetbrains.python.PyNames
 import com.jetbrains.python.highlighting.PyHighlighter
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyNamedParameter
 import com.jetbrains.python.psi.PyPsiFacade
+import com.jetbrains.python.psi.PyQualifiedNameOwner
 import com.jetbrains.python.psi.PyTypeAliasStatement
 import com.jetbrains.python.psi.PyUtil
+import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
-import com.jetbrains.python.psi.types.PyTypeParser
+import com.jetbrains.python.psi.types.PyType
+import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser
+import com.jetbrains.python.psi.types.PyUnionType
 import com.jetbrains.python.psi.types.TypeEvalContext
 import com.jetbrains.python.psi.types.isNoneType
 import org.jetbrains.annotations.Nls
 
 object PyDocumentationLink {
+
+  /** Prefix understood by `com.intellij.codeInsight.hint.ElementLinkHandler` for navigable tooltip links. */
+  internal const val TOOLTIP_ELEMENT_LINK_PREFIX = "#element/"
 
   private const val LINK_TYPE_CLASS = "#class#"
   private const val LINK_TYPE_PARAM = "#param#"
@@ -51,9 +46,9 @@ object PyDocumentationLink {
 
   @JvmStatic
   fun toPossibleClass(typeName: @Nls String, anchor: PsiElement, context: TypeEvalContext): HtmlChunk {
-    val type = PyTypeParser.getTypeByName(anchor, typeName, context)
+    val type = resolveNamedClassType(typeName, anchor, context)
     return when {
-      type is PyClassType -> {
+      type != null -> {
         val text = toClass(type.pyClass, typeName)
         if (type.isNoneType)
           styledSpan(text, PyHighlighter.PY_KEYWORD)
@@ -64,14 +59,105 @@ object PyDocumentationLink {
     }
   }
 
+  /**
+   * Resolves [typeName] to a single [PyClassType]. When the numeric tower is enabled, parsing a name such as
+   * `float` yields a `float | int` union rather than a bare class type (see `PyNumericTowerUtil`); in that case
+   * the union member whose name matches [typeName] is returned, so the rendered name still links to its own class
+   * instead of falling back to plain, unhighlighted text.
+   */
+  private fun resolveNamedClassType(typeName: String, anchor: PsiElement, context: TypeEvalContext): PyClassType? {
+    return when (val type = PyLegacyDocstringTypeParser.getTypeByName(anchor, typeName, context)) {
+      is PyClassType -> type
+      is PyUnionType -> type.members.filterIsInstance<PyClassType>().firstOrNull { it.name == typeName }
+      else -> null
+    }
+  }
+
+  /**
+   * Like [toPossibleClass], but produces a link in the {@code #element/<fqn>} format understood by the editor
+   * tooltip link handler (see {@code com.intellij.codeInsight.hint.ElementLinkHandler}) rather than the
+   * {@code psi_element://} protocol used by Quick Documentation. Use this to render clickable, highlighted
+   * type names inside inspection tooltips.
+   *
+   * The same highlighting as [toPossibleClass] is applied, so builtins keep their builtin color. When the
+   * resolved class has no qualified name (e.g. a local class) the name is rendered as highlighted text
+   * without a link, so it can still be navigated to visually even if it cannot be resolved from the tooltip.
+   */
+  @JvmStatic
+  fun toPossibleClassTooltipLink(typeName: @Nls String, anchor: PsiElement, context: TypeEvalContext): HtmlChunk =
+    toTypeTooltipLink(resolveNamedClassType(typeName, anchor, context), typeName)
+
+  /**
+   * Renders [displayName] as a clickable, highlighted type-name chunk for an inspection tooltip — the same
+   * `#element/<fqn>` link and builtin/keyword highlighting as [toPossibleClassTooltipLink], but from an already
+   * resolved [type], so a caller that holds the `PyType` need not re-resolve a name (and is not limited to types
+   * resolvable from an anchor). A non-class type, or a class with no qualified name, renders as highlighted text
+   * without a link.
+   */
+  @JvmStatic
+  fun toTypeTooltipLink(type: PyType?, displayName: @Nls String): HtmlChunk {
+    val pyClass = (type as? PyClassType)?.pyClass
+    val text = pyClass?.qualifiedName?.takeUnless { it.isEmpty() }
+                 ?.let { HtmlChunk.link("$TOOLTIP_ELEMENT_LINK_PREFIX$it", displayName) }
+               ?: HtmlChunk.text(displayName)
+    return when {
+      type.isNoneType -> styledSpan(text, PyHighlighter.PY_KEYWORD)
+      pyClass != null -> styledReference(text, pyClass)
+      else -> text
+    }
+  }
+
+  /**
+   * Like [toPossibleClassTooltipLink] but builds the link from [type]'s own class identity instead of
+   * re-resolving the displayed [typeName] from [anchor]'s scope. This makes class names that are not imported
+   * into the anchor file — most notably the `collections.abc` ABCs — navigable in tooltips, where name-based
+   * resolution would have failed and rendered them as plain text. Falls back to the name-based
+   * [toPossibleClassTooltipLink] for `None` (so it keeps its keyword styling) and for class-like types without
+   * a usable [PyClass].
+   */
+  @JvmStatic
+  fun toPossibleClassTooltipLink(type: PyClassLikeType, typeName: @Nls String, anchor: PsiElement, context: TypeEvalContext): HtmlChunk {
+    val pyClass = type.asLinkableClass()
+    return if (pyClass != null) styledReference(toQualifiedNameTooltipLink(pyClass.qualifiedName!!, typeName), pyClass)
+    else toPossibleClassTooltipLink(typeName, anchor, context)
+  }
+
+  /**
+   * The [PyClass] to link to directly: the class of a non-`None` class type that carries a qualified name.
+   * `None` is excluded so it keeps its keyword styling via the name-resolution path.
+   */
+  private fun PyClassLikeType.asLinkableClass(): PyClass? {
+    if (this.isNoneType) return null
+    return (this as? PyClassType)?.pyClass?.takeIf { !it.qualifiedName.isNullOrEmpty() }
+  }
+
+  /** Renders [linkText] as a tooltip-navigable link (`#element/<fqn>`). */
+  @JvmStatic
+  fun toQualifiedNameTooltipLink(@NlsSafe qualifiedName: String, linkText: @Nls String): HtmlChunk =
+    HtmlChunk.link("$TOOLTIP_ELEMENT_LINK_PREFIX$qualifiedName", linkText)
+
   @JvmStatic
   fun toClass(pyClass: PyClass, linkText: @Nls String): HtmlChunk {
     return toClass(pyClass.qualifiedName.orEmpty(), linkText)
   }
 
+  /**
+   * Renders [linkText] as a tooltip-navigable link (`#element/<fqn>`, see
+   * [com.intellij.codeInsight.hint.ElementLinkHandler]) pointing at [target], for use in inspection tooltips.
+   * Falls back to plain text when [target] has no qualified name (e.g. a local class), so it still renders but
+   * is simply not clickable.
+   */
+  @JvmStatic
+  fun toElementTooltipLink(target: PyQualifiedNameOwner, linkText: @Nls String): HtmlChunk {
+    val qualifiedName = target.qualifiedName
+    return if (qualifiedName.isNullOrEmpty()) HtmlChunk.text(linkText)
+    else HtmlChunk.link("$TOOLTIP_ELEMENT_LINK_PREFIX$qualifiedName", linkText)
+  }
+
   @JvmStatic
   fun toClass(qualifiedName: String, linkText: @Nls String): HtmlChunk {
-    return HtmlChunk.link("${DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL}$LINK_TYPE_TYPENAME$qualifiedName", linkText)
+    val linkTarget = PyNames.FQN.unqualifyBuiltinName(qualifiedName)!!
+    return HtmlChunk.link("${DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL}$LINK_TYPE_TYPENAME$linkTarget", linkText)
   }
 
   @JvmStatic
@@ -121,7 +207,6 @@ object PyDocumentationLink {
       .firstOrNull()
   }
 
-  @JvmStatic
   private fun possibleFunction(qualifiedName: String, element: PsiElement): PyFunction? {
     // TODO a better, more general way to resolve qualified names of function
     val facade = PyPsiFacade.getInstance(element.project)
@@ -140,7 +225,6 @@ object PyDocumentationLink {
       .firstOrNull()
   }
 
-  @JvmStatic
   private fun containingClass(element: PsiElement): PyClass? {
     return when (element) {
       is PyClass -> element
@@ -149,7 +233,6 @@ object PyDocumentationLink {
     }
   }
 
-  @JvmStatic
   private fun parameterPossibleClass(parameter: PsiElement, context: TypeEvalContext): PyClass? {
     if (parameter is PyNamedParameter) {
       val type = context.getType(parameter)
@@ -160,11 +243,7 @@ object PyDocumentationLink {
     return null
   }
 
-  @JvmStatic
   private fun possibleClass(type: String, anchor: PsiElement, context: TypeEvalContext): PyClass? {
-    return when (val pyType = PyTypeParser.getTypeByName(anchor, type, context)) {
-      is PyClassType -> pyType.pyClass
-      else -> null
-    }
+    return resolveNamedClassType(type, anchor, context)?.pyClass
   }
 }

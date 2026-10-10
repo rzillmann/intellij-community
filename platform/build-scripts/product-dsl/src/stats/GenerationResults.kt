@@ -19,8 +19,6 @@ enum class SuppressionType {
   PLUGIN_XML_MODULE,
   /** plugins[].suppressPlugins - plugin deps in plugin.xml */
   PLUGIN_XML_PLUGIN,
-  /** contentModules[].suppressLibraries - library to module replacements in IML */
-  LIBRARY_REPLACEMENT,
   /** contentModules[].suppressTestLibraryScope - test library scope changes in IML */
   TEST_LIBRARY_SCOPE,
 }
@@ -112,23 +110,6 @@ data class ModuleSetGenerationResult(
 }
 
 /**
- * Result of generating or deleting a single module-set plugin artifact.
- */
-data class ModuleSetPluginFileResult(
-  /** Relative path from project root */
-  @JvmField val relativePath: String,
-  /** Change status of the file */
-  override val status: FileChangeStatus,
-) : HasFileChangeStatus
-
-/**
- * Result of generating module-set plugin wrapper artifacts.
- */
-data class ModuleSetPluginGenerationResult(
-  @JvmField val files: List<ModuleSetPluginFileResult>,
-)
-
-/**
  * Result of generating a single product XML file.
  */
 data class ProductFileResult(
@@ -154,19 +135,32 @@ data class ProductGenerationResult(
 )
 
 /**
+ * Result of generating a single dev-distribution plan file.
+ */
+data class DevDistPlanFileResult(
+  /** Relative path from project root */
+  @JvmField val relativePath: String,
+  /** Change status of the file */
+  override val status: FileChangeStatus,
+) : HasFileChangeStatus
+
+/**
+ * Result of generating all dev-distribution plan files.
+ *
+ * The plan holds every file the dev-distribution fragments read: the cache partition, the declared inputs, the module
+ * sets, the content sets, and the descriptor tables. The list holds the unchanged files too, so the summary can state
+ * how many files it covers.
+ */
+data class DevDistPlanGenerationResult(
+  @JvmField val files: List<DevDistPlanFileResult>,
+)
+
+/**
  * Result of generating a single module descriptor dependency file.
  */
 data class DependencyFileResult(
   /** Module name (e.g., "intellij.platform.core.ui") */
   val contentModuleName: ContentModuleName,
-  /**
-   * The actual JPS module these dependencies come from.
-   * For test descriptors (._test suffix), this is the base module name without the suffix.
-   * For regular descriptors, this equals [contentModuleName].
-   *
-   * This makes the relationship explicit: test descriptor `foo._test` gets deps from JPS module `foo`.
-   */
-  val sourceJpsModule: ContentModuleName = contentModuleName,
   /** Absolute path to the descriptor file */
   @JvmField val descriptorPath: Path,
   /** Change status of the file */
@@ -188,10 +182,10 @@ data class DependencyFileResult(
   val testDependencies: List<ContentModuleName> = emptyList(),
   /** Module dependencies that were already in XML before generation (from parsing existing file) */
   val existingXmlModuleDependencies: Set<ContentModuleName> = emptySet(),
-  /** Plugin dependencies written to the XML descriptor (always written, no filter) */
+  /** Effective plugin dependencies written to the XML descriptor. */
   val writtenPluginDependencies: List<PluginId> = emptyList(),
-  /** All JPS deps that are main plugin modules (for validation: IML deps → XML plugin deps) */
-  @JvmField val allJpsPluginDependencies: Set<PluginId> = emptySet(),
+  /** Plugin deps required by descriptor policy (for validation: IML deps → XML plugin deps) */
+  @JvmField val requiredPluginDependencies: Set<PluginId> = emptySet(),
   /** Suppression usages recorded during generation (for unified stale detection) */
   @JvmField val suppressionUsages: List<SuppressionUsage> = emptyList(),
 ) : HasFileChangeStatus
@@ -305,7 +299,6 @@ data class SuppressionConfigStats(
  */
 data class GenerationStats(
   @JvmField val moduleSetResults: List<ModuleSetGenerationResult>,
-  @JvmField val moduleSetPluginResult: ModuleSetPluginGenerationResult? = null,
   @JvmField val dependencyResult: DependencyGenerationResult?,
   /** Content module dependency results (includes both regular and test descriptor modules) */
   @JvmField val contentModuleResult: DependencyGenerationResult?,
@@ -313,11 +306,18 @@ data class GenerationStats(
   @JvmField val productResult: ProductGenerationResult?,
   @JvmField val testPluginResult: TestPluginGenerationResult? = null,
   @JvmField val suppressionConfigStats: SuppressionConfigStats? = null,
+  /** Result of the dev-distribution plan generation. `null` means the run did not evaluate the plan. */
+  @JvmField val devDistPlanResult: DevDistPlanGenerationResult? = null,
   @JvmField val durationMs: Long,
-  /** All file diffs from DeferredFileUpdater - single source of truth for change detection */
+  /** All file diffs from DeferredFileUpdater. The pipeline owns these files. See [hasChanges] for the rest. */
   @JvmField val fileUpdaterDiffs: List<FileDiff> = emptyList(),
 ) {
-  /** Uses central file tracking as single source of truth */
+  /**
+   * Central file tracking, plus the dev-distribution plan.
+   *
+   * The plan generator writes outside [fileUpdaterDiffs], so that list alone cannot answer this. A summary that reads
+   * only the updater reports `All files unchanged` after a run rewrote a plan file.
+   */
   val hasChanges: Boolean
-    get() = fileUpdaterDiffs.isNotEmpty()
+    get() = fileUpdaterDiffs.isNotEmpty() || devDistPlanResult?.files?.hasChanges() == true
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.projectRoots.impl.jdkDownloader
 
 import com.intellij.execution.wsl.WslPath
@@ -10,7 +10,7 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.writeAction
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.coroutineToIndicator
@@ -49,12 +49,13 @@ private val LOG = logger<JdkUpdateNotification>()
  *    - the JDK update is completed
  */
 @ApiStatus.Internal
-class JdkUpdateNotification(val jdk: Sdk,
-                            val oldItem: JdkItem,
-                            val newItem: JdkItem,
-                            private val whenComplete: (JdkUpdateNotification) -> Unit,
-                            private val showVendorVersion: Boolean = false,
-                            val scope: CoroutineScope
+class JdkUpdateNotification(
+  val jdk: Sdk,
+  val oldItem: JdkItem,
+  val newItem: JdkItem,
+  private val whenComplete: (JdkUpdateNotification) -> Unit,
+  private val showVendorVersion: Boolean = false,
+  val scope: CoroutineScope,
 ) {
   private val lock = ReentrantLock()
 
@@ -67,7 +68,7 @@ class JdkUpdateNotification(val jdk: Sdk,
   /**
    * Can be either suggestion or error notification
    */
-  private var myRetryNotification : Notification? = null
+  private var myRetryNotification: Notification? = null
 
   val persistentId: String = "${jdk.name}-${oldItem.fullPresentationText}-${newItem.fullPresentationText}-${jdk.homePath}"
 
@@ -143,7 +144,10 @@ class JdkUpdateNotification(val jdk: Sdk,
                                                         jdk.name,
                                                         if (showVendorVersion) newItem.fullPresentationWithVendorText else newItem.fullPresentationText,
                                                         oldItem.versionPresentationText)
-      templatePresentation.description = ProjectBundle.message("action.description.jdk.update.found", jdk.name, newItem.fullPresentationText, oldItem.versionPresentationText)
+      templatePresentation.description = ProjectBundle.message("action.description.jdk.update.found",
+                                                               jdk.name,
+                                                               newItem.fullPresentationText,
+                                                               oldItem.versionPresentationText)
     }
 
     override fun update(e: AnActionEvent) {
@@ -157,7 +161,7 @@ class JdkUpdateNotification(val jdk: Sdk,
     }
   }
 
-  private fun showUpdateErrorNotification(feedItem: JdkItem) : Unit = lock.withLock {
+  private fun showUpdateErrorNotification(feedItem: JdkItem): Unit = lock.withLock {
     NotificationGroupManager.getInstance().getNotificationGroup("JDK Update Error")
       .createNotification(
         ProjectBundle.message("progress.title.updating.jdk.0.to.1", jdk.name, feedItem.fullPresentationText),
@@ -183,9 +187,11 @@ class JdkUpdateNotification(val jdk: Sdk,
         withBackgroundProgress(project, title) {
           doUpdate(e)
         }
-      } else if (application.isUnitTestMode) { // We might not have a project in tests
+      }
+      else if (application.isUnitTestMode) { // We might not have a project in tests
         doUpdate(e)
-      } else {
+      }
+      else {
         LOG.warn("Failed to update $jdk to $newItem (no project)")
         fail()
       }
@@ -221,16 +227,14 @@ class JdkUpdateNotification(val jdk: Sdk,
     }
 
     try {
-      withContext(Dispatchers.EDT) {
-        writeAction {
-          jdk.sdkModificator.apply {
-            removeAllRoots()
-            homePath = newJdkHome.invariantSeparatorsPathString
-            versionString = newItem.versionString
-          }.commitChanges()
+      backgroundWriteAction {
+        jdk.sdkModificator.apply {
+          removeAllRoots()
+          homePath = newJdkHome.invariantSeparatorsPathString
+          versionString = newItem.versionString
+        }.commitChanges()
 
-          (jdk.sdkType as? SdkType)?.setupSdkPaths(jdk)
-        }
+        (jdk.sdkType as? SdkType)?.setupSdkPaths(jdk)
       }
       reachTerminalState()
     }

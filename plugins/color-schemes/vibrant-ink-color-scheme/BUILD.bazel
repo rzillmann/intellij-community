@@ -1,31 +1,63 @@
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `dev intellij.color.scheme.vibrant_ink` start
+dev_dist_plugin(
+    descriptor = "resources/META-INF/plugin.xml",
+    jars = {
+        "lib/color-scheme-vibrant_ink.jar": ["intellij.color.scheme.vibrant_ink"],
+    },
+    main_module = "intellij.color.scheme.vibrant_ink",
+)
+### auto-generated section `dev intellij.color.scheme.vibrant_ink` end
+
 ### auto-generated section `build intellij.color.scheme.vibrant_ink` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "color-scheme-vibrant_ink_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "color-scheme-vibrant_ink",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.color.scheme.vibrant_ink",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/projectModel-impl"],
 )
 
 jvm_library(
-  name = "color-scheme-vibrant_ink",
-  module_name = "intellij.color.scheme.vibrant_ink",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":color-scheme-vibrant_ink_resources"]
+    name = "color-scheme-vibrant_ink_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.color.scheme.vibrant_ink",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        ":color-scheme-vibrant_ink",
+        "//platform/projectModel-impl:projectModel-impl_test_lib",
+    ],
 )
 
-jvm_library(
-  name = "color-scheme-vibrant_ink_test_lib",
-  module_name = "intellij.color.scheme.vibrant_ink",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  runtime_deps = [":color-scheme-vibrant_ink"]
+ij_plugin(
+    name = "color-scheme-vibrant_ink_plugin",
+    descriptor_module = ":color-scheme-vibrant_ink",
+    visibility = ["//visibility:public"],
 )
 ### auto-generated section `build intellij.color.scheme.vibrant_ink` end
 
 ### auto-generated section `iml intellij.color.scheme.vibrant_ink` start
-exports_files([
-  "intellij.color.scheme.vibrant_ink.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.color.scheme.vibrant_ink.iml",
+        "resources/META-INF/plugin.xml",
+        "resources/colorSchemes/vibrant_ink.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.color.scheme.vibrant_ink` end

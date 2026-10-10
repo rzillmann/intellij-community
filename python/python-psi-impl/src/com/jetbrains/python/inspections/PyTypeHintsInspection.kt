@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInsight.controlflow.ControlFlowUtil
@@ -38,6 +38,7 @@ import com.jetbrains.python.codeInsight.imports.AddImportHelper.ImportPriority
 import com.jetbrains.python.codeInsight.typeHints.PyTypeHintFile
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.documentation.PythonDocumentationProvider
+import com.jetbrains.python.inspections.PyInspectionMessages.CodifiedParam
 import com.jetbrains.python.inspections.PyTypeHintsInspection.Helper.isValidTypeHint
 import com.jetbrains.python.inspections.quickfix.PyUnpackTypeVarTupleQuickFix
 import com.jetbrains.python.psi.FutureFeature
@@ -86,9 +87,10 @@ import com.jetbrains.python.psi.impl.PyPsiUtils
 import com.jetbrains.python.psi.impl.stubs.PyTypingAliasStubType
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.PyResolveUtil
+import com.jetbrains.python.psi.types.PyAnyType
+import com.jetbrains.python.psi.types.PyCallableParameterVariadicType
 import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
-import com.jetbrains.python.psi.types.PyCollectionType
 import com.jetbrains.python.psi.types.PyConcatenateType
 import com.jetbrains.python.psi.types.PyInstantiableType
 import com.jetbrains.python.psi.types.PyLiteralType
@@ -103,13 +105,15 @@ import com.jetbrains.python.psi.types.PyTypeChecker.collectGenerics
 import com.jetbrains.python.psi.types.PyTypeChecker.hasGenerics
 import com.jetbrains.python.psi.types.PyTypeParameterMapping
 import com.jetbrains.python.psi.types.PyTypeParameterType
-import com.jetbrains.python.psi.types.PyTypeParser
+import com.jetbrains.python.psi.types.PyTypeUtil.derefOrUnknown
 import com.jetbrains.python.psi.types.PyTypeVarTupleType
 import com.jetbrains.python.psi.types.PyTypeVarType
 import com.jetbrains.python.psi.types.PyTypedDictType
 import com.jetbrains.python.psi.types.PyTypingNewType
 import com.jetbrains.python.psi.types.PyUnpackedTupleType
 import com.jetbrains.python.psi.types.TypeEvalContext
+import com.jetbrains.python.psi.types.isAnyOrUnknown
+import com.jetbrains.python.psi.types.isUnknown
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil
 
 class PyTypeHintsInspection : PyInspection() {
@@ -118,7 +122,13 @@ class PyTypeHintsInspection : PyInspection() {
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor = Visitor(holder, PyInspectionVisitor.getContext(session))
+  ): PsiElementVisitor {
+    val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
+    return Visitor(holder, context)
+  }
 
   private class Visitor(holder: ProblemsHolder, context: TypeEvalContext) : PyInspectionVisitor(holder, context) {
 
@@ -178,6 +188,7 @@ class PyTypeHintsInspection : PyInspection() {
       checkPlainGenericInheritance(superClassExpressions)
       checkGenericDuplication(superClassExpressions)
       checkGenericCompleteness(node)
+      checkInconsistentGenericBaseSubstitutions(node)
       reportTypeParametersUsedByOuterScope(node)
       checkMetaClass(node.metaClassExpression)
     }
@@ -230,6 +241,23 @@ class PyTypeHintsInspection : PyInspection() {
     }
 
     override fun visitPyTypeParameter(typeParameter: PyTypeParameter) {
+      typeParameter.boundExpression?.let { bound ->
+        val bound = PyPsiUtils.flattenParens(bound)!!
+        when (typeParameter.kind) {
+          PyAstTypeParameter.Kind.TypeVar -> {
+            if (bound is PyTupleExpression) {
+              for (element in bound.elements) {
+                checkAnnotation(element)
+              }
+            }
+            else {
+              checkAnnotation(bound)
+            }
+          }
+          PyAstTypeParameter.Kind.TypeVarTuple -> checkAnnotation(bound)
+          PyAstTypeParameter.Kind.ParamSpec -> checkParamSpecDefaultValue(bound)
+        }
+      }
       val defaultExpression = typeParameter.defaultExpression ?: return
       when (typeParameter.kind) {
         PyAstTypeParameter.Kind.TypeVar -> {
@@ -251,8 +279,8 @@ class PyTypeHintsInspection : PyInspection() {
         val hasImportFromFuture = (node.containingFile as? PyFile)?.hasImportFromFuture(FutureFeature.ANNOTATIONS) ?: false
         if (PyBuiltinCache.isInBuiltins(qualifier) && qualifier.name in PyTypingTypeProvider.TYPING_BUILTINS_GENERIC_ALIASES &&
             !hasImportFromFuture) {
-          registerProblem(node, PyPsiBundle.message("INSP.type.hints.builtin.cannot.be.parameterized.directly", qualifier.name),
-                          ReplaceWithTypingGenericAliasQuickFix())
+          registerProblem(node, PyPsiBundle.problemMessage("INSP.type.hints.builtin.cannot.be.parameterized.directly", qualifier.name),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING, ReplaceWithTypingGenericAliasQuickFix())
         }
       }
     }
@@ -264,8 +292,8 @@ class PyTypeHintsInspection : PyInspection() {
           (subscriptionExpr.operand as PyQualifiedExpression).asQualifiedName()?.endsWith("Unpack") == true) {
         return
       }
-      holder?.registerProblem(node, PyPsiBundle.message("INSP.type.hints.type.var.tuple.must.always.be.unpacked"),
-                              PyUnpackTypeVarTupleQuickFix())
+      registerProblem(node, PyPsiBundle.message("INSP.type.hints.type.var.tuple.must.always.be.unpacked"),
+                      ProblemHighlightType.GENERIC_ERROR_OR_WARNING, null, PyUnpackTypeVarTupleQuickFix())
     }
 
     override fun visitPyReferenceExpression(node: PyReferenceExpression) {
@@ -278,7 +306,8 @@ class PyTypeHintsInspection : PyInspection() {
           checkTypeVarTupleUnpacked(node)
         }
         if (type is PyTypeParameterType && type.scopeOwner == null && !isInsideTypeParameterDefault(node)) {
-          registerProblem(node, PyPsiBundle.message("INSP.type.hints.unbound.type.variable"))
+          registerProblem(node, PyPsiBundle.message("INSP.type.hints.unbound.type.variable"),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         }
         checkSelfType(node)
       }
@@ -286,6 +315,8 @@ class PyTypeHintsInspection : PyInspection() {
       if (!insideTypeHint) {
         return
       }
+
+      checkTypingGenericAsTypeExpression(node)
 
       if (node.referencedName == PyNames.CANONICAL_SELF) {
         val refType = myTypeEvalContext.getType(node)
@@ -316,21 +347,39 @@ class PyTypeHintsInspection : PyInspection() {
       if (resolvesToAnyOfQualifiedNames(node, PyTypingTypeProvider.SELF, PyTypingTypeProvider.SELF_EXT)) {
         val selfType = Ref.deref(PyTypingTypeProvider.getType(node, myTypeEvalContext)) as? PySelfType
         if (selfType == null) { // we don't infer Self type outside a class
-          registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.use.outside.class"))
+          registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.use.outside.class"),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           return
         }
         else {
           val argList = PsiTreeUtil.getParentOfType(node, PyArgumentList::class.java)
           if (argList != null && argList.parent is PyClass) {
-            registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.cannot.use.self.in.this.context"))
+            registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.cannot.use.self.in.this.context"),
+                            ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
             return
           }
           if (selfType.scopeClassType.getAncestorTypes(myTypeEvalContext)
               .contains(PyBuiltinCache.getInstance(node).typeType?.toClass())) {
-            registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.cannot.use.self.in.metaclass"))
+            registerProblem(node, PyPsiBundle.message("INSP.type.hints.self.cannot.use.self.in.metaclass"),
+                            ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           }
         }
       }
+    }
+
+    private fun checkTypingGenericAsTypeExpression(node: PyReferenceExpression) {
+      if (!resolvesToAnyOfQualifiedNames(node, PyTypingTypeProvider.GENERIC)) return
+      if (isClassSupertypeReference(node)) return
+      registerProblem(node,
+                      PyPsiBundle.message("INSP.type.hints.generic.cannot.be.used.as.a.type.expression"),
+                      ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+    }
+
+    private fun isClassSupertypeReference(node: PyReferenceExpression): Boolean {
+      val pyClass = PsiTreeUtil.getParentOfType(node, PyClass::class.java, false, PyStatement::class.java) ?: return false
+      return pyClass.superClassExpressions
+        .filterNot { it is PyKeywordArgument }
+        .any { PsiTreeUtil.isAncestor(it, node, false) }
     }
 
     private fun isGenericTypeArgument(node: PyReferenceExpression): Boolean {
@@ -375,26 +424,30 @@ class PyTypeHintsInspection : PyInspection() {
     override fun visitPyElement(node: PyElement) {
       super.visitPyElement(node)
 
-      if (node is PyTypeCommentOwner &&
-          node is PyAnnotationOwner &&
-          node.typeComment?.text.let { it != null && !PyTypingTypeProvider.TYPE_IGNORE_PATTERN.matcher(it).matches() }) {
-        val message = PyPsiBundle.message("INSP.type.hints.type.specified.both.in.type.comment.and.annotation")
+      if (node !is PyTypeCommentOwner || node !is PyAnnotationOwner) return
+      val typeCommentText = node.typeComment?.text
+      if (typeCommentText == null || PyTypingTypeProvider.TYPE_IGNORE_PATTERN.matcher(typeCommentText).matches()) return
 
-        if (node is PyFunction) {
-          if (node.annotationValue != null || node.parameterList.parameters.any { it is PyNamedParameter && it.annotationValue != null }) {
-            registerProblem(node.typeComment, message, RemoveElementQuickFix(PyPsiBundle.message("QFIX.remove.type.comment")))
-            registerProblem(node.nameIdentifier, message, RemoveFunctionAnnotations())
-          }
-        }
-        else if (node.annotationValue != null) {
+      val message = PyPsiBundle.message("INSP.type.hints.type.specified.both.in.type.comment.and.annotation")
+
+      if (node is PyFunction) {
+        if (node.annotationValue != null || node.parameterList.parameters.any { it is PyNamedParameter && it.annotationValue != null }) {
           registerProblem(node.typeComment, message, RemoveElementQuickFix(PyPsiBundle.message("QFIX.remove.type.comment")))
-          registerProblem(node.annotation, message, RemoveElementQuickFix(PyPsiBundle.message("QFIX.remove.annotation")))
+          registerProblem(node.nameIdentifier, message, RemoveFunctionAnnotations())
         }
+      }
+      else if (node.annotationValue != null) {
+        registerProblem(node.typeComment, message, RemoveElementQuickFix(PyPsiBundle.message("QFIX.remove.type.comment")))
+        registerProblem(node.annotation, message, RemoveElementQuickFix(PyPsiBundle.message("QFIX.remove.annotation")))
       }
     }
 
     override fun visitPyAnnotation(node: PyAnnotation) {
-      val annotationValue = node.value ?: return
+      val value = node.value ?: return
+      checkAnnotation(value)
+    }
+
+    private fun checkAnnotation(annotationValue: PyExpression) {
       if (!isValidTypeHint(annotationValue, myTypeEvalContext)) {
         registerProblem(annotationValue, PyPsiBundle.message("INSP.type.hints.type.hint.is.not.valid"))
       }
@@ -402,30 +455,31 @@ class PyTypeHintsInspection : PyInspection() {
       checkForwardReferencesInBinaryExpression(annotationValue)
 
       checkRawConcatenateUsage(annotationValue)
+      checkParamSpecComponentInNonParameterAnnotation(annotationValue)
       val type = Ref.deref(PyTypingTypeProvider.getType(annotationValue, myTypeEvalContext))
       if (type is PyTupleType) {
         checkTupleIsValid(annotationValue, type)
       }
 
-      fun PyAnnotation.findSelvesInAnnotation(context: TypeEvalContext): List<PyReferenceExpression> =
-        PsiTreeUtil.findChildrenOfAnyType(this.value, false, PyReferenceExpression::class.java).filter { refExpr ->
+      fun PyExpression.findSelvesInAnnotation(context: TypeEvalContext): List<PyReferenceExpression> =
+        PsiTreeUtil.findChildrenOfAnyType(this, false, PyReferenceExpression::class.java).filter { refExpr ->
           PyTypingTypeProvider.resolveToQualifiedNames(refExpr, context).any {
             PyTypingTypeProvider.SELF == it || PyTypingTypeProvider.SELF_EXT == it
           }
         }
 
-      val selves = node.findSelvesInAnnotation(myTypeEvalContext)
+      val selves = annotationValue.findSelvesInAnnotation(myTypeEvalContext)
       if (selves.isEmpty()) {
         return
       }
 
       fun registerProblemForSelves(message: @InspectionMessage String) {
         selves.forEach {
-          registerProblem(it, message)
+          registerProblem(it, message, ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         }
       }
 
-      val functionParent = PsiTreeUtil.getParentOfType(node, PyFunction::class.java)
+      val functionParent = PsiTreeUtil.getParentOfType(annotationValue, PyFunction::class.java)
       if (functionParent != null) {
         if (PyAstFunction.Modifier.STATICMETHOD == functionParent.modifier && PyNames.NEW != functionParent.name) {
           registerProblemForSelves(PyPsiBundle.message("INSP.type.hints.self.use.in.staticmethod"))
@@ -435,7 +489,12 @@ class PyTypeHintsInspection : PyInspection() {
         if (parameters.isNotEmpty()) {
           val firstParameter = parameters[0]
           val annotation = (firstParameter as? PyNamedParameter)?.annotation
-          if (annotation != null && firstParameter.isSelf && annotation.findSelvesInAnnotation(myTypeEvalContext).isEmpty()) {
+          if (
+            annotation != null && firstParameter.isSelf &&
+            annotation.value
+              ?.findSelvesInAnnotation(myTypeEvalContext)
+              ?.isEmpty() == true
+          ) {
             val message = if (PyAstFunction.Modifier.CLASSMETHOD == functionParent.modifier)
               PyPsiBundle.message("INSP.type.hints.self.use.for.cls.parameter.with.self.annotation")
             else
@@ -469,11 +528,11 @@ class PyTypeHintsInspection : PyInspection() {
           val parameter = parameters[parameterIndex]
           val parameterType = parameter.getType(myTypeEvalContext)
           if (!PyTypeChecker.match(parameterType, returnType.narrowedType, myTypeEvalContext)) {
-            registerProblem(node.nameIdentifier, PyPsiBundle.message("INSP.type.hints.typeIs.does.not.match",
-                                                                     PythonDocumentationProvider.getTypeName(returnType.narrowedType,
-                                                                                                             myTypeEvalContext),
-                                                                     PythonDocumentationProvider.getTypeName(parameterType,
-                                                                                                             myTypeEvalContext)))
+            registerProblem(node.nameIdentifier, PyPsiBundle.problemMessage("INSP.type.hints.typeIs.does.not.match",
+                                                                            PythonDocumentationProvider.getTypeName(returnType.narrowedType,
+                                                                                                                    myTypeEvalContext),
+                                                                            PythonDocumentationProvider.getTypeName(parameterType,
+                                                                                                                    myTypeEvalContext)))
           }
         }
       }
@@ -481,6 +540,7 @@ class PyTypeHintsInspection : PyInspection() {
       checkTypeCommentAndParameters(node)
       reportTypeParametersUsedByOuterScope(node)
       checkInitSelfParameterAnnotation(node)
+      checkParamSpecComponents(node)
     }
 
     override fun visitPyTargetExpression(node: PyTargetExpression) {
@@ -535,7 +595,8 @@ class PyTypeHintsInspection : PyInspection() {
             instruction.num() != startInstruction &&
             name == instruction.name &&
             instruction.access.isWriteAccess) {
-          registerProblem(target, PyPsiBundle.message("INSP.type.hints.type.variables.must.not.be.redefined"))
+          registerProblem(target, PyPsiBundle.message("INSP.type.hints.type.variables.must.not.be.redefined"),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           ControlFlowUtil.Operation.BREAK
         }
         else {
@@ -627,32 +688,37 @@ class PyTypeHintsInspection : PyInspection() {
           val type = PyTypingTypeProvider.getType(it, myTypeEvalContext)?.get()
 
           if (type.hasGenerics(myTypeEvalContext)) {
-            registerProblem(it, PyPsiBundle.message("INSP.type.hints.typevar.constraints.cannot.be.parametrized.by.type.variables"))
+            registerProblem(it, PyPsiBundle.message("INSP.type.hints.typevar.constraints.cannot.be.parametrized.by.type.variables"),
+                            ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           }
         }
       }
 
       val boundType = bound?.let { PyTypingTypeProvider.getType(it, myTypeEvalContext)?.get() }
       if (boundType is PyClassLikeType && boundType.classQName == PyTypingTypeProvider.TYPED_DICT) {
-        registerProblem(bound, PyPsiBundle.message("INSP.type.hints.typed.dict.is.not.allowed.as.a.bound.for.a.type.var"))
+        registerProblem(bound, PyPsiBundle.message("INSP.type.hints.typed.dict.is.not.allowed.as.a.bound.for.a.type.var"),
+                        ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
       }
     }
 
     private fun checkTypeVarDefaultType(defaultExpression: PyExpression, typeVarType: PyTypeVarType) {
       val typeRef = typeVarType.defaultType
       if (typeRef == null) {
-        registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.must.be.type.expression"))
+        registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.must.be.type.expression"),
+                        ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         return
       }
 
       val defaultType = typeRef.get()
       when (defaultType) {
         is PyParamSpecType -> registerProblem(defaultExpression,
-                                              PyPsiBundle.message("INSP.type.hints.cannot.be.used.in.default.type.of.type.var",
-                                                                  "ParamSpec"))
+                                              PyPsiBundle.problemMessage("INSP.type.hints.cannot.be.used.in.default.type.of.type.var",
+                                                                         "ParamSpec"),
+                                              ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         is PyTypeVarTupleType -> registerProblem(defaultExpression,
-                                                 PyPsiBundle.message("INSP.type.hints.cannot.be.used.in.default.type.of.type.var",
-                                                                     "TypeVarTuple"))
+                                                 PyPsiBundle.problemMessage("INSP.type.hints.cannot.be.used.in.default.type.of.type.var",
+                                                                            "TypeVarTuple"),
+                                                 ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         else -> validateTypeVarDefaultType(typeVarType, defaultType, defaultExpression)
       }
     }
@@ -664,7 +730,8 @@ class PyTypeHintsInspection : PyInspection() {
           return
         }
       }
-      registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.of.type.var.tuple.must.be.unpacked"))
+      registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.of.type.var.tuple.must.be.unpacked"),
+                      ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
     }
 
     private fun checkParamSpecDefaultValue(defaultExpression: PyExpression) {
@@ -672,7 +739,8 @@ class PyTypeHintsInspection : PyInspection() {
       if (defaultExpression is PyListLiteralExpression) {
         defaultExpression.elements.forEach {
           if (PyTypingTypeProvider.getType(it, myTypeEvalContext) == null) {
-            registerProblem(it, PyPsiBundle.message("INSP.type.hints.default.type.must.be.type.expression"))
+            registerProblem(it, PyPsiBundle.message("INSP.type.hints.default.type.must.be.type.expression"),
+                            ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           }
         }
         return
@@ -681,12 +749,14 @@ class PyTypeHintsInspection : PyInspection() {
         val defaultType = Ref.deref(PyTypingTypeProvider.getType(defaultExpression, myTypeEvalContext))
         if (defaultType !is PyParamSpecType) {
           registerProblem(defaultExpression,
-                          PyPsiBundle.message("INSP.type.hints.default.type.of.param.spec.must.be.param.spec.or.list.of.types"))
+                          PyPsiBundle.message("INSP.type.hints.default.type.of.param.spec.must.be.param.spec.or.list.of.types"),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
         }
         return
       }
       registerProblem(defaultExpression,
-                      PyPsiBundle.message("INSP.type.hints.default.type.of.param.spec.must.be.param.spec.or.list.of.types"))
+                      PyPsiBundle.message("INSP.type.hints.default.type.of.param.spec.must.be.param.spec.or.list.of.types"),
+                      ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
     }
 
     private fun checkNameIsTheSameAsTarget(
@@ -756,7 +826,7 @@ class PyTypeHintsInspection : PyInspection() {
         // p: T; isinstance(x, p)
         type is PyTypeVarType && !type.isDefinition ||
         // T = TypeVar("T"); isinstance(x, list[T])
-        type is PyCollectionType && type.elementTypes.any { it is PyTypeVarType } && !type.isDefinition
+        type is PyClassType && type.typeArguments.any { it is PyTypeVarType } && !type.isDefinition
       ) {
         registerProblem(base,
                         PyPsiBundle.message("INSP.type.hints.type.variables.cannot.be.used.with.instance.class.checks"),
@@ -802,7 +872,7 @@ class PyTypeHintsInspection : PyInspection() {
               PyTypingTypeProvider.SELF_EXT,
                 -> {
                 val shortName = it.substringAfterLast('.')
-                registerProblem(base, PyPsiBundle.message("INSP.type.hints.type.cannot.be.used.with.instance.class.checks", shortName),
+                registerProblem(base, PyPsiBundle.problemMessage("INSP.type.hints.type.cannot.be.used.with.instance.class.checks", shortName),
                                 ProblemHighlightType.GENERIC_ERROR)
               }
             }
@@ -848,7 +918,7 @@ class PyTypeHintsInspection : PyInspection() {
                     registerParametrizedGenericsProblem(qName, base)
                   }
                   else if (base is PySubscriptionExpression) {
-                    base.arguments?.forEach {
+                    getArguments(base)?.forEach {
                       argument -> checkInstanceAndClassChecksOn(argument)
                     }
                   }
@@ -887,7 +957,7 @@ class PyTypeHintsInspection : PyInspection() {
 
     private fun registerParametrizedGenericsProblem(qName: String, base: PsiElement) {
       val shortName = qName.substringAfterLast('.')
-      registerProblem(base, PyPsiBundle.message("INSP.type.hints.type.cannot.be.used.with.instance.class.checks", shortName),
+      registerProblem(base, PyPsiBundle.problemMessage("INSP.type.hints.type.cannot.be.used.with.instance.class.checks", shortName),
                       ProblemHighlightType.GENERIC_ERROR)
     }
 
@@ -964,7 +1034,7 @@ class PyTypeHintsInspection : PyInspection() {
     private fun checkMetaClass(metaClassExpression: PyExpression?) {
       if (metaClassExpression != null) {
         val metaClassType = myTypeEvalContext.getType(metaClassExpression)
-        if (metaClassType is PyCollectionType && metaClassType.elementTypes.any { it is PyTypeVarType }) {
+        if (metaClassType is PyClassType && metaClassType.typeArguments.any { it is PyTypeVarType }) {
           registerProblem(metaClassExpression, PyPsiBundle.message("INSP.type.hints.metaclass.cannot.be.generic"))
         }
       }
@@ -993,8 +1063,8 @@ class PyTypeHintsInspection : PyInspection() {
           .joinToString(", ")
 
         registerProblem(cls.superClassExpressionList,
-                        PyPsiBundle.message("INSP.type.hints.generic.or.protocol.should.list.all.type.variables",
-                                            nonGenericTypeVarsNames),
+                        PyPsiBundle.problemMessage("INSP.type.hints.generic.or.protocol.should.list.all.type.variables",
+                                                   nonGenericTypeVarsNames),
                         ProblemHighlightType.GENERIC_ERROR)
       }
     }
@@ -1020,7 +1090,7 @@ class PyTypeHintsInspection : PyInspection() {
               it in listOf(genericQName, protocolQName, protocolExtQName)
             }
 
-          val arguments = superSubscription.arguments ?: emptyArray()
+          val arguments = getArguments(superSubscription) ?: emptyArray()
           val superClassTypeVars = arguments
             .asSequence()
             .filterIsInstance<PyReferenceExpression>()
@@ -1040,14 +1110,109 @@ class PyTypeHintsInspection : PyInspection() {
       return Pair(if (seenGeneric) genericTypeVars else null, nonGenericTypeVars)
     }
 
+    private fun checkInconsistentGenericBaseSubstitutions(cls: PyClass) {
+      val seenSubstitutions = mutableMapOf<PyClass, PyClassType>()
+
+      for (superClassExpression in cls.superClassExpressions) {
+        val superClassType = Ref.deref(PyTypingTypeProvider.getType(superClassExpression, myTypeEvalContext)) as? PyClassType ?: continue
+        val substitutions = canonicalizeOwnTypeParameterSubstitutions(superClassType)
+        val classesToCheck = linkedSetOf(superClassType.pyClass)
+        for (ancestorType in superClassType.getAncestorTypes(myTypeEvalContext)) {
+          if (ancestorType is PyClassType) {
+            classesToCheck.add(ancestorType.pyClass)
+          }
+        }
+
+        for (pyClass in classesToCheck) {
+          val genericDefinitionType = PyTypeChecker.findGenericDefinitionType(pyClass, myTypeEvalContext) ?: continue
+          val concreteType = PyTypeChecker.substitute(genericDefinitionType, substitutions, myTypeEvalContext) as? PyClassType ?: continue
+          if (!concreteType.isParameterized) continue
+
+          val previous = seenSubstitutions.putIfAbsent(pyClass, concreteType)
+          if (previous != null && !sameTypeArguments(previous.typeArguments, concreteType.typeArguments)) {
+            val msg = PyPsiBundle.problemMessage(
+              "INSP.type.hints.inconsistent.type.var.order",
+              pyClass.name ?: "<unknown>",
+              CodifiedParam.ofType(previous, superClassExpression, myTypeEvalContext),
+              CodifiedParam.ofType(concreteType, superClassExpression, myTypeEvalContext),
+            )
+            registerProblem(superClassExpression, msg, ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+            return
+          }
+        }
+      }
+    }
+
+    private fun canonicalizeOwnTypeParameterSubstitutions(superClassType: PyClassType): PyTypeChecker.GenericSubstitutions {
+      val substitutions = PyTypeChecker.collectTypeSubstitutions(superClassType, myTypeEvalContext)
+      if (!superClassType.isParameterized) return substitutions
+      val typeArguments = superClassType.typeArguments
+
+      val ownTypeParameters = PyTypeChecker
+        .findGenericDefinitionType(superClassType.pyClass, myTypeEvalContext)
+        ?.typeArguments
+        ?.filterIsInstance<PyTypeParameterType>()
+        ?: return substitutions
+
+      if (ownTypeParameters.isEmpty()) return substitutions
+
+      val stubSafeOrdering = ownTypeParameters
+        .mapNotNull { it.declarationElement as? PsiElement }
+        .all { myTypeEvalContext.maySwitchToAST(it) }
+
+      val orderedTypeParameters = if (stubSafeOrdering) {
+        ownTypeParameters.sortedBy { (it.declarationElement as? PsiElement)?.textOffset ?: Int.MAX_VALUE }
+      }
+      else {
+        // Avoid forcing AST load for stub-based declarations (e.g., typeshed builtins).
+        ownTypeParameters
+      }
+
+      val mapping = PyTypeParameterMapping.mapByShape(
+        orderedTypeParameters,
+        typeArguments,
+        PyTypeParameterMapping.Option.USE_DEFAULTS,
+      ) ?: return substitutions
+
+      val typeVars = LinkedHashMap(substitutions.typeVars)
+      val typeVarTuples = LinkedHashMap(substitutions.typeVarTuples)
+      val paramSpecs = LinkedHashMap(substitutions.paramSpecs)
+
+      for (pair in mapping.mappedTypes) {
+        val expected = pair.first
+        val actual = pair.second
+        when (expected) {
+          is PyTypeVarType -> typeVars[expected] = Ref(actual)
+          is PyTypeVarTupleType -> typeVarTuples[expected] = actual as? PyPositionalVariadicType
+          is PyParamSpecType -> paramSpecs[expected] = actual as? PyCallableParameterVariadicType
+        }
+      }
+
+      return PyTypeChecker.GenericSubstitutions(typeVars, typeVarTuples, paramSpecs, substitutions.selfType)
+    }
+
+    private fun sameTypeArguments(left: List<PyType?>, right: List<PyType?>): Boolean {
+      if (left.size != right.size) return false
+      for (i in left.indices) {
+        val leftType = left[i]
+        val rightType = right[i]
+        val sameTypeArgument = leftType == rightType ||
+                               (leftType !is PyTypeParameterType || rightType !is PyTypeParameterType) &&
+                               PyTypeChecker.match(leftType, rightType, myTypeEvalContext) &&
+                               PyTypeChecker.match(rightType, leftType, myTypeEvalContext)
+        if (!sameTypeArgument) return false
+      }
+      return true
+    }
+
     private fun reportTypeParametersUsedByOuterScope(typeParameterListOwner: PyTypeParameterListOwner) {
       val typeParameterList = typeParameterListOwner.typeParameterList
       if (typeParameterList != null) {
         val typeParamsUsedByOuterScopes = getTypeParametersUsedByOuterScope(typeParameterListOwner).toSet()
         for (typeParameter in typeParameterList.typeParameters) {
           if (typeParameter.name in typeParamsUsedByOuterScopes) {
-            registerProblem(typeParameter, PyPsiBundle.message("INSP.type.hints.type.parameter.is.already.in.use.by.outer.scope",
-                                                               typeParameter.name))
+            registerProblem(typeParameter, PyPsiBundle.problemMessage("INSP.type.hints.type.parameter.is.already.in.use.by.outer.scope",
+                                                                      typeParameter.name))
           }
         }
       }
@@ -1085,7 +1250,7 @@ class PyTypeHintsInspection : PyInspection() {
       if (scope is PyClass) {
         val genericType = PyTypeChecker.findGenericDefinitionType(scope, myTypeEvalContext)
         if (genericType != null) {
-          return genericType.elementTypes.filterIsInstance<PyTypeParameterType>().map { it.name }
+          return genericType.typeArguments.filterIsInstance<PyTypeParameterType>().map { it.name }
         }
       }
       if (scope is PyFunction) {
@@ -1109,18 +1274,27 @@ class PyTypeHintsInspection : PyInspection() {
       val typingExtSelf = QualifiedName.fromDottedString(PyTypingTypeProvider.SELF_EXT)
       val unionQName = QualifiedName.fromDottedString(PyTypingTypeProvider.UNION)
       val optionalQName = QualifiedName.fromDottedString(PyTypingTypeProvider.OPTIONAL)
+      val typeFormQName = QualifiedName.fromDottedString(PyTypingTypeProvider.TYPE_FORM)
+      val typeFormExtQName = QualifiedName.fromDottedString(PyTypingTypeProvider.TYPE_FORM_EXT)
 
       val qNames = PyResolveUtil.resolveImportedElementQNameLocally(operand)
 
       var typingOnly = true
       var callableExists = false
+      var isAnnotated = false
 
       qNames.forEach {
         when (it) {
           genericQName -> checkTypingGenericParameters(node, false)
           protocolQName, protocolExtQName -> checkTypingGenericParameters(node, true)
-          literalQName, literalExtQName -> checkLiteralParameter(index)
-          annotatedQName, annotatedExtQName -> checkAnnotatedParameter(index)
+          literalQName, literalExtQName -> {
+            val indexExpression = node.indexExpression ?: return@forEach
+            checkLiteralParameter(indexExpression)
+          }
+          annotatedQName, annotatedExtQName -> {
+            isAnnotated = true
+            checkAnnotatedParameter(index)
+          }
           typeAliasQName, typeAliasExtQName -> reportParameterizedTypeAlias(index)
           typingSelf, typingExtSelf -> reportParameterizedSelf(index)
           unionQName -> checkGenericTypeArguments(node)
@@ -1128,6 +1302,7 @@ class PyTypeHintsInspection : PyInspection() {
             checkGenericTypeArguments(node)
             checkOptionalParameter(index)
           }
+          typeFormQName, typeFormExtQName -> checkTypeFormParameter(index)
           callableQName -> {
             callableExists = true
             checkGenericTypeArguments(node, isCallable = true)
@@ -1144,7 +1319,7 @@ class PyTypeHintsInspection : PyInspection() {
       }
       else {
         if (typingOnly) {
-          checkTypingMemberParameters(index, callableExists)
+          checkTypingMemberParameters(index, dropFirst = callableExists, takeFirst = isAnnotated)
         }
       }
     }
@@ -1167,7 +1342,10 @@ class PyTypeHintsInspection : PyInspection() {
       if (subParameter is PyReferenceExpression &&
           PyResolveUtil
             .resolveImportedElementQNameLocally(subParameter)
-            .any { qName -> qName.toString().let { it == PyTypingTypeProvider.LITERAL || it == PyTypingTypeProvider.LITERAL_EXT } }) {
+            .any { qName ->
+              val name = qName.toString()
+              name == PyTypingTypeProvider.LITERAL || name == PyTypingTypeProvider.LITERAL_EXT
+            }) {
         // if `index` is like `typing.Literal[...]` and has invalid form,
         // outer `typing.Literal[...]` won't be highlighted
         return
@@ -1198,10 +1376,9 @@ class PyTypeHintsInspection : PyInspection() {
         is PyTargetExpression -> {
           val builtinName = declaration.qualifiedName?.let { PyTypingTypeProvider.BUILTIN_COLLECTION_CLASSES[it] }
           if (builtinName != null) {
-            val builtinType = PyTypeParser.getTypeByName(node, builtinName, myTypeEvalContext)
-            val builtinTypeClass = (builtinType as? PyClassType)?.pyClass
-            if (builtinTypeClass != null) {
-              checkGenericClassParameterization(node, builtinTypeClass)
+            val builtinType = PyBuiltinCache.getInstance(node).getObjectType(builtinName)
+            if (builtinType != null) {
+              checkGenericClassParameterization(node, builtinType.pyClass)
               return
             }
           }
@@ -1220,26 +1397,26 @@ class PyTypeHintsInspection : PyInspection() {
         if (PyTypingTypeProvider.isGeneric(declaration, myTypeEvalContext) &&
             declaration.findMethodByName(PyNames.CLASS_GETITEM, false, myTypeEvalContext) == null) {
           registerProblem(node.indexExpression,
-                          PyPsiBundle.message("INSP.type.hints.type.arguments.class.is.already.parameterized",
-                                              declaration.name))
+                          PyPsiBundle.problemMessage("INSP.type.hints.type.arguments.class.is.not.generic",
+                                                     CodifiedParam.ofReference(declaration)))
         }
         return
       }
 
       val typeArguments = checkGenericTypeArguments(node) ?: return
 
-      if (genericDefinitionType.pyClass.qualifiedName == PyNames.TUPLE) {
+      if (genericDefinitionType.pyClass.qualifiedName == PyNames.FQN.TUPLE) {
         checkTupleTypeForm(node)
         return
       }
 
-      val typeParameters = genericDefinitionType.elementTypes
+      val typeParameters = genericDefinitionType.typeArguments
 
       val typeParameterListRepresentation = typeParameters.joinToString(prefix = "[", postfix = "]") { it.name!! }
 
-      val message = PyPsiBundle.message("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.class",
-                                        typeParameterListRepresentation,
-                                        genericDefinitionType.pyClass.name)
+      val message = PyPsiBundle.problemMessage("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.class",
+                                               typeParameterListRepresentation,
+                                               genericDefinitionType.pyClass.name)
 
       checkTypeArgumentsMatchTypeParameters(node, typeParameters, typeArguments, message)
     }
@@ -1259,7 +1436,7 @@ class PyTypeHintsInspection : PyInspection() {
       val typeArguments = checkGenericTypeArguments(node)
       val typeParameters = generics.allTypeParameters.distinct()
       if (typeArguments != null) {
-        val message = PyPsiBundle.message("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.alias", declaration.name)
+        val message = PyPsiBundle.problemMessage("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.alias", declaration.name)
         checkTypeArgumentsMatchTypeParameters(node, typeParameters, typeArguments, message)
       }
     }
@@ -1278,7 +1455,7 @@ class PyTypeHintsInspection : PyInspection() {
       }
       val typeArguments = checkGenericTypeArguments(node)
       if (typeArguments != null) {
-        val message = PyPsiBundle.message("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.alias", declaration.name)
+        val message = PyPsiBundle.problemMessage("INSP.type.hints.type.arguments.do.not.match.type.parameters.of.alias", declaration.name)
         checkTypeArgumentsMatchTypeParameters(node, generics, typeArguments, message)
       }
     }
@@ -1299,7 +1476,7 @@ class PyTypeHintsInspection : PyInspection() {
     }
 
     private fun checkGenericTypeArguments(node: PySubscriptionExpression, isCallable: Boolean = false): List<PyType?>? {
-      val arguments = node.arguments ?: return null
+      val arguments = getArguments(node) ?: return null
       val argumentTypes = mutableListOf<PyType?>()
 
       for ((index, argument) in arguments.withIndex()) {
@@ -1328,7 +1505,7 @@ class PyTypeHintsInspection : PyInspection() {
                 registerProblem(argument, message, ProblemHighlightType.GENERIC_ERROR)
               }
             }
-            Ref.deref(typeRef)
+            typeRef.derefOrUnknown()
           }
           is PyNoneLiteralExpression -> {
             PyBuiltinCache.getInstance(node).noneType
@@ -1338,17 +1515,17 @@ class PyTypeHintsInspection : PyInspection() {
             node.isParamSpecArgument(index, myTypeEvalContext) ||
             (isCallable && index == 0)
                                             ) -> {
-            null
+            PyAnyType.unknown
           }
           is PyTupleExpression if (
             (node.isBuiltinTupleTypeForm(myTypeEvalContext) && flatArgument.elements.isEmpty()) ||
             (isCallable && index == 0)
                                   ) -> {
-            null
+            PyAnyType.unknown
           }
           else -> {
             registerProblem(argument, PyPsiBundle.message("INSP.type.hints.invalid.type.argument"), ProblemHighlightType.GENERIC_ERROR)
-            null
+            PyAnyType.unknown
           }
         }
         argumentTypes.add(argumentType)
@@ -1358,18 +1535,18 @@ class PyTypeHintsInspection : PyInspection() {
 
     private fun checkTupleTypeForm(node: PySubscriptionExpression) {
       if (!node.isBuiltinTupleTypeForm(myTypeEvalContext)) return
-      val arguments = node.arguments ?: return
+      val arguments = getArguments(node) ?: return
 
       for ((index, argument) in arguments.withIndex()) {
         when (val flatArgument = PyPsiUtils.flattenParens(argument)) {
           is PyEllipsisLiteralExpression if (index != arguments.lastIndex || arguments.size != 2) -> {
             registerProblem(flatArgument,
-                            PyPsiBundle.message("INSP.type.hints.ellipsis.allowed.only.as.second.argument"),
+                            PyPsiBundle.problemMessage("INSP.type.hints.ellipsis.allowed.only.as.second.argument"),
                             ProblemHighlightType.GENERIC_ERROR)
           }
           is PyTupleExpression if flatArgument.elements.isEmpty() && arguments.size != 1 -> {
             registerProblem(flatArgument,
-                            PyPsiBundle.message("INSP.type.hints.empty.tuple.only.as.lone.argument"),
+                            PyPsiBundle.problemMessage("INSP.type.hints.empty.tuple.only.as.lone.argument"),
                             ProblemHighlightType.GENERIC_ERROR)
           }
         }
@@ -1380,7 +1557,7 @@ class PyTypeHintsInspection : PyInspection() {
         val type = Ref.deref(PyTypingTypeProvider.getType(arguments.first(), myTypeEvalContext))
         if (type is PyPositionalVariadicType) {
           registerProblem(lastArgument,
-                          PyPsiBundle.message("INSP.type.hints.ellipsis.cannot.be.used.with.unpacked.type"),
+                          PyPsiBundle.problemMessage("INSP.type.hints.ellipsis.cannot.be.used.with.unpacked.type"),
                           ProblemHighlightType.GENERIC_ERROR)
         }
       }
@@ -1391,13 +1568,23 @@ class PyTypeHintsInspection : PyInspection() {
       val elements = (flatIndexExpr as? PyTupleExpression)?.elements ?: arrayOf(flatIndexExpr)
       if (elements.size != 1) {
         registerProblem(flatIndexExpr,
-                        PyPsiBundle.message("INSP.type.hints.optional.must.have.exactly.one.argument"),
+                        PyPsiBundle.problemMessage("INSP.type.hints.optional.must.have.exactly.one.argument"),
+                        ProblemHighlightType.GENERIC_ERROR)
+      }
+    }
+
+    private fun checkTypeFormParameter(index: PyExpression) {
+      val flatIndexExpr = PyPsiUtils.flattenParens(index)
+      val elements = (flatIndexExpr as? PyTupleExpression)?.elements ?: arrayOf(flatIndexExpr)
+      if (elements.size != 1) {
+        registerProblem(flatIndexExpr,
+                        PyPsiBundle.message("INSP.type.hints.type.form.must.have.exactly.one.argument"),
                         ProblemHighlightType.GENERIC_ERROR)
       }
     }
 
     private fun checkTypingGenericParameters(node: PySubscriptionExpression, isProtocol: Boolean) {
-      val typeExpressions = node.arguments ?: return
+      val typeExpressions = getArguments(node) ?: return
       val typeParams = mutableSetOf<PyTypeParameterType>()
       val typeParamDeclarations = mutableSetOf<PyQualifiedNameOwner>()
       var lastIsDefault = false
@@ -1406,16 +1593,16 @@ class PyTypeHintsInspection : PyInspection() {
       for (typeExpr in typeExpressions) {
         if (typeExpr !is PyReferenceExpression && typeExpr !is PyStarExpression && typeExpr !is PySubscriptionExpression) {
           registerProblem(typeExpr,
-                          PyPsiBundle.message("INSP.type.hints.parameters.to.generic.must.all.be.type.variables",
-                                              if (isProtocol) 1 else 0),
+                          PyPsiBundle.problemMessage("INSP.type.hints.parameters.to.generic.must.all.be.type.variables",
+                                                     if (isProtocol) 1 else 0),
                           ProblemHighlightType.GENERIC_ERROR)
           continue
         }
         val typeParameterType = Ref.deref(PyTypingTypeProvider.getType(typeExpr, myTypeEvalContext))
         if (typeParameterType !is PyTypeParameterType) {
           registerProblem(typeExpr,
-                          PyPsiBundle.message("INSP.type.hints.parameters.to.generic.must.all.be.type.variables",
-                                              if (isProtocol) 1 else 0),
+                          PyPsiBundle.problemMessage("INSP.type.hints.parameters.to.generic.must.all.be.type.variables",
+                                                     if (isProtocol) 1 else 0),
                           ProblemHighlightType.GENERIC_ERROR)
           continue
         }
@@ -1457,37 +1644,47 @@ class PyTypeHintsInspection : PyInspection() {
     private fun checkCallableParameters(index: PyExpression) {
 
       if (index !is PyTupleExpression) {
-        registerProblem(index, PyPsiBundle.message("INSP.type.hints.illegal.callable.format"), ProblemHighlightType.GENERIC_ERROR)
+        registerProblem(index,
+                        PyPsiBundle.problemMessage("INSP.type.hints.callable.must.have.exactly.two.parameters"),
+                        ProblemHighlightType.GENERIC_ERROR)
         return
       }
 
       val parameters = index.elements
-      if (parameters.size > 2) {
-        val possiblyLastParameter = parameters[parameters.size - 2]
-
+      if (parameters.size < 2) {
         registerProblem(index,
-                        PyPsiBundle.message("INSP.type.hints.illegal.callable.format"),
+                        PyPsiBundle.problemMessage("INSP.type.hints.callable.must.have.exactly.two.parameters"),
+                        ProblemHighlightType.GENERIC_ERROR)
+        return
+      }
+
+      val tooManyParameters = parameters.size > 2
+      if (tooManyParameters) {
+        val firstExtraParameter = parameters[2]
+        registerProblem(index,
+                        PyPsiBundle.problemMessage("INSP.type.hints.callable.must.have.exactly.two.parameters"),
                         ProblemHighlightType.GENERIC_ERROR,
-                        null,
-                        TextRange.create(0, possiblyLastParameter.startOffsetInParent + possiblyLastParameter.textLength),
-                        SurroundElementsWithSquareBracketsQuickFix())
+                        rangeInElement = TextRange.create(firstExtraParameter.startOffsetInParent, index.textLength))
       }
-      else if (parameters.size < 2) {
-        registerProblem(index, PyPsiBundle.message("INSP.type.hints.illegal.callable.format"), ProblemHighlightType.GENERIC_ERROR)
+
+      val first = parameters.first()
+      if (!isSdkAvailable(first) || isParamSpecOrConcatenate(first, myTypeEvalContext)) return
+
+      if (first is PySubscriptionExpression &&
+          PyTypingTypeProvider.resolveToQualifiedNames(first.operand, myTypeEvalContext)
+            .any { it == PyTypingTypeProvider.CONCATENATE || it == PyTypingTypeProvider.CONCATENATE_EXT }) {
+        return
       }
-      else {
-        val first = parameters.first()
-        if (!isSdkAvailable(first) || isParamSpecOrConcatenate(first, myTypeEvalContext)) return
-        if (first is PySubscriptionExpression &&
-            PyTypingTypeProvider.resolveToQualifiedNames(first.operand, myTypeEvalContext)
-              .any { it == PyTypingTypeProvider.CONCATENATE || it == PyTypingTypeProvider.CONCATENATE_EXT }) {
-          return
+
+      if (first !is PyListLiteralExpression && first !is PyEllipsisLiteralExpression) {
+        val message = PyPsiBundle.problemMessage("INSP.type.hints.callable.invalid.first.parameter")
+        if (tooManyParameters) {
+          registerProblem(index, message, ProblemHighlightType.GENERIC_ERROR,
+                          SurroundElementsWithSquareBracketsQuickFix(),
+                          rangeInElement = TextRange.create(first.startOffsetInParent, first.startOffsetInParent + first.textLength))
         }
-        if (first !is PyListLiteralExpression && first !is PyEllipsisLiteralExpression) {
-          registerProblem(first,
-                          PyPsiBundle.message("INSP.type.hints.illegal.first.parameter"),
-                          ProblemHighlightType.GENERIC_ERROR,
-                          null,
+        else {
+          registerProblem(first, message, ProblemHighlightType.GENERIC_ERROR,
                           if (first is PyParenthesizedExpression) ReplaceWithListQuickFix() else SurroundElementWithSquareBracketsQuickFix())
         }
       }
@@ -1541,13 +1738,16 @@ class PyTypeHintsInspection : PyInspection() {
       }
     }
 
-    private fun checkTypingMemberParameters(index: PyExpression, isCallable: Boolean) {
+    private fun checkTypingMemberParameters(index: PyExpression, dropFirst: Boolean, takeFirst: Boolean) {
+      require(!(dropFirst && takeFirst))
+
       val parameters = if (index is PyTupleExpression) index.elements else arrayOf(index)
 
       var alreadyHaveUnpacking = false
       parameters
         .asSequence()
-        .drop(if (isCallable) 1 else 0)
+        .drop(if (dropFirst) 1 else 0)
+        .take(if (takeFirst) 1 else parameters.size)
         .forEach { argument ->
           val flatArgument = PyPsiUtils.flattenParens(argument)
           when (flatArgument) {
@@ -1620,8 +1820,8 @@ class PyTypeHintsInspection : PyInspection() {
           val actualSelfTypeDescription = PythonDocumentationProvider.getTypeName(actualSelfType, myTypeEvalContext)
           val commentSelfTypeDescription = PythonDocumentationProvider.getTypeName(commentSelfType, myTypeEvalContext)
 
-          registerProblem(node.typeComment, PyPsiBundle.message("INSP.type.hints.type.self.not.supertype.its.class",
-                                                                commentSelfTypeDescription, actualSelfTypeDescription))
+          registerProblem(node.typeComment, PyPsiBundle.problemMessage("INSP.type.hints.type.self.not.supertype.its.class",
+                                                                       commentSelfTypeDescription, actualSelfTypeDescription))
         }
       }
     }
@@ -1647,11 +1847,116 @@ class PyTypeHintsInspection : PyInspection() {
       }
     }
 
+    private fun isParamSpecInScope(paramSpecName: String, function: PyFunction): Boolean {
+      var current: PyTypeParameterListOwner? = function
+      while (current != null) {
+        if (current.typeParameterList?.typeParameters?.
+          any { it.kind == PyAstTypeParameter.Kind.ParamSpec && it.name == paramSpecName } == true) return true
+
+        if (current is PyFunction) {
+          val paramSpecsInNonContainerParams = current.parameterList.parameters.asSequence()
+            .filterIsInstance<PyNamedParameter>()
+            .filter { !it.isPositionalContainer && !it.isKeywordContainer }
+            .map { myTypeEvalContext.getType(it) }
+            .map { it.collectGenerics(myTypeEvalContext) }
+            .flatMap { it.paramSpecs }
+            .toList()
+
+          if (paramSpecsInNonContainerParams.any { it.variableName == paramSpecName }) return true
+        }
+
+        if (current is PyClass) {
+          val genericType = PyTypeChecker.findGenericDefinitionType(current, myTypeEvalContext)
+          if (genericType?.typeArguments?.any { it is PyParamSpecType && it.variableName == paramSpecName } == true) return true
+        }
+
+        current = PsiTreeUtil.getParentOfType(current, PyTypeParameterListOwner::class.java)
+      }
+      return false
+    }
+
+    private fun checkParamSpecComponents(function: PyFunction) {
+      val parameters = function.parameterList.parameters.filterIsInstance<PyNamedParameter>()
+
+      var paramSpecArgs: ParamSpecComponent? = null
+      var paramSpecKwargs: ParamSpecComponent? = null
+      var argsIdx = -1
+
+      for ((index, param) in parameters.withIndex()) {
+        val component = ParamSpecComponent.getParamSpecComponent(param, myTypeEvalContext)
+        when {
+          param.isPositionalContainer -> {
+            paramSpecArgs = component
+            argsIdx = index
+          }
+          param.isKeywordContainer -> {
+            paramSpecKwargs = component
+          }
+          else -> {
+            if (index == argsIdx + 1 && paramSpecArgs != null) {
+              registerProblem(param,
+                              PyPsiBundle.problemMessage("INSP.type.hints.paramspec.no.params.allowed.between.components", paramSpecArgs.refName),
+                              ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+            }
+            if (component != null) {
+              registerProblem(component.annotationValue,
+                              PyPsiBundle.message("INSP.type.hints.paramspec.component.not.allowed"),
+                              ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+            }
+          }
+        }
+      }
+
+      if (paramSpecArgs == null && paramSpecKwargs == null) return
+
+      validateParamSpecComponentsPair(paramSpecArgs, paramSpecKwargs, function, true)
+      validateParamSpecComponentsPair(paramSpecKwargs, paramSpecArgs, function, false)
+    }
+
+    private fun validateParamSpecComponentsPair(
+      first: ParamSpecComponent?,
+      second: ParamSpecComponent?,
+      function: PyFunction,
+      firstShouldBeArgs: Boolean,
+    ) {
+      if (first != null) {
+        if (second == null) {
+          registerProblem(first.annotationValue,
+                          PyPsiBundle.problemMessage("INSP.type.hints.paramspec.components.must.be.paired", first.refName),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+        }
+        val isWrongComponent = if (firstShouldBeArgs) first.isKwargs() else first.isArgs()
+        if (isWrongComponent) {
+          val msg = if (firstShouldBeArgs)
+            PyPsiBundle.problemMessage("INSP.type.hints.paramspec.kwargs.must.annotate.star.kwargs", first.refName)
+          else
+            PyPsiBundle.problemMessage("INSP.type.hints.paramspec.args.must.annotate.star.args", first.refName)
+
+          registerProblem(first.annotationValue, msg, ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+        }
+        if (!isParamSpecInScope(first.refName, function)) {
+          registerProblem(first.qualifier, PyPsiBundle.problemMessage("INSP.type.hints.paramspec.not.in.scope", first.refName),
+                          ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+        }
+      }
+    }
+
+    private fun checkParamSpecComponentInNonParameterAnnotation(annotationValue: PyExpression) {
+      val annotation = annotationValue.parent
+      val component = ParamSpecComponent.getParamSpecComponent(annotationValue, myTypeEvalContext) ?: return
+      val owner = annotation.parent
+      if (owner is PyNamedParameter) return
+      registerProblem(annotationValue,
+                      PyPsiBundle.message("INSP.type.hints.paramspec.component.not.allowed",
+                                          "${component.refName}.${component.component}"),
+                      ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+    }
+
     private fun checkTypeArgumentsMatchTypeParameters(
       node: PySubscriptionExpression,
       typeParameters: List<PyType>,
       typeArguments: List<PyType?>,
-      @InspectionMessage message: String,
+      message: PyInspectionMessages.ProblemMessage,
     ) {
       val flatIndexExpr = PyPsiUtils.flattenParens(node.indexExpression)
       val mapping = PyTypeParameterMapping.mapByShape(typeParameters,
@@ -1668,7 +1973,7 @@ class PyTypeHintsInspection : PyInspection() {
             val expectedName = PythonDocumentationProvider.getVerboseTypeName(pair.getFirst(), myTypeEvalContext)
             val actualName = PythonDocumentationProvider.getTypeName(pair.getSecond(), myTypeEvalContext)
             registerProblem(flatIndexExpr,
-                            PyPsiBundle.message("INSP.type.checker.expected.type.got.type.instead", expectedName, actualName),
+                            PyPsiBundle.problemMessage("INSP.type.checker.expected.type.got.type.instead", expectedName, actualName),
                             ProblemHighlightType.WARNING)
             return
           }
@@ -1687,8 +1992,12 @@ class PyTypeHintsInspection : PyInspection() {
       }
 
       val self = scopeOwner.parameterList.parameters.firstOrNull()?.takeIf { it.isSelf }
-      if (self == null ||
-          PyUtil.multiResolveTopPriority(qualifier, resolveContext).let { it.isNotEmpty() && it.all { e -> e != self } }) {
+      if (self == null) {
+        registerProblem(node, PyPsiBundle.message("INSP.type.hints.non.self.attribute.could.not.be.type.hinted"))
+        return
+      }
+      val qualifierTargets = PyUtil.multiResolveTopPriority(qualifier, resolveContext)
+      if (qualifierTargets.isNotEmpty() && self !in qualifierTargets) {
         registerProblem(node, PyPsiBundle.message("INSP.type.hints.non.self.attribute.could.not.be.type.hinted"))
       }
     }
@@ -1716,22 +2025,35 @@ class PyTypeHintsInspection : PyInspection() {
     }
 
     private fun validateTypeVarDefaultType(typeVarType: PyTypeVarType, defaultType: PyType?, defaultExpression: PyExpression) {
+      if (defaultType is PyCallableParameterVariadicType) {
+        registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.must.be.type.expression"),
+                        ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
+        return
+      }
+
       val defaultTypes = when (defaultType) {
         is PyTypeVarType -> defaultType.constraints.ifEmpty {
-          listOf(defaultType.bound ?: PyBuiltinCache.getInstance(defaultExpression).objectType)
+          listOf(defaultType.bound?.takeUnless { it.isAnyOrUnknown } ?: PyBuiltinCache.getInstance(defaultExpression).objectType)
         }
         else -> listOf(defaultType)
       }
 
       when {
-        typeVarType.bound != null -> {
+        !typeVarType.bound.isUnknown -> {
           if (!defaultTypes.all { PyTypeChecker.match(typeVarType.bound, it, myTypeEvalContext) }) {
-            registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.do.not.match.bounds"))
+            val message = PyPsiBundle.message("INSP.type.hints.default.type.do.not.match.bounds")
+            // The aligned diff (for structural bounds) with the assignability breakdown appended below it on-the-fly.
+            val diff = PyTypeDiff.diffTooltip(typeVarType.bound, defaultType, myTypeEvalContext)
+            val problemMessage = PyInspectionMessages.ProblemMessage(message, diff ?: message)
+            registerProblemWithTooltip(defaultExpression, problemMessage, ProblemHighlightType.GENERIC_ERROR_OR_WARNING) {
+              PyTypeCheckerInspectionProblemRegistrar.breakdownTooltip(problemMessage, typeVarType.bound, defaultType, myTypeEvalContext, defaultExpression)
+            }
           }
         }
         typeVarType.constraints.isNotEmpty() -> {
           if (!typeVarType.constraints.containsAll(defaultTypes)) {
-            registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.do.not.match.constraints"))
+            registerProblem(defaultExpression, PyPsiBundle.message("INSP.type.hints.default.type.do.not.match.constraints"),
+                            ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
           }
         }
       }
@@ -1752,15 +2074,14 @@ class PyTypeHintsInspection : PyInspection() {
   }
 }
 
-private val PySubscriptionExpression.arguments: Array<PyExpression>?
-  get() {
-    val flatIndexExpr = PyPsiUtils.flattenParens(this.indexExpression) ?: return null
-    return (flatIndexExpr as? PyTupleExpression)?.elements ?: arrayOf(flatIndexExpr)
-  }
+private fun getArguments(expression: PySubscriptionExpression): Array<PyExpression>? {
+  val flatIndexExpr = PyPsiUtils.flattenParens(expression.indexExpression) ?: return null
+  return (flatIndexExpr as? PyTupleExpression)?.elements ?: arrayOf(flatIndexExpr)
+}
 
 private fun PySubscriptionExpression.isBuiltinTupleTypeForm(context: TypeEvalContext): Boolean {
   val operandType = context.getType(operand)
-  return operandType is PyClassType && operandType !is PyTupleType && operandType.classQName == PyNames.TUPLE
+  return operandType is PyClassType && operandType !is PyTupleType && operandType.classQName == PyNames.FQN.TUPLE
 }
 
 private fun PySubscriptionExpression.isParamSpecArgument(argIndex: Int, context: TypeEvalContext): Boolean {
@@ -1769,7 +2090,7 @@ private fun PySubscriptionExpression.isParamSpecArgument(argIndex: Int, context:
   if (operandType != null) {
     val genericDefinitionType = PyTypeChecker.findGenericDefinitionType(operandType.pyClass, context)
     if (genericDefinitionType != null) {
-      val typeParameters = genericDefinitionType.elementTypes
+      val typeParameters = genericDefinitionType.typeArguments
       if (argIndex in typeParameters.indices && typeParameters[argIndex] is PyParamSpecType) {
         return true
       }
@@ -1791,6 +2112,44 @@ private fun PySubscriptionExpression.isParamSpecArgument(argIndex: Int, context:
 
   return false
 }
+
+private class ParamSpecComponent private constructor(
+  val refName: String,
+  val annotationValue: PyExpression,
+  val qualifier: PyExpression,
+  val component: String,
+) {
+  init {
+    require(component == ARGS || component == KWARGS) { "Invalid component: $component" }
+  }
+
+  companion object {
+    const val ARGS = "args"
+    const val KWARGS = "kwargs"
+
+    fun getParamSpecComponent(pyNamedParameter: PyNamedParameter, context: TypeEvalContext): ParamSpecComponent? {
+      val annotationValue = pyNamedParameter.annotation?.value ?: return null
+      return getParamSpecComponent(annotationValue, context)
+    }
+
+    fun getParamSpecComponent(annotationValue: PyExpression,  context: TypeEvalContext): ParamSpecComponent? {
+      if (annotationValue !is PyReferenceExpression || !annotationValue.isQualified) return null
+      val componentName = annotationValue.referencedName
+      val component = when (componentName) {
+        ARGS, KWARGS -> componentName
+        else -> return null
+      }
+      val qualifier = annotationValue.qualifier ?: return null
+      val qualifierType = Ref.deref(PyTypingTypeProvider.getType(qualifier, context))
+      if (qualifierType !is PyParamSpecType) return null
+      return ParamSpecComponent(qualifierType.variableName, annotationValue, qualifier, component)
+    }
+  }
+
+  fun isArgs() = component == ARGS
+  fun isKwargs() = component == KWARGS
+}
+
 private class ReplaceWithTypeNameQuickFix(private val typeName: String) : PsiUpdateModCommandQuickFix() {
 
   override fun getFamilyName() = PyPsiBundle.message("QFIX.replace.with.type.name")
@@ -1994,10 +2353,9 @@ private fun referenceIsCorrectTypeHint(referenceExpression: PyReferenceExpressio
     }
     is PyTypeParameter, is PyClass, is PyTypeAliasStatement -> return true
     is PyFunction -> {
-      if (PyTypingTypeProvider.OPAQUE_NAMES.contains(resolvedElement.qualifiedName)) return true
-      return resolvedElement.qualifiedName?.let {
-        it.endsWith("ParamSpec.args") || it.endsWith("ParamSpec.kwargs")
-      } == true
+      val qualifiedName = resolvedElement.qualifiedName
+      return PyTypingTypeProvider.OPAQUE_NAMES.contains(qualifiedName) ||
+             qualifiedName != null && (qualifiedName.endsWith("ParamSpec.args") || qualifiedName.endsWith("ParamSpec.kwargs"))
     }
     else -> return false
   }

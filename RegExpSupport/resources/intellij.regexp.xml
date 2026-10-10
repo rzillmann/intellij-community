@@ -4,15 +4,20 @@
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.kotlinx.collections.immutable"/>
     <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.concurrency"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.impl"/>
     <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel.impl"/>
+    <module name="intellij.platform.refactoring"/>
     <module name="intellij.platform.util.ui"/>
   </dependencies>
   <!-- endregion -->
@@ -41,7 +46,8 @@
     <lang.syntaxHighlighterFactory language="RegExp" implementationClass="org.intellij.lang.regexp.RegExpSyntaxHighlighterFactory"/>
     <lang.braceMatcher language="RegExp" implementationClass="org.intellij.lang.regexp.RegExpBraceMatcher"/>
     <lang.surroundDescriptor language="RegExp" implementationClass="org.intellij.lang.regexp.surroundWith.SimpleSurroundDescriptor"/>
-    <colorSettingsPage implementation="org.intellij.lang.regexp.RegExpColorsPage"/>
+    <colorSettings implementation="org.intellij.lang.regexp.RegExpColorsPage"
+                   bundle="messages.RegExpBundle" key="color.settings.title.regexp"/>
     <basicWordSelectionFilter implementation="org.intellij.lang.regexp.RegExpWordSelectionFilter"/>
     <regExpMatcherProvider language="JSRegexp" implementationClass="org.intellij.lang.regexp.ecmascript.EcmaScriptRegExpMatcherProvider"/>
     <lang.parserDefinition language="JSRegexp" implementationClass="org.intellij.lang.regexp.ecmascript.EcmaScriptRegexpParserDefinition"/>
@@ -63,6 +69,16 @@
       <bundleName>messages.RegExpBundle</bundleName>
       <categoryKey>inspection.group.name.regexp</categoryKey>
     </intentionAction>
+    <intentionAction>
+      <language>RegExp</language>
+      <className>org.intellij.lang.regexp.intention.ExplainRegExpIntention</className>
+      <bundleName>messages.RegExpBundle</bundleName>
+      <categoryKey>inspection.group.name.regexp</categoryKey>
+    </intentionAction>
+    <registryKey key="explain.regexp.intention.enable.info.links" defaultValue="true"
+                 description="Enable links to https://www.regular-expressions.info/" />
+    <registryKey key="explain.regexp.intention.nested.quantifiers" defaultValue="false"
+                 description="Explain quantifiers as a branch containing the element repeated" />
 
     <inspection.basicVisitor class="org.intellij.lang.regexp.psi.RegExpElementVisitor"/>
 

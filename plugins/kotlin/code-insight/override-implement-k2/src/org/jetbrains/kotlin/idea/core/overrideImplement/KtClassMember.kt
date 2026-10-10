@@ -7,7 +7,6 @@ import com.intellij.codeInsight.generation.MemberChooserObject
 import com.intellij.codeInsight.generation.MemberChooserObjectBase
 import com.intellij.codeInsight.generation.OverrideImplementsAnnotationsFilter
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.psi.PsiDocCommentOwner
@@ -15,23 +14,15 @@ import com.intellij.psi.tree.TokenSet
 import com.intellij.ui.SimpleTextAttributes
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotation
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiver
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiversOwner
-import org.jetbrains.kotlin.analysis.api.components.combinedDeclaredMemberScope
-import org.jetbrains.kotlin.analysis.api.components.containingSymbol
-import org.jetbrains.kotlin.analysis.api.components.declaredMemberScope
-import org.jetbrains.kotlin.analysis.api.components.fakeOverrideOriginal
-import org.jetbrains.kotlin.analysis.api.components.getExpectsForActual
-import org.jetbrains.kotlin.analysis.api.components.isSubClassOf
-import org.jetbrains.kotlin.analysis.api.components.isUnitType
-import org.jetbrains.kotlin.analysis.api.components.render
 import org.jetbrains.kotlin.analysis.api.renderer.base.annotations.KaRendererAnnotationsFilter
 import org.jetbrains.kotlin.analysis.api.renderer.base.contextReceivers.KaContextReceiversRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.base.contextReceivers.renderers.KaContextReceiverLabelRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.base.contextReceivers.renderers.KaContextReceiverListRenderer
+import org.jetbrains.kotlin.analysis.api.renderer.declarations.KaCallableReturnTypeFilter
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.KaDeclarationRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.bodies.KaFunctionLikeBodyRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.impl.KaDeclarationRendererForSource
@@ -39,7 +30,10 @@ import org.jetbrains.kotlin.analysis.api.renderer.declarations.modifiers.rendere
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.modifiers.renderers.KaRendererOtherModifiersProvider
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.renderers.callables.KaPropertyAccessorsRenderer
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.superTypes.KaSuperTypesCallArgumentsRenderer
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.KaTypeRenderer
+import org.jetbrains.kotlin.analysis.api.scopes.combinedDeclaredMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.declaredMemberScope
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
@@ -53,14 +47,26 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.containingSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.fakeOverrideOriginal
 import org.jetbrains.kotlin.analysis.api.symbols.findClass
-import org.jetbrains.kotlin.analysis.api.symbols.markers.KaContextParameterOwnerSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.getExpectsForActual
+import org.jetbrains.kotlin.analysis.api.symbols.isSubClassOf
 import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
+import org.jetbrains.kotlin.analysis.api.types.KaErrorType
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
+import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.analysis.utils.printer.PrettyPrinter
+import org.jetbrains.kotlin.idea.base.psi.addMemberDeclaration
+import org.jetbrains.kotlin.idea.base.psi.addModifierKeyword
+import org.jetbrains.kotlin.idea.base.psi.getOrCreateClassBody
+import org.jetbrains.kotlin.idea.base.psi.getOrCreatePrimaryConstructor
 import org.jetbrains.kotlin.idea.base.util.names.FqNames.OptInFqNames.isRequiresOptInFqName
 import org.jetbrains.kotlin.idea.core.TemplateKind
 import org.jetbrains.kotlin.idea.core.getFunctionBodyTextFromTemplate
@@ -69,6 +75,7 @@ import org.jetbrains.kotlin.idea.kdoc.KDocElementFactory
 import org.jetbrains.kotlin.idea.util.createRealNameRenderer
 import org.jetbrains.kotlin.lexer.KtModifierKeywordToken
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.name.render
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -82,15 +89,12 @@ import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtTypeParameter
-import org.jetbrains.kotlin.psi.createPrimaryConstructorIfAbsent
 import org.jetbrains.kotlin.psi.findDocComment.findDocComment
-import org.jetbrains.kotlin.psi.getOrCreateBody
 import org.jetbrains.kotlin.psi.psiUtil.forEachDescendantOfType
 import org.jetbrains.kotlin.psi.psiUtil.hasActualModifier
 import org.jetbrains.kotlin.psi.psiUtil.hasExpectModifier
 import org.jetbrains.kotlin.psi.psiUtil.hasValueModifier
 import org.jetbrains.kotlin.psi.psiUtil.isPropertyParameter
-import org.jetbrains.kotlin.renderer.render
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.utils.addIfNotNull
 import javax.swing.Icon
@@ -153,16 +157,16 @@ data class KaClassOrObjectSymbolChooserObject(
 ) :
     MemberChooserObjectBase(symbolText, symbolIcon)
 
-@IntellijInternalApi
+@ApiStatus.Internal
 fun createKtClassMember(
     memberInfo: KtClassMemberInfo,
     bodyType: BodyType,
     preferConstructorParameter: Boolean
 ): KtClassMember = KtClassMember(memberInfo, bodyType, preferConstructorParameter)
 
-context(_: KaSession)
 @KaExperimentalApi
 @ApiStatus.Internal
+context(_: KaSession)
 fun generateMember(
     project: Project,
     ktClassMember: KtClassMember?,
@@ -186,9 +190,9 @@ fun generateMember(
     }
 
     when (mode) {
-        MemberGenerateMode.ACTUAL -> newMember.addModifier(KtTokens.ACTUAL_KEYWORD)
+        MemberGenerateMode.ACTUAL -> newMember.addModifierKeyword(KtTokens.ACTUAL_KEYWORD)
         MemberGenerateMode.EXPECT -> if (targetClass == null) {
-            newMember.addModifier(KtTokens.EXPECT_KEYWORD)
+            newMember.addModifierKeyword(KtTokens.EXPECT_KEYWORD)
         }
 
         MemberGenerateMode.OVERRIDE -> {
@@ -233,45 +237,43 @@ private fun getBodyType(
     }
 }
 
-context(_: KaSession)
 @KaExperimentalApi
 @ApiStatus.Internal
+context(_: KaSession)
 fun generateClassWithMembers(
     project: Project,
-    ktClassMember: KtClassMember?,
     symbol: KaClassSymbol,
     targetClass: KtClassOrObject?,
     mode: MemberGenerateMode = MemberGenerateMode.OVERRIDE
-): KtClassOrObject = with(ktClassMember) {
-
+): KtClassOrObject {
     val renderer = createRenderer(targetClass, mode, symbol)
 
     val newClass = generateClass(project, symbol, renderer, mode)
 
     when (mode) {
         MemberGenerateMode.ACTUAL -> {
-            newClass.addModifier(KtTokens.ACTUAL_KEYWORD)
+            newClass.addModifierKeyword(KtTokens.ACTUAL_KEYWORD)
             newClass.forEachDescendantOfType<KtDeclaration> { declaration ->
                 if (!(declaration is KtParameter && !declaration.isPropertyParameter()) &&
                     declaration !is KtPropertyAccessor &&
                     declaration !is KtTypeParameter &&
                     declaration !is KtEnumEntry) {
-                    declaration.addModifier(KtTokens.ACTUAL_KEYWORD)
+                    declaration.addModifierKeyword(KtTokens.ACTUAL_KEYWORD)
                 }
             }
 
             val primaryConstructor = if ((symbol.psi as? KtClass)?.primaryConstructor != null) {
                 // renderer skips constructors without parameters/annotations
                 // though they are required to have explicit actual modifier
-                (newClass as? KtClass)?.createPrimaryConstructorIfAbsent()
+                (newClass as? KtClass)?.getOrCreatePrimaryConstructor()
             } else {
                 newClass.primaryConstructor
             }
-            primaryConstructor?.addModifier(KtTokens.ACTUAL_KEYWORD)
+            primaryConstructor?.addModifierKeyword(KtTokens.ACTUAL_KEYWORD)
         }
         MemberGenerateMode.EXPECT -> {
             if (targetClass == null) {
-                newClass.addModifier(KtTokens.EXPECT_KEYWORD)
+                newClass.addModifierKeyword(KtTokens.EXPECT_KEYWORD)
             }
 
             val actuals = mutableSetOf<String>()
@@ -303,8 +305,8 @@ fun generateClassWithMembers(
 
 private fun KtClassOrObject.areConstructorPropertiesAllowed(): Boolean = this is KtClass && (isAnnotation() || isInline())
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 private fun createRenderer(
     targetClass: KtClassOrObject?,
     mode: MemberGenerateMode,
@@ -438,7 +440,28 @@ private fun createRenderer(
     return renderer
 }
 
-@OptIn(KaExperimentalApi::class, KaImplementationDetail::class)
+// When the return type is an error type (e.g. from an unresolved or malformed type in compiled bytecode),
+// fall back to the PSI type reference text from the original declaration to avoid generating "ERROR" as the type.
+context(_: KaSession)
+private fun renderCallableWithPsiFallbackForErrorType(
+    targetSymbol: KaCallableSymbol,
+    renderer: KaDeclarationRenderer
+): String {
+    if (targetSymbol.returnType is KaErrorType) {
+        val psiReturnType = (targetSymbol.fakeOverrideOriginal.psi as? KtCallableDeclaration)?.typeReference?.text
+        if (psiReturnType != null) {
+            val rendererWithoutReturnType = renderer.with {
+                returnTypeFilter = object : KaCallableReturnTypeFilter {
+                    override fun shouldRenderReturnType(analysisSession: KaSession, type: KaType, symbol: KaCallableSymbol): Boolean =
+                        symbol !== targetSymbol
+                }
+            }
+            return targetSymbol.render(rendererWithoutReturnType) + ": $psiReturnType"
+        }
+    }
+    return targetSymbol.render(renderer)
+}
+
 fun KaDeclarationRenderer.Builder.withoutLabel() {
     contextReceiversRenderer = contextReceiversRenderer.with {
         contextReceiverListRenderer = ContextParametersListRenderer
@@ -452,7 +475,6 @@ fun KaDeclarationRenderer.Builder.withoutLabel() {
 }
 
 //todo rewrite after KT-66192 is implemented
-@OptIn(KaExperimentalApi::class, KaImplementationDetail::class)
 object ContextParametersListRenderer: KaContextReceiverListRenderer {
     override fun renderContextReceivers(
         analysisSession: KaSession,
@@ -461,7 +483,7 @@ object ContextParametersListRenderer: KaContextReceiverListRenderer {
         typeRenderer: KaTypeRenderer,
         printer: PrettyPrinter
     ) {
-        if (owner is KaContextParameterOwnerSymbol && owner.contextParameters.any { it.psi is KtParameter }) {
+        if (owner is KaCallableSymbol && owner.contextParameters.isNotEmpty()) {
             printer {
                 append("context(")
                 printCollection(owner.contextParameters) { contextParameter ->
@@ -488,7 +510,6 @@ object ContextParametersListRenderer: KaContextReceiverListRenderer {
     }
 }
 
-@OptIn(KaExperimentalApi::class)
 object WITHOUT_LABEL : KaContextReceiverLabelRenderer {
 
     override fun renderLabel(
@@ -518,18 +539,18 @@ private fun KaClassSymbol.hasRequiresOptInAnnotation(): Boolean = annotations.an
     isRequiresOptInFqName(annotation.classId?.asSingleFqName())
 }
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 private fun generateConstructorParameter(
     project: Project,
     symbol: KaCallableSymbol,
     renderer: KaDeclarationRenderer,
 ): KtCallableDeclaration {
-    return KtPsiFactory(project).createParameter(symbol.render(renderer))
+    return KtPsiFactory(project).createParameter(renderMemberText(symbol, renderer))
 }
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 private fun generateFunction(
     project: Project,
     symbol: KaFunctionSymbol,
@@ -538,7 +559,7 @@ private fun generateFunction(
     bodyType: BodyType,
 ): KtCallableDeclaration {
     val returnType = symbol.returnType
-    val returnsUnit = returnType.isUnitType
+    val returnsUnit = returnType.classId == KaStandardTypeClassIds.UNIT
 
     val canHaveBody = symbol is KaNamedFunctionSymbol || symbol is KaConstructorSymbol && !symbol.isPrimary
     val isToKeepAbstract = isToKeepAbstract(mode, symbol)
@@ -553,7 +574,7 @@ private fun generateFunction(
     }
 
     val factory = KtPsiFactory(project)
-    val functionText = symbol.render(renderer) + body
+    val functionText = renderCallableWithPsiFallbackForErrorType(symbol, renderer) + body
 
     if (symbol is KaConstructorSymbol) {
         return if (symbol.isPrimary) {
@@ -565,8 +586,8 @@ private fun generateFunction(
     return factory.createFunction(functionText)
 }
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 private fun generateClass(
     project: Project,
     symbol: KaClassSymbol,
@@ -593,7 +614,7 @@ private fun generateClass(
         val primaryConstructor = klass.primaryConstructor
         if (primaryConstructor != null) {
             constructorSymbol.valueParameters.forEachIndexed { index, symbol ->
-                if (symbol.generatedPrimaryConstructorProperty != null) {
+                if (symbol.primaryConstructorProperty != null) {
                     val mutabilityKeyword = if (symbol.isVal) factory.createValKeyword() else factory.createVarKeyword()
                     val parameter = primaryConstructor.valueParameters[index]
                     parameter.addBefore(mutabilityKeyword, parameter.nameIdentifier)
@@ -629,6 +650,10 @@ private fun generateClass(
             is KaEnumEntrySymbol -> {
                 KtPsiFactory(project).createEnumEntry(declaration.render(renderer))
             }
+            is KaTypeAliasSymbol -> {
+                // Skip nested type aliases: expect/actual nested type aliases are forbidden
+                null
+            }
             else -> {
                 error("Unsupported declaration type: ${declaration::class}")
             }
@@ -649,19 +674,19 @@ private fun generateClass(
             }
 
             if (klass is KtClass && klass.isEnum() && !hasEnumConstants && declaration !is KtEnumEntry) {
-                val body = klass.getOrCreateBody()
+                val body = klass.getOrCreateClassBody()
                 body.addBefore(factory.createSemicolon(), body.rBrace)
             }
 
-            klass.addDeclaration(declaration)
+            klass.addMemberDeclaration(declaration)
         }
     }
 
     return klass
 }
 
-context(_: KaSession)
 @KaExperimentalApi
+context(_: KaSession)
 private fun generateProperty(
     project: Project,
     symbol: KaPropertySymbol,
@@ -670,7 +695,7 @@ private fun generateProperty(
     bodyType: BodyType,
 ): KtCallableDeclaration {
     val returnType = symbol.returnType
-    val returnsNotUnit = !returnType.isUnitType
+    val returnsNotUnit = returnType.classId != KaStandardTypeClassIds.UNIT
 
     val isToKeepAbstract = isToKeepAbstract(mode, symbol)
     val body = if (bodyType != BodyType.NoBody && !isToKeepAbstract) {
@@ -683,7 +708,7 @@ private fun generateProperty(
             }
         }
     } else ""
-    return KtPsiFactory(project).createProperty(symbol.render(renderer) + body)
+    return KtPsiFactory(project).createProperty(renderCallableWithPsiFallbackForErrorType(symbol, renderer) + body)
 }
 
 context(_: KaSession)
@@ -692,7 +717,7 @@ private fun isToKeepAbstract(
     symbol: KaCallableSymbol
 ): Boolean = mode != MemberGenerateMode.OVERRIDE && symbol.modality == KaSymbolModality.ABSTRACT
 
-context(_: KaSession) @OptIn(KaExperimentalApi::class)
+context(_: KaSession)
 fun <T> generateUnsupportedOrSuperCall(
     project: Project, symbol: T, bodyType: BodyType, canBeEmpty: Boolean = true
 ): String where T : KaCallableSymbol {

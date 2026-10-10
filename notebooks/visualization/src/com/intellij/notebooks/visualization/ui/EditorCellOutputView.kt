@@ -1,15 +1,16 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.notebooks.visualization.ui
 
 import com.intellij.notebooks.ui.bind
+import com.intellij.notebooks.visualization.outputs.NotebookOutputDataKey
 import com.intellij.notebooks.visualization.outputs.NotebookOutputInlayShowable
 import com.intellij.notebooks.visualization.outputs.impl.CollapsingComponent
 import com.intellij.notebooks.visualization.ui.NotebookUiUtils.intersectsEvenIfEmpty
+import com.intellij.notebooks.visualization.ui.cellsDnD.EditorCellDragAssistant
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.util.Disposer
-import org.jetbrains.annotations.TestOnly
 import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -20,6 +21,7 @@ class EditorCellOutputView internal constructor(
   private val editor: EditorImpl,
   private val output: EditorCellOutput,
   private val component: CollapsingComponent,
+  dragAssistant: EditorCellDragAssistant?,
   private val toDispose: Disposable?,
   internal val gutterRenderer: GutterIconRenderer?,
 ) : EditorCellViewComponent() {
@@ -31,7 +33,7 @@ class EditorCellOutputView internal constructor(
     }
 
   // Real UI Panel will be created lazily when folding became visible.
-  val folding: EditorCellFoldingBar = EditorCellFoldingBar(editor, null, ::getFoldingBounds) {
+  val folding: EditorCellFoldingBar = EditorCellFoldingBar(editor, dragAssistant, ::getFoldingBounds) {
     component.isSeen = !component.isSeen
   }
     .also {
@@ -70,8 +72,12 @@ class EditorCellOutputView internal constructor(
     component.addComponentListener(resizeListener)
   }
 
-  @TestOnly
+  val outputDataKey: NotebookOutputDataKey
+    get() = output.dataKey
+
   fun getOutputComponent(): JComponent = component.mainComponent
+
+  fun getOutputComponentForSearch(): JComponent = component.mainComponent
 
   private fun getFoldingBounds(): Pair<Int, Int> {
     val bounds = calculateBounds()

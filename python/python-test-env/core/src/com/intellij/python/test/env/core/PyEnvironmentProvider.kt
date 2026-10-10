@@ -1,12 +1,22 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.test.env.core
 
-import com.intellij.openapi.projectRoots.Sdk
+import com.intellij.python.sdk.backend.PIP_MANAGER
+import com.jetbrains.python.sdk.add.v2.PathHolder
+import com.intellij.python.sdk.backend.pathEnvRef
+import com.intellij.python.sdk.common.PyInterpreterRef
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.SdkType
 import com.intellij.openapi.projectRoots.impl.SdkConfigurationUtil
 import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
+import com.intellij.python.sdk.backend.pythonInterpreterAsync
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PythonBinary
+import com.jetbrains.python.sdk.PythonSdkAdditionalData
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
@@ -32,11 +42,38 @@ interface PyEnvironment : AutoCloseable {
    */
   val envPath: Path
 
-  suspend fun prepareSdk(): Sdk = withContext(Dispatchers.IO) {
+  suspend fun prepareSdk(): PythonInterpreter = withContext(Dispatchers.IO) {
     val vfsFile = VfsUtil.findFile(pythonPath, true) ?: error("Cannot find Python executable: ${pythonPath}")
-    SdkConfigurationUtil.setupSdk(emptyArray(), vfsFile,
-                                  SdkType.findByName(PyNames.PYTHON_SDK_ID_NAME)!!, null, null)
+    // The environment belongs to no project, and its working directory is the env dir rather than a module base dir:
+    // drop the association the constructor derives from it. Fixtures that want one call setAssociationToModule.
+    val data = PythonSdkAdditionalData(osSpecificSdkFlavorAndData, envPath).apply { associatedModulePath = null }
+    SdkConfigurationUtil.setupSdk(
+      emptyArray(), vfsFile,
+      SdkType.findByName(PyNames.PYTHON_SDK_ID_NAME)!!,
+      data,
+      null
+    ).pythonInterpreterAsync()
   }
+
+  /**
+   * Adds the interpreter of this environment to [pyProject] through [PythonInterpreterRegistry], by its `pip`
+   * ref, and returns it. Remove it with [PythonInterpreterRegistry.removePythonInterpreter].
+   */
+  suspend fun prepareSdk(pyProject: PyProject): PythonInterpreter =
+    PythonInterpreterRegistry.getInstance(pyProject.project)
+      .addPythonInterpreter(pyProject, PyInterpreterRef.native(PIP_MANAGER, pathEnvRef(PathHolder.Eel(pythonPath), pyProject.baseDir)))
+      .orThrow()
+
+  /**
+   * Adds the SDK of this environment to [project] as a shared interpreter, one that belongs to no [PyProject]. Remove it
+   * with [PythonInterpreterRegistry.removePythonInterpreterWithoutPyProject].
+   */
+  suspend fun prepareSharedSdk(project: Project): PythonInterpreter =
+    PythonInterpreterRegistry.getInstance(project)
+      .addPythonInterpreterWithoutPyProject(pythonHomePathInVfs(), PythonSdkAdditionalData(osSpecificSdkFlavorAndData, envPath))
+
+  private suspend fun pythonHomePathInVfs(): String =
+    withContext(Dispatchers.IO) { VfsUtil.findFile(pythonPath, true) }?.path ?: error("Cannot find Python executable: ${pythonPath}")
 
   /**
    * Unwrap this environment to get the concrete implementation type.
@@ -95,16 +132,15 @@ abstract class PyEnvironmentProvider<S : PyEnvironmentSpec<S>>(
   abstract suspend fun setupEnvironment(context: Context, spec: S): PyEnvironment
 
   /**
-   * Extract archive using Decompressor framework.
+   * Extract archive using the root directory used by Python archives.
    * Supports tar.gz, .tgz, and .zip formats.
-   * 
+   *
    * @param archiveFile Path to the archive file
    * @param targetDir Directory where archive contents will be extracted
-   * @param prefixToStrip Path prefix to strip during extraction (e.g., "uv-x86_64-unknown-linux-gnu" for UV archives)
    * @throws IllegalArgumentException if archive format is not supported
    */
-  protected fun unpackArchive(archiveFile: Path, targetDir: Path, prefixToStrip: String? = null) {
-    com.intellij.python.test.env.core.unpackArchive(archiveFile, targetDir, prefixToStrip)
+  protected fun unpackArchive(archiveFile: Path, targetDir: Path) {
+    unpackArchive(archiveFile, targetDir, prefixToStrip = "python")
   }
 
   /**
@@ -117,13 +153,13 @@ abstract class PyEnvironmentProvider<S : PyEnvironmentSpec<S>>(
      * Can be used to create nested or dependent environments.
      */
     val factory: PyEnvironmentFactory
-    
+
     /**
      * Working directory where environments are created.
      * Each environment typically gets its own subdirectory.
      */
     val workingDir: Path
-    
+
     /**
      * Cache directory for storing downloaded artifacts.
      * Used to avoid re-downloading Python distributions and other resources.

@@ -11,7 +11,7 @@ import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.CompilerModuleExtension
 import com.intellij.openapi.roots.ModuleRootModificationUtil
 import com.intellij.openapi.util.text.StringUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.IdeaTestUtil
@@ -22,16 +22,13 @@ import org.jetbrains.kotlin.idea.base.util.sdk
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.idea.stubindex.KotlinTopLevelFunctionFqnNameIndex
 import org.jetbrains.kotlin.idea.test.ConfigLibraryUtil
-import org.jetbrains.kotlin.idea.test.ExpectedPluginModeProvider
 import org.jetbrains.kotlin.idea.test.KotlinCodeInsightTestCase
 import org.jetbrains.kotlin.idea.test.PluginTestCaseBase.addJdk
 import org.jetbrains.kotlin.idea.test.runAll
-import org.jetbrains.kotlin.idea.test.setUpWithKotlinPlugin
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import java.io.File
 
-abstract class AbstractRunConfigurationBaseTest : KotlinCodeInsightTestCase(),
-                                                  ExpectedPluginModeProvider {
+abstract class AbstractRunConfigurationBaseTest : KotlinCodeInsightTestCase() {
 
     private companion object {
         const val DEFAULT_MODULE_NAME = "module"
@@ -84,9 +81,7 @@ abstract class AbstractRunConfigurationBaseTest : KotlinCodeInsightTestCase(),
         error("Configured module with name $name not found")
     }
 
-    override fun setUp() {
-        setUpWithKotlinPlugin { super.setUp() }
-    }
+    
 
     override fun tearDown() {
         runAll(
@@ -124,7 +119,7 @@ abstract class AbstractRunConfigurationBaseTest : KotlinCodeInsightTestCase(),
             val projectBaseDir = testDataDirectory.resolve(testDirectory)
             val projectDir = PlatformTestUtil.getOrCreateProjectBaseDir(project)
 
-            val projectBaseVirtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(projectBaseDir)
+            val projectBaseVirtualFile = StandardFileSystems.local().refreshAndFindFileByPath(projectBaseDir.absolutePath)
                 ?: error("Can't find VirtualFile for $projectBaseDir")
 
             projectBaseVirtualFile.refresh(false, true)

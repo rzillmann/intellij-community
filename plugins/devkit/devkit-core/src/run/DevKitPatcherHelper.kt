@@ -20,8 +20,8 @@ import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.UserDataHolder
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.eel.provider.getEelDescriptor
-import com.intellij.platform.eel.provider.systemOs
 import com.intellij.platform.eel.provider.toEelApiBlocking
+import com.intellij.platform.eel.provider.utils.systemOs
 import com.intellij.platform.ijent.community.buildConstants.IJENT_BOOT_CLASSPATH_MODULE
 import com.intellij.platform.ijent.community.buildConstants.IJENT_REQUIRED_DEFAULT_NIO_FS_PROVIDER_CLASS
 import com.intellij.platform.ijent.community.buildConstants.MULTI_ROUTING_FILE_SYSTEM_VMOPTIONS
@@ -84,8 +84,8 @@ internal object DevKitPatcherHelper {
     val holder: UserDataHolder = module ?: project
     var result = holder.getUserData(LOADER_VALID)
     if (result == null) {
-      result = ReadAction.computeBlocking<Boolean?, RuntimeException> {
-        getInstance(project).computeWithAlternativeResolveEnabled<Boolean?, RuntimeException?> {
+      result = ReadAction.computeBlocking<Boolean, RuntimeException> {
+        getInstance(project).computeWithAlternativeResolveEnabled<Boolean, RuntimeException> {
           val scope = if (module != null) GlobalSearchScope.moduleRuntimeScope(module, true) else GlobalSearchScope.allScope(project)
           JavaPsiFacade.getInstance(project).findClass(qualifiedName, scope) != null
         }
@@ -110,7 +110,9 @@ internal object DevKitPatcherHelper {
 
       vmParameters.addAll(getMultiRoutingFileSystemVmOptions_Reflective(project))
 
-      val outputRoot = getOutputByModule(project, IJENT_BOOT_CLASSPATH_MODULE, "ijent boot classpath addition")
+      val outputRoot = ReadAction.nonBlocking<Path?> {
+        getOutputByModule(project, IJENT_BOOT_CLASSPATH_MODULE, "ijent boot classpath addition")
+      }.executeSynchronously()
       if (outputRoot != null) {
         vmParameters.add("-Xbootclasspath/a:$outputRoot")
       }

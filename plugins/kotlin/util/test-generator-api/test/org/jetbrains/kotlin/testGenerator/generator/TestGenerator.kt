@@ -6,8 +6,6 @@ import com.intellij.testFramework.TestDataPath
 import com.intellij.testFramework.TestIndexingModeSupporter
 import com.intellij.testFramework.TestIndexingModeSupporter.IndexingMode
 import junit.framework.ComparisonFailure
-import org.jetbrains.kotlin.idea.artifacts.TestKotlinArtifacts
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
 import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.base.test.TestIndexingMode
 import org.jetbrains.kotlin.idea.base.test.TestRoot
@@ -37,6 +35,11 @@ object TestGenerator {
     }
 
     private fun write(suite: TSuite, group: TGroup, isUpToDateCheck: Boolean, platform: KMPTestPlatform = KMPTestPlatform.Unspecified) {
+        if (suite.junit5 != null) {
+            writeKotlin(suite, group, isUpToDateCheck, platform)
+            return
+        }
+
         val packageName = suite.generatedClassPackage
         val rootModelName = suite.generatedClassShortName(platform)
 
@@ -47,7 +50,7 @@ object TestGenerator {
             appendLine("package $packageName;")
             newLine()
 
-            appendImports(getImports(suite, group, platform))
+            appendImports(getImports(suite, platform))
             appendGeneratedComment()
             appendAnnotation(TAnnotation<SuppressWarnings>("all"))
             appendAnnotation(TAnnotation<TestRoot>(group.modulePath))
@@ -72,13 +75,39 @@ object TestGenerator {
         val file = File(group.testSourcesRoot, filePath)
         write(file, postProcessContent(content), isUpToDateCheck)
     }
+
+    private fun writeKotlin(suite: TSuite, group: TGroup, isUpToDateCheck: Boolean, platform: KMPTestPlatform) {
+        val packageName = suite.generatedClassPackage
+        val className = suite.generatedClassShortName(platform)
+
+        val model = suite.models.singleOrNull()
+            ?: error("JUnit 5 test generation supports a single model per suite, but ${suite.defaultGeneratedClassFqName} has ${suite.models.size}")
+
+        val content = buildCode {
+            appendCopyrightComment()
+            newLine()
+
+            appendLine("package $packageName")
+            newLine()
+
+            appendImportsKotlin(getKotlinImports(suite))
+            appendGeneratedComment()
+
+            val element = SuiteElement.create(group, suite, model, className, platform, isNested = false)
+            with(element) { renderKotlin() }
+            newLine()
+        }
+
+        val filePath = suite.generatedClassFqName(platform).replace('.', '/') + ".kt"
+        val file = File(group.testSourcesRoot, filePath)
+        write(file, postProcessContent(content), isUpToDateCheck)
+    }
 }
 
-internal fun getImports(suite: TSuite, group: TGroup, platform: KMPTestPlatform): Collection<String> {
+internal fun getImports(suite: TSuite, platform: KMPTestPlatform): Collection<String> {
     val imports = mutableSetOf<String>()
 
     imports += TestDataPath::class.java.canonicalName
-    imports += KotlinPluginMode::class.java.canonicalName
     imports += TestRoot::class.java.canonicalName
 
     suite.models.forEach { imports += it.runWithClass.canonicalName }
@@ -114,8 +143,25 @@ internal fun getImports(suite: TSuite, group: TGroup, platform: KMPTestPlatform)
         imports += suite.abstractTestClass.kotlin.java.canonicalName
     }
 
-    if (group.isCompilerTestData) {
-        imports += "static ${TestKotlinArtifacts::class.java.canonicalName}.${TestKotlinArtifacts::compilerTestData.name}"
+    return imports
+}
+
+internal fun getKotlinImports(suite: TSuite): Collection<String> {
+    val junit5 = suite.junit5 ?: return emptyList()
+
+    val imports = sortedSetOf(
+        "com.intellij.testFramework.TestDataPath",
+        "com.intellij.testFramework.junit5.TestApplication",
+        "org.jetbrains.kotlin.idea.base.test.TestRoot",
+        "org.jetbrains.kotlin.test.TestMetadata",
+        "org.junit.jupiter.api.Test",
+    )
+    imports += junit5.imports
+    imports += suite.imports
+
+    val superPackageName = suite.abstractTestClass.`package`.name
+    if (superPackageName != suite.generatedClassPackage) {
+        imports += suite.abstractTestClass.canonicalName
     }
 
     return imports
@@ -130,6 +176,13 @@ internal fun postProcessContent(text: String): String {
 internal fun Code.appendImports(imports: Collection<String>) {
     if (imports.isNotEmpty()) {
         imports.forEach { appendLine("import $it;") }
+        newLine()
+    }
+}
+
+internal fun Code.appendImportsKotlin(imports: Collection<String>) {
+    if (imports.isNotEmpty()) {
+        imports.forEach { appendLine("import $it") }
         newLine()
     }
 }

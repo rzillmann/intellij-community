@@ -1277,6 +1277,7 @@ smali
 st
 cs
 tpl
+qtpl
 smithy
 smk
 snakefile
@@ -1652,3 +1653,8 @@ wisp
 prg
 ch
 prw
+godot
+verse
+versetest
+vproject
+uefnproject

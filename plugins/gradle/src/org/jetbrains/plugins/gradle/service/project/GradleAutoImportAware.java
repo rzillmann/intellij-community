@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.service.project;
 
 import com.intellij.openapi.diagnostic.Logger;
@@ -14,6 +14,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.CompilerModuleExtension;
 import com.intellij.openapi.roots.CompilerProjectExtension;
 import com.intellij.openapi.vfs.VfsUtilCore;
+import com.intellij.platform.eel.provider.EelProviderProjectUtilKt;
 import com.intellij.util.SmartList;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
@@ -116,18 +117,23 @@ public class GradleAutoImportAware implements ExternalSystemAutoImportAware {
   }
 
   @Override
-  public @NotNull List<File> getAffectedExternalProjectFiles(@NotNull String externalProjectPath, @NotNull Project project) {
+  public @NotNull List<Path> getAffectedExternalProjectFilePaths(String externalProjectPath, @NotNull Project project) {
     var settings = GradleSettings.getInstance(project);
     var projectSettings = settings.getLinkedProjectSettings(externalProjectPath);
     if (projectSettings == null) {
       return Collections.emptyList();
     }
-    var result = new SmartList<File>();
+    var result = new SmartList<Path>();
     GradleAutoReloadSettingsCollector.EP_NAME.forEachExtensionSafe(extension -> {
       var settingsFiles = extension.collectSettingsFiles(project, projectSettings);
-      result.addAll(ContainerUtil.map(settingsFiles, it -> it.toFile()));
+      result.addAll(settingsFiles);
     });
     return result;
+  }
+
+  @Override
+  public @NotNull List<File> getAffectedExternalProjectFiles(@NotNull String externalProjectPath, @NotNull Project project) {
+    return ContainerUtil.map(getAffectedExternalProjectFilePaths(externalProjectPath, project), Path::toFile);
   }
 
   public static final class GradlePropertiesCollector implements GradleAutoReloadSettingsCollector {
@@ -136,10 +142,10 @@ public class GradleAutoImportAware implements ExternalSystemAutoImportAware {
     public @NotNull List<Path> collectSettingsFiles(@NotNull Project project, @NotNull GradleProjectSettings projectSettings) {
       Path projectPath = Path.of(projectSettings.getExternalProjectPath());
       List<Path> paths = new SmartList<>();
-      paths.addAll(GradlePropertiesFile.getPropertyPaths(project, projectPath));
+      paths.addAll(GradlePropertiesFile.getPropertyPathsInBuildRoot(project, projectPath));
       paths.add(GradleLocalPropertiesFile.getPropertyPath(projectPath));
       paths.add(GradleDaemonJvmPropertiesFile.getPropertyPath(projectPath));
-      paths.add(GradleUserHomeUtil.gradleUserHomeDir().toPath().resolve("init.gradle"));
+      paths.add(GradleUserHomeUtil.gradleUserHomeDir(EelProviderProjectUtilKt.getEelDescriptor(project)).resolve("init.gradle"));
       return paths;
     }
   }
@@ -158,7 +164,7 @@ public class GradleAutoImportAware implements ExternalSystemAutoImportAware {
         return Collections.emptyList();
       }
       var versionCatalogPaths = versionCatalogNode.getData().getCatalogsLocations();
-      return ContainerUtil.map(versionCatalogPaths.values(), it -> Path.of(it));
+      return ContainerUtil.map(versionCatalogPaths.values(), it -> it.toPath());
     }
   }
 

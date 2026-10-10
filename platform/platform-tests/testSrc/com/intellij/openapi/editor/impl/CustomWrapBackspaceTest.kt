@@ -2,19 +2,17 @@
 package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.editor.VisualPosition
-import com.intellij.openapi.util.registry.Registry
 
 class CustomWrapBackspaceTest : AbstractEditorTest() {
 
   override fun setUp() {
     super.setUp()
-    Registry.get("editor.use.new.soft.wraps.impl").setValue(true, getTestRootDisposable())
-    Registry.get("editor.custom.soft.wraps.support.enabled").setValue(true, getTestRootDisposable())
+    setUpCustomWrapSupport()
   }
 
   fun testBackspaceRemovesWrapWhenCaretIsAfterCustomWrap() {
     initText("abcd")
-    editor.customWrapModel.addWrap(2, 0, 0)!!
+    assertNotNull(editor.customWrapModel.runBatchMutation { addWrap(2) })
     editor.caretModel.moveToVisualPosition(VisualPosition(1, 0))
 
     backspace()
@@ -25,7 +23,7 @@ class CustomWrapBackspaceTest : AbstractEditorTest() {
 
   fun testBackspaceBeforeCustomWrapDeletesCharacter() {
     initText("abcd")
-    editor.customWrapModel.addWrap(2, 0, 0)!!
+    assertNotNull(editor.customWrapModel.runBatchMutation { addWrap(2) })
     editor.caretModel.moveToVisualPosition(VisualPosition(0, 2))
 
     backspace()
@@ -36,7 +34,7 @@ class CustomWrapBackspaceTest : AbstractEditorTest() {
 
   fun testBackspaceWithSelectionKeepsCustomWrap() {
     initText("abcd")
-    editor.customWrapModel.addWrap(2, 0, 0)!!
+    assertNotNull(editor.customWrapModel.runBatchMutation { addWrap(2) })
     editor.caretModel.moveToVisualPosition(VisualPosition(1, 0))
     val selectedCaret = editor.caretModel.addCaret(VisualPosition(1, 2))
     assertNotNull(selectedCaret)

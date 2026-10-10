@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.execution.build
 
 import com.intellij.build.BuildViewManager
@@ -10,7 +10,7 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.scratch.JavaScratchConfiguration
 import com.intellij.openapi.compiler.CompilerPaths
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.diagnostic.rethrowControlFlowException
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfiguration.PROGRESS_LISTENER_KEY
 import com.intellij.openapi.externalSystem.util.ExternalSystemApiUtil
@@ -187,10 +187,6 @@ class GradleProjectTaskRunner : ProjectTaskRunner() {
     if (context != null && context.runConfiguration is JavaScratchConfiguration) {
       return false
     }
-    return canRun(projectTask)
-  }
-
-  override fun canRun(projectTask: ProjectTask): Boolean {
     if (projectTask is ModuleBuildTask) {
       return isDelegatedBuildEnabled(projectTask.module)
     }

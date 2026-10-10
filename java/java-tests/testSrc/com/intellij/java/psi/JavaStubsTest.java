@@ -3,6 +3,7 @@ package com.intellij.java.psi;
 
 import com.intellij.codeInsight.AnnotationTargetUtil;
 import com.intellij.codeInspection.dataFlow.JavaMethodContractUtil;
+import com.intellij.idea.TestFor;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
@@ -30,6 +31,7 @@ import com.intellij.psi.PsiNameValuePair;
 import com.intellij.psi.PsiParameter;
 import com.intellij.psi.PsiParameterList;
 import com.intellij.psi.PsiReferenceExpression;
+import com.intellij.psi.PsiReferenceList;
 import com.intellij.psi.PsiType;
 import com.intellij.psi.impl.java.stubs.index.JavaImplicitClassIndex;
 import com.intellij.psi.impl.source.PsiClassImpl;
@@ -90,8 +92,8 @@ public class JavaStubsTest extends LightJavaCodeInsightFixtureTestCase {
       @interface Anno {}""");
 
     PsiFileImpl file = (PsiFileImpl)cls.getContainingFile();
-    assertEquals(1, AnnotatedElementsSearch.searchPsiMethods(myFixture.findClass("Anno"), GlobalSearchScope.allScope(getProject()))
-      .findAll().size());
+    assertEquals(1, ReadAction.computeBlocking(()->AnnotatedElementsSearch.searchPsiMethods(myFixture.findClass("Anno"), GlobalSearchScope.allScope(getProject()))
+      .findAll()).size());
     assertNotNull(file.getStub());
     assertFalse(file.isContentsLoaded());
   }
@@ -179,14 +181,29 @@ public class JavaStubsTest extends LightJavaCodeInsightFixtureTestCase {
   }
 
   public void test_deprecated_enum_constant() {
-    PsiClass cls = myFixture.addClass("enum Foo { c1, @Deprecated c2, /** @deprecated */ c3 }");
+    PsiClass cls = myFixture.addClass("""
+      enum Foo {
+        c1, @Deprecated c2, /** @deprecated */ c3,
+        /// @deprecated no real deprecation
+        c4
+      }""");
     assertFalse(((PsiFileImpl)cls.getContainingFile()).isContentsLoaded());
 
     assertFalse(cls.getFields()[0].isDeprecated());
     assertTrue(cls.getFields()[1].isDeprecated());
     assertTrue(cls.getFields()[2].isDeprecated());
+    assertFalse(cls.getFields()[3].isDeprecated());
 
     assertFalse(((PsiFileImpl)cls.getContainingFile()).isContentsLoaded());
+  }
+
+  public void test_malformed_generic_in_implements_list_does_not_cause_stub_AST_mismatch() {
+    PsiJavaFile file = (PsiJavaFile)myFixture.addFileToProject("A.java", """
+      private static class A implements BiConsumer<List<A>, List<A>n>> {}
+      """);
+    PsiReferenceList implementsList = file.getClasses()[0].getImplementsList();
+    // getReferenceElements() always reads from AST; getReferencedTypes() reads via the stub when available.
+    assertEquals(implementsList.getReferenceElements().length, implementsList.getReferencedTypes().length);
   }
 
   public void test_breaking_and_adding_import_does_not_cause_stub_AST_mismatch() {
@@ -287,7 +304,8 @@ public class JavaStubsTest extends LightJavaCodeInsightFixtureTestCase {
 
     PsiClass a = ((PsiJavaFile)file).getClasses()[0];
     PsiClass i = ((PsiJavaFile)file).getClasses()[1];
-    PsiAnonymousClass anon = (PsiAnonymousClass)UsefulTestCase.assertOneElement(DirectClassInheritorsSearch.search(i).findAll());
+    PsiAnonymousClass anon =
+      ReadAction.computeBlocking(() -> (PsiAnonymousClass)UsefulTestCase.assertOneElement(DirectClassInheritorsSearch.search(i).findAll()));
 
     assertEquals(i, anon.getBaseClassType().resolve());
     assertEquals(a.getMethods()[0].getTypeParameters()[0], PsiUtil.resolveClassInClassTypeOnly(anon.getBaseClassType().getParameters()[0]));
@@ -306,7 +324,8 @@ public class JavaStubsTest extends LightJavaCodeInsightFixtureTestCase {
       interface I<T> {}""");
 
     PsiClass i = ((PsiJavaFile)file).getClasses()[1];
-    PsiAnonymousClass anon = (PsiAnonymousClass)UsefulTestCase.assertOneElement(DirectClassInheritorsSearch.search(i).findAll());
+    PsiAnonymousClass anon =
+      ReadAction.computeBlocking(() -> (PsiAnonymousClass)UsefulTestCase.assertOneElement(DirectClassInheritorsSearch.search(i).findAll()));
 
     assertFalse(file.isContentsLoaded());
 
@@ -531,6 +550,32 @@ public class JavaStubsTest extends LightJavaCodeInsightFixtureTestCase {
 
     assertNotNull(clazz.getNode());// load AST
     assertEquals(1, parameter.getType().getAnnotations().length);
+  }
+
+  @TestFor(issues = "IDEA-393876")
+  public void test_varargs_of_record_compact_constructor() {
+    PsiClass cls = myFixture.addClass("""
+                                        public record VarArgsRecord(String first, int... rest) {
+                                          public VarArgsRecord { rest = rest.clone(); }
+                                        }""");
+
+    assertNotNull(((PsiFileImpl)cls.getContainingFile()).getStub());
+    PsiMethod constructor = assertOneElement(cls.getConstructors());
+    assertTrue(constructor.isVarArgs());
+    assertTrue(constructor.getParameterList().getParameters()[1].isVarArgs());
+  }
+
+  @TestFor(issues = "IDEA-393876")
+  public void test_no_varargs_of_record_compact_constructor() {
+    PsiClass cls = myFixture.addClass("""
+                                        public record ArrayRecord(String first, int[] rest) {
+                                          public ArrayRecord { rest = rest.clone(); }
+                                        }""");
+
+    assertNotNull(((PsiFileImpl)cls.getContainingFile()).getStub());
+    PsiMethod constructor = assertOneElement(cls.getConstructors());
+    assertFalse(constructor.isVarArgs());
+    assertFalse(constructor.getParameterList().getParameters()[1].isVarArgs());
   }
 
   private static void assertAnnotationValueText(PsiAnnotation[] annotations, String text) {

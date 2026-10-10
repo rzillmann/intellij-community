@@ -2,72 +2,97 @@
 @file:Suppress("ReplaceGetOrSet")
 package com.intellij.ide.plugins
 
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
-import com.intellij.util.containers.Java11Shim
+import com.intellij.util.text.VersionComparatorUtil
 import org.jetbrains.annotations.ApiStatus
-import org.jetbrains.annotations.TestOnly
 import java.util.Collections
 
-// if otherwise not specified, `module` in terms of v2 plugin model
+@ApiStatus.Internal
+class PluginSubsystemInput(
+  val initContext: PluginInitializationContext,
+  val discoveryResult: PluginsDiscoveryResult,
+)
+
 @ApiStatus.Internal
 class PluginSet internal constructor(
-  private val sortedModulesWithDependencies: ModulesWithDependencies,
-  @JvmField val allPlugins: Set<PluginMainDescriptor>,
-  @JvmField val enabledPlugins: List<PluginMainDescriptor>,
-  private val enabledModuleMap: Map<PluginModuleId, ContentModuleDescriptor>,
-  private val enabledPluginAndV1ModuleMap: Map<PluginId, PluginModuleDescriptor>,
-  private val enabledModules: List<PluginModuleDescriptor>,
-  private val topologicalComparator: Comparator<PluginModuleDescriptor>,
+  val input: PluginSubsystemInput,
+  /**
+   * Contains plugins that were filtered out early and are not part of the [candidate subset][ResolvedPluginSet.candidateSet].
+   * For example, it contains plugins of old versions that were superseded by newer versions ([PluginVersionIsSuperseded]), but may contain
+   * other exclusions too.
+   */
+  val excludedFromCandidateSubset: Map<PluginMainDescriptor, DescriptorExclusionReason>,
+  val resolvedPluginSet: ResolvedPluginSet,
 ) {
   /**
-   * You must not use this method before [ClassLoaderConfigurator.configure].
+   * Historically, this property only contained one version of each plugin id that is available, while there can be multiple.
+   * This contract is preserved. True `allPlugins` can be obtained through [input].
+   * TODO deprecate and provide alternative API
    */
-  fun getEnabledModules(): List<PluginModuleDescriptor> = enabledModules
+  @JvmField val allPlugins: Set<PluginMainDescriptor>
 
-  internal fun getSortedDependencies(moduleDescriptor: PluginModuleDescriptor): List<PluginModuleDescriptor> {
-    return sortedModulesWithDependencies.directDependencies.getOrDefault(moduleDescriptor, Collections.emptyList())
+  @JvmField val enabledPlugins: List<PluginMainDescriptor> = resolvedPluginSet.candidateSet.plugins.filter { resolvedPluginSet.isResolved(it) }
+
+  private val enabledModules: List<PluginModuleDescriptor>
+
+  init {
+    val mostRecentExcludedPlugins = excludedFromCandidateSubset.keys.asSequence()
+      .filter { resolvedPluginSet.candidateSet.resolvePluginId(it.pluginId)?.pluginId != it.pluginId }
+      .groupBy { it.pluginId }
+      .mapValues {
+        if (it.value.size == 1) it.value.first()
+        else it.value.maxWith { o1, o2 -> VersionComparatorUtil.compare(o1.version, o2.version) } // take the latest version among excluded disregarding compatibility
+      }
+    allPlugins = (resolvedPluginSet.candidateSet.plugins + mostRecentExcludedPlugins.values).toSet()
+
+    enabledModules = resolvedPluginSet.sortedResolvedDescriptors.filterIsInstance<PluginModuleDescriptor>()
   }
 
-  fun getModuleTopologicalComparator(): Comparator<PluginModuleDescriptor> = topologicalComparator
+  fun getEnabledModules(): List<PluginModuleDescriptor> = enabledModules
 
-  @TestOnly
-  fun getUnsortedEnabledModules(): Collection<ContentModuleDescriptor> = Java11Shim.INSTANCE.copyOf(enabledModuleMap.values)
+  internal fun getSortedDependencies(moduleDescriptor: IdeaPluginDescriptorImpl): List<PluginModuleDescriptor> {
+    if (moduleDescriptor is DependsSubDescriptor) {
+      if (resolvedPluginSet.isExcluded(moduleDescriptor)) {
+        return Collections.emptyList()
+      }
+      val main = moduleDescriptor.getMainDescriptor()
+      return resolvedPluginSet.getDirectResolvedDependencies(moduleDescriptor).asSequence()
+        .filterIsInstance<PluginModuleDescriptor>()
+        .filter { it !== main }
+        .toList()
+    }
+    val dependencies = resolvedPluginSet.getDirectResolvedDependencies(moduleDescriptor)
+    if (dependencies.any { it !is PluginModuleDescriptor }) { // expected to always be false, see method's doc
+      logger<PluginSet>().error("Module ${moduleDescriptor} contains non-module dependencies: $dependencies")
+      return dependencies.filterIsInstance<PluginModuleDescriptor>()
+    }
+    @Suppress("UNCHECKED_CAST")
+    return dependencies as List<PluginModuleDescriptor>
+  }
 
   fun isPluginInstalled(id: PluginId): Boolean = findInstalledPlugin(id) != null
 
   fun findInstalledPlugin(id: PluginId): PluginMainDescriptor? = allPlugins.find { it.pluginId == id }
 
-  fun isPluginEnabled(id: PluginId): Boolean = enabledPluginAndV1ModuleMap.containsKey(id)
-
-  fun findEnabledPlugin(id: PluginId): PluginModuleDescriptor? = enabledPluginAndV1ModuleMap.get(id)
-
-  fun findEnabledModule(moduleId: PluginModuleId): ContentModuleDescriptor? = enabledModuleMap.get(moduleId)
-
-  fun isModuleEnabled(id: PluginModuleId): Boolean = enabledModuleMap.containsKey(id)
-
-  fun withPlugin(plugin: PluginMainDescriptor): PluginSetBuilder {
-    // in tests or on plugin installation it is not present in a plugin list, may exist on plugin update, though
-    // linear search is ok here - not a hot method
-    val oldPlugin = enabledPlugins.find { it.legacyEquals(plugin) } // todo may exist on update
-    PluginManagerCore.logger.assertTrue(oldPlugin == null || !oldPlugin.isMarkedForLoading, "$oldPlugin is still loaded")
-    PluginManagerCore.logger.assertTrue(plugin.isMarkedForLoading, "$plugin is not marked for loading")
-
-    val unsortedPlugins = LinkedHashSet(allPlugins)
-    unsortedPlugins.removeIf { it.legacyEquals(plugin) }
-    unsortedPlugins.add(plugin)
-
-    return PluginSetBuilder(unsortedPlugins)
+  fun isPluginEnabled(id: PluginId): Boolean {
+    return findEnabledPlugin(id) != null
   }
 
-  fun withoutPlugin(plugin: PluginMainDescriptor, disable: Boolean = true): PluginSetBuilder {
-    return if (disable) {
-      PluginSetBuilder(allPlugins)
-    } else {
-      val newAllPlugins = LinkedHashSet(allPlugins)
-      newAllPlugins.removeIf { it.legacyEquals(plugin) }
-      PluginSetBuilder(newAllPlugins)
+  fun findEnabledPlugin(id: PluginId): PluginModuleDescriptor? {
+    val module = resolvedPluginSet.candidateSet.resolvePluginId(id)
+    if (module != null && resolvedPluginSet.isResolved(module)) {
+      return module
     }
+    return null
   }
+
+  fun findEnabledModule(moduleId: PluginModuleId): ContentModuleDescriptor? {
+    return resolvedPluginSet.candidateSet.resolveContentModuleId(moduleId)
+      ?.takeIf { resolvedPluginSet.isResolved(it) }
+  }
+
+  fun isModuleEnabled(id: PluginModuleId): Boolean = findEnabledModule(id) != null
 
   /**
    * Returns a map from plugin ID and plugin aliases to the corresponding plugin or module descriptors from all plugins, not only enabled.
@@ -106,8 +131,26 @@ class PluginSet internal constructor(
     }
     return result
   }
-}
 
-private fun IdeaPluginDescriptorImpl.legacyEquals(other: Any?): Boolean {
-  return this === other || other is IdeaPluginDescriptorImpl && pluginId == other.pluginId && descriptorPath == other.descriptorPath
+  fun getModulesOrderedForClassLoaderConfiguration(): Sequence<PluginModuleDescriptor> {
+    return resolvedPluginSet.runtimeModuleGroupGraph.sortedGroups.asSequence()
+      .flatMap { it.sortedDescriptors }.filterIsInstance<PluginModuleDescriptor>()
+  }
+
+  fun sequenceResolvedSortedDescriptorsForRegistration(): Sequence<IdeaPluginDescriptorImpl> {
+    return resolvedPluginSet.sortedResolvedDescriptors.asSequence()
+  }
+
+  val candidateSubset: UnambiguousPluginSet get() = resolvedPluginSet.candidateSet
+
+  val initContext: PluginInitializationContext get() = input.initContext
+
+  override fun toString(): String {
+    return buildString {
+      val resolvedPluginsCount = resolvedPluginSet.sortedResolvedDescriptors.filterIsInstance<PluginMainDescriptor>().count()
+      val resolvedContentModulesCount = resolvedPluginSet.sortedResolvedDescriptors.filterIsInstance<ContentModuleDescriptor>().count()
+      val excludedModulesCount = resolvedPluginSet.candidateSet.plugins.flatMap { it.sequenceAllDescriptors() }.count { resolvedPluginSet.isExcluded(it) }
+      append("PluginSet(resolvedPlugins=${resolvedPluginsCount}, resolvedContentModules=${resolvedContentModulesCount}, excludedModules=${excludedModulesCount})")
+    }
+  }
 }

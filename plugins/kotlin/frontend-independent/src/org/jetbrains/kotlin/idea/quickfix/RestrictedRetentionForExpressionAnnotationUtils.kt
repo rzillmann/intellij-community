@@ -3,11 +3,14 @@ package org.jetbrains.kotlin.idea.quickfix
 
 import com.intellij.modcommand.ActionContext
 import com.intellij.modcommand.ModPsiUpdater
-import com.intellij.modcommand.PsiUpdateModCommandAction
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.idea.base.codeInsight.ShortenReferencesFacility
+import org.jetbrains.kotlin.idea.base.psi.addAnnotation
+import org.jetbrains.kotlin.idea.base.psi.appendValueArgument
+import org.jetbrains.kotlin.idea.base.psi.deleteValueArgument
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
+import org.jetbrains.kotlin.idea.codeinsight.api.applicable.intentions.KotlinPsiUpdateModCommandAction
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtPsiFactory
@@ -19,7 +22,7 @@ private val sourceRetentionAnnotation = "@${StandardNames.FqNames.retention.asSt
 
 class AddSourceRetentionFix(
     element: KtClass,
-) : PsiUpdateModCommandAction<KtClass>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtClass>(element) {
 
     override fun getFamilyName(): String = KotlinBundle.message("add.source.retention")
 
@@ -28,14 +31,14 @@ class AddSourceRetentionFix(
         element: KtClass,
         updater: ModPsiUpdater,
     ) {
-        val added = element.addAnnotationEntry(KtPsiFactory(context.project).createAnnotationEntry(sourceRetentionAnnotation))
+        val added = element.addAnnotation(KtPsiFactory(context.project).createAnnotationEntry(sourceRetentionAnnotation))
         ShortenReferencesFacility.getInstance().shorten(added)
     }
 }
 
 class ChangeRetentionToSourceFix(
     element: KtAnnotationEntry,
-) : PsiUpdateModCommandAction<KtAnnotationEntry>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtAnnotationEntry>(element) {
 
     override fun getFamilyName(): String = KotlinBundle.message("change.existent.retention.to.source")
 
@@ -49,9 +52,9 @@ class ChangeRetentionToSourceFix(
             element.add(psiFactory.createCallArguments("($sourceRetention)")) as KtValueArgumentList
         } else {
             if (element.valueArguments.isNotEmpty()) {
-                element.valueArgumentList?.removeArgument(0)
+                element.valueArgumentList?.deleteValueArgument(0)
             }
-            element.valueArgumentList?.addArgument(psiFactory.createArgument(sourceRetention))
+            element.valueArgumentList?.appendValueArgument(psiFactory.createArgument(sourceRetention))
         }
         if (added != null) {
             ShortenReferencesFacility.getInstance().shorten(added)
@@ -61,7 +64,7 @@ class ChangeRetentionToSourceFix(
 
 class RemoveExpressionTargetFix(
     element: KtValueArgument,
-) : PsiUpdateModCommandAction<KtValueArgument>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtValueArgument>(element) {
 
     override fun getFamilyName(): String = KotlinBundle.message("remove.expression.target")
 
@@ -75,7 +78,7 @@ class RemoveExpressionTargetFix(
             val annotation = argumentList.parent as? KtAnnotationEntry ?: return
             annotation.delete()
         } else {
-            argumentList.removeArgument(element)
+            argumentList.deleteValueArgument(element)
         }
     }
 }

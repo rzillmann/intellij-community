@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl
 
 import com.intellij.openapi.module.ModuleUtilCore
@@ -21,6 +7,7 @@ import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.JdkOrderEntry
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.roots.impl.OrderEntryUtil
+import com.jetbrains.python.psi.resolve.mainPythonSdk
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
@@ -39,6 +26,7 @@ import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.resolve.PythonSdkPathCache
 import com.jetbrains.python.psi.resolve.fromSdk
 import com.jetbrains.python.psi.resolve.resolveQualifiedName
+import com.jetbrains.python.psi.types.PyAnyType
 import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
 import com.jetbrains.python.psi.types.PyClassTypeImpl
@@ -74,18 +62,19 @@ class PyBuiltinCache private constructor(
    * @param name to look for
    * @return found element, or null.
    */
-  @Suppress("KotlinUnreachableCode")
-  fun getByName(name: @NonNls String?): PsiElement? =
-    builtinsFile?.getElementNamed(name)?.let { return it }
-    ?: myExceptionsFile?.file?.getElementNamed(name)
-
+  fun getByName(name: @NonNls String?): PsiElement? {
+    // Accept both the short name ("int") and the canonical builtin qualified name ("builtins.int")
+    val shortName = PyNames.FQN.unqualifyBuiltinName(name)
+    return builtinsFile?.getElementNamed(shortName)?.let { return it }
+           ?: myExceptionsFile?.file?.getElementNamed(shortName)
+  }
 
   fun getClass(name: @NonNls String): PyClass? {
-    return builtinsFile?.findTopLevelClass(name)
+    return builtinsFile?.findTopLevelClass(PyNames.FQN.unqualifyBuiltinName(name) ?: name)
   }
 
   fun getObjectType(name: @NonNls String): PyClassType? {
-    return myBuiltinsFile?.getClassType(name)
+    return myBuiltinsFile?.getClassType(PyNames.FQN.unqualifyBuiltinName(name) ?: name)
   }
 
   val objectType: PyClassType?
@@ -156,7 +145,7 @@ class PyBuiltinCache private constructor(
       unicode = if (definition) unicode.toClass() else unicode.toInstance()
     }
 
-    return PyUnionType.union(str, unicode)
+    return PyUnionType.unionOrUnknown(str, unicode ?: PyAnyType.unknown)
   }
 
   val boolType: PyClassType?
@@ -245,7 +234,11 @@ class PyBuiltinCache private constructor(
       var sdk: Sdk? = null
       if (vfile != null) { // reality
         val projectRootManager = ProjectRootManager.getInstance(psiFile.project)
-        sdk = projectRootManager.projectSdk
+        // A Python console is served by `PythonRuntimeService.getConsoleSdk` together with `visitAllModules`, so
+        // answering here would hand it a second, competing interpreter (PY-89831).
+        if (PythonRuntimeService.getInstance().getConsoleSdk(psiFile) == null) {
+          sdk = psiFile.project.mainPythonSdk()
+        }
         if (sdk == null) {
           val orderEntries = projectRootManager.fileIndex.getOrderEntriesForFile(vfile)
           for (orderEntry in orderEntries) {

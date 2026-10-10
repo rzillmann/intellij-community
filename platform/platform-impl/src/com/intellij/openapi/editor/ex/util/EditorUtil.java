@@ -59,7 +59,7 @@ import com.intellij.openapi.editor.impl.EditorImpl;
 import com.intellij.openapi.editor.impl.FontInfo;
 import com.intellij.openapi.editor.impl.InterLineBreakpointConfiguration;
 import com.intellij.openapi.editor.impl.InterLineBreakpointConfigurationProvider;
-import com.intellij.openapi.editor.impl.InterLineShiftAnimator;
+import com.intellij.openapi.editor.impl.InterLineBreakpointHitArea;
 import com.intellij.openapi.editor.impl.Interval;
 import com.intellij.openapi.editor.impl.BreakpointArea;
 import com.intellij.openapi.editor.impl.ScrollingModelImpl;
@@ -82,6 +82,7 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
+import com.intellij.ui.ExperimentalUI;
 import com.intellij.util.CoroutineScopeKt;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.concurrency.ThreadingAssertions;
@@ -692,7 +693,7 @@ public final class EditorUtil {
   }
 
   public static int getNotFoldedLineStartOffset(@NotNull Editor editor, int startOffset, boolean stopAtInvisibleFoldRegions) {
-    return EditorThreading.compute(() -> getNotFoldedLineStartOffset(editor.getElfDocument(), editor.getFoldingModel(), startOffset, stopAtInvisibleFoldRegions));
+    return EditorThreading.compute(() -> getNotFoldedLineStartOffset(editor.getDocument(), editor.getFoldingModel(), startOffset, stopAtInvisibleFoldRegions));
   }
 
   @ApiStatus.Internal
@@ -719,7 +720,7 @@ public final class EditorUtil {
   }
 
   public static int getNotFoldedLineEndOffset(@NotNull Editor editor, int startOffset, boolean stopAtInvisibleFoldRegions) {
-    return EditorThreading.compute(() -> getNotFoldedLineEndOffset(editor.getElfDocument(), editor.getFoldingModel(), startOffset, stopAtInvisibleFoldRegions));
+    return EditorThreading.compute(() -> getNotFoldedLineEndOffset(editor.getDocument(), editor.getFoldingModel(), startOffset, stopAtInvisibleFoldRegions));
   }
 
   @ApiStatus.Internal
@@ -929,7 +930,8 @@ public final class EditorUtil {
   }
 
   @ApiStatus.Internal
-  public static @NotNull BreakpointArea yToLogicalLineWithInterLineDetection(@NotNull Editor editor, int y) {
+  public static @NotNull BreakpointArea yToLogicalLineWithInterLineDetection(@NotNull Editor editor, @NotNull MouseEvent event) {
+    int y = event.getY();
     if (!(editor instanceof EditorImpl editorImpl)) {
       int logicalLine = yToLogicalLineNoCustomRenderers(editor, y);
       if (logicalLine < 0) {
@@ -954,7 +956,8 @@ public final class EditorUtil {
       int nextLogicalLine = logicalLine + (hitAboveLineNumber ? 0 : 1);
       int configurationLine = !hitAboveLineNumber && nextLogicalLine >= documentLineCount ? logicalLine : nextLogicalLine;
 
-      InterLineBreakpointConfiguration configuration = InterLineBreakpointConfigurationProvider.findConfigurationForLine(editor, configurationLine);
+      InterLineBreakpointConfiguration configuration =
+        InterLineBreakpointConfigurationProvider.findConfigurationForLine(editor, configurationLine);
       if (configuration == null) {
         // no interline configuration -- proceed with the standard logic
         if (y < visualLineStartY || y >= visualLineStartY + lineHeight) {
@@ -963,30 +966,33 @@ public final class EditorUtil {
         return new BreakpointArea.OnLine(logicalLine);
       }
 
-      // Inter-line hit is registered if the y coordinate falls inside the empty space between the adjacent line numbers
-      int ascent = editorImpl.getAscent();
-      InterLineShiftAnimator animator = configuration.getAnimator();
-      int shift = animator == null ? 0 : animator.getShiftForVisualLine(visualLine);
+      int nextVisualLine = editor.yToVisualLine(y + lineHeight);
+      int shift = calculateInterLineShift(editorImpl, visualLine, nextVisualLine);
       // as animator expands the vertical space between the lines,
-      // we can increase the hit area as well. 2/3 is purely arbitrary here.
-      int padding = Math.max(0, lineHeight - ascent + 2 * shift / 3);
+      // we can increase the hit area as well
+      int padding = configuration.getHitArea() == InterLineBreakpointHitArea.MEDIUM
+                    ? shift
+                    : 2 * shift;
+      // make sure that top+bottom padding doesn't exceed half of the line height
+      // (i.e., inter-line hits don't take more space than on-line hits)
+      int totalPadding = Math.min(padding, lineHeight / 4);
 
-      if (y >= visualLineStartY + padding && y <= visualLineStartY + ascent) {
-        return new BreakpointArea.OnLine(logicalLine);
+      BreakpointArea.CursorSuggestion cursorSuggestion;
+      if (y >= visualLineStartY + totalPadding && y <= visualLineStartY + lineHeight - totalPadding) {
+        cursorSuggestion = BreakpointArea.CursorSuggestion.ON_LINE;
+      }
+      else {
+        cursorSuggestion = hitAboveLineNumber ? BreakpointArea.CursorSuggestion.ABOVE_LINE : BreakpointArea.CursorSuggestion.BELOW_LINE;
       }
 
-      if (hitAboveLineNumber && logicalLine > 0) {
-        return new BreakpointArea.InterLine(logicalLine, configuration);
-      }
-
-      if (!hitAboveLineNumber) {
-        if (nextLogicalLine >= documentLineCount) {
-          return BreakpointArea.INVALID;
-        }
-        return new BreakpointArea.InterLine(nextLogicalLine, configuration);
-      }
-
-      return BreakpointArea.INVALID;
+      return BreakpointArea.from(
+        logicalLine,
+        nextLogicalLine,
+        documentLineCount,
+        event.getModifiersEx(),
+        cursorSuggestion,
+        configuration
+      );
     });
   }
 
@@ -1055,7 +1061,7 @@ public final class EditorUtil {
     });
   }
 
-  public static Font getEditorFont(int size) {
+  public static @NotNull Font getEditorFont(int size) {
     return EditorThreading.compute(() -> {
       EditorColorsScheme scheme = EditorColorsManager.getInstance().getGlobalScheme();
       Font font = scheme.getFont(EditorFontType.PLAIN).deriveFont((float)size);
@@ -1418,6 +1424,7 @@ public final class EditorUtil {
 
   public static boolean isBreakPointsOnLineNumbers() {
     return UISettings.getInstance().getShowBreakpointsOverLineNumbers()
+           && ExperimentalUI.isNewUI()
            && !UISettings.getInstance().getPresentationMode()
            && !DistractionFreeModeController.isDistractionFreeModeEnabled();
   }
@@ -1448,6 +1455,36 @@ public final class EditorUtil {
     @NotNull Runnable scrollLambda
   ) {
     runWhenViewportReady(editor, scrollLambda, () -> CoroutineScopeKt.asDisposable(awaitingScope));
+  }
+
+  /**
+   * Calculates the target shift amount for inter-line expansion.
+   * Returns 0 if no shift is needed (e.g., there's already enough space from block inlays).
+   *
+   * @return the shift amount in pixels, or 0 if no shift is needed
+   */
+  @ApiStatus.Internal
+  public static int calculateInterLineShift(EditorImpl editor, int visualLineAbove, int visualLineBelow) {
+    int lineHeight = editor.getLineHeight();
+    if (visualLineAbove < 0 && visualLineBelow < 0) {
+      return 0;
+    }
+
+    int extraSpace = 0;
+    if (visualLineBelow >= 0) {
+      VisualLinesIterator iterator = new VisualLinesIterator(editor, visualLineBelow);
+      if (!iterator.atEnd()) {
+        for (Inlay<?> inlay : iterator.getBlockInlaysAbove()) {
+          extraSpace += inlay.getHeightInPixels();
+        }
+      }
+    }
+
+    if (extraSpace >= lineHeight * 1.5) {
+      return 0;
+    }
+
+    return (lineHeight - editor.getAscent()) / 2;
   }
 
   private static void runWhenViewportReady(

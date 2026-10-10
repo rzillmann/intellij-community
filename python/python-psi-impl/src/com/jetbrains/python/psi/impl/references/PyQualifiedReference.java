@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl.references;
 
 import com.intellij.codeInsight.completion.CompletionInitializationContext;
@@ -85,6 +71,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
+import static com.jetbrains.python.psi.types.PyTypeUtilKt.isUnknown;
+
 
 public class PyQualifiedReference extends PyReferenceImpl {
   private static final Logger LOG = Logger.getInstance(PyQualifiedReference.class);
@@ -138,7 +126,7 @@ public class PyQualifiedReference extends PyReferenceImpl {
     if ((PyTypeChecker.isUnknown(qualifierType, myContext.getTypeEvalContext()) ||
          (qualifierType instanceof PyStructuralType && ((PyStructuralType)qualifierType).isInferredFromUsages())) &&
         myContext.allowImplicits() && PyCallExpressionHelper.canQualifyAnImplicitName(qualifier)) {
-      PyResolveUtil.addImplicitResolveResults(referencedName, ret, myElement);
+      PyResolveUtil.addImplicitResolveResults(referencedName, ret, getElement());
     }
 
     // special case of __doc__
@@ -206,14 +194,14 @@ public class PyQualifiedReference extends PyReferenceImpl {
     if (qualifier == null) {
       return EMPTY_ARRAY;
     }
-    final PyQualifiedExpression element = CompletionUtilCoreImpl.getOriginalOrSelf(myElement);
+    final PyQualifiedExpression element = CompletionUtilCoreImpl.getOriginalOrSelf(getElement());
 
     PyType qualifierType = TypeEvalContext.codeCompletion(element.getProject(), element.getContainingFile()).getType(qualifier);
     ProcessingContext ctx = new ProcessingContext();
     final Set<String> namesAlready = new HashSet<>();
     ctx.put(PyType.CTX_NAMES, namesAlready);
     final Collection<Object> variants = new ArrayList<>();
-    if (qualifierType != null) {
+    if (!isUnknown(qualifierType)) {
       if (qualifierType instanceof PyStructuralType && ((PyStructuralType)qualifierType).isInferredFromUsages()) {
         final PyClassType guessedType = guessClassTypeByName();
         if (guessedType != null) {
@@ -421,7 +409,7 @@ public class PyQualifiedReference extends PyReferenceImpl {
   }
 
   protected @NotNull PyQualifiedReference copyWithResolveContext(PyResolveContext context) {
-    return new PyQualifiedReference(myElement, context);
+    return new PyQualifiedReference(getElement(), context);
   }
 
   private boolean isResolvedToResult(PsiElement element, PsiElement resolveResult) {

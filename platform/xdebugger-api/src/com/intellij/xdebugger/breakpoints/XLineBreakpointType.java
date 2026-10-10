@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package com.intellij.xdebugger.breakpoints;
 
@@ -43,6 +43,11 @@ import java.util.List;
 public abstract class XLineBreakpointType<P extends XBreakpointProperties> extends XBreakpointType<XLineBreakpoint<P>,P> {
   protected XLineBreakpointType(final @NonNls @NotNull String id, final @Nls @NotNull String title) {
     super(id, title);
+  }
+
+  @Override
+  public boolean isTemporaryBreakpointSupported() {
+    return true;
   }
 
   /**
@@ -92,7 +97,7 @@ public abstract class XLineBreakpointType<P extends XBreakpointProperties> exten
    * </ul>
    */
   public int getColumn(XLineBreakpoint<P> breakpoint) {
-    return ReadAction.computeBlocking(() -> { // todo non-cancellable RA leads to freezes!
+    return ReadAction.nonBlocking(() -> {
       var range = breakpoint.getType().getHighlightRange(breakpoint);
       if (range == null) return 0; // full line breakpoint
       var offset = range.getStartOffset();
@@ -104,7 +109,7 @@ public abstract class XLineBreakpointType<P extends XBreakpointProperties> exten
       if (!XDebuggerUtil.areInlineBreakpointsEnabled(file)) return -1;
       if (0 > offset || offset > document.getTextLength()) return -1;
       return offset - document.getLineStartOffset(document.getLineNumber(offset));
-    });
+    }).executeSynchronously();
   }
 
   /**
@@ -168,7 +173,7 @@ public abstract class XLineBreakpointType<P extends XBreakpointProperties> exten
   }
 
   /**
-   * Return {@code true} if new breakpoints of this type may use {@link XLineBreakpointPlacement#INTER_LINE}.
+   * Return {@code true} if new breakpoints of this type may use {@link XLineBreakpointVerticalPlacement#INTER_LINE}.
    * When this returns {@code false}, inter-line creation is disabled.
    * The actual placement of a created breakpoint is stored on the breakpoint entity itself.
    */
@@ -182,6 +187,16 @@ public abstract class XLineBreakpointType<P extends XBreakpointProperties> exten
    */
   public @Nullable TextRange getHighlightRange(XLineBreakpoint<P> breakpoint) {
     return null;
+  }
+
+  /**
+   * The frontend tracks the highlight range of a breakpoint with a range marker.
+   * After a document edit, it sends the tracked range to the backend with a position request.
+   * The backend calls this method with that range before it fires the change event.
+   * A type that stores the position in its properties updates them here.
+   * The default changes nothing.
+   */
+  public void highlightRangeMoved(@NotNull XLineBreakpoint<P> breakpoint, @NotNull TextRange range) {
   }
 
   /**
@@ -220,10 +235,15 @@ public abstract class XLineBreakpointType<P extends XBreakpointProperties> exten
   }
 
   /**
-   * @return {@code false} if the line breakpoint type should forbid {@code setLine} event processing, {@code true} otherwise
+   * Determines whether creating a default breakpoint of this type is allowed
+   * when no breakpoint variants are available.
+   * Disabling default breakpoint creation makes it possible to handle the case
+   * when no breakpoint variants are available differently and to avoid creating
+   * potentially unwanted full-line breakpoints.
    */
   @ApiStatus.Internal
-  public boolean lineShouldBeChanged(@NotNull XLineBreakpoint<P> breakpoint, int newLine, @NotNull Project project) {
+  @ApiStatus.Experimental
+  public boolean isCreationOfDefaultBreakpointVariantAllowed() {
     return true;
   }
 

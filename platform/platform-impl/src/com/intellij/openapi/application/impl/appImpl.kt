@@ -3,6 +3,7 @@ package com.intellij.openapi.application.impl
 
 import com.intellij.concurrency.ContextAwareRunnable
 import com.intellij.concurrency.currentThreadContext
+import com.intellij.concurrency.installThreadContext
 import com.intellij.ide.IdeEventQueue
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ThreadingSupport.RunnableWithTransferredWriteAction
@@ -11,11 +12,12 @@ import com.intellij.openapi.application.TransactionGuardImpl
 import com.intellij.openapi.application.readLockCompensationTimeout
 import com.intellij.openapi.application.useBackgroundWriteAction
 import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.util.SuvorovProgress
 import com.intellij.openapi.util.Ref
-import com.intellij.openapi.util.ThrowableComputable
-import com.intellij.platform.locking.impl.getGlobalThreadingSupport
+import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning
 import com.intellij.util.SlowOperations
 import com.intellij.util.ThrowableRunnable
+import com.intellij.util.application
 import com.intellij.util.concurrency.AppScheduledExecutorService
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
@@ -24,7 +26,11 @@ import com.intellij.util.ui.UIUtil
 import io.opentelemetry.api.metrics.BatchCallback
 import io.opentelemetry.api.metrics.Meter
 import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.future.asCompletableFuture
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
@@ -73,7 +79,6 @@ internal class OTelReadWriteActionsMonitor(meter: Meter) : AutoCloseable {
 /**
  * Helps to rethrow exceptions coming from [actual] bypassing an exception-intolerant layer defined by [transformer]
  */
-@ApiStatus.Internal
 internal fun rethrowExceptions(transformer: (Runnable) -> Runnable, actual: Runnable): Runnable {
   val exception: AtomicReference<Throwable> = AtomicReference(null)
   val localTransformer = { r: Runnable -> if (actual is ContextAwareRunnable) ContextAwareRunnable { r.run() } else r }
@@ -120,9 +125,8 @@ fun setCompensationTimeout(timeout: Duration?): Duration? {
   return currentTimeout
 }
 
-internal fun runnableUnitFunction(runnable: Runnable): () -> Unit = runnable::run
+
 internal fun rethrowCheckedExceptions(f: ThrowableRunnable<*>): () -> Unit = f::run
-internal fun <T> rethrowCheckedExceptions(f: ThrowableComputable<T, *>): () -> T = f::compute
 
 @TestOnly
 @ApiStatus.Experimental
@@ -142,8 +146,8 @@ object TestOnlyThreading {
     if (application == null) {
       return action.run()
     }
-    if (application.isWriteIntentLockAcquired) {
-      return getGlobalThreadingSupport().releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack(action::run)
+    if (application.isWriteIntentLockAcquired && !application.isWriteAccessAllowed) {
+      return application.threadingSupport.releaseTheAcquiredWriteIntentLockThenExecuteActionAndTakeWriteIntentLockBack(action::run)
     } else {
       return action.run()
     }
@@ -190,24 +194,32 @@ object InternalThreading {
   @Throws(Throwable::class)
   @JvmStatic
   fun invokeAndWaitWithTransferredWriteAction(runnable: Runnable) {
-    val lock = getGlobalThreadingSupport()
-    assert(lock.isWriteAccessAllowed()) { "Transferring of write action is permitted only if write lock is acquired" }
+    val lock = application.threadingSupport
+    assert(lock.isWriteAccessAllowed()) { "Transferring of write action to EDT is permitted only if write lock is acquired" }
     if (!useBackgroundWriteAction) {
       runnable.run()
       return
     }
-    assert(!EDT.isCurrentThreadEdt()) { "Transferring of write action is permitted only on background thread" }
+    assert(!EDT.isCurrentThreadEdt()) { "Transferring of write action to EDT is permitted only on background thread" }
     val exceptionRef = Ref.create<Throwable?>()
-    val capturedRunnable = AppScheduledExecutorService.captureContextCancellationForRunnableThatDoesNotOutliveContextScope {
-      try {
-        // we can appear here if someone tries to acquire a read action in a forced slow-op section
-        // the users have no control over computations that run inside transferred write action, hence we reset the slow-op section
-        SlowOperations.startSection(SlowOperations.RESET).use {
-          (TransactionGuard.getInstance() as TransactionGuardImpl).performUserActivity(runnable)
+    val currentContext = currentThreadContext()
+    val currentVersion = InternalPsiVersioning.getCurrentPsiVersion()
+    val capturedRunnable = Runnable {
+      installThreadContext(currentContext, true) {
+        try {
+          // we can appear here if someone tries to acquire a read action in a forced slow-op section
+          // the users have no control over computations that run inside transferred write action, hence we reset the slow-op section
+          SlowOperations.startSection(SlowOperations.RESET).use {
+            lock.withLockingProhibitionCleared {
+              InternalPsiVersioning.unsafeInstallThreadLocalVersion(currentVersion).use {
+                (TransactionGuard.getInstance() as TransactionGuardImpl).performUserActivity(runnable)
+              }
+            }
+          }
         }
-      }
-      catch (e: Throwable) {
-        exceptionRef.set(e)
+        catch (e: Throwable) {
+          exceptionRef.set(e)
+        }
       }
     }
     lock.transferWriteActionAndBlock({ toRun: RunnableWithTransferredWriteAction ->
@@ -220,23 +232,92 @@ object InternalThreading {
                                          exceptionRef.set(e)
                                        }
                                      }, capturedRunnable)
+    exceptionRef.get()?.let {
+      it.addSuppressed(SingletonExplanatoryException)
+      throw it
+    }
+  }
+
+  @Suppress("ObjectInheritsException")
+  private object SingletonExplanatoryException: Throwable("""This exception originated in `runOnEdtWithTransferredWriteActionAndWait`.
+    |Be aware of the unusual execution scenario: the UI thread is most likely stuck on blocking acquisition of a locking action (`ReadAction.runBlocking`, `WriteAction.run`, etc.).
+    |While the UI thread is stuck, there is an active background write action.
+    |At some point, this write action got to its legacy part which requires write access on the UI thread.
+    |To be backwards compatible, the IJ Platform performs a synchronous transition from the background write action to the UI thread.
+    |Such transition technically breaks atomicity of the AWT events -- while the outer AWT event was blocked on acquisition of a lock, another AWT event started executing.
+    |The exception that you are observing might be related to this behavior -- perhaps, the transferred write action modified some global state that was relied upon by the outer AWT event.
+    |
+    |There are several ways of fixing this exception, all correct:
+    |1. You could fix the legacy part of write actions, so that transfer to the UI thread does not happen. For example, if you are using `BulkFileListener`, consider using `BulkFileListenerBackgroundable`.
+    |2. You can remove blocking acquisition of the RW lock from the UI thread. This would also help with eliminating UI freezes that could be caused by this block.
+  """.trimMargin()) {
+    init {
+      stackTrace = emptyArray()
+    }
+  }
+
+  @RequiresBackgroundThread(generateAssertion = false)
+  @RequiresWriteLock(generateAssertion = false)
+  @Throws(Throwable::class)
+  @JvmStatic
+  fun executeOnPooledThreadWithTransferredWriteAction(runnable: Runnable) {
+    val lock = application.threadingSupport
+    assert(lock.isWriteAccessAllowed()) { "Transferring of write action to BG thread is permitted only if write lock is acquired" }
+    if (!useBackgroundWriteAction) {
+      runnable.run()
+      return
+    }
+    assert(EDT.isCurrentThreadEdt()) { "Transferring of write action to BG thread is permitted only on EDT" }
+    val exceptionRef = Ref.create<Throwable?>()
+    val currentVersion = InternalPsiVersioning.getCurrentPsiVersion()
+    val capturedRunnable = AppScheduledExecutorService.captureContextCancellationForRunnableThatDoesNotOutliveContextScope {
+      try {
+        // we can appear here if someone tries to acquire a read action in a forced slow-op section
+        // the users have no control over computations that run inside transferred write action, hence we reset the slow-op section
+        SlowOperations.startSection(SlowOperations.RESET).use {
+          InternalPsiVersioning.unsafeInstallThreadLocalVersion(currentVersion).use {
+            runnable.run()
+          }
+        }
+      }
+      catch (e: Throwable) {
+        exceptionRef.set(e)
+      }
+    }
+    lock.transferWriteActionAndBlock({ toRun: RunnableWithTransferredWriteAction ->
+                                       @OptIn(DelicateCoroutinesApi::class)
+                                       val future = GlobalScope.async(transferredWriteActionBackgroundDispatcher) {
+                                         toRun.run()
+                                       }
+                                       try {
+                                         SuvorovProgress.dispatchEventsUntilComputationCompletes(future)
+                                       }
+                                       catch (e: InterruptedException) {
+                                         exceptionRef.set(e)
+                                       }
+                                     }, capturedRunnable)
     exceptionRef.get()?.let { throw it }
   }
+
+  private val transferredWriteActionBackgroundDispatcher =
+    Dispatchers.IO.limitedParallelism(parallelism = Int.MAX_VALUE, "Transferred Write Action Background Dispatcher")
 
   @ApiStatus.Internal
   class TransferredWriteActionEvent private constructor(
     val action: AtomicReference<RunnableWithTransferredWriteAction>,
-    val job: CompletableJob = Job(currentThreadContext()[Job])) : InvocationEvent(InternalThreading, {
-    execute(action, job)
+    val job: CompletableJob = Job(currentThreadContext()[Job]),
+    val completionSemaphore: CompletableJob = Job()) : InvocationEvent(InternalThreading, {
+    execute(action, job, completionSemaphore)
   }) {
 
     companion object {
-      fun execute(action: AtomicReference<RunnableWithTransferredWriteAction>, job: CompletableJob) {
+      fun execute(action: AtomicReference<RunnableWithTransferredWriteAction>, job: CompletableJob, completionSemaphore: CompletableJob) {
         val action = action.getAndSet(null) ?: return
         try {
           action.run()
         } finally {
           job.complete()
+          completionSemaphore.complete()
         }
       }
     }
@@ -244,12 +325,20 @@ object InternalThreading {
     constructor(action: RunnableWithTransferredWriteAction) : this(AtomicReference(action))
 
     fun execute() {
-      execute(action, job)
+      execute(action, job, completionSemaphore)
     }
 
     fun blockingWait() {
-      job.asCompletableFuture().join()
+      try {
+        job.asCompletableFuture().join()
+      } catch (e: Throwable) {
+        val storedAction = action.getAndSet(null)
+        if (storedAction == null) {
+          // action is in progress; we must block until all its finally blocks are executed before returning
+          completionSemaphore.asCompletableFuture().join()
+        }
+        throw e
+      }
     }
   }
 }
-

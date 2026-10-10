@@ -5,6 +5,7 @@
  */
 package com.intellij.debugger.jdi;
 
+import com.intellij.debugger.JavaThreadFieldsResolver;
 import com.intellij.debugger.engine.DebugProcessImpl;
 import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
 import com.intellij.debugger.engine.DebuggerUtils;
@@ -20,6 +21,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.UserDataHolderBase;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.lang.JavaVersion;
 import com.jetbrains.jdi.ReferenceTypeImpl;
 import com.jetbrains.jdi.ThreadReferenceImpl;
 import com.sun.jdi.BooleanValue;
@@ -75,6 +77,7 @@ public class VirtualMachineProxyImpl extends UserDataHolderBase implements JdiTi
   private boolean myAllThreadsDirty = true;
   private List<ReferenceType> myAllClasses;
   private Map<ReferenceType, List<ReferenceType>> myNestedClassesCache = new HashMap<>();
+  private final JavaThreadFieldsResolver myThreadFieldsResolver = new JavaThreadFieldsResolver();
 
   private final boolean myVersionHigher_15;
   private final boolean myVersionHigher_14;
@@ -104,6 +107,11 @@ public class VirtualMachineProxyImpl extends UserDataHolderBase implements JdiTi
 
   public ClassesByNameProvider getClassesByNameProvider() {
     return this::classesByName;
+  }
+
+  @ApiStatus.Internal
+  public @NotNull JavaThreadFieldsResolver getThreadFieldsResolver() {
+    return myThreadFieldsResolver;
   }
 
   @Override
@@ -480,6 +488,10 @@ public class VirtualMachineProxyImpl extends UserDataHolderBase implements JdiTi
 
   public String version() {
     return myVirtualMachine.version();
+  }
+
+  public JavaVersion javaVersion() {
+    return JavaVersion.parse(myVirtualMachine.version());
   }
 
   public String name() {

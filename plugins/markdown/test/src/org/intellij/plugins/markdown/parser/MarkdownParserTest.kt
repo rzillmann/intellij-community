@@ -31,6 +31,10 @@ class MarkdownParserTest: MarkdownParsingTestCase("parser") {
 
   fun testCodeBlock() = doTest(true)
 
+  fun testCodeSpan() = doTest(true)
+
+  fun testHighlight() = doTest(true)
+
   fun testComment() = doTest(true)
 
   fun testComplex() = doTest(true)
@@ -49,4 +53,13 @@ class MarkdownParserTest: MarkdownParsingTestCase("parser") {
 
   @TestFor(issues = ["IDEA-308695"])
   fun testTableWithEmptyCellsAndTrailingWhitespace() = doTest(true)
+
+  /**
+   * A link label is part of a full reference link only when it immediately follows the link text,
+   * so bracketed text separated by whitespace stays a pair of shortcut reference links.
+   */
+  fun testReferenceLinkLabelSeparatedFromLinkText() = doTest(true)
+
+  @TestFor(issues = ["IJPL-172056"])
+  fun testLinkDestinationWithUnderscore() = doTest(true)
 }

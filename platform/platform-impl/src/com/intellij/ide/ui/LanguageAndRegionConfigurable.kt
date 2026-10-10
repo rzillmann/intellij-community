@@ -8,7 +8,7 @@ import com.intellij.ide.IdeBundle
 import com.intellij.ide.Region
 import com.intellij.ide.RegionSettings
 import com.intellij.ide.RegionSettings.RegionSettingsListener
-import com.intellij.ide.plugins.DynamicPlugins
+import com.intellij.ide.RegionSettingsService
 import com.intellij.ide.plugins.PluginManagerConfigurable
 import com.intellij.ide.ui.localization.statistics.EventSource
 import com.intellij.ide.ui.localization.statistics.LocalizationActionsStatistics
@@ -16,6 +16,7 @@ import com.intellij.l10n.LocalizationListener
 import com.intellij.l10n.LocalizationStateService
 import com.intellij.l10n.LocalizationUtil
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.PluginDescriptor
@@ -37,6 +38,9 @@ import com.intellij.ui.dsl.listCellRenderer.listCellRenderer
 import com.intellij.util.application
 import com.intellij.util.messages.MessageBusConnection
 import com.intellij.util.ui.RestartDialog
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus.Internal
 import java.net.URL
 import java.util.Locale
@@ -44,10 +48,6 @@ import javax.swing.JComponent
 import javax.swing.ListCellRenderer
 import javax.swing.event.HyperlinkEvent
 import javax.swing.event.PopupMenuEvent
-
-/**
- * @author Alexander Lobas
- */
 
 @Internal
 object LanguageAndRegionUi {
@@ -136,14 +136,15 @@ object LanguageAndRegionUi {
     panel.row(IdeBundle.message("combobox.region")) {
       val helpUrl = HelpManagerImpl.getHelpUrl("region-settings")
 
-      val model = CollectionComboBoxModel(Region.entries.sortedBy { it.displayOrdinal }.toMutableList(), RegionSettings.getRegion())
+      var appliedRegion = getCurrentRegionInSettings()
+      val model = CollectionComboBoxModel(Region.entries.sortedBy { it.displayOrdinal }.toMutableList(), appliedRegion)
       val regionBox = comboBox(model).accessibleName(IdeBundle.message("combobox.region")).widthGroup(comboGroup)
 
       if (propertyGraph != null && connection != null) {
-        val property = propertyGraph.lazyProperty { RegionSettings.getRegion() }
+        val property = propertyGraph.lazyProperty { getCurrentRegionInSettings() }
 
         property.afterChange(parentDisposable) {
-          if (it == RegionSettings.getRegion()) {
+          if (it == getCurrentRegionInSettings()) {
             return@afterChange
           }
 
@@ -154,7 +155,7 @@ object LanguageAndRegionUi {
         regionBox.bindItem(property)
 
         connection.subscribe(RegionSettingsListener.UPDATE_TOPIC, RegionSettingsListener {
-          model.selectedItem = RegionSettings.getRegion()
+          model.selectedItem = getCurrentRegionInSettings()
         })
 
         regionBox.gap(RightGap.SMALL)
@@ -162,7 +163,10 @@ object LanguageAndRegionUi {
                                                     IdeBundle.message("combobox.region.hint.link"), URL(helpUrl)))
       }
       else {
-        regionBox.bindItem({ RegionSettings.getRegion() }, { RegionSettings.setRegion(it ?: Region.NOT_SET) })
+        regionBox.bindItem({ appliedRegion }, {
+          appliedRegion = it ?: Region.NOT_SET
+          RegionSettings.setRegion(appliedRegion)
+        })
 
         regionBox.comment(IdeBundle.message("combobox.region.comment", helpUrl))
 
@@ -207,8 +211,10 @@ object LanguageAndRegionUi {
     }
   }
 
-  fun showRestartDialog(runAlways: Boolean = true) {
-    DynamicPlugins.runAfter(runAlways) {
+  fun showRestartDialog() {
+    @OptIn(DelicateCoroutinesApi::class)
+    GlobalScope.launch {
+      readAction { } /** wait until a potential dynamic plugin reconfiguration completes [com.intellij.ide.plugins.LocalizationPluginListener] */
       application.invokeLater {
         application.service<RestartDialog>().showRestartRequired()
       }
@@ -229,7 +235,7 @@ object LanguageAndRegionUi {
 
     if (settings == null) {
       ShowSettingsUtil.getInstance().showSettingsDialog(ProjectManager.getInstance().defaultProject, PluginManagerConfigurable::class.java) {
-        it.enableSearch(tag)
+        it.navigateToMarketplace(tag)
       }
     }
     else {
@@ -240,14 +246,19 @@ object LanguageAndRegionUi {
   internal val ITEM_MORE_LANGUAGES = Locale("more languages")
 }
 
+private fun getCurrentRegionInSettings(): Region {
+  return RegionSettingsService.getInstance().getCurrentRegionIfKnown() ?: Region.NOT_SET
+}
+
 internal class LanguageAndRegionConfigurable :
   BoundSearchableConfigurable(IdeBundle.message("title.language.and.region"), "language-region-settings", "preferences.language.and.region") {
   private lateinit var initSelectionLanguage: Locale
   private lateinit var initSelectionRegion: Region
   private val eventSource: EventSource = EventSource.SETTINGS
+
   override fun createPanel(): DialogPanel {
     initSelectionLanguage = LocalizationUtil.getLocale(true)
-    initSelectionRegion = RegionSettings.getRegion()
+    initSelectionRegion = getCurrentRegionInSettings()
 
     return panel {
       LanguageAndRegionUi.createContent(this, null, disposable!!, null, eventSource)
@@ -256,8 +267,9 @@ internal class LanguageAndRegionConfigurable :
 
   override fun apply() {
     super.apply()
+
     val selectedLocale = LocalizationUtil.getLocale(true)
-    val selectedRegion = RegionSettings.getRegion()
+    val selectedRegion = getCurrentRegionInSettings()
     if (initSelectionLanguage.toLanguageTag() != selectedLocale.toLanguageTag() ||
         initSelectionRegion != selectedRegion) {
       LocalizationActionsStatistics.settingsUpdated(selectedLocale, initSelectionLanguage, selectedRegion, initSelectionRegion, eventSource)

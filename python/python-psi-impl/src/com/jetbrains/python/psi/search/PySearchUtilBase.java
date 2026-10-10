@@ -1,25 +1,17 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.search;
 
-import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.projectRoots.Sdk;
-import com.intellij.openapi.roots.OrderRootType;
-import com.intellij.openapi.roots.ProjectRootManager;
-import com.intellij.openapi.util.SystemInfo;
-import com.intellij.openapi.util.io.FileUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.ProjectScope;
-import com.intellij.util.containers.ContainerUtil;
-import com.jetbrains.python.PyNames;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
+import com.intellij.python.sdk.backend.PythonInterpreterKt;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.File;
 import java.util.Objects;
 
 public class PySearchUtilBase {
@@ -39,7 +31,7 @@ public class PySearchUtilBase {
    * @see PySearchScopeBuilder
    */
   public static @NotNull GlobalSearchScope defaultSuggestionScope(@NotNull PsiElement anchor) {
-    return PySearchScopeBuilder.forPythonSdkOf(anchor)
+    return PySearchScopeBuilder.forModuleOf(anchor)
       .excludeStandardLibraryTests()
       .excludeThirdPartyPackageTests()
       .excludeThirdPartyPackageBundledDependencies()
@@ -60,69 +52,13 @@ public class PySearchUtilBase {
 
   public static @NotNull GlobalSearchScope excludeSdkTestScope(@NotNull GlobalSearchScope scope) {
     Project project = Objects.requireNonNull(scope.getProject());
-    Sdk sdk = ProjectRootManager.getInstance(project).getProjectSdk();
     // TODO cache the scope in project userdata (update when SDK paths change or different project SDK is selected)
-    if (sdk != null && PythonSdkUtil.isPythonSdk(sdk)) {
-      return scope.intersectWith(PySearchScopeBuilder.forPythonSdk(project, sdk)
-                                   .excludeStandardLibraryTests()
-                                   .build());
-    }
-    return scope;
+    return scope.intersectWith(PySearchScopeBuilder.forProject(project)
+                                 .excludeStandardLibraryTests()
+                                 .build());
   }
 
   public static @Nullable VirtualFile findLibDir(@NotNull Sdk sdk) {
-    return findLibDir(ReadAction.compute(() -> sdk.getRootProvider().getFiles(OrderRootType.CLASSES)));
-  }
-
-  public static VirtualFile findVirtualEnvLibDir(@NotNull Sdk sdk) {
-    VirtualFile[] classVFiles = ReadAction.compute(() -> sdk.getRootProvider().getFiles(OrderRootType.CLASSES));
-    String homePath = sdk.getHomePath();
-    if (homePath != null) {
-      File root = PythonSdkUtil.getVirtualEnvRoot(homePath);
-      if (root != null) {
-        File libRoot = new File(root, "lib");
-        File[] versionRoots = libRoot.listFiles();
-        if (versionRoots != null && !SystemInfo.isWindows) {
-          final File versionRoot = ContainerUtil.find(versionRoots, file -> file.isDirectory() && file.getName().startsWith("python"));
-          if (versionRoot != null) {
-            libRoot = versionRoot;
-          }
-        }
-        // Empty in case of a temporary empty SDK created to install package management
-        if (classVFiles.length == 0) {
-          return LocalFileSystem.getInstance().findFileByIoFile(libRoot);
-        }
-
-        final String libRootPath = libRoot.getPath();
-        for (VirtualFile file : classVFiles) {
-          if (FileUtil.pathsEqual(file.getPath(), libRootPath)) {
-            return file;
-          }
-          // venv module doesn't add virtualenv's lib/pythonX.Y directory itself in sys.path
-          final VirtualFile parent = file.getParent();
-          if (PyNames.SITE_PACKAGES.equals(file.getName()) && FileUtil.pathsEqual(parent.getPath(), libRootPath)) {
-            return parent;
-          }
-        }
-      }
-    }
-    return null;
-  }
-
-  private static @Nullable VirtualFile findLibDir(VirtualFile[] files) {
-    for (VirtualFile file : files) {
-      if (!file.isValid()) {
-        continue;
-      }
-      if ((file.findChild("__future__.py") != null || file.findChild("__future__.pyc") != null) &&
-          file.findChild("xml") != null && file.findChild("email") != null) {
-        return file;
-      }
-      // Mock SDK does not have aforementioned modules
-      if (ApplicationManager.getApplication().isUnitTestMode() && file.getName().equals("Lib")) {
-        return file;
-      }
-    }
-    return null;
+    return PythonInterpreterExtKt.stdlibLibDirectory(PythonInterpreterKt.pythonInterpreter(sdk, false));
   }
 }

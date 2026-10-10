@@ -2,9 +2,11 @@
 package com.intellij.platform.debugger.impl.frontend
 
 import com.intellij.ide.rpc.DocumentPatchVersion
+import com.intellij.ide.rpc.patchVersion
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.project.Project
-import com.intellij.platform.debugger.impl.rpc.patchVersion
+import com.intellij.openapi.vfs.ContentPreloadable
+import com.intellij.openapi.vfs.VirtualFile
 import fleet.rpc.client.durable
 import kotlinx.coroutines.CoroutineScope
 
@@ -16,9 +18,21 @@ internal suspend fun <T> retryUntilVersionMatch(project: Project, document: Docu
   }
 }
 
-internal suspend fun durableWithStateReset(block: suspend CoroutineScope.() -> Unit, stateReset: () -> Unit) = try {
-  durable(body = block)
+internal suspend fun durableWithStateReset(block: suspend CoroutineScope.() -> Unit, stateReset: () -> Unit) = durable {
+  try {
+    block()
+  }
+  finally {
+    stateReset()
+  }
 }
-finally {
-  stateReset()
+
+/**
+ * Call this function to ensure the file content is loaded, so the further operations can be performed without a blocking RPC request.
+ *
+ * In remdev, [com.intellij.openapi.fileEditor.FileDocumentManager.getDocument] makes blocking request to load the file content.
+ * However, it is called inside read action, which makes this a potential slow-op.
+ */
+internal suspend fun VirtualFile.ensureContentLoaded() {
+  (this as? ContentPreloadable)?.preloadContent()
 }

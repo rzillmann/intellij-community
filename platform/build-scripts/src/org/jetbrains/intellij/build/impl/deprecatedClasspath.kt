@@ -1,16 +1,15 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.intellij.build.impl
 
 import com.intellij.openapi.util.JDOMUtil
-import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.intellij.platform.buildScripts.concurrency.taskScope
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.MAVEN_REPO
 import org.jetbrains.intellij.build.PLUGIN_XML_RELATIVE_PATH
 import org.jetbrains.intellij.build.classPath.DescriptorSearchScope
-import org.jetbrains.intellij.build.classPath.PluginBuildDescriptor
+import org.jetbrains.intellij.build.classPath.PluginBuildResult
 import org.jetbrains.intellij.build.classPath.XIncludeElementResolverImpl
+import org.jetbrains.intellij.build.classPath.descriptorResolveContext
 import org.jetbrains.intellij.build.classPath.resolveIncludes
 import org.jetbrains.intellij.build.getUnprocessedPluginXmlContent
 import org.jetbrains.intellij.build.impl.projectStructureMapping.CustomAssetEntry
@@ -22,12 +21,13 @@ import java.nio.file.Path
 import kotlin.io.path.invariantSeparatorsPathString
 
 @Deprecated("Do not use it")
-suspend fun createIdeClassPath(platformLayout: PlatformLayout, context: BuildContext): Collection<String> {
+fun createIdeClassPath(platformLayout: PlatformLayout, context: BuildContext): Collection<String> {
   val contentReport = generateProjectStructureMapping(platformLayout = platformLayout, context = context)
-  val pluginLayouts = context.productProperties.productLayout.pluginLayouts
+  val pluginLayouts = context.productProperties.productLayout.pluginLayouts.value
   val classPath = LinkedHashSet<Path>()
 
   val libDir = context.paths.distAllDir.resolve("lib")
+  val outputProvider = context.outputProvider
   for (entry in contentReport.first) {
     if (entry !is ModuleOutputEntry || !ModuleIncludeReasons.isProductModule(entry.reason)) {
       val relativePath = libDir.relativize(entry.path)
@@ -42,7 +42,7 @@ suspend fun createIdeClassPath(platformLayout: PlatformLayout, context: BuildCon
 
     when (entry) {
       is ModuleOutputEntry -> {
-        classPath.addAll(context.outputProvider.getModuleOutputRoots(context.findRequiredModule(entry.owner.moduleName)))
+        classPath.addAll(outputProvider.getModuleOutputRoots(outputProvider.findRequiredModule(entry.owner.moduleName)))
       }
       is LibraryFileEntry -> classPath.add(entry.libraryFile!!)
       else -> throw UnsupportedOperationException("Entry $entry is not supported")
@@ -58,12 +58,12 @@ suspend fun createIdeClassPath(platformLayout: PlatformLayout, context: BuildCon
       continue
     }
 
-    val outputProvider = context.outputProvider
+    val outputProvider = outputProvider
     when (entry) {
       is ModuleOutputEntry -> {
-        classPath.addAll(outputProvider.getModuleOutputRoots(context.findRequiredModule(entry.owner.moduleName)))
+        classPath.addAll(outputProvider.getModuleOutputRoots(outputProvider.findRequiredModule(entry.owner.moduleName)))
         for (classpathPluginEntry in pluginLayouts.firstOrNull { it.mainModule == entry.owner.moduleName }?.scrambleClasspathPlugins ?: emptyList()) {
-          classPath.addAll(outputProvider.getModuleOutputRoots(context.findRequiredModule(classpathPluginEntry.pluginMainModuleName)))
+          classPath.addAll(outputProvider.getModuleOutputRoots(outputProvider.findRequiredModule(classpathPluginEntry.pluginMainModuleName)))
         }
       }
       is LibraryFileEntry -> classPath.add(entry.libraryFile!!)
@@ -91,38 +91,39 @@ private fun sortEntries(unsorted: Collection<DistributionFileEntry>): List<Distr
 // also, put libraries from Maven repo ahead of others, for them to not depend on the lexicographical order of Maven repo and source path
 private fun isFromLocalMavenRepo(path: Path) = path.startsWith(MAVEN_REPO)
 
-private suspend fun generateProjectStructureMapping(
+private fun generateProjectStructureMapping(
   platformLayout: PlatformLayout,
   context: BuildContext,
-): Pair<List<DistributionFileEntry>, List<PluginBuildDescriptor>> = coroutineScope {
+): Pair<List<DistributionFileEntry>, List<PluginBuildResult>> = taskScope {
   val moduleOutputPatcher = ModuleOutputPatcher()
-  val libDirLayout = async(CoroutineName("layout platform distribution")) {
-    sortEntries(JarPackager.pack(
-      includedModules = platformLayout.includedModules,
-      outputDir = context.paths.distAllDir.resolve(LIB_DIRECTORY),
-      isRootDir = true,
-      layout = platformLayout,
-      platformLayout = platformLayout,
-      moduleOutputPatcher = moduleOutputPatcher,
-      searchableOptionSet = null,
-      dryRun = true,
-      descriptorCache = null,
-      context = context,
-    ))
+  val libDirLayout = fork("layout platform distribution") {
+    sortEntries(
+      JarPackager.pack(
+        includedModules = platformLayout.includedModules,
+        outputDir = context.paths.distAllDir.resolve(LIB_DIRECTORY),
+        layout = platformLayout,
+        platformLayout = platformLayout,
+        moduleOutputPatcher = moduleOutputPatcher,
+        searchableOptionSet = null,
+        dryRun = true,
+        descriptorCache = null,
+        context = context,
+      )
+    )
   }
 
   val descriptorCacheContainer = DescriptorCacheContainer()
   val platformDescriptorCache = descriptorCacheContainer.forPlatform(platformLayout)
 
   val allPlugins = getPluginLayoutsByJpsModuleNames(modules = context.getBundledPluginModules(), productLayout = context.productProperties.productLayout)
-  val entries = mutableListOf<PluginBuildDescriptor>()
+  val entries = mutableListOf<PluginBuildResult>()
   for (pluginLayout in allPlugins) {
     if (!satisfiesBundlingRequirements(plugin = pluginLayout, osFamily = null, arch = null, context = context)) {
       continue
     }
 
     val targetDir = context.paths.distAllDir.resolve(PLUGINS_DIRECTORY).resolve(pluginLayout.directoryName)
-    val pluginModule = context.findRequiredModule(pluginLayout.mainModule)
+    val pluginModule = context.outputProvider.findRequiredModule(pluginLayout.mainModule)
     val descriptorContent = pluginLayout.rawPluginXmlPatcher(getUnprocessedPluginXmlContent(pluginModule, context.outputProvider).decodeToString(), context)
     val element = JDOMUtil.load(descriptorContent)
 
@@ -133,11 +134,11 @@ private suspend fun generateProjectStructureMapping(
         DescriptorSearchScope(pluginLayout.includedModules.mapTo(LinkedHashSet()) { it.moduleName }, pluginDescriptorCache),
         DescriptorSearchScope(platformLayout.includedModules.mapTo(LinkedHashSet()) { it.moduleName }, platformDescriptorCache),
       ),
-      context = context
+      context = descriptorResolveContext(context),
     )
     resolveIncludes(element = element, elementResolver = xIncludeResolver)
 
-    filterAndProcessContentModules(rootElement = element, pluginMainModuleName = pluginLayout.mainModule, context = context) { _, _, _ ->
+    filterAndProcessContentModules(rootElement = element, pluginMainModuleName = pluginLayout.mainModule, context = context) { _, _, _, _ ->
       // no need to embed modules
     }
 
@@ -147,7 +148,6 @@ private suspend fun generateProjectStructureMapping(
     val pluginEntries = JarPackager.pack(
       includedModules = pluginLayout.includedModules,
       outputDir = outputDir,
-      isRootDir = false,
       layout = pluginLayout,
       platformLayout = platformLayout,
       moduleOutputPatcher = moduleOutputPatcher,
@@ -156,7 +156,7 @@ private suspend fun generateProjectStructureMapping(
       descriptorCache = pluginDescriptorCache,
       context = context,
     )
-    entries.add(PluginBuildDescriptor(dir = targetDir, os = null, arch = null, layout = pluginLayout, distribution = pluginEntries))
+    entries.add(PluginBuildResult(mainModule = pluginLayout.mainModule, dir = targetDir, os = null, arch = null, distribution = pluginEntries))
   }
-  libDirLayout.await() to entries
+  join { libDirLayout.get() to entries }
 }

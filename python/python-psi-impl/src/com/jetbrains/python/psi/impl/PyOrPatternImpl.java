@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl;
 
 import com.intellij.lang.ASTNode;
@@ -22,7 +23,7 @@ public class PyOrPatternImpl extends PyElementImpl implements PyOrPattern {
 
   @Override
   public @Nullable PyType getType(@NotNull TypeEvalContext context, TypeEvalContext.@NotNull Key key) {
-    return PyUnionType.union(ContainerUtil.map(getAlternatives(), it -> context.getType(it)));
+    return PyUnionType.unionOrUnknown(ContainerUtil.map(getAlternatives(), it -> context.getType(it)));
   }
 
   @Override

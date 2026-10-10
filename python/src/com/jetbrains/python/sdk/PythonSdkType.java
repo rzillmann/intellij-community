@@ -1,22 +1,19 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk;
 
 import com.intellij.execution.configurations.GeneralCommandLine;
-import com.intellij.execution.target.TargetEnvironmentConfiguration;
 import com.intellij.ide.DataManager;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationListener;
 import com.intellij.notification.NotificationType;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileChooser.FileChooserDescriptor;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.projectRoots.AdditionalDataConfigurable;
-import com.intellij.openapi.projectRoots.ProjectJdkTable;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.projectRoots.SdkAdditionalData;
 import com.intellij.openapi.projectRoots.SdkModel;
@@ -29,10 +26,18 @@ import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.JarFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.platform.eel.EelDescriptor;
+import com.intellij.platform.eel.provider.EelPathDescriptorKt;
+import com.intellij.platform.eel.provider.EelProviderProjectUtilKt;
+import com.intellij.platform.eel.provider.LocalEelDescriptor;
 import com.intellij.platform.ide.progress.ModalTaskOwner;
 import com.intellij.platform.ide.progress.TaskCancellation;
+import com.intellij.python.sdk.backend.PythonBinaryExtKt;
+import com.intellij.python.sdk.backend.PythonInterpreter;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import com.intellij.reference.SoftReference;
 import com.intellij.remote.ExceptionFix;
+import com.intellij.remote.RemoteSdkException;
 import com.intellij.util.ExceptionUtil;
 import com.intellij.util.PlatformUtils;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
@@ -44,8 +49,8 @@ import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.sdk.add.PyAddSdkDialog;
 import com.jetbrains.python.sdk.flavors.CPythonSdkFlavor;
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor;
+import com.jetbrains.python.sdk.impl.SdkInternalUtilKt;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
-import com.jetbrains.python.target.PyDetectedSdkAdditionalData;
 import com.jetbrains.python.target.PyInterpreterVersionUtil;
 import com.jetbrains.python.target.PyTargetAwareAdditionalData;
 import com.jetbrains.python.venvReader.VirtualEnvReaderKt;
@@ -59,12 +64,12 @@ import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import javax.swing.Icon;
 import javax.swing.JComponent;
 import java.awt.Component;
-import java.io.File;
 import java.lang.ref.WeakReference;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -78,8 +83,8 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-import static com.intellij.execution.target.TargetBasedSdks.loadTargetConfiguration;
 import static com.intellij.platform.ide.progress.TasksKt.runWithModalProgressBlocking;
+import static com.jetbrains.python.sdk.SdkEelSupportKt.getEelNativeMode;
 import static com.jetbrains.python.statistics.PythonSDKUpdaterIdsHolder.REFRESH_SKELETONS_FOR_REMOTE_INTERPRETER_FAILED;
 
 /**
@@ -117,18 +122,27 @@ public final class PythonSdkType extends SdkType {
   }
 
   @Override
-  public @NonNls @Nullable String suggestHomePath() {
-    return null;
+  @ApiStatus.Internal
+  public @Nullable String suggestHomePath(@NotNull Path path) {
+    return getHomePaths(EelPathDescriptorKt.getEelDescriptor(path)).stream().findFirst().orElse(null);
   }
 
   @Override
-  public @NotNull Collection<String> suggestHomePaths() {
-    final Sdk[] existingSdks = ReadAction.compute(() -> ProjectJdkTable.getInstance().getAllJdks());
-    final List<PyDetectedSdk> sdks = PySdkExtKt.detectSystemWideSdks(null, Arrays.asList(existingSdks));
-    //return all detected items after PY-41218 is fixed
-    final PyDetectedSdk latest = StreamEx.of(sdks).findFirst().orElse(null);
+  @ApiStatus.Internal
+  public @Unmodifiable @NotNull Collection<String> suggestHomePaths(@Nullable Project project) {
+    EelDescriptor eelDescriptor = null;
+    if (project != null) {
+      eelDescriptor = EelProviderProjectUtilKt.getEelDescriptor(project);
+    }
+    return getHomePaths(eelDescriptor);
+  }
+
+  private static @NotNull Collection<@NotNull String> getHomePaths(@Nullable EelDescriptor eelDescriptor) {
+    final String latest =
+      StreamEx.of(SdkInternalUtilKt.getBasePythonsPaths(eelDescriptor != null ? eelDescriptor : LocalEelDescriptor.INSTANCE)).findFirst()
+        .orElse(null);
     if (latest != null) {
-      return Collections.singleton(latest.getHomePath());
+      return Collections.singleton(latest);
     }
     return Collections.emptyList();
   }
@@ -136,7 +150,7 @@ public final class PythonSdkType extends SdkType {
   /**
    * This function doesn't support remote SDKs.
    *
-   * @deprecated Use {@link PySdkExtKt#getSdkSeemsValid(Sdk)}
+   * @deprecated Use {@link PythonInterpreterExtKt#getPythonInfo(PythonInterpreter)}
    */
   @Override
   @Deprecated
@@ -177,7 +191,8 @@ public final class PythonSdkType extends SdkType {
         if (files.length != 0) {
           VirtualFile file = files[0];
 
-          record ValidationResult(boolean isValid, boolean isDirectory) {}
+          record ValidationResult(boolean isValid, boolean isDirectory) {
+          }
 
           ValidationResult result = runWithModalProgressBlocking(
             ModalTaskOwner.guess(), PyBundle.message("modal.progress.title.path.validation"), TaskCancellation.cancellable(),
@@ -210,8 +225,11 @@ public final class PythonSdkType extends SdkType {
       @Override
       public boolean isFileSelectable(@Nullable VirtualFile file) {
         if (file == null) return false;
-        Path pythonPath = VirtualEnvReaderKt.VirtualEnvReader().findPythonInPythonRoot(file.toNioPath());
-        return pythonPath != null;
+        // A regular file may be a Python binary or a wrapper script (e.g. a .bat/.sh launching Python), so allow
+        // selecting any file and let validateSelectedFiles() reject the invalid ones (PY-89236). A directory is
+        // selectable only when it contains a Python binary (the folder-selection feature from PY-86247).
+        if (!file.isDirectory()) return true;
+        return VirtualEnvReaderKt.VirtualEnvReader().findPythonInPythonRoot(file.toNioPath()) != null;
       }
     }
       .withTitle(PyBundle.message("sdk.select.path"))
@@ -268,8 +286,22 @@ public final class PythonSdkType extends SdkType {
    */
   public static void patchEnvironmentVariablesForVirtualenv(@NotNull Map<String, String> environment,
                                                             @NotNull Sdk sdk) {
-    final Map<String, String> virtualEnv = PySdkUtil.activateVirtualEnv(sdk);
-    if (!virtualEnv.isEmpty()) {
+    applyActivationEnvironment(environment, SdkExtKt.activationEnvironmentBlocking(sdk).getSuccessOrNull());
+  }
+
+  /**
+   * Merges an activation environment that the caller already read into {@code environment}.
+   * <p>
+   * Use this method when the caller runs on the EDT and cannot call {@code SdkExtKt.activationEnvironmentBlocking},
+   * which needs a background thread.
+   *
+   * @param environment the environment to patch
+   * @param virtualEnv  the activation environment, or {@code null} when the read failed
+   */
+  @ApiStatus.Internal
+  public static void applyActivationEnvironment(@NotNull Map<String, String> environment,
+                                                @Nullable Map<String, String> virtualEnv) {
+    if (virtualEnv != null && !virtualEnv.isEmpty()) {
       for (Map.Entry<String, String> entry : virtualEnv.entrySet()) {
         final String key = entry.getKey();
         final String value = entry.getValue();
@@ -288,23 +320,24 @@ public final class PythonSdkType extends SdkType {
 
   @Override
   public @NotNull String suggestSdkName(final @Nullable String currentSdkName, final @NotNull String sdkHome) {
-    final String name = StringUtil.notNullize(suggestBaseSdkName(sdkHome), "Unknown");
-    final File virtualEnvRoot = PythonSdkUtil.getVirtualEnvRoot(sdkHome);
-    if (virtualEnvRoot != null) {
-      final String path = FileUtil.getLocationRelativeToUserHome(virtualEnvRoot.getAbsolutePath());
-      return name + " " + path;
+    if (isPreTargetSdkHomePath(sdkHome)) {
+      return sdkHome;
     }
-    else {
-      return name;
+    Path pythonBinary;
+    try {
+      pythonBinary = Path.of(sdkHome);
     }
-  }
-
-  @RequiresBackgroundThread(generateAssertion = false) //because of process output
-  @ApiStatus.Internal
-  public static @Nullable String suggestBaseSdkName(@NotNull String sdkHome) {
-    final PythonSdkFlavor flavor = PythonSdkFlavor.getFlavor(sdkHome);
-    if (flavor == null) return null;
-    return flavor.getName() + " " + flavor.getLanguageLevel(sdkHome);
+    catch (InvalidPathException e) {
+      LOG.warn("Invalid SDK home path: " + sdkHome, e);
+      return sdkHome;
+    }
+    var pythonEnvironment = PythonBinaryExtKt.detectPythonEnvironment(pythonBinary).getSuccessOrNull();
+    if (pythonEnvironment == null) {
+      return FileUtil.getLocationRelativeToUserHome(pythonBinary.toAbsolutePath().toString(), false);
+    }
+    var home = pythonEnvironment.getPythonHomePath();
+    var path = home != null ? home : pythonBinary;
+    return FileUtil.getLocationRelativeToUserHome(path.toAbsolutePath().toString(), false);
   }
 
   @Override
@@ -326,23 +359,13 @@ public final class PythonSdkType extends SdkType {
 
     if (homePath != null) {
 
-      if (additional.getAttributeBooleanValue(PyDetectedSdkAdditionalData.PY_DETECTED_SDK_MARKER)) {
-        PyDetectedSdkAdditionalData data = new PyDetectedSdkAdditionalData(null, null);
-        data.load(additional);
-        TargetEnvironmentConfiguration targetEnvironmentConfiguration = loadTargetConfiguration(additional);
-        if (targetEnvironmentConfiguration != null) {
-          data.setTargetEnvironmentConfiguration(targetEnvironmentConfiguration);
-        }
-        return data;
-      }
-
       var targetAdditionalData = PyTargetAwareAdditionalData.loadTargetAwareData(currentSdk, additional);
       if (targetAdditionalData != null) {
         return targetAdditionalData;
       }
-      else if (isCustomPythonSdkHomePath(homePath)) {
+      else if (isPreTargetSdkHomePath(homePath)) {
         LOG.warn("Pretarget SDK skipped " + homePath);
-        return PyInvalidSdk.INSTANCE;
+        return new PyInvalidSdk();
       }
     }
 
@@ -367,6 +390,16 @@ public final class PythonSdkType extends SdkType {
   @ApiStatus.Internal
   public static boolean isCustomPythonSdkHomePath(@NotNull String homePath) {
     return CustomSdkHomePattern.isCustomPythonSdkHomePath(homePath);
+  }
+
+  /**
+   * Returns whether {@code homePath} belongs to an SDK from before the targets API (`docker://...`, `sftp://...`), which is not supported.
+   * In the eel native mode a UNC path (`\\wsl$\...`) is a valid path on an eel, so only a path with a scheme is such an SDK.
+   */
+  private static boolean isPreTargetSdkHomePath(@NotNull String homePath) {
+    return getEelNativeMode()
+           ? CustomSdkHomePattern.isSchemePythonSdkHomePath(homePath)
+           : CustomSdkHomePattern.isCustomPythonSdkHomePath(homePath);
   }
 
   @Override
@@ -458,20 +491,26 @@ public final class PythonSdkType extends SdkType {
     return path;
   }
 
+  /**
+   * @deprecated use {@link PythonInterpreterExtKt#getPythonInfo(PythonInterpreter)}
+   * or {@link com.intellij.python.community.execService.python.ApiKt#validatePythonAndGetInfo(Path, Continuation)}
+   */
+  @Deprecated(forRemoval = true)
   @Override
   public String getVersionString(@NotNull Sdk sdk) {
     SdkAdditionalData sdkAdditionalData = sdk.getSdkAdditionalData();
     if (sdkAdditionalData instanceof PyTargetAwareAdditionalData) {
       // TODO [targets] Cache version as for `PyRemoteSdkAdditionalDataBase`
-      String versionString;
       try {
-        versionString =
-          PyInterpreterVersionUtil.getInterpreterVersionForJava((PyTargetAwareAdditionalData)sdkAdditionalData).toPythonVersion();
+        return PyInterpreterVersionUtil.getInterpreterVersionForJava((PyTargetAwareAdditionalData)sdkAdditionalData).toPythonVersion();
       }
-      catch (Exception e) {
-        versionString = "undefined";
+      catch (RemoteSdkException e) {
+        // Null, not a placeholder: an unreachable target says nothing about the interpreter on it, and the version
+        // recorded for it is persisted. "undefined" was written to jdk.table.xml and outlived the outage that caused
+        // it, leaving the interpreter with no readable version for good. See PythonSdkUpdater.updateSdkVersion.
+        LOG.info("Cannot read the version of " + sdk.getName(), e);
+        return null;
       }
-      return versionString;
     }
     else {
       if (ApplicationManager.getApplication().isUnitTestMode()) {
@@ -486,6 +525,11 @@ public final class PythonSdkType extends SdkType {
     }
   }
 
+  /**
+   * @deprecated use {@link PythonInterpreterExtKt#getPythonInfo(PythonInterpreter)}
+   * or {@link com.intellij.python.community.execService.python.ApiKt#validatePythonAndGetInfo(Path, Continuation)}
+   */
+  @Deprecated(forRemoval = true)
   @Override
   public @Nullable String getVersionString(final @NotNull String sdkHome) {
     // Paths like \\wsl and ssh:// can't be used here
@@ -508,12 +552,6 @@ public final class PythonSdkType extends SdkType {
     }
     VirtualFile homeDir = sdk.getHomeDirectory();
     return homeDir != null && homeDir.isValid();
-  }
-
-  @ApiStatus.Internal
-  public static boolean isRunAsRootViaSudo(@NotNull Sdk sdk) {
-    SdkAdditionalData data = sdk.getSdkAdditionalData();
-    return data instanceof PyTargetAwareAdditionalData pyTargetAwareAdditionalData && pyTargetAwareAdditionalData.isRunAsRootViaSudo();
   }
 
   @ApiStatus.Internal
@@ -547,7 +585,8 @@ public final class PythonSdkType extends SdkType {
   }
 
   /**
-   * @deprecated use {@link PySdkUtil#getLanguageLevelForSdk(Sdk)} instead
+   * @deprecated use {@link PythonInterpreterExtKt#getPythonInfo(PythonInterpreter)}
+   * or {@link com.intellij.python.community.execService.python.ApiKt#validatePythonAndGetInfo(Path, Continuation)}
    */
   @Deprecated(forRemoval = true)
   public static @NotNull LanguageLevel getLanguageLevelForSdk(@Nullable Sdk sdk) {

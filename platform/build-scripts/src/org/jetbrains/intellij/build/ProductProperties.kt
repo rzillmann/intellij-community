@@ -1,9 +1,12 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.intellij.build
 
-import com.intellij.platform.buildData.productInfo.CustomCommandLaunchData
+import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.buildData.productInfo.CustomProperty
-import com.intellij.platform.runtime.product.ProductMode
+import com.intellij.platform.buildScripts.licenses.COMMUNITY_LICENSES_LIST
+import com.intellij.platform.buildScripts.licenses.LibraryLicense
+import com.intellij.platform.buildScripts.licenses.SoftwareBillOfMaterials
+import com.intellij.platform.productMode.ProductMode
 import com.jetbrains.plugin.structure.base.plugin.PluginCreationFail
 import com.jetbrains.plugin.structure.base.plugin.PluginCreationResult
 import com.jetbrains.plugin.structure.base.plugin.PluginCreationSuccess
@@ -21,7 +24,9 @@ import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
 import org.jetbrains.intellij.build.productLayout.ProductModulesLayout
 import org.jetbrains.jps.model.JpsProject
 import org.jetbrains.jps.model.module.JpsModule
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.function.BiPredicate
 
@@ -40,21 +45,21 @@ abstract class ProductProperties {
   abstract val baseFileName: String
 
   /**
-   * Deprecated: specify product code in 'number' attribute in 'build' tag in *ApplicationInfo.xml file instead (see its schema for details);
+   * Deprecated: specify product code in 'number' attribute in 'build' tag in the `*ApplicationInfo.xml` file instead (see its schema for details);
    * if you need to get the product code in the build scripts, use [ApplicationInfoProperties.productCode] instead;
-   * if you need to override product code value from *ApplicationInfo.xml - [ProductProperties.customProductCode] can be used.
+   * if you need to override product code value from `*ApplicationInfo.xml` - [ProductProperties.customProductCode] can be used.
    */
   @Deprecated("see the doc")
   var productCode: String? = null
 
   /**
-   * This value overrides specified product code in 'number' attribute in 'build' tag in *ApplicationInfo.xml file.
+   * This value overrides specified product code in the 'number' attribute in the 'build' tag in the `*ApplicationInfo.xml` file.
    */
   open val customProductCode: String?
     get() = null
 
   /**
-   * Value of 'idea.platform.prefix' property. It's also used as a prefix for 'ApplicationInfo.xml' product descriptor.
+   * Value of the 'idea.platform.prefix' property. It's also used as a prefix for 'ApplicationInfo.xml' product descriptor.
    */
   var platformPrefix: String? = null
 
@@ -70,13 +75,18 @@ abstract class ProductProperties {
   var fastInstanceActivation: Boolean = true
 
   /**
-   * An entry point into application's Java code, usually `com.intellij.idea.Main`. 
+   * An entry point into application's Java code, usually `com.intellij.idea.Main`.
    * Use [BuildContext.ideMainClassName] if you need to access this value in the build scripts.
    */
   var mainClassName: String = "com.intellij.idea.Main"
 
   /**
-   * Path to a directory containing images which will be used in the product's distribution. This property can be used instead of providing paths to individual files in
+   * The name of a special argument that will trigger the launcher to capture its original stdout and provide it separately as a system property.
+   */
+  var stdioRedirectArg: String? = null
+
+  /**
+   * Path to a directory containing images which will be used in the product's distribution. This property should be used instead of providing paths to individual files in
    * [WindowsCustomizerBuilder], [MacCustomizerBuilder] and [LinuxCustomizerBuilder].
    *
    * The directory should contain the following files:
@@ -107,7 +117,7 @@ abstract class ProductProperties {
   var brandingResourcePaths: List<Path> = emptyList()
 
   /**
-   * Name of the command which runs IDE in 'offline inspections' mode
+   * Name of the command that runs IDE in 'offline inspections' mode
    * (as returned by `com.intellij.openapi.application.ApplicationStarter.getCommandName`).
    * This property will be also used to name .sh/.bat scripts which execute the command.
    */
@@ -119,27 +129,27 @@ abstract class ProductProperties {
   var useSplash: Boolean = false
 
   /**
-   * Class-loader that product application should use by default.
+   * Class-loader that a product application should use by default.
    * <p/>
-   * `com.intellij.util.lang.PathClassLoader` is used by default as
-   * it unifies class-loading logic of an application and allows to avoid double-loading of bootstrap classes.
+   * `com.intellij.util.lang.PathClassLoader` is used by default as it unifies class-loading logic of an application
+   * and allows to avoid double-loading of bootstrap classes.
    */
   var classLoader: String? = "com.intellij.util.lang.PathClassLoader"
 
   /**
-   * If `true`, the Class Data Sharing (CDS) feature will be enabled for the JVM and system.class.loader will be disabled.
+   * If `true`, the Class Data Sharing (CDS) feature will be enabled for the JVM and `system.class.loader` won't be set.
    *
    * When enabled, the JVM will generate a shared archive file for the application's classes on the first startup,
    * which can be reused in further launches.
    *
-   * The location of the cds file is $SYSTEM/$shortProductName$Version.jsa
+   * The location of the cds file is `$SYSTEM/$shortProductName$Version.jsa`
    */
   var enableCds: Boolean = false
 
   /**
    * Additional options to add to a `*.vmoptions` file for all operating systems.
    * A user might override these options.
-   * 
+   *
    * See also [additionalIdeJvmArguments].
    */
   var additionalVmOptions: PersistentList<String> = persistentListOf()
@@ -147,7 +157,7 @@ abstract class ProductProperties {
   /**
    * Additional options to append to the JVM command line by IDE launchers for all operating systems.
    * These options have the highest precedence and cannot be overridden by a user.
-   * 
+   *
    * See also [additionalVmOptions].
    */
   var additionalIdeJvmArguments: MutableList<String> = mutableListOf()
@@ -158,18 +168,11 @@ abstract class ProductProperties {
   var customJvmMemoryOptions: Map<String, String> = persistentMapOf()
 
   /**
-   * An identifier which will be used to form names for directories where configuration and caches will be stored, usually a product name
+   * An identifier that will be used to form names for directories where configuration and caches will be stored, usually a product name
    * without spaces with an added version ('IntelliJIdea2016.1' for IntelliJ IDEA 2016.1).
    */
-  open fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String {
-    return "${appInfo.fullProductName}${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
-  }
-
-  /**
-   * If `true`, Alt+Button1 shortcut will be removed from 'Quick Evaluate Expression' action and assigned to 'Add/Remove Caret' action
-   * (instead of Alt+Shift+Button1) in the default keymap.
-   */
-  var reassignAltClickToMultipleCarets: Boolean = false
+  open fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String =
+    "${appInfo.fullProductName}${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
 
   /**
    * Now a file containing information about third-party libraries is bundled and shown inside the IDE.
@@ -180,7 +183,7 @@ abstract class ProductProperties {
   /**
    * List of licenses information about all libraries that can be used in the product modules.
    */
-  var allLibraryLicenses: List<LibraryLicense> = CommunityLibraryLicenses.LICENSES_LIST
+  var allLibraryLicenses: List<LibraryLicense> = COMMUNITY_LICENSES_LIST
 
   /**
    * If `true`, the product's main JAR file will be scrambled using [ProprietaryBuildTools.scrambleTool].
@@ -188,11 +191,11 @@ abstract class ProductProperties {
   var scrambleMainJar: Boolean = false
 
   /**
-   * List of content modules from the core plugin which should be scrambled using [ProprietaryBuildTools.scrambleTool].
+   * List of content modules from the core plugin that should be scrambled using [ProprietaryBuildTools.scrambleTool].
    * Modules are mentioned here should be put to separate JARs (i.e., they aren't registered as 'embedded' and don't have the 'package' attribute).
    * If some modules are listed here, it's required [scrambleMainJar] to be set to `true`.
    */
-  var contentModulesToScramble: List<String> = emptyList()
+  var contentModulesToScramble: Set<String> = emptySet()
 
   /**
    * The list of classes to check for scrambling.
@@ -205,6 +208,12 @@ abstract class ProductProperties {
   var alternativeScrambleStubPath: Path? = null
 
   /**
+   * Extra ZKM script directives merged into this product's main scramble run at the
+   * `__SCRAMBLE-INCLUDE__` placeholder, independently of any bundled plugin's co-scramble include.
+   */
+  var additionalScrambleZkmScriptInclude: String? = null
+
+  /**
    * Describes which modules should be included in the product's platform and which plugins should be bundled with the product.
    */
   val productLayout: ProductModulesLayout = ProductModulesLayout()
@@ -214,16 +223,15 @@ abstract class ProductProperties {
    * For example, for IntelliJ IDEA it's `https://download.jetbrains.com/idea/`.
    * Note that it can be used only for published builds; there will be no resources for snapshot or nightly builds.
    * It's used by the build scripts for the following:
-   * * to inject URL of *.manifest file produced by [RepairUtilityBuilder][org.jetbrains.intellij.build.impl.support.RepairUtilityBuilder] and 
+   * * to inject URL of *.manifest file produced by [RepairUtilityBuilder][org.jetbrains.intellij.build.impl.support.RepairUtilityBuilder] and
    *   in `repair` executable;
-   * * to specify URL of distributions in [SoftwareBillOfMaterials] files.
+   * * to specify URL of distributions in [com.intellij.platform.buildScripts.licenses.SoftwareBillOfMaterials] files.
    */
   var baseDownloadUrl: String? = null
 
   /**
-   * See [SoftwareBillOfMaterials]
+   * See [com.intellij.platform.buildScripts.licenses.SoftwareBillOfMaterials]
    */
-  @Suppress("SpellCheckingInspection")
   val sbomOptions: SoftwareBillOfMaterials.Options = SoftwareBillOfMaterials.Options()
 
   /**
@@ -235,21 +243,21 @@ abstract class ProductProperties {
   var buildCrossPlatformDistribution: Boolean = false
 
   /**
-   * Specifies the main module of a frontend variant (JetBrains Client) which distribution should be embedded into the IDE's distribution. 
-   * If it's set to a non-null value and [BuildOptions.enableEmbeddedFrontend] is set to `true`, product-modules.xml from the 
-   * specified module is used to compute [FrontendModuleFilter]. 
+   * Specifies the main module of a frontend variant (JetBrains Client) which distribution should be embedded into the IDE's distribution.
+   * If it is set to a non-null value and [BuildOptions.enableEmbeddedFrontend] is set to `true`,
+   * `product-modules.xml` from the specified module is used to compute [FrontendModuleFilter].
    */
   @ApiStatus.Experimental
   var embeddedFrontendRootModule: String? = null
 
   /**
-   * Specifies a factory function which will be used to generate launchers for the embedded frontend variant (JetBrains Client). 
+   * Specifies a factory function which will be used to generate launchers for the embedded frontend variant (JetBrains Client).
    */
   @ApiStatus.Experimental
   var embeddedFrontendProperties: (() -> ProductProperties)? = null
 
   /**
-   * Set to the root product module (the one containing the "product-modules.xml" file) to enable using a module-based loader for the product. 
+   * Set to the root product module (the one containing the "product-modules.xml" file) to enable using a module-based loader for the product.
    * [BuildOptions.useModularLoader] will be used to determine whether the produced distribution will actually use this way.
    */
   @ApiStatus.Experimental
@@ -277,8 +285,7 @@ abstract class ProductProperties {
   var versionCheckerConfig: Map<String, String> = mapOf()
 
   /**
-   * Strings which are forbidden as a part of the resulting class file path. E.g.:
-   * "license"
+   * Strings that are forbidden as a part of the resulting class file path (e.g., "license").
    */
   var forbiddenClassFileSubPaths: PersistentList<String> = persistentListOf()
 
@@ -300,14 +307,24 @@ abstract class ProductProperties {
   var additionalDirectoriesWithLicenses: List<Path> = emptyList()
 
   /**
-   * Launcher commands customizer
+   * Whether the launch entry of `product-info.json` lists the custom commands: the embedded frontend, IJ Light, Qodana
+   * and the stdio MCP runner. A product that starts none of them sets it to `false`.
    */
-  var launcherCommandsCustomizer: ((List<CustomCommandLaunchData>, BuildContext) -> List<CustomCommandLaunchData>)? = null
+  var launcherCustomCommands: Boolean = true
 
   /**
    * Custom frontend module filter
    */
-  var frontendModuleFilter: (suspend (BuildContext) -> FrontendModuleFilter)? = null
+  var frontendModuleFilter: ((BuildContext) -> FrontendModuleFilter)? = null
+
+  /**
+   * Maps each native library name (as extracted by `getLibNameBySourceFile`) to its output folder name under `lib/`.
+   * The build extracts the native files of a library listed here to a folder instead of the jar.
+   * For a plugin jar, the folder is `plugins/<plugin directory>/lib/<folderName>/`, next to the jar.
+   * For a platform jar, the folder is `lib/<folderName>/` of the distribution root.
+   * Use the same string for key and value when no renaming is needed.
+   */
+  var presignedNativeLibs: Map<String, String> = emptyMap()
 
   /**
    * Base file name (without an extension) for product archives and installers (*.exe, *.tar.gz, *.dmg).
@@ -319,9 +336,7 @@ abstract class ProductProperties {
    *
    * See [getBaseArtifactName].
    */
-  fun getBaseArtifactName(context: BuildContext): String {
-    return getBaseArtifactName(context.applicationInfo, context.buildNumber)
-  }
+  fun getBaseArtifactName(context: BuildContext): String = getBaseArtifactName(context.applicationInfo, context.buildNumber)
 
   /**
    * @return an instance of the class containing properties specific for Windows distribution,
@@ -333,7 +348,7 @@ abstract class ProductProperties {
    * @return an instance of the class containing properties specific for Linux distribution,
    * or `null` if the product doesn't have Linux distribution.
    */
-  abstract fun createLinuxCustomizer(projectHome: String): LinuxDistributionCustomizer?
+  abstract fun createLinuxCustomizer(projectHome: Path): LinuxDistributionCustomizer?
 
   /**
    * @return an instance of the class containing properties specific for macOS distribution,
@@ -363,7 +378,14 @@ abstract class ProductProperties {
    */
   var modulesToCompileTests: PersistentList<String> = persistentListOf()
 
-  var runtimeDistribution: JetBrainsRuntimeDistribution = JetBrainsRuntimeDistribution.JCEF
+  var runtimeDistribution: JetBrainsRuntimeDistribution = JetBrainsRuntimeDistribution.VANILLA
+
+  /**
+   * Paths in the bundled runtime, relative to the runtime home, to exclude from the distributions of all operating systems.
+   * An entry that is absent in one OS runtime has no effect there.
+   * The exclusion applies at pack time. The shared runtime extract stays intact.
+   */
+  var excludedRuntimePaths: List<String> = emptyList()
 
   /**
    * A prefix for names of environment variables used by product distributions
@@ -375,7 +397,40 @@ abstract class ProductProperties {
   /**
    * Override this method to copy additional files to distributions of all operating systems.
    */
-  open suspend fun copyAdditionalFiles(targetDir: Path, context: BuildContext) { }
+  open fun copyAdditionalFiles(targetDir: Path, context: BuildContext) { }
+
+  /**
+   * Registers product-specific runtime files for complete dev builds and production packaging.
+   *
+   * The files a downloaded dependency contributes are not registered here. They are declared on the platform layout with
+   * [PlatformLayout.withDistFiles], so that the dev distribution packs them from the same declaration.
+   * Source-only derivation and split fragments do not call this hook.
+   */
+  open fun registerDistFiles(context: BuildContext) { }
+
+  /**
+   * The additional OS- and arch-specific files of the product, as data.
+   *
+   * [copyAdditionalOsSpecificFiles] copies them. A split dev distribution places the same files without build code,
+   * so a product declares its files here instead of copying them.
+   */
+  open fun additionalOsSpecificFiles(os: OsFamily, arch: JvmArchitecture): List<OsSpecificDistFile> = emptyList()
+
+  /**
+   * Copies the [additionalOsSpecificFiles] into [runDir].
+   *
+   * A split dev distribution does not call this method, so the dev distribution plan generator refuses a product that
+   * overrides it.
+   */
+  open fun copyAdditionalOsSpecificFiles(runDir: Path, os: OsFamily, arch: JvmArchitecture, context: BuildContext) {
+    for (file in additionalOsSpecificFiles(os, arch)) {
+      val target = runDir.resolve(file.relativePath)
+      Files.createDirectories(target.parent)
+      Files.copy(file.resolve(), target, StandardCopyOption.REPLACE_EXISTING)
+      // a plain copy carries over the read-only mode of a Bazel output, which breaks a later cleanup or overwrite
+      NioFiles.setReadOnly(target, false)
+    }
+  }
 
   /**
    * Override this method if the product has several editions to ensure that their artifacts won't be mixed up.
@@ -388,13 +443,14 @@ abstract class ProductProperties {
    * Paths to externally built plugins to be included in the IDE.
    * They will be copied into the build, as well as included in the IDE classpath when launching it to build search index, .jar order, etc.
    */
-  open suspend fun getAdditionalPluginPaths(context: BuildContext): List<Path> = emptyList()
+  open fun getAdditionalPluginPaths(context: BuildContext): List<Path> = emptyList()
 
   /**
    * Override this function to provide additional JVM command line arguments which will be added to launchers along with
-   * [additionalIdeJvmArguments].
+   * [additionalIdeJvmArguments]. [applicationInfoOf] loads the application info of another product, for arguments
+   * that name it.
    */
-  open fun getAdditionalContextDependentIdeJvmArguments(context: BuildContext): List<String> = emptyList()
+  open fun getAdditionalContextDependentIdeJvmArguments(applicationInfoOf: (ProductProperties) -> ApplicationInfoProperties): List<String> = emptyList()
 
   /**
    * Override this method to programmatically specify content modules for the product plugin.xml.
@@ -432,28 +488,23 @@ abstract class ProductProperties {
   /**
    * @return custom properties for [com.intellij.platform.buildData.productInfo.ProductInfoData].
    */
-  @Suppress("KDocUnresolvedReference")
   open fun generateCustomPropertiesForProductInfo(): List<CustomProperty> = emptyList()
 
   /**
    * If `true`, a distribution contains libraries and launcher script for running IDE in Remote Development mode.
    */
   @ApiStatus.Internal
-  open suspend fun addRemoteDevelopmentLibraries(context: BuildContext): Boolean {
-    return context.getBundledPluginModules().contains("intellij.remoteDevServer")
-  }
+  open fun addRemoteDevelopmentLibraries(context: BuildContext): Boolean = context.getBundledPluginModules().contains("intellij.remoteDevServer")
 
-  /**
-   * Checks whether some necessary conditions specific for the product are met and report errors via [BuildContext.messages] if they aren't.
-   */
-  @ApiStatus.Experimental
-  open fun validateLayout(platformLayout: PlatformLayout, context: BuildContext) {}
+  /** Checks the complete platform layout before source derivation or packaging uses it. */
+  @ApiStatus.Internal
+  open fun validateLayout(platformLayout: PlatformLayout) {}
 
   /**
    * Copies additional localization resources to the plugin-generated localization resources directory.
    */
   @ApiStatus.Internal
-  open suspend fun copyAdditionalLocalizationResourcesToPlugin(lang: String, targetDir: Path, context: BuildContext) {}
+  open fun copyAdditionalLocalizationResourcesToPlugin(lang: String, targetDir: Path, context: BuildContext) {}
 
   /**
    * Build steps which are always skipped for this product.
@@ -462,7 +513,7 @@ abstract class ProductProperties {
   var incompatibleBuildSteps: List<String> = emptyList()
 
   /**
-   * Names of JARs inside IDE_HOME/lib directory which need to be added to the Xbootclasspath to start the IDE
+   * Names of JARs inside IDE_HOME/lib directory that need to be added to the Xbootclasspath to start the IDE
    */
   var xBootClassPathJarNames: List<String> = emptyList()
 
@@ -475,7 +526,7 @@ abstract class ProductProperties {
   open fun customizeBuiltinModules(context: BuildContext, builtinModulesFile: Path) {}
 
   /**
-   * When set to true, invokes keymap and inspections description generators during build.
+   * When set to true, invokes keymap and inspection description generators during the build.
    * These generators produce artifacts used by documentation-authoring tools and builds.
    */
   var buildDocAuthoringAssets: Boolean = false
@@ -489,10 +540,15 @@ abstract class ProductProperties {
   open fun applicationInfoOverride(project: JpsProject): ApplicationInfoOverrides? = null
 
   /**
+   * Extra application info XML substitutions (besides basic BUILD, etc.)
+   */
+  var appInfoXmlReplacements: Map<String, String>? = null
+
+  /**
    * For a standalone frontend distribution, specifies the platform prefix of its base IDE. In other cases returns `null`.
    */
   @get:ApiStatus.Internal
-  open val baseIdePlatformPrefixForFrontend: String? 
+  open val baseIdePlatformPrefixForFrontend: String?
     get() = null
 
   @Deprecated("Do not use it. Needed only for JetBrains Client per-ide customisation + it's temporary")
@@ -507,13 +563,15 @@ abstract class ProductProperties {
     val patchVersion: String?,
     val fullVersionFormat: String?,
     val versionSuffix: String?,
-    val majorReleaseDate: String?
+    val majorReleaseDate: String?,
+    /** The `reassignAltClickToMultipleCarets` attribute of the `keymap` element. `null` removes the element. */
+    val reassignAltClickToMultipleCarets: String? = null,
   )
 
   /**
-   * Returns IDs of flavors which the current product has. They will be added to the product-info.json file.  
+   * Returns IDs of flavors which the current product has. They will be added to the product-info.json file.
    */
-  open fun getProductFlavors(buildContext: BuildContext): List<String> = emptyList()
+  open fun getProductFlavors(): List<String> = emptyList()
 
   /**
    * Properties required for running Qodana application with this product.
@@ -532,24 +590,67 @@ abstract class ProductProperties {
    * @param pluginId may be null if missing or a plugin descriptor is malformed
    * @return list of plugin validation errors.
    */
-  open fun validatePlugin(pluginId: String?, result: PluginCreationResult<IdePlugin>): List<PluginProblem> {
-    return when (result) {
-      is PluginCreationSuccess -> buildList {
-        addAll(result.unacceptableWarnings)
-        if (result.plugin.pluginVersion == null) {
-          add(PropertyNotSpecified("version"))
+  open fun validatePlugin(pluginId: String?, result: PluginCreationResult<IdePlugin>): List<PluginProblem> = when (result) {
+    is PluginCreationSuccess -> buildList {
+      addAll(result.unacceptableWarnings)
+      if (result.plugin.pluginVersion == null) {
+        add(PropertyNotSpecified("version"))
+      }
+      val id = result.plugin.pluginId
+      if (id == null) {
+        add(PropertyNotSpecified("id"))
+      }
+      else if (!PLUGIN_ID_REGEX.matches(id)) {
+        add(InvalidPluginIDProblem(id))
+      }
+
+      if (result.plugin.pluginVersion != null) {
+        val (os, arch) = result.plugin.pluginVersion
+                           ?.let(OS_ARCH_SUFFIX::find)
+                           ?.groupValues?.let { it[1] to it[2] }
+                         ?: (null to null)
+
+        if (os != null) {
+          val osModule = when (os) {
+            "linux" -> "com.intellij.modules.os.linux"
+            "mac", "macos" -> "com.intellij.modules.os.mac"
+            "windows" -> "com.intellij.modules.os.windows"
+            else -> error("Unsupported os classifier: $os")
+          }
+          if (result.plugin.pluginMainModuleDependencies.none { it.pluginId == osModule }) {
+            add(
+              MissingDependencyError(
+                "${result.plugin.pluginId}:${result.plugin.pluginVersion} " +
+                "contains OS classifier but missing non-optional dependency on a OS module '${osModule}'"
+              )
+            )
+          }
         }
-        val id = result.plugin.pluginId
-        if (id == null) {
-          add(PropertyNotSpecified("id"))
-        }
-        else if (!PLUGIN_ID_REGEX.matches(id)) {
-          add(InvalidPluginIDProblem(id))
+        if (arch != null) {
+          val archModule = when (arch) {
+            "arm64" -> "com.intellij.modules.arch.arm64"
+            "x86_64" -> "com.intellij.modules.arch.x86_64"
+            else -> error("Unsupported arch classifier: $arch")
+          }
+          if (result.plugin.pluginMainModuleDependencies.none { it.pluginId == archModule }) {
+            add(
+              MissingDependencyError(
+                "${result.plugin.pluginId}:${result.plugin.pluginVersion} " +
+                "contains Arch classifier but missing non-optional dependency on a Arch module '${archModule}'"
+              )
+            )
+          }
         }
       }
-      is PluginCreationFail -> result.errorsAndWarnings
     }
+    is PluginCreationFail -> result.errorsAndWarnings
   }
+}
+
+private val OS_ARCH_SUFFIX = Regex("(windows|linux|macos|mac)-(x86_64|arm64)")
+
+private class MissingDependencyError(override val message: String) : PluginProblem() {
+  override val level = Level.ERROR
 }
 
 /**

@@ -123,27 +123,37 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
       // remove content of the previous tests from the idea.log
       IJPerfBenchmarksMetricsPublisher.Companion.truncateTestLog();
 
-      try (Stream<Path> logDirChildren = Files.list(PathManager.getLogDir())) {
-        logDirChildren.filter(child -> {
-            String name = child.toString();
-            return name.contains("-metrics")
-                   || name.contains("-meters")
-                   || name.endsWith(".jfr");
-          })
-          .forEach(childToRemove -> {
-            try {
-              Files.deleteIfExists(childToRemove);
-            }
-            catch (IOException e) {
-              // ignore deletion errors for individual files
-            }
-          });
+      Path logDir = PathManager.getLogDir();
+      cleanupMetersDir(logDir);
+
+      Path telemetryDir = logDir.resolve("telemetry"); // new location
+      if (Files.exists(telemetryDir)) {
+        cleanupMetersDir(telemetryDir);
       }
     }
     catch (Exception e) {
       System.err.println(
         "Error during removing Telemetry files with meters before start of perf test. This might affect collected metrics value.");
       e.printStackTrace();
+    }
+  }
+
+  private static void cleanupMetersDir(Path logDir) throws IOException {
+    try (Stream<Path> logDirChildren = Files.list(logDir)) {
+      logDirChildren.filter(child -> {
+          String name = child.getFileName().toString();
+          return name.contains("-metrics")
+                 || name.contains("-meters")
+                 || name.endsWith(".jfr");
+        })
+        .forEach(childToRemove -> {
+          try {
+            Files.deleteIfExists(childToRemove);
+          }
+          catch (IOException e) {
+            // ignore deletion errors for individual files
+          }
+        });
     }
   }
 
@@ -274,27 +284,7 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
 
   @Override
   public void start() {
-    if (setInStressTest) {
-      boolean wasInStressTestBefore = ApplicationManagerEx.isInStressTest();
-      ApplicationManagerEx.setInStressTest(true);
-      try {
-        start(getCallingTestMethod(), launchName);
-      }
-      finally {
-        ApplicationManagerEx.setInStressTest(wasInStressTestBefore);
-      }
-    }
-    else {
-      Application app = ApplicationManager.getApplication();
-      if (app != null) {//if app == null then we probably don't use platform at all
-        if (!ApplicationManagerEx.isInStressTest()) {
-          Logger log = Logger.getInstance(BenchmarkTestInfoImpl.class);
-          log.error("ApplicationManagerEx.isInStressTest=false -- not good for reliable benchmarks!\n" +
-                    "Either use .runInStressTest() on the benchmark, or @StressTestApplication on the test itself");
-        }
-      }
-      start(getCallingTestMethod(), launchName);
-    }
+    start(getCallingTestMethod(), launchName);
   }
 
   /**
@@ -334,14 +324,33 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
 
   @Override
   public void start(String fullQualifiedTestMethodName) {
-    String sanitizedFullQualifiedTestMethodName = sanitizeFullTestNameForArtifactPublishing(fullQualifiedTestMethodName);
-    start(IterationMode.WARMUP, sanitizedFullQualifiedTestMethodName);
-    start(IterationMode.MEASURE, sanitizedFullQualifiedTestMethodName);
+    runInStressTestOrLog(() -> {
+      String sanitizedFullQualifiedTestMethodName = sanitizeFullTestNameForArtifactPublishing(fullQualifiedTestMethodName);
+      start(IterationMode.WARMUP, sanitizedFullQualifiedTestMethodName);
+      start(IterationMode.MEASURE, sanitizedFullQualifiedTestMethodName);
+    });
   }
 
   @Override
   public String getLaunchName() {
     return launchName;
+  }
+
+  private <E extends Throwable> void runInStressTestOrLog(ThrowableRunnable<E> runnable) throws E {
+    if (setInStressTest) {
+      ApplicationManagerEx.runInStressTest(true, runnable);
+    }
+    else {
+      Application app = ApplicationManager.getApplication();
+      if (app != null) {//if app == null then we probably don't use platform at all
+        if (!ApplicationManagerEx.isInStressTest()) {
+          Logger log = Logger.getInstance(BenchmarkTestInfoImpl.class);
+          log.error("ApplicationManagerEx.isInStressTest=false -- not good for reliable benchmarks!\n" +
+                    "Either use `BenchmarkTestInfoImpl.runAsStressTest()`, or @StressTestApplication on the test itself");
+        }
+      }
+      runnable.run();
+    }
   }
 
   /**
@@ -352,7 +361,7 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
     this.uniqueTestName = uniqueTestName;
 
     if (PlatformTestUtil.COVERAGE_ENABLED_BUILD) return;
-    System.out.printf("Starting benchmark test \"%s\" in mode: %s%n", uniqueTestName, iterationType);
+    LOG.info("Starting benchmark test \"%s\" in mode: %s%n".formatted(uniqueTestName, iterationType));
 
     int maxIterationsNumber;
     if (iterationType.equals(IterationMode.WARMUP)) {
@@ -369,7 +378,7 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
 
     try {
       TraceKt.use(tracer.spanBuilder(uniqueTestName).setAttribute("warmup", String.valueOf(iterationType.equals(IterationMode.WARMUP))),
-                  __ -> {
+                  _ -> {
                     try {
                       PlatformTestUtil.waitForAllBackgroundActivityToCalmDown();
 

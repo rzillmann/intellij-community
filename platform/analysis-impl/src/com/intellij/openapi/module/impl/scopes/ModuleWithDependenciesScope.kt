@@ -12,7 +12,6 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.search.impl.VirtualFileEnumeration
 import com.intellij.psi.search.impl.VirtualFileEnumerationAware
-import com.intellij.util.containers.CollectionFactory
 import com.intellij.util.indexing.IndexingBundle
 import it.unimi.dsi.fastutil.objects.Object2IntMap
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
@@ -39,8 +38,6 @@ class ModuleWithDependenciesScope internal constructor(
   @Volatile
   private var myVFSModificationCount: Long = 0
 
-  private val myRoots: RootContainer = RootCalculator(module, myOptions).calculateRoots()
-
   override val mainModules: List<Module>
     get() = listOf(module)
 
@@ -65,7 +62,7 @@ class ModuleWithDependenciesScope internal constructor(
     if (r1 == null) return -1
     if (r2 == null) return 1
 
-    val roots = myRoots
+    val roots = rootContainer
     val i1 = roots.getPriority(r1)
     val i2 = roots.getPriority(r2)
     if (i1 == 0 && i2 == 0) return 0
@@ -75,7 +72,7 @@ class ModuleWithDependenciesScope internal constructor(
 
   @get:TestOnly
   val roots: Collection<VirtualFile>
-    get() = myRoots.getSortedRoots()
+    get() = rootContainer.getSortedRoots()
 
   override fun extractFileEnumeration(): VirtualFileEnumeration? {
     var enumeration = myVirtualFileEnumeration
@@ -90,11 +87,11 @@ class ModuleWithDependenciesScope internal constructor(
 
   private fun doExtractFileEnumeration(): VirtualFileEnumeration {
     // todo might be not cheap
-    if (myRoots.size > 1 && (hasOption(MODULES) && allModules.size > 1 || hasOption(LIBRARIES))) {
+    if (rootContainer.size > 1 && (hasOption(MODULES) && allModules.size > 1 || hasOption(LIBRARIES))) {
       return VirtualFileEnumeration.EMPTY
     }
 
-    return getFileEnumerationUnderRoots(myRoots.getRoots())
+    return getFileEnumerationUnderRoots(rootContainer.getRoots())
   }
 
   override fun equals(other: Any?): Boolean {
@@ -123,7 +120,7 @@ class ModuleWithDependenciesScope internal constructor(
   ) {
     fun calculateRoots(): RootContainer {
       return if (isSharedSourceSupportEnabled(module.project)) {
-        MultiverseRootContainer(calcRootsMultiverse())
+        calcRootsMultiverse()
       }
       else {
         ClassicRootContainer(calcRoots())
@@ -141,23 +138,16 @@ class ModuleWithDependenciesScope internal constructor(
       var i = 1
       val map = Object2IntOpenHashMap<VirtualFile>(roots.size)
       for (root in roots) {
-        map.put(root, i++)
+        map.putIfAbsent(root, i++)
       }
       return map
     }
 
-    private fun calcRootsMultiverse(): Map<VirtualFile, ScopeRootDescriptor> {
+    private fun calcRootsMultiverse(): MultiverseRootContainer {
       val en = getOrderEnumeratorForOptions(module, myOptions).roots { entry ->
         if (entry is ModuleOrderEntry || entry is ModuleSourceOrderEntry) OrderRootType.SOURCES else OrderRootType.CLASSES
       }
-      val entries = en.getRootEntries()
-
-      var i = 1
-      val map = CollectionFactory.createSmallMemoryFootprintMap<VirtualFile, ScopeRootDescriptor>(entries.size)
-      for (root in entries) {
-        map[root.root] = ScopeRootDescriptor(root.orderEntry, i++)
-      }
-      return map
+      return MultiverseRootContainer.build(en.getRootEntries())
     }
   }
 }

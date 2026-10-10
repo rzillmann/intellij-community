@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.impl;
 
 import com.intellij.lang.ASTNode;
@@ -21,7 +21,9 @@ import com.intellij.psi.codeStyle.CodeStyleManager;
 import com.intellij.psi.impl.source.PsiFileImpl;
 import com.intellij.psi.impl.source.tree.CompositeElement;
 import com.intellij.psi.impl.source.tree.FileElement;
+import com.intellij.psi.impl.source.tree.TreeElement;
 import com.intellij.psi.impl.source.tree.TreeUtil;
+import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning;
 import com.intellij.util.diff.DiffTreeChangeBuilder;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -122,7 +124,9 @@ public class DiffLog implements DiffTreeChangeBuilder<ASTNode,ASTNode> {
         event.setOldChild(psiOldChild);
         PsiElement psiNewChild = getPsi(myNewChild, psiFile);
         event.setNewChild(psiNewChild);
-        ((PsiManagerEx)psiFile.getManager()).beforeChildReplacement(event);
+        if (!InternalPsiVersioning.isInForkedTimeline()) {
+          ((PsiManagerEx)psiFile.getManager()).beforeChildReplacement(event);
+        }
       }
 
       if (!(myOldChild instanceof FileElement) || !(myNewChild instanceof FileElement)) {
@@ -147,6 +151,9 @@ public class DiffLog implements DiffTreeChangeBuilder<ASTNode,ASTNode> {
     private final @NotNull ASTNode myOldNode;
 
     private DeleteEntry(@NotNull ASTNode oldParent, @NotNull ASTNode oldNode) {
+      if (oldParent instanceof TreeElement && oldNode instanceof TreeElement && ((TreeElement)oldParent).isVersioned() != ((TreeElement)oldNode).isVersioned()) {
+        throw new IllegalStateException("Operation between incompatible elements");
+      }
       myOldParent = oldParent;
       myOldNode = oldNode;
     }
@@ -161,7 +168,9 @@ public class DiffLog implements DiffTreeChangeBuilder<ASTNode,ASTNode> {
         event.setParent(psiParent);
         event.setChild(psiChild);
         event.setFile(psiFile);
-        ((PsiManagerEx)psiFile.getManager()).beforeChildRemoval(event);
+        if (!InternalPsiVersioning.isInForkedTimeline()) {
+          ((PsiManagerEx)psiFile.getManager()).beforeChildRemoval(event);
+        }
       }
 
       changeEvent.addElementaryChange(myOldParent);
@@ -198,7 +207,9 @@ public class DiffLog implements DiffTreeChangeBuilder<ASTNode,ASTNode> {
         event.setParent(psiParent);
         event.setChild(psiChild);
         event.setFile(psiFile);
-        ((PsiManagerEx)psiFile.getManager()).beforeChildAddition(event);
+        if (!InternalPsiVersioning.isInForkedTimeline()) {
+          ((PsiManagerEx)psiFile.getManager()).beforeChildAddition(event);
+        }
       }
 
       changeEvent.addElementaryChange(myOldParent);
@@ -237,6 +248,8 @@ public class DiffLog implements DiffTreeChangeBuilder<ASTNode,ASTNode> {
     private final @NotNull CompositeElement myNewRoot;
 
     private ReplaceElementWithEvents(@NotNull CompositeElement oldRoot, @NotNull CompositeElement newRoot) {
+      // here we can allow having a different versioning relations -- this is a preparatory phase of document commit which gathers the nodes that need to be replaced
+      // later in the write part we will versionize `newRoot` and insert it into `oldRoot`
       myOldRoot = oldRoot;
       myNewRoot = newRoot;
       // parse in background to reduce time spent in EDT and to ensure the newRoot light containing file is still valid

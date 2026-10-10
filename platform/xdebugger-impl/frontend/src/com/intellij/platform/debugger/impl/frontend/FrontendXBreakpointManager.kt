@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.frontend
 
 import com.intellij.concurrency.ConcurrentCollectionFactory
@@ -12,6 +12,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.debugger.impl.frontend.util.SequentialRpcRequestsExecutor
 import com.intellij.platform.debugger.impl.rpc.XBreakpointApi
 import com.intellij.platform.debugger.impl.rpc.XBreakpointDto
 import com.intellij.platform.debugger.impl.rpc.XBreakpointEvent
@@ -26,16 +27,17 @@ import com.intellij.platform.debugger.impl.shared.proxy.XBreakpointTypeProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XDebugSessionProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XDependentBreakpointManagerProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointInstallationInfo
+import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointManagerProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointTypeProxy
 import com.intellij.platform.project.projectId
 import com.intellij.platform.util.coroutines.childScope
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement
-import com.intellij.xdebugger.SplitDebuggerMode
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointItem
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointsDialogState
 import com.intellij.xdebugger.impl.breakpoints.XLineBreakpointManager
 import com.intellij.xdebugger.impl.breakpoints.ui.BreakpointItem
+import com.intellij.xdebugger.impl.ui.DebuggerUIUtil
 import fleet.rpc.client.RpcClientException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -63,17 +65,27 @@ import kotlin.time.Duration.Companion.seconds
 
 private val log = logger<FrontendXBreakpointManager>()
 
+private enum class BreakpointRemovalTrigger {
+  /** The underlying breakpoint was actually removed. */
+  BREAKPOINT_ACTUALLY_REMOVED,
+  /** Frontend breakpoint state was cleared for resynchronization. */
+  FRONTEND_RESET,
+}
+
 @ApiStatus.Internal
 @VisibleForTesting
 class FrontendXBreakpointManager(private val project: Project, private val cs: CoroutineScope) : XBreakpointManagerProxy {
+  private val sequentialExecutor = SequentialRpcRequestsExecutor.create(cs)
   private val breakpointsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   private val breakpointsChangedWithReplay = breakpointsChanged.shareIn(cs, SharingStarted.Eagerly, replay = 1)
 
-  private val breakpoints: ConcurrentMap<XBreakpointId, XBreakpointProxy> = ConcurrentCollectionFactory.createConcurrentMap()
+  private val breakpoints: ConcurrentMap<XBreakpointId, FrontendXBreakpointProxy> = ConcurrentCollectionFactory.createConcurrentMap()
 
   private var _breakpointsDialogSettings: XBreakpointsDialogState? = null
 
-  private val lineBreakpointManager = XLineBreakpointManager(project, cs, isEnabled = SplitDebuggerMode.isSplitDebugger(), this)
+  private val lineBreakpointManager = XLineBreakpointManager<FrontendXLineBreakpointProxy>(project, this)
+
+  private val lineBreakpointVisualizationManager = FrontendXLineBreakpointVisualizationManager(project, cs, lineBreakpointManager)
 
   private val lightBreakpoints: ConcurrentMap<LightBreakpointPosition, FrontendXLightLineBreakpoint> = ConcurrentCollectionFactory.createConcurrentMap()
 
@@ -89,6 +101,8 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
   override val dependentBreakpointManager: XDependentBreakpointManagerProxy =
     FrontendXDependentBreakpointManagerProxy(project, cs, breakpointById = {
       breakpoints[it]
+    }, onDependencyChanged = {
+      breakpoints[it]?.dependencyChanged()
     })
 
   override val inlineBreakpointsCache: InlineBreakpointsCache = FrontendInlineBreakpointsCache(project, cs, this)
@@ -100,7 +114,6 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
 
   init {
     cs.launch {
-      FrontendXBreakpointTypesManager.getInstance(project).typesInitialized().await()
       initializeBreakpoints()
       durableWithStateReset(block = {
         defaultGroup = XBreakpointApi.getInstance().getDefaultGroup(project.projectId())
@@ -115,7 +128,7 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
       val (initialBreakpoints, breakpointEvents) = XDebuggerManagerApi.getInstance().getBreakpoints(project.projectId())
       for (breakpointDto in initialBreakpoints) {
         try {
-          addBreakpoint(breakpointDto, updateUI = false)
+          addBreakpoint(breakpointDto, XBreakpointCreationTrigger.FRONTEND_INIT)
         }
         catch (e: Throwable) {
           if (e is CancellationException || e is RpcClientException) throw e
@@ -123,24 +136,24 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
         }
       }
 
-      lineBreakpointManager.queueAllBreakpointsUpdate()
+      lineBreakpointVisualizationManager.queueAllBreakpointsUpdate()
 
       breakpointEvents.toFlow().collect { event ->
         try {
           when (event) {
             is XBreakpointEvent.BreakpointAdded -> {
               log.debug { "Breakpoint add request from backend: ${event.breakpointDto.id}" }
-              addBreakpoint(event.breakpointDto, updateUI = true)
+              addBreakpoint(event.breakpointDto, XBreakpointCreationTrigger.BREAKPOINT_EVENT)
             }
             is XBreakpointEvent.BreakpointRemoved -> {
               log.debug { "Breakpoint removal request from backend: ${event.breakpointId}" }
-              removeBreakpointLocally(event.breakpointId)
+              removeBreakpointLocally(event.breakpointId, BreakpointRemovalTrigger.BREAKPOINT_ACTUALLY_REMOVED)
               // breakpointRemoved event happened on the server, so we can remove id from the frontend
               breakpointIdsRemovedLocally.remove(event.breakpointId)
             }
             is XBreakpointEvent.BreakpointPresentationUpdated -> {
               log.debug { "Breakpoint presentation update from backend: ${event.breakpointId}" }
-              val breakpoint = breakpoints[event.breakpointId] as? FrontendXBreakpointProxy
+              val breakpoint = breakpoints[event.breakpointId]
               if (breakpoint != null) {
                 breakpoint.updatePresentation(event.customPresentation, event.currentSessionCustomPresentation)
               } else {
@@ -156,7 +169,7 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
       }
     }, stateReset = {
       for (breakpoint in breakpoints.values) {
-        removeBreakpointLocally(breakpoint.id)
+        removeBreakpointLocally(breakpoint.id, BreakpointRemovalTrigger.FRONTEND_RESET)
       }
       breakpointIdsRemovedLocally.clear()
       breakpoints.clear()
@@ -184,7 +197,7 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
     }
   }
 
-  private fun addBreakpoint(breakpointDto: XBreakpointDto, updateUI: Boolean): XBreakpointProxy? {
+  private suspend fun addBreakpoint(breakpointDto: XBreakpointDto, creationTrigger: XBreakpointCreationTrigger): XBreakpointProxy? {
     val currentBreakpoint = breakpoints[breakpointDto.id]
     if (currentBreakpoint != null) {
       log.debug { "Breakpoint creation skipped for ${breakpointDto.id}, because it already exists" }
@@ -195,17 +208,16 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
       log.debug { "Breakpoint creation skipped for ${breakpointDto.id}, because it was removed locally" }
       return null
     }
-    val type = FrontendXBreakpointTypesManager.getInstance(project).getTypeById(breakpointDto.typeId) ?: return null
-    val newBreakpoint = createXBreakpointProxy(project, cs, breakpointDto, type, this)
+    val type = FrontendXBreakpointTypesManager.getInstance(project).findTypeById(breakpointDto.typeId) ?: return null
+    val newBreakpoint = createXBreakpointProxy(project, cs, breakpointDto, type, this, creationTrigger)
+    val updateUI = creationTrigger == XBreakpointCreationTrigger.BREAKPOINT_EVENT
     (newBreakpoint as? FrontendXLineBreakpointProxy)?.registerInManager(updateUI)
     newBreakpoint.installListener {
       breakpointsChanged.tryEmit(Unit)
-      if (newBreakpoint is XLineBreakpointProxy) {
-        lineBreakpointManager.breakpointChanged(newBreakpoint)
-      }
       if (newBreakpoint is FrontendXLineBreakpointProxy) {
-        newBreakpoint.attachments.forEach { it.breakpointChanged() }
+        lineBreakpointVisualizationManager.breakpointChanged(newBreakpoint)
       }
+      DebuggerUIUtil.notifyBreakpointAttachments(newBreakpoint)
     }
     val previousBreakpoint = breakpoints.putIfAbsent(breakpointDto.id, newBreakpoint)
     if (previousBreakpoint != null) {
@@ -278,10 +290,15 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
     }
   }
 
-  private fun removeBreakpointLocally(breakpointId: XBreakpointId) {
+  private fun removeBreakpointLocally(breakpointId: XBreakpointId, trigger: BreakpointRemovalTrigger) {
     breakpointIdsRemovedLocally.add(breakpointId)
     val removedBreakpoint = breakpoints.remove(breakpointId)
 
+    if (trigger == BreakpointRemovalTrigger.BREAKPOINT_ACTUALLY_REMOVED && removedBreakpoint is FrontendXLineBreakpointProxy) {
+      for (attachment in removedBreakpoint.attachments) {
+        attachment.breakpointRemoved()
+      }
+    }
     // Attachments are automatically disposed when the breakpoint's coroutine scope is cancelled via dispose()
     removedBreakpoint?.dispose()
     if (removedBreakpoint == null) {
@@ -310,7 +327,7 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
     if (group == defaultGroup) return
 
     defaultGroup = group
-    cs.launch {
+    sequentialExecutor.execute {
       XBreakpointApi.getInstance().setDefaultGroup(project.projectId(), group)
     }
   }
@@ -325,8 +342,12 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
     return breakpoints.values.toList()
   }
 
-  override fun getLineBreakpointManager(): XLineBreakpointManager {
+  override fun getLineBreakpointManager(): XLineBreakpointManagerProxy {
     return lineBreakpointManager
+  }
+
+  internal fun getLineBreakpointVisualizationManager(): FrontendXLineBreakpointVisualizationManager {
+    return lineBreakpointVisualizationManager
   }
 
   override fun getAllBreakpointTypes(): List<XBreakpointTypeProxy> {
@@ -366,7 +387,7 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
       return CompletableFuture.completedFuture(null)
     }
     log.debug { "Breakpoint removal request from frontend: ${breakpoint.id}" }
-    removeBreakpointLocally(breakpoint.id)
+    removeBreakpointLocally(breakpoint.id, BreakpointRemovalTrigger.BREAKPOINT_ACTUALLY_REMOVED)
     breakpointsChanged.tryEmit(Unit)
     return cs.future {
       XBreakpointTypeApi.getInstance().removeBreakpoint(breakpoint.id)
@@ -376,39 +397,39 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
 
   override fun rememberRemovedBreakpoint(breakpoint: XBreakpointProxy) {
     lastRemovedBreakpoint = breakpoint
-    cs.launch {
+    sequentialExecutor.execute {
       XBreakpointTypeApi.getInstance().rememberRemovedBreakpoint(breakpoint.id)
     }
   }
 
   override fun restoreRemovedBreakpoint(breakpoint: XBreakpointProxy) {
     lastRemovedBreakpoint = null
-    cs.launch {
+    sequentialExecutor.execute {
       XBreakpointTypeApi.getInstance().restoreRemovedBreakpoint(breakpoint.project.projectId())
     }
   }
 
   override fun copyLineBreakpoint(breakpoint: XLineBreakpointProxy, file: VirtualFile, line: Int) {
-    cs.launch {
+    sequentialExecutor.execute {
       XBreakpointTypeApi.getInstance().copyLineBreakpoint(breakpoint.id, file.rpcId(), line)
     }
   }
 
   override fun onBreakpointRemoval(breakpoint: XLineBreakpointProxy, session: XDebugSessionProxy) {
-    cs.launch {
+    sequentialExecutor.execute {
       XBreakpointTypeApi.getInstance().onBreakpointRemoval(breakpoint.id, session.id)
     }
   }
 
-  override fun findBreakpointsAtLine(type: XLineBreakpointTypeProxy, file: VirtualFile, line: Int, placement: XLineBreakpointPlacement): List<XLineBreakpointProxy> {
-    return breakpoints.values.filterIsInstance<XLineBreakpointProxy>().filter {
-      it.type == type && it.getFile()?.url == file.url && it.getLine() == line &&
+  override fun findBreakpointsAtLine(type: XLineBreakpointTypeProxy, file: VirtualFile, line: Int, placement: XLineBreakpointVerticalPlacement): List<XLineBreakpointProxy> {
+    return breakpoints.values.filterIsInstance<FrontendXLineBreakpointProxy>().filter {
+      it.type == type && it.getFile() == file && it.getLine() == line &&
       it.getPlacement() == placement
     }
   }
 
 
-  private data class LightBreakpointPosition(val file: VirtualFile, val line: Int, val placement: XLineBreakpointPlacement)
+  private data class LightBreakpointPosition(val file: VirtualFile, val line: Int, val placement: XLineBreakpointVerticalPlacement)
 
   private fun FrontendXLineBreakpointProxy.registerInManager(updateUI: Boolean) {
     while (true) {
@@ -418,7 +439,10 @@ class FrontendXBreakpointManager(private val project: Project, private val cs: C
         RegistrationStatus.IN_PROGRESS, RegistrationStatus.REGISTERED -> error("Breakpoint $id is already registered")
         RegistrationStatus.NOT_STARTED -> {
           if (!registrationInLineManagerStatus.compareAndSet(RegistrationStatus.NOT_STARTED, RegistrationStatus.IN_PROGRESS)) continue
-          lineBreakpointManager.registerBreakpoint(this, updateUI)
+          if (updateUI) {
+            lineBreakpointVisualizationManager.updateBreakpointNow(this)
+          }
+          lineBreakpointManager.registerBreakpoint(this)
           if (!registrationInLineManagerStatus.compareAndSet(RegistrationStatus.IN_PROGRESS, RegistrationStatus.REGISTERED)) {
             val newStatus = registrationInLineManagerStatus.get()
             check(newStatus == RegistrationStatus.DEREGISTERED) { "Unexpected status: $newStatus" }

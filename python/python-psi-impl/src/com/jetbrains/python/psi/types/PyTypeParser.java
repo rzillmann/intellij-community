@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.google.common.collect.ImmutableMap;
@@ -61,6 +47,19 @@ import static com.jetbrains.python.psi.types.functionalParser.FunctionalParserBa
 import static com.jetbrains.python.psi.types.functionalParser.FunctionalParserBase.maybe;
 import static com.jetbrains.python.psi.types.functionalParser.FunctionalParserBase.token;
 
+/**
+ * Parser for the legacy PEP-484-incompatible type hint format described in
+ * <a href="https://github.com/JetBrains/python-skeletons/blob/master/README-obsolete.md">the repository of python-skeletons</a>.
+ * It doesn't support many features of the modern Python type hints, e.g. intersections types, complex generic types, TypeIs/TypeGuard, etc.
+ * and uses different rules for name resolution (in short, importing names is not required).
+ * For most cases one should switch to {@link com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider#getStringBasedType},
+ * but if you still need to support the legacy format for some reason, consider using the API alias {@link PyLegacyDocstringTypeParser}
+ * to make the intention more explicit.
+ *
+ * @see com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider#getStringBasedType(String, PsiElement, TypeEvalContext)
+ * @deprecated Use {@link PyLegacyDocstringTypeParser} instead.
+ */
+@Deprecated
 public final class PyTypeParser {
   private static final ParseResult EMPTY_RESULT = new ParseResult(null, Collections.emptyMap(), Collections.emptyMap(),
                                                                   Collections.emptyMap());
@@ -85,6 +84,9 @@ public final class PyTypeParser {
     }
 
     public @Nullable PyType getType() {
+      if (myType == null) {  // Includes 'this == EMPTY_RESULT'
+        return PyAnyType.getUnknown();
+      }
       return myType;
     }
 
@@ -221,7 +223,7 @@ public final class PyTypeParser {
             final ParseResult result = new ParseResult(type1, range);
             return result.merge(boundResult).withType(type1);
           }
-          return new ParseResult(new PyTypeVarTypeImpl(name, null), range);
+          return new ParseResult(new PyTypeVarTypeImpl(name, PyAnyType.getUnknown()), range);
         })
         .named("type-parameter");
 
@@ -279,8 +281,8 @@ public final class PyTypeParser {
                 final PyType firstType = first.getType();
                 if (firstType instanceof PyClassType) {
                   final List<PyType> elementTypes = Arrays.asList(second.getType(), third.getType());
-                  final PyCollectionTypeImpl type1 = new PyCollectionTypeImpl(((PyClassType)firstType).getPyClass(), false,
-                                                                              elementTypes);
+                  final PyClassTypeImpl type1 = new PyCollectionTypeImpl(((PyClassType)firstType).getPyClass(), false,
+                                                                         elementTypes);
                   return first.merge(second).merge(third).withType(type1);
                 }
                 return EMPTY_RESULT;
@@ -334,7 +336,7 @@ public final class PyTypeParser {
             types.add(r.getType());
             result = result.merge(r);
           }
-          return result.withType(PyUnionType.union(types));
+          return result.withType(PyUnionType.unionOrUnknown(types));
         })
         .named("union-expr");
 
@@ -501,7 +503,7 @@ public final class PyTypeParser {
       if (!members.isEmpty()) {
         tokens.remove(0);
       }
-      return PyUnionType.union(members);
+      return PyUnionType.unionOrUnknown(members);
     }
 
     private @Nullable PyType getImplicitlyResolvedType(@NotNull List<Token<PyElementType>> tokens,

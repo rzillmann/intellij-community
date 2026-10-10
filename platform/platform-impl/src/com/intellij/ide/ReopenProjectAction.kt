@@ -18,12 +18,14 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.wm.impl.headertoolbar.ProjectToolbarWidgetPresentable
 import com.intellij.openapi.wm.impl.welcomeScreen.recentProjects.RecentProjectItem.Companion.openProjectAndLogRecent
-import com.intellij.platform.eel.provider.EelInitialization
 import com.intellij.platform.eel.EelUnavailableException
+import com.intellij.platform.eel.provider.EelInitialization
+import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.util.BitUtil
 import com.intellij.util.PathUtil
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.SystemIndependent
 import java.awt.event.ActionEvent
@@ -100,17 +102,17 @@ open class ReopenProjectAction @JvmOverloads constructor(
     IdeEventQueue.getInstance().popupManager.closeAllPopups()
 
     val project = e.project
+    val file = Path.of(projectPath).normalize()
 
     try {
       runWithModalProgressBlocking(ModalTaskOwner.guess(), IdeBundle.message("progress.title.project.initialization")) {
-        EelInitialization.runEelInitialization(projectPath)
+        EelInitialization.runEelInitialization(file.getEelDescriptor())
       }
     } catch (e : EelUnavailableException) {
       showReopenDialog(e.message, project)
       return
     }
 
-    val file = Path.of(projectPath).normalize()
     if (Files.notExists(file)) {
       showReopenDialog(IdeBundle.message("message.the.path.0.does.not.exist.maybe.on.remote", FileUtil.toSystemDependentName(projectPath)), project)
       return
@@ -122,11 +124,15 @@ open class ReopenProjectAction @JvmOverloads constructor(
       forceOpenInNewFrame = BitUtil.isSet(modifiers, ActionEvent.CTRL_MASK) ||
                             BitUtil.isSet(modifiers, ActionEvent.SHIFT_MASK) ||
                             ActionPlaces.WELCOME_SCREEN == e.place ||
-                            LightEdit.owns(project)
+                            LightEdit.owns(project) ||
+                            forceOpenInNewFrame()
       runConfigurators = true
     }
     openProjectAndLogRecent(file = file, options = options, projectGroup = projectGroup)
   }
+
+  @ApiStatus.Internal
+  protected open fun forceOpenInNewFrame(): Boolean = false
 
   val projectName: @NlsSafe String?
     get() {
@@ -142,7 +148,7 @@ open class ReopenProjectAction @JvmOverloads constructor(
 
   override val nameToDisplayAsText: @NlsSafe String get() = projectDisplayName
 
-  override val projectPathToDisplay: @NlsSafe String
+  override val projectPathToDisplay: @NlsSafe String?
     get() = FileUtil.getLocationRelativeToUserHome(PathUtil.toSystemDependentName(projectPath), false)
 
   override val projectIcon: Icon get() = RecentProjectsManagerBase.getInstanceEx().getProjectIcon(projectPath, true, 20)

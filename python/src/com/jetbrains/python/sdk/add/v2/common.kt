@@ -1,6 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2
 
+import com.intellij.python.venv.PipPyTool
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
@@ -11,70 +12,48 @@ import com.intellij.openapi.help.HelpManager
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.openapi.observable.properties.ObservableProperty
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.ui.validation.DialogValidationRequestor
 import com.intellij.openapi.ui.validation.WHEN_PROPERTY_CHANGED
 import com.intellij.openapi.ui.validation.and
-import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.IdeFocusManager
-import com.intellij.platform.eel.provider.localEel
-import com.intellij.platform.ide.progress.ModalTaskOwner
-import com.intellij.platform.ide.progress.TaskCancellation
-import com.intellij.platform.ide.progress.withBackgroundProgress
-import com.intellij.platform.ide.progress.withModalProgress
-import com.intellij.platform.util.progress.withProgressText
-import com.intellij.python.common.tools.ToolId
-import com.intellij.python.community.execService.Args
-import com.intellij.python.community.execService.BinaryToExec
-import com.intellij.python.community.execService.ExecService
-import com.intellij.python.community.execService.execGetStdout
-import com.intellij.python.community.impl.conda.icons.PythonCommunityImplCondaIcons
-import com.intellij.python.community.impl.pipenv.PIPENV_ICON
+import com.intellij.python.community.common.tools.ToolId
+import com.intellij.python.community.impl.conda.common.icons.PythonCommunityImplCondaCommonIcons
+import com.intellij.python.community.impl.pipenv.common.icons.PythonCommunityImplPipenvCommonIcons
 import com.intellij.python.community.impl.poetry.common.POETRY_TOOL_ID
 import com.intellij.python.community.impl.poetry.common.icons.PythonCommunityImplPoetryCommonIcons
-import com.intellij.python.community.impl.uv.common.UV_TOOL_ID
-import com.intellij.python.community.impl.uv.common.icons.PythonCommunityImplUVCommonIcons
-import com.intellij.python.hatch.icons.PythonHatchIcons
+import com.intellij.python.hatch.common.icons.PythonHatchCommonIcons
 import com.intellij.python.hatch.impl.HATCH_TOOL_ID
-import com.intellij.python.venv.icons.PythonVenvIcons
+import com.intellij.python.pytools.backend.PyExecutable
+import com.intellij.python.pytools.backend.setCustomExecutablePath
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
+import com.intellij.python.sdk.backend.pythonInterpreterAsync
+import com.intellij.python.uv.common.UV_TOOL_ID
+import com.intellij.python.uv.common.icons.PythonUvCommonIcons
+import com.intellij.python.venv.common.icons.PythonVenvCommonIcons
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.Row
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.newProject.collector.InterpreterStatisticsInfo
 import com.jetbrains.python.parser.icons.PythonParserIcons
-import com.jetbrains.python.psi.LanguageLevel
-import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory
 import com.jetbrains.python.sdk.LOGGER
 import com.jetbrains.python.sdk.ModuleOrProject
+import com.jetbrains.python.sdk.PythonSdkUtil
 import com.jetbrains.python.sdk.configuration.CONDA_TOOL_ID
 import com.jetbrains.python.sdk.configuration.PIPENV_TOOL_ID
 import com.jetbrains.python.sdk.configuration.VENV_TOOL_ID
-import com.jetbrains.python.sdk.createSdk
+import com.jetbrains.python.sdk.createSdkGuessingTypeByPath
 import com.jetbrains.python.sdk.excludeInnerVirtualEnv
-import com.jetbrains.python.sdk.flavors.PyFlavorAndData
-import com.jetbrains.python.sdk.flavors.PyFlavorData
-import com.jetbrains.python.sdk.flavors.VirtualEnvSdkFlavor
-import com.jetbrains.python.sdk.installSdkIfNeeded
-import com.jetbrains.python.sdk.moduleIfExists
-import com.jetbrains.python.sdk.persist
-import com.jetbrains.python.sdk.pythonSdk
-import com.jetbrains.python.sdk.service.PySdkService.Companion.pySdkService
-import com.jetbrains.python.sdk.setAssociationToModule
-import com.jetbrains.python.sdk.suggestAssociatedSdkName
 import com.jetbrains.python.statistics.InterpreterTarget
 import com.jetbrains.python.statistics.PythonInterpreterInstallationIdsHolder.Companion.PYTHON_INSTALLATION_INTERRUPTED
-import com.jetbrains.python.target.PyTargetAwareAdditionalData
 import com.jetbrains.python.target.ui.TargetPanelExtension
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
-import java.nio.file.Path
 import javax.swing.Icon
 
 abstract class PythonAddEnvironment<P : PathHolder>(open val model: PythonAddInterpreterModel<P>) {
@@ -88,6 +67,14 @@ abstract class PythonAddEnvironment<P : PathHolder>(open val model: PythonAddInt
   protected abstract val toolExecutable: ObservableProperty<ValidatedPath.Executable<P>?>?
   protected abstract val toolExecutablePersister: suspend (P) -> Unit
 
+  /**
+   * Whether the resolved [toolExecutable] should be persisted to the custom-path store when the SDK is
+   * created. Default `false`: an auto-detected tool path must NOT be persisted (detection is cached with
+   * a TTL instead, so it self-heals when the tool moves). Overridden to `true` only when the value is an
+   * explicit user choice (the tool field was browsed/typed) — see [ValidatedPathField.isUserEdited].
+   */
+  protected open val persistToolExecutableOnSetup: Boolean get() = false
+
   abstract fun setupUI(panel: Panel, validationRequestor: DialogValidationRequestor)
   abstract fun onShown(scope: CoroutineScope)
 
@@ -96,57 +83,42 @@ abstract class PythonAddEnvironment<P : PathHolder>(open val model: PythonAddInt
    *
    * Error is shown to user. Do not catch all exceptions, only return exceptions valuable to user
    */
-  protected abstract suspend fun getOrCreateSdk(moduleOrProject: ModuleOrProject): PyResult<Sdk>
+  protected abstract suspend fun getOrCreateSdk(moduleOrProject: ModuleOrProject): PyResult<PythonInterpreter>
 
-  protected suspend fun setupSdk(moduleOrProject: ModuleOrProject): PyResult<Sdk>  {
-    savePathToExecutableToProperties(null)
-    val sdk = getOrCreateSdk(moduleOrProject).getOr { return it }
-
-    moduleOrProject.project.pySdkService.persistSdk(sdk)
-    moduleOrProject.project.excludeInnerVirtualEnv(sdk)
-    moduleOrProject.moduleIfExists?.let {
-      it.pythonSdk = sdk
-      sdk.setAssociationToModule(it)
-    }
-
-    return Result.success(sdk)
-  }
-
+  /**
+   * Creates the interpreter this panel describes, or finds the one that exists. A new SDK gets its module association
+   * when it is created.
+   *
+   * It does not make the interpreter the interpreter of a project. The caller does that with
+   * [com.intellij.python.pyproject.model.evolution.setPythonInterpreter].
+   */
   @ApiStatus.Internal
-  suspend fun getOrCreateSdkWithModal(moduleOrProject: ModuleOrProject): PyResult<Sdk> {
-    return withModalProgress(ModalTaskOwner.guess(),
-                             message("python.sdk.progress.setting.up.environment"),
-                             TaskCancellation.cancellable()) {
-      setupSdk(moduleOrProject)
-    }
-  }
-
-  @ApiStatus.Internal
-  suspend fun getOrCreateSdkWithBackground(moduleOrProject: ModuleOrProject): PyResult<Sdk> {
-    return withBackgroundProgress(moduleOrProject.project,
-                                  message("python.sdk.progress.setting.up.environment"),
-                                  TaskCancellation.cancellable()) {
-      setupSdk(moduleOrProject)
-    }
+  suspend fun setupSdk(moduleOrProject: ModuleOrProject): PyResult<PythonInterpreter> {
+    savePathToExecutableToProperties()
+    val pythonInterpreter = getOrCreateSdk(moduleOrProject).getOr { return it }
+    moduleOrProject.project.excludeInnerVirtualEnv(pythonInterpreter.getSdkAPI())
+    return Result.success(pythonInterpreter)
   }
 
   /**
-   * Saves the provided path to an executable in the properties of the environment
-   *
-   * @param [pathHolder] The path holder of the path to the executable that needs to be saved. This may be null when we try to find the tool automatically.
+   * Persists the user-chosen tool executable to the custom-path store, but only when
+   * [persistToolExecutableOnSetup] is `true` (i.e. the user explicitly picked the path). Auto-detected
+   * paths are intentionally not persisted.
    */
-  protected suspend fun savePathToExecutableToProperties(pathHolder: P?) {
-    val savingPath = pathHolder ?: toolExecutable?.get()?.pathHolder ?: return
-    if (!model.fileSystem.isLocal) return
+  protected suspend fun savePathToExecutableToProperties() {
+    if (!persistToolExecutableOnSetup) return
+    val savingPath = toolExecutable?.get()?.pathHolder?.successOrNull ?: return
     toolExecutablePersister(savingPath)
   }
 
-  open suspend fun createPythonModuleStructure(module: Module): PyResult<Unit> = Result.success(Unit)
+  /** @see PySdkCreator.createPythonModuleStructure */
+  open suspend fun createPythonModuleStructure(module: Module, createGitRepository: Boolean): PyResult<Unit> = Result.success(Unit)
 
-  abstract fun createStatisticsInfo(target: PythonInterpreterCreationTargets): InterpreterStatisticsInfo
+  internal abstract fun createStatisticsInfo(target: PythonInterpreterCreationTargets): InterpreterStatisticsInfo
 }
 
-abstract class PythonNewEnvironmentCreator<P : PathHolder>(override val model: PythonMutableTargetAddInterpreterModel<P>) : PythonAddEnvironment<P>(model) {
+abstract class PythonNewEnvironmentCreator<P : PathHolder>(override val model: PythonMutableTargetAddInterpreterModel<P>) :
+  PythonAddEnvironment<P>(model) {
   internal val venvExistenceValidationState: AtomicProperty<VenvExistenceValidationState> =
     AtomicProperty(VenvExistenceValidationState.Invisible)
 
@@ -171,7 +143,8 @@ abstract class PythonNewEnvironmentCreator<P : PathHolder>(override val model: P
   }
 }
 
-abstract class PythonExistingEnvironmentConfigurator<P : PathHolder>(model: PythonAddInterpreterModel<P>) : PythonAddEnvironment<P>(model)
+internal abstract class PythonExistingEnvironmentConfigurator<P : PathHolder>(model: PythonAddInterpreterModel<P>) :
+  PythonAddEnvironment<P>(model)
 
 
 enum class PythonSupportedEnvironmentManagers(
@@ -179,14 +152,14 @@ enum class PythonSupportedEnvironmentManagers(
   val nameKey: String,
   val icon: Icon,
   val sshAutoUploadRequired: Boolean,
-  val isFSSupported: (FileSystem<*>) -> Boolean = { (it as? FileSystem.Eel)?.eelApi == localEel },
+  val isFSSupported: (FileSystem<*>) -> Boolean = { it.isLocal },
 ) {
-  VIRTUALENV(VENV_TOOL_ID, "sdk.create.custom.virtualenv", PythonVenvIcons.VirtualEnv, sshAutoUploadRequired = false, { true }),
-  CONDA(CONDA_TOOL_ID, "sdk.create.custom.conda", PythonCommunityImplCondaIcons.Anaconda, sshAutoUploadRequired = false, { true }),
-  POETRY(POETRY_TOOL_ID, "sdk.create.custom.poetry", PythonCommunityImplPoetryCommonIcons.Poetry, sshAutoUploadRequired = false),
-  PIPENV(PIPENV_TOOL_ID, "sdk.create.custom.pipenv", PIPENV_ICON, sshAutoUploadRequired = false),
-  UV(UV_TOOL_ID, "sdk.create.custom.uv", PythonCommunityImplUVCommonIcons.UV, sshAutoUploadRequired = true, { true }),
-  HATCH(HATCH_TOOL_ID, "sdk.create.custom.hatch", PythonHatchIcons.Logo, sshAutoUploadRequired = false, { it is FileSystem.Eel }),
+  VIRTUALENV(VENV_TOOL_ID, "sdk.create.custom.virtualenv", PythonVenvCommonIcons.VirtualEnv, sshAutoUploadRequired = false, { true }),
+  CONDA(CONDA_TOOL_ID, "sdk.create.custom.conda", PythonCommunityImplCondaCommonIcons.Anaconda, sshAutoUploadRequired = false, { true }),
+  POETRY(POETRY_TOOL_ID, "sdk.create.custom.poetry", PythonCommunityImplPoetryCommonIcons.Poetry, sshAutoUploadRequired = true, { true }),
+  PIPENV(PIPENV_TOOL_ID, "sdk.create.custom.pipenv", PythonCommunityImplPipenvCommonIcons.Pipenv, sshAutoUploadRequired = true, { true }),
+  UV(UV_TOOL_ID, "sdk.create.custom.uv", PythonUvCommonIcons.UV, sshAutoUploadRequired = true, { true }),
+  HATCH(HATCH_TOOL_ID, "sdk.create.custom.hatch", PythonHatchCommonIcons.Logo, sshAutoUploadRequired = true, { true }),
   PYTHON(VENV_TOOL_ID, "sdk.create.custom.python", PythonParserIcons.PythonFile, sshAutoUploadRequired = false, { true })
 }
 
@@ -214,9 +187,14 @@ enum class PythonInterpreterSelectionMethod {
   CREATE_NEW, SELECT_EXISTING
 }
 
-internal fun installBaseSdk(sdk: Sdk, existingSdks: List<Sdk>): Sdk? {
-  val installed = installSdkIfNeeded(sdk, null, existingSdks).getOrLogException(LOGGER)
-  if (installed == null) {
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+internal suspend fun installBaseSdk(installRequest: InstallablePythonSdk): kotlin.Result<PythonInterpreter> {
+  val installed = installRequest.install(null) {
+    PythonSdkUtil.getAllSdks()
+  }
+
+  // Logs the failure and rethrows control flow exceptions (cancellation must not show the balloon)
+  if (installed.getOrLogException(LOGGER) == null) {
     val notification = NotificationGroupManager.getInstance()
       .getNotificationGroup("Python interpreter installation")
       .createNotification(message("python.sdk.installation.balloon.error.message"), NotificationType.ERROR)
@@ -231,111 +209,25 @@ internal fun installBaseSdk(sdk: Sdk, existingSdks: List<Sdk>): Sdk? {
     NotificationsManager
       .getNotificationsManager()
       .showNotification(notification, IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project)
-    return null
   }
-  return installed
+  return installed.map { it.pythonInterpreterAsync() }
 }
 
 
-internal suspend fun <P : PathHolder> setupSdk(
-  project: Project?,
-  fileSystem: FileSystem<P>,
-  pythonBinaryPath: P,
-  languageLevel: LanguageLevel,
-  targetPanelExtension: TargetPanelExtension?,
-): PyResult<Sdk> {
-
-  val (additionalData, customSdkSuggestedName) = when (fileSystem) {
-    is FileSystem.Eel -> null to suggestAssociatedSdkName(pythonBinaryPath.toString(), project?.basePath)
-    is FileSystem.Target -> {
-      val data = PyTargetAwareAdditionalData(PyFlavorAndData(PyFlavorData.Empty, VirtualEnvSdkFlavor.getInstance())).also {
-        it.interpreterPath = pythonBinaryPath.toString()
-        it.targetEnvironmentConfiguration = fileSystem.targetEnvironmentConfiguration
-      }
-      targetPanelExtension?.let {
-        it.applyToTargetConfiguration()
-        it.applyToAdditionalData(data)
-      }
-      val name = PythonInterpreterTargetEnvironmentFactory.findDefaultSdkName(project, data, languageLevel.toPythonVersion())
-      data to name
-    }
-  }
-
-  return createSdk(
-    pythonBinaryPath,
-    customSdkSuggestedName,
-    additionalData
-  )
-}
-
-internal suspend fun <P : PathHolder> PythonSelectableInterpreter<P>.setupSdk(
+internal suspend fun <P : PathHolder> InterpreterWithPath<P>.setupSdk(
   moduleOrProject: ModuleOrProject,
   fileSystem: FileSystem<P>,
   targetPanelExtension: TargetPanelExtension?,
-  isAssociateWithModule: Boolean,
-): PyResult<Sdk> {
-  if (this is ExistingSelectableInterpreter) {
-    return PyResult.success(sdkWrapper.sdk)
+): PyResult<PythonInterpreter> {
+  when (this) {
+    is ExistingSelectableInterpreter -> return PyResult.success(pythonInterpreterWrapper.pythonInterpreter)
+    is DetectedSelectableInterpreter, is ManuallyAddedSelectableInterpreter -> Unit
   }
 
-  val newSdk = setupSdk(
-    project = moduleOrProject.project,
-    fileSystem = fileSystem,
-    pythonBinaryPath = homePath!!,
-    languageLevel = pythonInfo.languageLevel,
-    targetPanelExtension = targetPanelExtension
-  ).getOr { return it }
-
-  val module = PyProjectCreateHelpers.getModule(moduleOrProject, newSdk.homeDirectory)
-  if (isAssociateWithModule && module != null) {
-    newSdk.setAssociationToModule(module)
-  }
-  newSdk.persist()
-
-  moduleOrProject.project.excludeInnerVirtualEnv(newSdk)
-
-  return PyResult.success(newSdk)
+  // A plain venv or a system Python: the pip node builds it, as it does for the widget.
+  (homePath as? PathHolder.Eel)?.let { fileSystem.addInterpreterByBinary(moduleOrProject, PipPyTool.getInstance(), it.path) }?.let { return it }
+  // Do our best to guess the flavor
+  return createSdkGuessingTypeByPath(homePath, fileSystem, moduleOrProject, targetPanelExtension)
 }
 
-class VersionFormatException : Exception()
 
-data class Version(val value: String) {
-  override fun toString(): String {
-    return value
-  }
-
-  companion object {
-    fun parse(versionString: String): Version {
-      return Version(versionString)
-    }
-  }
-}
-
-internal suspend fun BinaryToExec.getToolVersion(toolVersionPrefix: String): PyResult<Version> {
-  val version = withContext(Dispatchers.IO) {
-    ExecService().execGetStdout(this@getToolVersion, Args("--version"))
-  }.getOr { return it }
-
-  val pattern = "^$toolVersionPrefix,?(?:\\s\\(?version)?\\s([^\\s)]+).*$".toRegex(RegexOption.IGNORE_CASE)
-  val matchResult = pattern.matchEntire(version)
-  return if (matchResult != null) {
-    val (versionString) = matchResult.destructured
-    try {
-      PyResult.success(Version.parse(versionString))
-    }
-    catch (ex: VersionFormatException) {
-      PyResult.localizedError(ex.localizedMessage)
-    }
-  }
-  else {
-    val versionPresentation = StringUtil.shortenTextWithEllipsis(version, 250, 0, true)
-    PyResult.localizedError(message("selected.tool.is.wrong", toolVersionPrefix.trim(), versionPresentation))
-  }
-}
-
-internal fun savePathForEelOnly(pathHolder: PathHolder, pathPersister: (Path) -> Unit) {
-  when (pathHolder) {
-    is PathHolder.Eel -> pathPersister(pathHolder.path)
-    is PathHolder.Target -> Unit
-  }
-}

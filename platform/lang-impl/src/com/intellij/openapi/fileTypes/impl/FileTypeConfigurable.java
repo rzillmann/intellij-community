@@ -4,12 +4,13 @@ package com.intellij.openapi.fileTypes.impl;
 import com.intellij.CommonBundle;
 import com.intellij.codeInsight.hint.HintUtil;
 import com.intellij.icons.AllIcons;
+import com.intellij.ide.analysisignore.AnalysisIgnoreDefaults;
+import com.intellij.ide.analysisignore.AnalysisIgnoreDefaultsSettings;
 import com.intellij.ide.highlighter.custom.SyntaxTable;
 import com.intellij.lang.LangBundle;
 import com.intellij.lang.Language;
 import com.intellij.openapi.application.ApplicationInfo;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ApplicationNamesInfo;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.fileTypes.FileNameMatcher;
 import com.intellij.openapi.fileTypes.FileType;
@@ -35,7 +36,6 @@ import com.intellij.ui.ColoredListCellRenderer;
 import com.intellij.ui.DoubleClickListener;
 import com.intellij.ui.IdeBorderFactory;
 import com.intellij.ui.JBColor;
-import com.intellij.ui.JBSplitter;
 import com.intellij.ui.ListUtil;
 import com.intellij.ui.ScrollingUtil;
 import com.intellij.ui.SimpleTextAttributes;
@@ -77,6 +77,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.intellij.ide.analysisignore.AnalysisIgnoreFileKt.ANALYSIS_IGNORE_FILE_NAME;
 import static com.intellij.openapi.util.Pair.pair;
 
 public final class FileTypeConfigurable implements SearchableConfigurable, Configurable.NoScroll, FileTypeSelectable {
@@ -92,6 +93,8 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
   private final Map<UserFileType<?>, UserFileType<?>> myOriginalToEditedMap = new HashMap<>();
   private FileType myFileTypeToPreselect;
   private IgnoredFilesAndFoldersPanel myIgnoreFilesPanel;
+  // The default exclusions of the .analysisignore files, or null while the defaults are off.
+  private @Nullable IgnoredFilesAndFoldersPanel myDefaultExclusionsPanel;
   private final FileTypeManagerImpl myFileTypeManager = (FileTypeManagerImpl)FileTypeManager.getInstance();
 
   @Override
@@ -102,26 +105,17 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
   @Override
   public JComponent createComponent() {
     JBTabbedPane tabbedPane = new JBTabbedPane();
-    myFileTypePanel = new FileTypePanel();
     myRecognizedFileType = new RecognizedFileTypesPanel();
-    JBSplitter splitter = new JBSplitter(false, 0.3f);
-    splitter.setFirstComponent(myRecognizedFileType);
 
     JPanel rightPanel = new JPanel(new BorderLayout());
     myPatterns = new PatternsPanel();
     myHashBangs = new HashBangPanel();
     rightPanel.add(myPatterns, BorderLayout.CENTER);
     rightPanel.add(myHashBangs, BorderLayout.SOUTH);
-    splitter.setSecondComponent(rightPanel);
+    myFileTypePanel = new FileTypePanel(myRecognizedFileType, rightPanel);
 
-    myFileTypePanel.myUpperPanel.add(splitter, BorderLayout.CENTER);
-
-    myRecognizedFileType.myFileTypesList.addListSelectionListener(__ -> updateExtensionList());
-    myFileTypePanel.myAssociatePanel.setVisible(OSAssociateFileTypesUtil.isAvailable());
-    myFileTypePanel.myAssociatePanel.setBorder(JBUI.Borders.emptyTop(16));
-    myFileTypePanel.myAssociateButton.setText(
-      FileTypesBundle.message("filetype.associate.button", ApplicationNamesInfo.getInstance().getFullProductName()));
-    myFileTypePanel.myAssociateButton.addActionListener(__ -> OSAssociateFileTypesUtil.chooseAndAssociate(
+    myRecognizedFileType.myFileTypesList.addListSelectionListener(_ -> updateExtensionList());
+    myFileTypePanel.myAssociateButton.addActionListener(_ -> OSAssociateFileTypesUtil.chooseAndAssociate(
       new OSAssociateFileTypesUtil.Callback() {
         @Override
         public void beforeStart() {
@@ -159,10 +153,19 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
         }
       }
     ));
-    tabbedPane.add(FileTypesBundle.message("filetype.recognized.group"), myFileTypePanel.myWholePanel);
+    tabbedPane.add(FileTypesBundle.message("filetype.recognized.group"), myFileTypePanel.panel);
 
     myIgnoreFilesPanel = new IgnoredFilesAndFoldersPanel();
     tabbedPane.add(FileTypesBundle.message("filetype.ignore.group"), myIgnoreFilesPanel);
+
+    if (AnalysisIgnoreDefaults.INSTANCE.areEnabled()) {
+      myDefaultExclusionsPanel = new IgnoredFilesAndFoldersPanel(
+        LangBundle.message("analysis.ignore.settings.default.exclusions.hint", ANALYSIS_IGNORE_FILE_NAME),
+        AnalysisIgnoreDefaults.INSTANCE::isSupportedLine,
+        LangBundle.message("analysis.ignore.settings.default.exclusions.error.unsupported"),
+        false);
+      tabbedPane.add(LangBundle.message("analysis.ignore.settings.default.exclusions.tab"), myDefaultExclusionsPanel);
+    }
     return tabbedPane;
   }
 
@@ -195,6 +198,9 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
   @Override
   public void apply() {
     copyTypeMap();
+    if (myDefaultExclusionsPanel != null && isDefaultExclusionsModified()) {
+      AnalysisIgnoreDefaultsSettings.getInstance().setLines(myDefaultExclusionsPanel.getPatterns());
+    }
 
     ApplicationManager.getApplication().runWriteAction(() -> {
       if (!myFileTypeManager.isIgnoredFilesListEqualToCurrent(myIgnoreFilesPanel.getValues())) {
@@ -227,6 +233,9 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
     updateExtensionList();
 
     myIgnoreFilesPanel.setValues(myFileTypeManager.getIgnoredFilesList());
+    if (myDefaultExclusionsPanel != null) {
+      myDefaultExclusionsPanel.setPatterns(AnalysisIgnoreDefaultsSettings.getInstance().getLines());
+    }
     if (myFileTypeToPreselect != null) {
       myRecognizedFileType.selectFileType(myFileTypeToPreselect);
     }
@@ -237,13 +246,19 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
 
   @Override
   public boolean isModified() {
-    if (!myFileTypeManager.isIgnoredFilesListEqualToCurrent(myIgnoreFilesPanel.getValues())) {
+    if (!myFileTypeManager.isIgnoredFilesListEqualToCurrent(myIgnoreFilesPanel.getValues()) || isDefaultExclusionsModified()) {
       return true;
     }
     return !myTempPatternsTable.equals(myFileTypeManager.getExtensionMap()) ||
            !myTempFileTypes.equals(getRegisteredFilesTypes()) ||
            !myOriginalToEditedMap.isEmpty() ||
            !myTempTemplateDataLanguages.equals(TemplateDataLanguagePatterns.getInstance().getAssocTable());
+  }
+
+  /** The panel sorts the lines, so the order of the lines does not count. */
+  private boolean isDefaultExclusionsModified() {
+    return myDefaultExclusionsPanel != null &&
+           !new HashSet<>(myDefaultExclusionsPanel.getPatterns()).equals(new HashSet<>(AnalysisIgnoreDefaultsSettings.getInstance().getLines()));
   }
 
   @Override
@@ -496,9 +511,9 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
       ToolbarDecorator toolbarDecorator = ToolbarDecorator.createDecorator(myFileTypesList)
         .setScrollPaneBorder(JBUI.Borders.empty())
         .setPanelBorder(JBUI.Borders.customLine(JBColor.border(),1,1,0,1))
-        .setAddAction(__ -> addFileType())
-        .setRemoveAction(__ -> removeFileType())
-        .setEditAction(__ -> editFileType())
+        .setAddAction(_ -> addFileType())
+        .setRemoveAction(_ -> removeFileType())
+        .setEditAction(_ -> editFileType())
         .setEditActionUpdater(e -> selectedTypeCanBeModified())
         .setRemoveActionUpdater(e -> selectedTypeCanBeModified())
         .disableUpDownActions();
@@ -641,9 +656,9 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
       ToolbarDecorator decorator = ToolbarDecorator.createDecorator(myList)
         .setScrollPaneBorder(JBUI.Borders.empty())
         .setPanelBorder(JBUI.Borders.customLine(JBColor.border(),1,1,0,1))
-        .setAddAction(__ -> addPattern())
-        .setEditAction(__ -> editPattern())
-        .setRemoveAction(__ -> removePattern())
+        .setAddAction(_ -> addPattern())
+        .setEditAction(_ -> editPattern())
+        .setRemoveAction(_ -> removePattern())
         .disableUpDownActions();
       add(decorator.createPanel(), BorderLayout.NORTH);
       JScrollPane scrollPane = new JBScrollPane(myList);
@@ -705,10 +720,10 @@ public final class FileTypeConfigurable implements SearchableConfigurable, Confi
       ToolbarDecorator decorator = ToolbarDecorator.createDecorator(myList)
         .setScrollPaneBorder(JBUI.Borders.empty())
         .setPanelBorder(JBUI.Borders.customLine(JBColor.border(),1,1,0,1))
-        .setAddAction(__ -> editHashBang(null))
+        .setAddAction(_ -> editHashBang(null))
         .setAddActionName(LangBundle.message("action.HashBangPanel.add.hashbang.pattern.text"))
-        .setEditAction(__ -> editHashBang())
-        .setRemoveAction(__ -> removeHashBang())
+        .setEditAction(_ -> editHashBang())
+        .setRemoveAction(_ -> removeHashBang())
         .disableUpDownActions();
 
       add(decorator.createPanel(), BorderLayout.NORTH);

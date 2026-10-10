@@ -1,18 +1,23 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.ide.impl
 
+import com.intellij.concurrency.ThreadContextAwareReentrantLock
 import com.intellij.diagnostic.StartUpMeasurer
-import com.intellij.openapi.application.edtWriteAction
+import com.intellij.diagnostic.ThreadDumper
+import com.intellij.diagnostic.dumpCoroutines
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.components.serviceIfCreated
-import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.progress.checkCanceled
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.ModificationTracker
-import com.intellij.openapi.util.io.FileAttributes
-import com.intellij.openapi.util.io.FileSystemUtil
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.platform.backend.workspace.BridgeInitializer
 import com.intellij.platform.backend.workspace.BuilderSnapshot
@@ -23,6 +28,7 @@ import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.backend.workspace.impl.WorkspaceModelInternal
 import com.intellij.platform.diagnostic.telemetry.helpers.Milliseconds
 import com.intellij.platform.diagnostic.telemetry.helpers.MillisecondsMeasurer
+import com.intellij.platform.eel.provider.getEelMachine
 import com.intellij.platform.workspace.storage.EntityChange
 import com.intellij.platform.workspace.storage.EntityStorage
 import com.intellij.platform.workspace.storage.ImmutableEntityStorage
@@ -37,16 +43,20 @@ import com.intellij.platform.workspace.storage.query.CollectionQuery
 import com.intellij.platform.workspace.storage.query.StorageQuery
 import com.intellij.platform.workspace.storage.toBuilder
 import com.intellij.platform.workspace.storage.url.VirtualFileUrlManager
-import com.intellij.project.ProjectStoreOwner
 import com.intellij.serviceContainer.AlreadyDisposedException
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.messages.impl.MessageBusImpl
+import com.intellij.util.ui.EDT
 import com.intellij.workspaceModel.core.fileIndex.EntityStorageKind
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndex
 import com.intellij.workspaceModel.core.fileIndex.impl.WorkspaceFileIndexImpl
+import com.intellij.workspaceModel.ide.JpsProjectLoadingManager
+import com.intellij.workspaceModel.ide.ProjectSynchronizerUtil
 import com.intellij.workspaceModel.ide.impl.reactive.WmReactive
 import io.opentelemetry.api.metrics.Meter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -54,13 +64,13 @@ import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.io.path.writeText
 import kotlin.system.measureTimeMillis
+import kotlin.time.Duration.Companion.minutes
 
 private val EP_NAME: ExtensionPointName<BridgeInitializer> = ExtensionPointName("com.intellij.workspace.bridgeInitializer")
-
-@ApiStatus.Internal
-var logSilentUpdates: Boolean = true
 
 @ApiStatus.Internal
 open class WorkspaceModelImpl : WorkspaceModelInternal {
@@ -74,7 +84,8 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
   private val reactive = WmReactive(this)
 
   final override val entityStorage: VersionedEntityStorageImpl
-  private val unloadedEntitiesStorage: VersionedEntityStorageImpl
+  final override val unloadedEntitiesStorage: VersionedEntityStorageImpl
+  private val lock = ThreadContextAwareReentrantLock()
 
   /** replay = 1 is needed to send the very first state when the subscription fo the flow happens.
   otherwise, the flow won't be emitted till the first update. Since we don't update the workspace model really often,
@@ -105,19 +116,33 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
   private val updateModelSilentMethodName = WorkspaceModelImpl::updateProjectModelSilent.name
   private val onChangedMethodName = WorkspaceModelImpl::onChanged.name
 
-  constructor(project: Project, cs: CoroutineScope, storage: ImmutableEntityStorage, virtualFileUrlManager: VirtualFileUrlManager) {
+  /**
+   * Takes a ready [VersionedEntityStorageImpl] instead of building one.
+   *
+   * The cache behind [VersionedEntityStorage.cachedValue] belongs to the [VersionedEntityStorageImpl] instance,
+   * so a caller that builds a new [WorkspaceModelImpl] for each read of one immutable storage loses that cache
+   * every time. Such a caller builds the storage itself and gives every instance the same
+   * [com.intellij.platform.workspace.storage.impl.ValuesCache]. The JetBrains language server does this.
+   */
+  @ApiStatus.Internal
+  constructor(
+    project: Project,
+    cs: CoroutineScope,
+    entityStorage: VersionedEntityStorageImpl,
+    virtualFileUrlManager: VirtualFileUrlManager,
+  ) {
     this.project = project
     this.coroutineScope = cs
     this.virtualFileManager = virtualFileUrlManager
-    entityStorage = VersionedEntityStorageImpl(storage)
-    unloadedEntitiesStorage = VersionedEntityStorageImpl(ImmutableEntityStorage.empty())
+    this.entityStorage = entityStorage
+    this.unloadedEntitiesStorage = VersionedEntityStorageImpl(ImmutableEntityStorage.empty())
     this.loadedFromCache = true
   }
 
   constructor(project: Project, cs: CoroutineScope) {
     this.project = project
     this.coroutineScope = cs
-    this.virtualFileManager = IdeVirtualFileUrlManagerImpl(isProjectCaseSensitive(project))
+    this.virtualFileManager = IdeVirtualFileUrlManagerImpl()
     log.debug { "Loading workspace model" }
     val start = Milliseconds.now()
 
@@ -183,8 +208,7 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
   }
 
   @OptIn(EntityStorageInstrumentationApi::class)
-  @Synchronized
-  final override fun updateProjectModel(description: @NonNls String, updater: (MutableEntityStorage) -> Unit) {
+  final override fun updateProjectModel(description: @NonNls String, updater: (MutableEntityStorage) -> Unit): Unit = lock.withLock {
     ThreadingAssertions.assertWriteAccess()
     checkRecursiveUpdate()
 
@@ -268,7 +292,7 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
         checkCanceled()
         val replacement = builderSnapshot.getStorageReplacement()
         log.info("Workspace model update attempt $attempt/$maxRetryAttempts, updater took $updaterTime ms: $description  (project=${project.name}, locationHash=${project.locationHash})")
-        success = edtWriteAction { replaceWorkspaceModel(description, replacement) }
+        success = backgroundWriteAction { replaceWorkspaceModel(description, replacement) }
         if (success) {
           break
         }
@@ -286,7 +310,7 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
   }
 
   suspend fun updateUnderWriteAction(description: String, updater: (MutableEntityStorage) -> Unit) {
-    edtWriteAction { updateProjectModel(description, updater) }
+    backgroundWriteAction { updateProjectModel(description, updater) }
   }
 
   override suspend fun update(description: String, updater: (MutableEntityStorage) -> Unit) {
@@ -306,8 +330,7 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
    */
   @OptIn(EntityStorageInstrumentationApi::class)
   @ApiStatus.Obsolete
-  @Synchronized
-  fun updateProjectModelSilent(description: @NonNls String, updater: (MutableEntityStorage) -> Unit) {
+  fun updateProjectModelSilent(description: @NonNls String, updater: (MutableEntityStorage) -> Unit): Unit = lock.withLock {
     checkRecursiveUpdate()
 
     val newStorage: ImmutableEntityStorage
@@ -340,18 +363,20 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
       updatesCounter.incrementAndGet()
     }
 
-    if (logSilentUpdates) {
-      log.info("Project model updated silently to version ${entityStorage.pointer.version} in $generalTime ms: $description (project=${project.name}, locationHash=${project.locationHash})")
-    }
+    log.debug("Project model updated silently to version ${entityStorage.pointer.version} in $generalTime ms: $description (project=${project.name}, locationHash=${project.locationHash})")
   }
 
   /**
    * Things that must be considered if you'd love to change this logic: IDEA-342103
    */
   private fun checkRecursiveUpdate() = checkRecursiveUpdateTimeMs.addMeasuredTime {
-    val stackStraceIterator = RuntimeException().stackTrace.iterator()
-    // Skip two methods of the current update
-    repeat(2) { stackStraceIterator.next() }
+    val stackTrace = RuntimeException().stackTrace
+    if (stackTrace.size < 6) {
+      return@addMeasuredTime
+    }
+    val stackStraceIterator = stackTrace.iterator()
+    // Skip six methods of the current update
+    repeat(6) { stackStraceIterator.next() }
     while (stackStraceIterator.hasNext()) {
       val frame = stackStraceIterator.next()
       if ((frame.methodName == updateModelMethodName || frame.methodName == updateModelSilentMethodName)
@@ -431,11 +456,10 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
     return BuilderSnapshot(current.version, current.storage)
   }
 
-  @Synchronized
-  final override fun replaceWorkspaceModel(description: @NonNls String, replacement: StorageReplacement): Boolean {
+  final override fun replaceWorkspaceModel(description: @NonNls String, replacement: StorageReplacement): Boolean = lock.withLock {
     ThreadingAssertions.assertWriteAccess()
 
-    if (entityStorage.version != replacement.version) return false
+    if (entityStorage.version != replacement.version) return@withLock false
 
     replaceProjectModelTimeMs.addMeasuredTime {
       val builder = replacement.builder
@@ -443,7 +467,7 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
       entityStorage.replace(builder.toSnapshot(), replacement.changes, replacement.symbolicEntityIdChanges, this::onBeforeChanged, this::onChanged)
       log.info("Project model for project ${project.name} (locationHash=${project.locationHash}) updated to version ${entityStorage.pointer.version}: $description")
     }
-    return true
+    return@withLock true
   }
 
   @Synchronized
@@ -469,6 +493,57 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
   override suspend fun <T> flowOfQuery(query: StorageQuery<T>): Flow<T> = reactive.flowOfQuery(query)
   override suspend fun <T> flowOfNewElements(query: CollectionQuery<T>): Flow<T> = reactive.flowOfNewElements(query)
   override suspend fun <T> flowOfDiff(query: CollectionQuery<T>): Flow<Diff<T>> = reactive.flowOfDiff(query)
+
+  private val waitingTimedOut = AtomicBoolean(false)
+
+  override suspend fun awaitSynchronizationWithJpsModel() {
+    if (EDT.isCurrentThreadEdt() && ModalityState.current() != ModalityState.nonModal()) {
+      throw IllegalStateException("awaitSynchronizationWithJpsModel() can only be called in non-modal context. Current context: ${ModalityState.current()}")
+    }
+    GlobalWorkspaceModel.getInstance(project.getEelMachine()).awaitSynchronizationWithJpsModel()
+
+    CompletableDeferred<Unit>().also { deferred ->
+      JpsProjectLoadingManager.getInstance(project).jpsProjectLoaded { deferred.complete(Unit) }
+
+      if (deferred.isCompleted) {
+        return@also
+      }
+
+      if (!deferred.isCompleted && ApplicationManager.getApplication().isUnitTestMode) {
+        // Startup activities including DelayedProjectSynchronizer are skipped in unit tests unless it's explicitly specified
+        // that they have to be run. So we need to trigger synchronization manually.
+        ProjectSynchronizerUtil.getInstance(project).applyJpsModelToProjectModel()
+        deferred.complete(Unit)
+      }
+      else if (waitingTimedOut.get()) {
+        deferred.complete(Unit) // don't wait again
+      }
+      else {
+        // Safety net: if the callback is never invoked (e.g. due to a platform bug), unblock waiters after a timeout.
+        coroutineScope.launch {
+          // JpsGlobalModelSynchronizerImpl has a 5-second delay and ModuleManagerComponentBridgeInitializer has a 1-second delay;
+          val timeout = 1.minutes
+          delay(timeout)
+          if (deferred.complete(Unit) && !waitingTimedOut.getAndSet(true)) {
+            val threadDump = buildString {
+              appendLine(ThreadDumper.dumpThreadsToString())
+              appendLine()
+              appendLine("Coroutines dump:")
+              appendLine(dumpCoroutines())
+            }
+            val logFile = PathManager.getLogDir().resolve("jps-project-loaded-timeout-${System.currentTimeMillis()}.txt")
+            logFile.writeText(threadDump)
+            thisLogger().warn(
+              "JPS project loaded callback was not called within $timeout, proceeding anyway. " +
+              "Thread dump saved to ${logFile}. " +
+              "Project: ${project.name} (locationHash=${project.locationHash})."
+            )
+          }
+        }
+      }
+    }.await()
+  }
+
 
   private fun initializeBridges(change: Map<Class<*>, List<EntityChange<*>>>, builder: MutableEntityStorage) {
     if (project.isDisposed) {
@@ -558,7 +633,8 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
     }
     catch (e: Throwable) {
       if (e is AlreadyDisposedException) throw e
-      if (e is ControlFlowException) throw e // Control flow exceptions should never be logger, only rethrown. Related: IJPL-155938
+      rethrowControlFlowException(e) // Control flow exceptions should never be logger, only rethrown. Related: IJPL-155938
+
       val message = "Exception at Workspace Model event handling"
       if (userWarningLoggingLevel) {
         log.warn(message, e)
@@ -653,13 +729,4 @@ open class WorkspaceModelImpl : WorkspaceModelInternal {
       setupOpenTelemetryReporting(workspaceModelMetrics.meter)
     }
   }
-}
-
-private fun isProjectCaseSensitive(project: Project): Boolean {
-  if (project !is ProjectStoreOwner) {
-    return false
-  }
-
-  val historicalProjectBasePath = project.componentStore.storeDescriptor.historicalProjectBasePath
-  return FileSystemUtil.readParentCaseSensitivity(historicalProjectBasePath) == FileAttributes.CaseSensitivity.SENSITIVE
 }

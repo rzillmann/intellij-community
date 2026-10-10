@@ -1,8 +1,11 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.template.postfix.templates;
 
 import com.intellij.codeInsight.generation.surroundWith.JavaWithTryCatchSurrounder;
+import com.intellij.codeInsight.template.CustomTemplateCallback;
 import com.intellij.codeInsight.template.postfix.util.JavaPostfixTemplatesUtils;
+import com.intellij.modcommand.ActionContext;
+import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.DumbAware;
@@ -45,6 +48,39 @@ public class TryStatementPostfixTemplate extends PostfixTemplate implements Dumb
     }
 
     return false;
+  }
+
+  @Override
+  public PostfixModExpander createModExpander() {
+    return (ActionContext actionContext, PostfixTemplateProvider provider, TextRange keyRange) ->
+      PostfixModExpander.psiUpdateRemovingTemplateKey(actionContext, keyRange,
+                                                      updater -> expandModImpl(actionContext, provider, keyRange, updater));
+  }
+
+  @Override
+  public boolean isApplicableForModCommand() {
+    return true;
+  }
+
+  private static void expandModImpl(@NotNull ActionContext actionContext, @NotNull PostfixTemplateProvider provider,
+                                    @NotNull TextRange keyRange, @NotNull ModPsiUpdater updater) {
+    PsiFile file = updater.getPsiFile();
+    provider.prepareCopyForModCommand(file, PostfixLiveTemplate.positiveOffset(keyRange.getStartOffset()));
+    PsiElement context =
+      CustomTemplateCallback.getContext(file, PostfixLiveTemplate.positiveOffset(keyRange.getStartOffset() - 1));
+    PsiStatement statement = PsiTreeUtil.getNonStrictParentOfType(context, PsiStatement.class);
+    JavaWithTryCatchSurrounder surrounder = new JavaWithTryCatchSurrounder();
+    surrounder.doSurround(actionContext, statement, updater);
+    PsiElement element = file.findElementAt(updater.getCaretOffset());
+    PsiTryStatement tryStatement = PsiTreeUtil.getParentOfType(element, PsiTryStatement.class);
+    assert tryStatement != null;
+    PsiCodeBlock block = tryStatement.getTryBlock();
+    assert block != null;
+    PsiStatement statementInTry = ArrayUtil.getFirstElement(block.getStatements());
+    if (null != statementInTry) {
+      updater.moveCaretTo(statementInTry.getTextRange().getEndOffset());
+    }
+    updater.select(new TextRange(updater.getCaretOffset(), updater.getCaretOffset()));
   }
 
   @Override

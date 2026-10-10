@@ -17,6 +17,8 @@ private const val moduleWithDokka = "intellij.libraries.dokka"
 
 /**
  * Both Javadoc and KDoc are processed, see https://kotlinlang.org/docs/dokka-introduction.html
+ *
+ * TODO (MRI-4481): Dokka shouldn't pull its own version of the Kotlin compiler in classpath since this complicates debugging; at the moment analysis-kotlin-descriptors.jar contains classes like KtElement
  */
 @OptIn(ExperimentalPathApi::class)
 internal class Dokka(private val context: CompilationContext) {
@@ -40,7 +42,7 @@ internal class Dokka(private val context: CompilationContext) {
   /**
    * @return [outputDir] containing all the docs generated
    */
-  suspend fun generateDocumentation(
+  fun generateDocumentation(
     modules: List<JpsModule>,
     outputDir: Path = context.paths.tempDir.resolve("${modules.joinToString(separator = "-") { it.name }}-dokka"),
   ): Path {

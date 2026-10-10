@@ -7,11 +7,12 @@ import com.intellij.grazie.GrazieConfig
 import com.intellij.grazie.GrazieTestBase
 import com.intellij.grazie.jlanguage.Lang
 import com.intellij.grazie.spellcheck.engine.GrazieSpellCheckerEngine
+import com.intellij.grazie.text.TextContent
+import com.intellij.grazie.text.TextContentTest
+import com.intellij.grazie.text.TextExtractor
 import com.intellij.grazie.utils.TextStyleDomain
 import com.intellij.openapi.util.Disposer
 import com.intellij.spellchecker.ProjectDictionaryLayer
-import com.intellij.spellchecker.SpellCheckerManager
-import com.intellij.spellchecker.dictionary.Loader
 import com.intellij.spellchecker.settings.SpellCheckerSettings
 import com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously
 import com.intellij.testFramework.LightProjectDescriptor
@@ -19,8 +20,8 @@ import com.intellij.testFramework.PerformanceUnitTest
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
 import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
 import com.intellij.tools.ide.metrics.benchmark.Benchmark
+import org.junit.Assert.assertArrayEquals
 import org.junit.jupiter.api.assertDoesNotThrow
-import java.util.function.Consumer
 
 
 class JavaSupportTest : GrazieTestBase() {
@@ -71,6 +72,15 @@ class JavaSupportTest : GrazieTestBase() {
     myFixture.checkHighlighting()
   }
 
+  fun `test escaped backslash before text`() {
+    myFixture.configureByText("a.java", """
+      class Repro {
+        String path = "C:\\transform-templates";
+      }
+    """.trimIndent())
+    myFixture.checkHighlighting()
+  }
+
   @PerformanceUnitTest
   fun `test long comment performance`() {
     Benchmark.newBenchmark("highlighting") {
@@ -106,42 +116,45 @@ class JavaSupportTest : GrazieTestBase() {
   }
 
   fun `test multiline compounds`() {
-    enableProofreadingFor(setOf(Lang.GERMANY_GERMAN))
     doTest(
       """
         public class Main {
           /**
-           * I use {@code awaitility} to poll any eve<caret>ntually-      
-           * consistent results for a short period.
+           * It is a very good number: twent<caret>y-
+           * one.
            */
-          int consistency;
+          int number;
         }
       """.trimIndent(),
       """
         public class Main {
           /**
-           * I use {@code awaitility} to poll any eventually-consistent results for a short period.
+           * It is a very good number: twenty-one.
            */
-          int consistency;
+          int number;
         }
       """.trimIndent(),
-      "eventually-consistent"
+      "twenty-one"
     )
     doTest(
       """
         public class Main {
-          // Du bestellst ein Paket bei einem Online         
-          // -Sh<caret>op. Direkt nach der Bestellung steht auf der Website.
-          double onlineShop;
+          /**
+           * It is a very good number: twenty
+           * -o<caret>ne.
+           */
+          int number;
         }
       """.trimIndent(),
       """
         public class Main {
-          // Du bestellst ein Paket bei einem Online-Shop. Direkt nach der Bestellung steht auf der Website.
-          double onlineShop;
+          /**
+           * It is a very good number: twenty-one.
+           */
+          int number;
         }
       """.trimIndent(),
-      "Online-Shop"
+      "twenty-one"
     )
   }
 
@@ -195,6 +208,32 @@ class JavaSupportTest : GrazieTestBase() {
     runHighlightTestForFile("ide/language/java/MarkdownCode.java")
   }
 
+  fun `test text extraction from markdown doc reference link`() {
+    val text = """
+      class A {
+        /// Please do not use directly; use [EventFields#Class(String)] instead.
+        void foo() {}
+      }
+    """.trimIndent()
+    val file = myFixture.configureByText("a.java", text)
+    val content = TextExtractor.findTextAt(file, text.indexOf("Please"), TextContent.TextDomain.ALL)
+    assertEquals("Please do not use directly; use | instead.", TextContentTest.unknownOffsets(content))
+    assertEmpty(content!!.markupOffsets().toList())
+  }
+
+  fun `test text extraction from markdown doc inline link preserves label`() {
+    val text = """
+      class A {
+        /// Please read [the manual](https://example.com/manual) before use.
+        void foo() {}
+      }
+    """.trimIndent()
+    val file = myFixture.configureByText("a.java", text)
+    val content = TextExtractor.findTextAt(file, text.indexOf("Please"), TextContent.TextDomain.ALL)
+    assertEquals("Please read the manual before use.", TextContentTest.unknownOffsets(content))
+    assertArrayEquals(intArrayOf("Please read ".length, "Please read the manual".length), content!!.markupOffsets())
+  }
+
   fun `test java keeps trailing spaces properly`() {
     runHighlightTestForFile("ide/language/java/Trailing.java")
   }
@@ -206,23 +245,47 @@ class JavaSupportTest : GrazieTestBase() {
     }
     SpellCheckerSettings.getInstance(project).isUseSingleDictionaryToSave = true
 
-    myFixture.configureByText("a.java", "// <TYPO descr=\"Typo: In word 'Qdrant'\">Qdra<caret>nt</TYPO>")
+    myFixture.configureByText("a.java", "// <TYPO descr=\"Typo: In word 'Blahblahwordish'\">Blahblahword<caret>ish</TYPO>")
     myFixture.checkHighlighting()
-    val intention = myFixture.findSingleIntention("Save 'Qdrant' to dictionary")
+    val intention = myFixture.findSingleIntention("Save 'Blahblahwordish' to dictionary")
     myFixture.launchAction(intention)
-    myFixture.configureByText("a.java", "// Qdrant")
+    myFixture.configureByText("a.java", "// Blahblahwordish")
     myFixture.checkHighlighting()
   }
 
-  fun `test capitalized and uppercases words are not treated as typo if lowercase version is in the custom dictionary`() {
-    SpellCheckerManager.getInstance(project).spellChecker!!.loadDictionary(object: Loader {
-      override fun load(consumer: Consumer<String>) {
-        consumer.accept("wexwex")
-      }
-      override fun getName(): String = "TestLoader"
-    })
-
+  fun `test capitalized and uppercases words are not treated as typo if lowercase version is saved to a dictionary`() {
+    saveWord("wexwex")
     myFixture.configureByText("a.java", "// wexwex, Wexwex, WEXWEX")
+    myFixture.checkHighlighting()
+  }
+
+  fun `test capitalized and uppercases words are not treated as typo if capitalized version is saved to a dictionary`() {
+    saveWord("Wexwex")
+    myFixture.configureByText("a.java", "// wexwex, Wexwex, WEXWEX")
+    myFixture.checkHighlighting()
+  }
+
+  fun `test capitalized and uppercases words are treated as typo if mixed case version is saved to a dictionary`() {
+    saveWord("WexWex")
+    myFixture.configureByText("a.java",
+      """
+        // <TYPO descr="Typo: In word 'wexwex'">wexwex</TYPO> 
+        // <TYPO descr="Typo: In word 'wexWex'">wexWex</TYPO> 
+        // <TYPO descr="Typo: In word 'Wexwex'">Wexwex</TYPO> 
+        // <TYPO descr="Typo: In word 'WEXWEX'">WEXWEX</TYPO>
+        // WexWex
+      """.trimIndent()
+    )
+    myFixture.checkHighlighting()
+  }
+
+  fun `test mixed words can be added via SaveTo action`() {
+    assertTrue(GrazieSpellCheckerEngine.getInstance(project).getSpeller()!!.isMisspelled("typppoStatusChanged"))
+    myFixture.configureByText("a.java", "// <TYPO descr=\"Typo: In word 'typppoStatusChanged'\">typppoStatusChanged</TYPO>")
+    myFixture.checkHighlighting()
+
+    saveWord("typppoStatusChanged")
+    myFixture.configureByText("a.java", "// typppoStatusChanged")
     myFixture.checkHighlighting()
   }
 
@@ -253,6 +316,7 @@ class JavaSupportTest : GrazieTestBase() {
       // It is a SCORN with no grade. It is a SCORM with no grade.
       // It is an ECO summit. It is an ECS summit.
       // It is an ISS mission. It is an ISSA mission.
+      // Sending an Sms. Sending an sms. Sending an SMS.
       """.trimIndent()
     )
     myFixture.checkHighlighting()
@@ -327,6 +391,15 @@ class JavaSupportTest : GrazieTestBase() {
     runHighlightTestForFile("ide/language/java/Mixed.java")
   }
 
+  fun `test spellchecking does not produce NoSuchMethodError`() {
+    myFixture.configureByText("a.java", """
+     // A little bit more text to sound like English. 
+     // It's a <GRAMMAR_ERROR descr="Grazie.RuleEngine.En.Spelling.MISPLACED_SPACE">grea tbig</GRAMMAR_ERROR> adventure.
+    """.trimIndent())
+    assertDoesNotThrow {
+      myFixture.checkHighlighting()
+    }
+  }
 
   private fun doTest(beforeText: String, afterText: String, hint: String) {
     myFixture.configureByText("a.java", beforeText)

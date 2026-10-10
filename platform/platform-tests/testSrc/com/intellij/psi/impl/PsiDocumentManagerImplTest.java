@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.impl;
 
 import com.intellij.diagnostic.ThreadDumper;
@@ -17,9 +17,12 @@ import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.application.impl.LaterInvocator;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.command.WriteCommandAction;
+import com.intellij.openapi.diagnostic.LogLevel;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.event.DocumentEvent;
+import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.editor.ex.DocumentEx;
 import com.intellij.openapi.editor.ex.EditorSettingsExternalizable;
 import com.intellij.openapi.editor.ex.PrioritizedDocumentListener;
@@ -44,11 +47,12 @@ import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.io.FileTooBigException;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.encoding.EncodingProjectManager;
 import com.intellij.openapi.vfs.limits.FileSizeLimit;
+import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiBinaryFile;
 import com.intellij.psi.PsiComment;
 import com.intellij.psi.PsiDocumentManager;
@@ -61,14 +65,17 @@ import com.intellij.psi.PsiManager;
 import com.intellij.psi.SyntaxTraverser;
 import com.intellij.psi.impl.source.PsiFileImpl;
 import com.intellij.testFramework.HeavyPlatformTestCase;
+import com.intellij.testFramework.JUnit38AssumeSupportRunner;
 import com.intellij.testFramework.LeakHunter;
 import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.testFramework.LoggedErrorProcessor;
 import com.intellij.testFramework.PlatformTestUtil;
+import com.intellij.testFramework.common.TestApplicationKt;
 import com.intellij.testFramework.common.ThreadUtil;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.TestTimeOut;
+import com.intellij.util.ThrowableRunnable;
 import com.intellij.util.TimeoutUtil;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.concurrency.Semaphore;
@@ -79,6 +86,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.concurrency.CancellablePromise;
 import org.junit.Assume;
+import org.junit.runner.RunWith;
 
 import javax.swing.JComponent;
 import java.io.File;
@@ -102,6 +110,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+@RunWith(JUnit38AssumeSupportRunner.class)
 public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
   private static final int TIMEOUT_MS = 30_000;
 
@@ -118,8 +127,24 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     }
   }
 
-  private PsiDocumentManagerImpl getPsiDocumentManager() {
-    return (PsiDocumentManagerImpl)PsiDocumentManager.getInstance(getProject());
+  @Override
+  protected void runBareRunnable(@NotNull ThrowableRunnable<Throwable> runnable) throws Throwable {
+    Logger[] loggers = {Logger.getInstance(PsiDocumentManagerBase.class), Logger.getInstance(DocumentCommitThread.class)};
+    for (Logger logger : loggers) {
+      logger.setLevel(LogLevel.TRACE);
+    }
+    try {
+      super.runBareRunnable(runnable);
+    }
+    finally {
+      for (Logger logger : loggers) {
+        logger.setLevel(LogLevel.TRACE);
+      }
+    }
+  }
+
+  private PsiDocumentManagerBase getPsiDocumentManager() {
+    return (PsiDocumentManagerBase)PsiDocumentManager.getInstance(getProject());
   }
 
   public void testGetCachedPsiFile_NoFile() {
@@ -147,7 +172,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
 
   public void testDocumentGced() throws IOException {
     VirtualFile vFile = createTempVirtualFile("x.txt", null, "abc", StandardCharsets.UTF_8);
-    PsiDocumentManagerImpl documentManager = getPsiDocumentManager();
+    PsiDocumentManager documentManager = getPsiDocumentManager();
 
     long myDocId = System.identityHashCode(documentManager.getDocument(findFile(vFile)));
 
@@ -209,10 +234,10 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     return getPsiDocumentManager().getDocument(file);
   }
 
-  private static void changeDocument(Document document, PsiDocumentManagerImpl manager) {
-    DocumentEventImpl event = new DocumentEventImpl(document, 0, "", "", document.getModificationStamp(), false, 0, 0, 0);
-    manager.beforeDocumentChange(event);
-    manager.documentChanged(event);
+  private static void changeDocument(Document document, PsiDocumentManager manager) {
+    DocumentEventImpl event = new DocumentEventImpl(document, 0, "", "", document.getModificationStamp(), false, 0, 0, 0, document.getTextLength());
+    ((DocumentListener)manager).beforeDocumentChange(event);
+    ((DocumentListener)manager).documentChanged(event);
   }
 
   public void testCommitAllDocument_RemovesFromUncommittedList() {
@@ -238,7 +263,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
 
     LightVirtualFile alienVirt = new LightVirtualFile("foo.txt", alienText);
     final PsiFile alienFile = alienManager.findFile(alienVirt);
-    final PsiDocumentManagerImpl alienDocManager = (PsiDocumentManagerImpl)PsiDocumentManager.getInstance(alienProject);
+    final PsiDocumentManager alienDocManager = PsiDocumentManager.getInstance(alienProject);
     final Document alienDocument = alienDocManager.getDocument(alienFile);
     assertEquals(0, alienDocManager.getUncommittedDocuments().length);
     assertEquals(0, getPsiDocumentManager().getUncommittedDocuments().length);
@@ -300,7 +325,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     });
 
     while (!getPsiDocumentManager().isCommitted(document)) {
-      PlatformTestUtil.waitForAllDocumentsCommitted(10, TimeUnit.SECONDS);
+      TestApplicationKt.waitForAllDocumentsCommitted(10, TimeUnit.SECONDS);
     }
     assertCommitted(document, true, "");
     assertEquals(1, count.get());
@@ -316,7 +341,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     });
 
     while (!getPsiDocumentManager().isCommitted(document)) {
-      PlatformTestUtil.waitForAllDocumentsCommitted(10, TimeUnit.SECONDS);
+      TestApplicationKt.waitForAllDocumentsCommitted(10, TimeUnit.SECONDS);
     }
     assertCommitted(document, true, "");
     assertEquals(2, count.get());
@@ -328,18 +353,23 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     PsiFile file = findFile(virtualFile);
     assertNotNull(file);
     assertTrue(file.isPhysical());
-    final Document document = getDocument(file);
+    Document document = getDocument(file);
     assertNotNull(document);
 
-    WriteCommandAction.runWriteCommandAction(null, () -> document
-      .insertString(0, "class X {" + StringUtil.repeat("public int IIII = 222;\n", 10000) + "}"));
+    @Language("JAVA")
+    String text = "class X {" + StringUtil.repeat("public int IIII = 222;\n", 10000) + "}";
+    WriteCommandAction.runWriteCommandAction(null, () -> document.insertString(0, text));
 
     waitForCommits();
 
     assertEquals(JavaFileType.INSTANCE.getLanguage(), file.getLanguage());
 
+    PsiDocumentManagerEx psiDocumentManager = (PsiDocumentManagerEx)PsiDocumentManager.getInstance(myProject);
+    List<FileViewProvider> cachedViewProviders = null;
     for (int i = 0; i < 30; i++) {
+      LOG.debug("i="+i);
       assertCommitted(document, true, "");
+      cachedViewProviders = psiDocumentManager.getCachedViewProviders(document);
       WriteCommandAction.runWriteCommandAction(null, () -> {
         document.insertString(0, "/**/");
         assertCommitted(document, false, "");
@@ -347,12 +377,11 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
       waitForCommits();
       WriteCommandAction.runWriteCommandAction(null, () -> document.deleteString(0, "/**/".length()));
       waitForCommits();
-      String dumpBefore = ThreadDumper.dumpThreadsToString();
       if (!getPsiDocumentManager().isCommitted(document)) {
-        System.err.println("Thread dump1:\n" + dumpBefore + "\n;Thread dump2:\n" + ThreadDumper.dumpThreadsToString());
-        fail("Still not committed: " + document);
+        fail("Still not committed: " + document+"; all uncommitted:"+getPsiDocumentManager().getUncommitedDocumentsWithTraces()+"; thread dump:"+ThreadDumper.dumpThreadsToString());
       }
     }
+    Reference.reachabilityFence(cachedViewProviders); // to avoid calling handleCommitWithoutPsi() inside write action during doc.insertString()
   }
 
   private static void waitAndPump(Semaphore semaphore) {
@@ -375,7 +404,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
 
     final PsiFile alienFile = alienManager.findFile(virtualFile);
     assertNotNull(alienFile);
-    final PsiDocumentManagerImpl alienDocManager = (PsiDocumentManagerImpl)PsiDocumentManager.getInstance(alienProject);
+    final PsiDocumentManager alienDocManager = PsiDocumentManager.getInstance(alienProject);
     final Document alienDocument = alienDocManager.getDocument(alienFile);
     assertSame(document, alienDocument);
     assertEmpty(alienDocManager.getUncommittedDocuments());
@@ -589,7 +618,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
   }
 
   private static void waitForCommits() {
-    PlatformTestUtil.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
+    TestApplicationKt.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
   }
 
   public void testReparseDoesNotModifyDocument() throws Exception {
@@ -653,35 +682,39 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
 
     final Document document = editor.getDocument(); //getDocument(psiFile);
 
+    @Language("JAVA")
     String text = "class X {" + StringUtil.repeat("void fff() {}\n", 1000) +
                   "}";
     WriteCommandAction.runWriteCommandAction(null, () -> document.insertString(0, text));
 
     for (int i = 0; i < 300; i++) {
       getPsiDocumentManager().commitAllDocuments();
-      assertCommitted(document, true, "");
+      assertCommitted(document, true, "wait ");
 
       String insert = "ddfdkjh";
       WriteCommandAction.runWriteCommandAction(getProject(), () -> document.insertString(0, insert));
-      assertCommitted(document, false, i);
+      assertCommitted(document, false, "wait "+i);
       PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue();
 
       WriteCommandAction.runWriteCommandAction(getProject(), () -> document.replaceString(0, insert.length(), ""));
-      assertCommitted(document, false, i);
+      assertCommitted(document, false, "wait 2 "+i);
       FileDocumentManager.getInstance().saveDocument(document);
 
       assertEquals(text, editor.getDocument().getText());
 
       waitForCommits();
-      assertCommitted(document, true, i);
+      assertCommitted(document, true, "wait 3 "+i);
     }
     Reference.reachabilityFence(fileNode); // do not let cached view providers to gc
+    Reference.reachabilityFence(psiFile); // do not let psi to gc
   }
 
   private void assertCommitted(@NotNull Document document, boolean mustBeCommitted, @NotNull Object msg) {
-    PsiDocumentManagerImpl documentManager = getPsiDocumentManager();
+    PsiDocumentManagerEx documentManager = getPsiDocumentManager();
     boolean actual = documentManager.isCommitted(document);
     if (actual != mustBeCommitted) {
+      VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
+      PsiManagerEx psiManager = (PsiManagerEx)PsiManager.getInstance(myProject);
       assertEquals("must be " +
                    (mustBeCommitted ? "" : "not ") +
                    "committed: " + document + " " + msg +
@@ -689,8 +722,8 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
                    "; isInEventHandling=" + ((DocumentEx)document).isInEventsHandling() +
                    "; uncommitted:" + Arrays.toString(documentManager.getUncommittedDocuments()) +
                    (myProject.isDisposed()?"; disposed":"") +
-                   (FileDocumentManager.getInstance().getFile(document).getFileType().isBinary() ? "; binary="+FileDocumentManager.getInstance().getFile(document).getFileType():"") +
-                   ((((PsiManagerEx)PsiManager.getInstance(myProject)).getFileManager().findCachedViewProviders(FileDocumentManager.getInstance().getFile(document))).isEmpty() ? "; no cached view providers" :"")
+                   (virtualFile.getFileType().isBinary() ? "; binary=" + virtualFile.getFileType() : "") +
+                   (psiManager.getFileManager().findCachedViewProviders(virtualFile).isEmpty() ? "; no cached view providers" : "")
 
         , mustBeCommitted, actual);
     }
@@ -701,12 +734,12 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
 
     PsiFile original = getPsiManager().findFile(getVirtualFile(createTempFile("X.txt", "")));
     assertNotNull(original);
-    assertTrue(original.getViewProvider().isEventSystemEnabled());
+    assertTrue(original.getViewProvider().supportsSendingPsiEvents());
 
     long modCount = getPsiManager().getModificationTracker().getModificationCount();
 
     PsiFile copy = (PsiFile)original.copy();
-    assertFalse(copy.getViewProvider().isEventSystemEnabled());
+    assertFalse(copy.getViewProvider().supportsSendingPsiEvents());
 
     Document document = copy.getViewProvider().getDocument();
     assertNotNull(document);
@@ -746,7 +779,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     assertTrue(pdm.hasUncommitedDocuments());
     assertEquals("a", document.getText());
 
-    PlatformTestUtil.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
+    TestApplicationKt.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
     assertEquals("ab", document.getText());
   }
 
@@ -770,7 +803,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
       }
     });
 
-    PlatformTestUtil.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
+    TestApplicationKt.waitForAllDocumentsCommitted(100, TimeUnit.SECONDS);
 
     assertCommitted(document, true, "");
     assertFalse(file.isValid());
@@ -889,9 +922,9 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     assertTrue(String.valueOf(attempts), attempts.get() < 10);
   }
 
-  public void testAllowCommittingNonPhysicalDocumentsInBackgroundThread() throws Exception {
-    PsiDocumentManagerImpl pdm = getPsiDocumentManager();
-    ApplicationManager.getApplication().executeOnPooledThread(() -> ReadAction.run(() -> {
+  public void testAllowCommittingNonPhysicalDocumentsInBackgroundThread() {
+    PsiDocumentManagerEx pdm = getPsiDocumentManager();
+    Future<?> f = ApplicationManager.getApplication().executeOnPooledThread(() -> ReadAction.run(() -> {
       String text = "text";
       PsiFile file =
         PsiFileFactory.getInstance(getProject()).createFileFromText("a.txt", PlainTextLanguage.INSTANCE, text, false, false);
@@ -910,7 +943,30 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
       pdm.commitDocument(document);
       assertEquals(" " + text, file.getText());
       assertTrue(documentCommitCallback.get());
-    })).get();
+    }));
+    PlatformTestUtil.waitForFuture(f, 10_000);
+  }
+
+  public void testPerformForCommittedDocumentWithoutReadAccessSchedulesActionOnEdt() {
+    PsiFile psiFile = findFile(createFile());
+    Document document = getDocument(psiFile);
+    assertTrue(getPsiDocumentManager().isCommitted(document));
+
+    AtomicInteger runCount = new AtomicInteger();
+    AtomicBoolean ranOnEdt = new AtomicBoolean();
+    Future<?> future = ApplicationManager.getApplication().executeOnPooledThread(() -> {
+      assertFalse(ApplicationManager.getApplication().isReadAccessAllowed());
+      getPsiDocumentManager().performForCommittedDocument(document, () -> {
+        ranOnEdt.set(ApplicationManager.getApplication().isDispatchThread());
+        runCount.incrementAndGet();
+      });
+      assertEquals("the action must not run on a thread without read access", 0, runCount.get());
+    });
+    PlatformTestUtil.waitForFuture(future, 10_000);
+
+    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue();
+    assertEquals("the action must run one time only", 1, runCount.get());
+    assertTrue("the action must run on the EDT", ranOnEdt.get());
   }
 
   public void testPerformWhenAllCommittedDoesNotRaceWithBackgroundLightCommitsResultingInExceptions(){
@@ -947,14 +1003,16 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     }
   }
 
-  public void testDoNotLeakForgottenUncommittedDocument() throws Exception {
-    ApplicationManager.getApplication().executeOnPooledThread(() -> ReadAction.compute(() -> {
+  @IJIgnore(issue = "IJPL-252062")
+  public void testDoNotLeakForgottenUncommittedDocument() {
+    Future<GCWatcher> f = ApplicationManager.getApplication().executeOnPooledThread(() -> ReadAction.compute(() -> {
       Document document = createFreeThreadedDocument();
       document.insertString(0, " ");
       assertTrue(getPsiDocumentManager().isUncommited(document));
       assertSameElements(getPsiDocumentManager().getUncommittedDocuments(), document);
       return GCWatcher.tracking(document);
-    })).get().ensureCollected();
+    }));
+    PlatformTestUtil.waitForFuture(f).ensureCollected();
 
     assertEmpty(getPsiDocumentManager().getUncommittedDocuments());
   }
@@ -1069,18 +1127,18 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
         return super.processError(category, message, details, t);
       }
     }, () -> {
-      PsiDocumentManagerImpl psiDocumentManager = getPsiDocumentManager();
+      PsiDocumentManagerBase psiDocumentManager = getPsiDocumentManager();
       psiDocumentManager.executeTestInProductionMode(() -> {
         try {
           for (int i=0;i<5_000;i++) {
             PsiFile mainFile = findFile(createFile());
             Document doc = getDocument(mainFile);
-            psiDocumentManager.addRunOnCommit(doc, d ->{
+            psiDocumentManager.addRunOnCommit(doc, _ ->{
               assertFalse(ApplicationManager.getApplication().isWriteAccessAllowed()); // sync commit runs in write action
             });
             WriteCommandAction.runWriteCommandAction(getProject(), () -> doc.insertString(0, " "));
           }
-          PlatformTestUtil.waitForAllDocumentsCommitted(1, TimeUnit.MINUTES);
+          TestApplicationKt.waitForAllDocumentsCommitted(5, TimeUnit.MINUTES);
         }
         finally {
           psiDocumentManager.clearUncommittedDocuments();
@@ -1094,7 +1152,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     int rightLimit = 122; // letter 'z'
 
     Random random = new Random();
-    return IntStream.range(0, length / 10).flatMap(__->IntStream.concat(random.ints(leftLimit, rightLimit + 1)
+    return IntStream.range(0, length / 10).flatMap(_ ->IntStream.concat(random.ints(leftLimit, rightLimit + 1)
       .filter(i -> (i <= 57 || i >= 65) && (i <= 90 || i >= 97))
       .limit(10), IntStream.of(32)))
       .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
@@ -1112,7 +1170,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
         return super.processError(category, message, details, t);
       }
     }, () -> {
-      PsiDocumentManagerImpl psiDocumentManager = getPsiDocumentManager();
+      PsiDocumentManagerBase psiDocumentManager = getPsiDocumentManager();
       psiDocumentManager.executeTestInProductionMode(() -> {
         AtomicInteger addRunOnCommitEntered = new AtomicInteger();
         AtomicInteger committed = new AtomicInteger();
@@ -1143,7 +1201,7 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
                 Thread.onSpinWait();
               }
               GCWatcher.tracking(Arrays.asList(ReadAction.compute(()->getPsiDocumentManager().getUncommittedDocuments())))
-                .ensureCollectedWithinTimeout(5_000); // wait for document commit queue
+                .ensureCollectedWithinTimeout((int)TimeUnit.MINUTES.toMillis(5)); // wait for document commit queue
               assertEquals(0, committed.get());
             }
             finally {
@@ -1176,10 +1234,10 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
         return super.processError(category, message, details, t);
       }
     }, () -> {
-      PsiDocumentManagerImpl psiDocumentManager = getPsiDocumentManager();
+      PsiDocumentManagerBase psiDocumentManager = getPsiDocumentManager();
       psiDocumentManager.executeTestInProductionMode(() -> {
         try {
-          VirtualFile virtualFile = createTempFiles(1).get(0).getVirtualFile();
+          VirtualFile virtualFile = createTempFiles(1).getFirst().getVirtualFile();
           FileDocumentManager.getInstance().saveAllDocuments();
           TimeoutUtil.sleep(10); // make future running
           int N = 100;
@@ -1241,14 +1299,17 @@ public class PsiDocumentManagerImplTest extends HeavyPlatformTestCase {
     for (int i = 0; i < N; i++) {
       FileUtil.writeToFile(new File(dir, i + "x.java"), randomText);
     }
-    VirtualFile vDir = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dir);
+    VirtualFile vDir = StandardFileSystems.local().refreshAndFindFileByPath(dir.getAbsolutePath());
     assertEquals(N, vDir.getChildren().length);
-    List<PsiFile> psiFiles = new ArrayList<>(Arrays.stream(vDir.getChildren()).parallel().map(vFile -> ReadAction.compute(() -> {
-      PsiFile psiFile = findFile(vFile);
-      Document doc = getDocument(psiFile);
-      doc.putUserData(MY_DOC_KEY, true);
-      return getPsiDocumentManager().getPsiFile(doc);
-    })).toList());
+    List<PsiFile> psiFiles = new ArrayList<>();
+    ProgressManager.getInstance().runProcessWithProgressSynchronously(() -> {
+     psiFiles.addAll(Arrays.stream(vDir.getChildren()).parallel().map(vFile -> ReadAction.compute(() -> {
+        PsiFile psiFile = findFile(vFile);
+        Document doc = getDocument(psiFile);
+        doc.putUserData(MY_DOC_KEY, true);
+        return getPsiDocumentManager().getPsiFile(doc);
+      })).toList());
+    }, "", true, getProject());
     assertEquals(N, psiFiles.size());
     WriteCommandAction.runWriteCommandAction(getProject(), () -> {
       for (PsiFile psiFile : psiFiles) {

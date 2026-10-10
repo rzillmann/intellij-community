@@ -493,7 +493,7 @@ public final class TreeUtil {
   /** @deprecated use TreeUtil#treeTraverser() or TreeUtil#treeNodeTraverser() directly */
   @Deprecated(forRemoval = true)
   public static boolean traverseDepth(@NotNull TreeNode node, @NotNull Traverse traverse) {
-    return treeNodeTraverser(node).traverse(TreeTraversal.PRE_ORDER_DFS).processEach(traverse::accept);
+    return treeNodeTraverser(node).traverse(TreeTraversal.PRE_ORDER_DFS).processEach(node1 -> traverse.accept(node1));
   }
 
   /**
@@ -1082,6 +1082,29 @@ public final class TreeUtil {
    */
   public static @NotNull Promise<?> promiseExpand(@NotNull JTree tree, int depth) {
     return promiseExpand(tree, depth, path -> depth < Integer.MAX_VALUE || isIncludedInExpandAll(path));
+  }
+
+  /**
+   * Promises to recursively expand the specified tree paths.
+   * Ancestors of the specified paths are visited to reach them, while unrelated subtrees are skipped.
+   *
+   * @param tree    a tree, which nodes should be expanded
+   * @param anchors roots of the subtrees to expand
+   * @return a promise that will be succeeded when all needed nodes are expanded
+   */
+  @ApiStatus.Internal
+  public static @NotNull Promise<?> promiseExpandRecursively(@NotNull JTree tree, @NotNull TreePath @NotNull ... anchors) {
+    return promiseExpand(tree, Integer.MAX_VALUE, path -> {
+      for (TreePath anchor : anchors) {
+        // N.B.: isDescendant is very poorly named: a.isDescendant(b) means "b is a descendant of a".
+        if (path.equals(anchor)) return true;
+        // Included by default, unless the node can and does tell us otherwise.
+        if (anchor.isDescendant(path) && isIncludedInExpandAll(path)) return true;
+        // TreeUtil won't visit children if the parent doesn't match, so ancestors of the anchors must be included.
+        if (path.isDescendant(anchor)) return true;
+      }
+      return false;
+    });
   }
 
   @ApiStatus.Internal

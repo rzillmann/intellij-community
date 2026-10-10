@@ -1,4 +1,4 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.util
 
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemJdkUtilTestCase
@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.ui.configuration.SdkLookupProviderImpl
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.testFramework.roots.ui.configuration.TestSdkGenerator
 import org.gradle.util.GradleVersion
 import org.jetbrains.plugins.gradle.properties.GRADLE_JAVA_HOME_PROPERTY
 import org.jetbrains.plugins.gradle.properties.GRADLE_LOCAL_JAVA_HOME_PROPERTY
@@ -51,7 +52,7 @@ abstract class GradleJdkResolutionTestCase : ExternalSystemJdkUtilTestCase() {
     latestSdk = TestSdkGenerator.createNextSdk("11")
     unsupportedSdk = TestSdkGenerator.createNextSdk("13")
 
-    environment.properties(USER_HOME_PROPERTY_KEY to null)
+    environment.properties(USER_HOME_PROPERTY_KEY to userHome)
     environment.variables(GRADLE_USER_HOME_ENV_KEY to null)
   }
 

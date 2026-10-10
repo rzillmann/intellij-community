@@ -4,56 +4,47 @@ package com.intellij.compose.ide.plugin.resources
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationAction
 import com.intellij.compose.ide.plugin.resources.psi.asUnderscoredIdentifier
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.util.parentOfType
 import com.intellij.psi.xml.XmlTag
-import com.intellij.testFramework.common.runAll
+import com.intellij.testFramework.common.timeoutRunBlocking
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import org.jetbrains.kotlin.asJava.namedUnwrappedElement
 import org.jetbrains.kotlin.daemon.common.trimQuotes
-import org.jetbrains.kotlin.test.TestMetadata
-import org.jetbrains.plugins.gradle.tooling.annotation.TargetVersions
-import org.junit.Assume.assumeTrue
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 
-class ComposeResourcesGotoDeclarationTest : ComposeResourcesTestCase() {
+@ComposeResourcesAllSourceSets
+class ComposeResourcesGotoDeclarationTest : ComposeResourcesCodeInsightTestCase() {
 
-  override fun tearDownFixtures() {
-    runAll(
-      { _codeInsightTestFixture?.tearDown() },
-      { _codeInsightTestFixture = null },
-      { resetTestFixture() },
+  @Test
+  fun `test composeResources are accessible`() = testComposeResourcesProject {
+    timeoutRunBlocking(context = Dispatchers.EDT) {
+      openInEditor()
+
+      doTestNavigation(qualifiedName = "Res.drawable.test", expectedSize = 1, expectedType = ResourceType.DRAWABLE)
+      doTestNavigation(qualifiedName = "Res.drawable.compose_multiplatform", expectedSize = 2, expectedType = ResourceType.DRAWABLE)
+
+      doTestNavigation(qualifiedName = "Res.string.test", expectedSize = 4, expectedType = ResourceType.STRING)
+      doTestNavigation(qualifiedName = "Res.array.test", expectedSize = 4, expectedType = ResourceType.STRING_ARRAY)
+      doTestNavigation(qualifiedName = "Res.plurals.test", expectedSize = 4, expectedType = ResourceType.PLURAL_STRING)
+
+      doTestNavigation(qualifiedName = "Res.font.test", expectedSize = 1, expectedType = ResourceType.FONT)
+    }
+  }
+
+  private fun openInEditor() {
+    codeInsightFixture.configureFromExistingVirtualFile(
+      canonicalProjectFile("composeApp/src/$sourceSetName/kotlin/org/example/project/test.$sourceSetName.kt")
     )
   }
 
-  @TargetVersions(TARGET_GRADLE_VERSION)
-  @Test
-  @TestMetadata("ComposeResources")
-  fun `test common composeResources are accessible`() = runBlocking(Dispatchers.EDT) {
-    assumeTrue("temporarily disable for androidMain since it's not recognised as source root", sourceSetName != ANDROID_MAIN)
-    val files = importProjectFromTestData()
-    files.openInEditor(sourceSetName = sourceSetName)
-
-    doTestNavigation(qualifiedName = "Res.drawable.test", expectedSize = 1, expectedType = ResourceType.DRAWABLE)
-    doTestNavigation(qualifiedName = "Res.drawable.compose_multiplatform", expectedSize = 2, expectedType = ResourceType.DRAWABLE)
-
-    doTestNavigation(qualifiedName = "Res.string.test", expectedSize = 4, expectedType = ResourceType.STRING)
-    doTestNavigation(qualifiedName = "Res.array.test", expectedSize = 1, expectedType = ResourceType.STRING_ARRAY)
-    doTestNavigation(qualifiedName = "Res.plurals.test", expectedSize = 1, expectedType = ResourceType.PLURAL_STRING)
-
-    doTestNavigation(qualifiedName = "Res.font.test", expectedSize = 1, expectedType = ResourceType.FONT)
-  }
-
-  private fun List<VirtualFile>.openInEditor(sourceSetName: String) =
-    codeInsightTestFixture.openFileInEditor(first { it.path.endsWith("composeApp/src/$sourceSetName/kotlin/org/example/project/test.$sourceSetName.kt") })
-
   private fun doTestNavigation(qualifiedName: String, expectedSize: Int, expectedType: ResourceType) {
-    codeInsightTestFixture.editor.caretModel.moveToOffset(codeInsightTestFixture.file.text.indexOf(qualifiedName) + qualifiedName.length)
+    codeInsightFixture.editor.caretModel.moveToOffset(codeInsightFixture.file.text.indexOf(qualifiedName) + qualifiedName.length)
 
-    val targetElements = GotoDeclarationAction.findAllTargetElements(myProject, codeInsightTestFixture.editor, codeInsightTestFixture.caretOffset)
+    val targetElements = GotoDeclarationAction.findAllTargetElements(project, codeInsightFixture.editor, codeInsightFixture.caretOffset)
 
-    assertSize(expectedSize, targetElements)
+    assertEquals(expectedSize, targetElements.size, "$qualifiedName in ${codeInsightFixture.file.virtualFile.path}")
     targetElements.forEach {
       val actualName = if (expectedType.isStringType) it.text.trimQuotes() else it.namedUnwrappedElement?.name?.substringBefore('.')?.asUnderscoredIdentifier()
       assertEquals(qualifiedName.substringAfterLast('.'), actualName)

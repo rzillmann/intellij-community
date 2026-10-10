@@ -367,7 +367,7 @@ public abstract class ProgressManager extends ProgressIndicatorProvider {
    * <h3>Obsolescence notice</h3>
    * <p>
    * See {@link ProgressIndicator} notice.
-   * Use {@link com.intellij.openapi.application.ReadAction#computeCancellable} instead.
+   * Use {@link com.intellij.openapi.application.ReadAction#computeCancellableUnsafe} instead.
    * </p>
    * <hr>
    *
@@ -407,6 +407,11 @@ public abstract class ProgressManager extends ProgressIndicatorProvider {
    */
   @ApiStatus.Internal
   public abstract <X> X silenceGlobalIndicator(@NotNull Supplier<? extends X> computable);
+
+  @ApiStatus.Internal
+  public boolean runCheckCanceledHooks(@Nullable ProgressIndicator indicator) {
+    return false;
+  }
 
   /**
    * Don't call this method directly!

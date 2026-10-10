@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.EvaluateCompileTimeExpressionIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.EvaluateCompileTimeExpressionIntention

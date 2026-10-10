@@ -9,27 +9,37 @@ import com.intellij.platform.structureView.impl.dto.StructureViewDtoId
 import com.intellij.platform.structureView.impl.dto.StructureViewModelDto
 import fleet.rpc.RemoteApi
 import fleet.rpc.Rpc
+import fleet.rpc.client.durable
 import fleet.rpc.remoteApiDescriptor
+import kotlinx.coroutines.flow.Flow
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.TestOnly
 
 @Internal
 @Rpc
 interface StructureTreeApi : RemoteApi<Unit> {
-  suspend fun createStructureViewModel(id: StructureViewDtoId, fileEditorId: FileEditorId, fileId: VirtualFileId, projectId: ProjectId): StructureViewModelDto?
+  suspend fun getShowPopupRequestFlow(): Flow<ShowStructurePopupRequest>
 
-  suspend fun structureViewModelDisposed(id: StructureViewDtoId)
+  suspend fun createStructureViewModel(projectId: ProjectId, id: StructureViewDtoId, fileEditorId: FileEditorId, fileId: VirtualFileId): StructureViewModelDto?
 
-  suspend fun setTreeActionState(id: StructureViewDtoId, actionName: String, isEnabled: Boolean, autoClicked: Boolean)
+  suspend fun structureViewModelDisposed(projectId: ProjectId, id: StructureViewDtoId)
+
+  suspend fun setTreeActionState(projectId: ProjectId, id: StructureViewDtoId, actionName: String, isEnabled: Boolean, autoClicked: Boolean)
 
   @TestOnly
-  suspend fun getNewSelection(id: StructureViewDtoId): Int?
+  suspend fun getNewSelection(projectId: ProjectId, id: StructureViewDtoId): Int?
 
-  suspend fun navigateToElement(id: StructureViewDtoId, elementId: Int): Boolean
+  suspend fun navigateToElement(projectId: ProjectId, id: StructureViewDtoId, elementId: Int): Boolean
 
   companion object {
     suspend fun getInstance(): StructureTreeApi {
       return RemoteApiProviderService.resolve(remoteApiDescriptor<StructureTreeApi>())
+    }
+
+    suspend fun callDisposeModel(projectId: ProjectId, id: StructureViewDtoId) {
+      durable {
+        getInstance().structureViewModelDisposed(projectId, id)
+      }
     }
   }
 }

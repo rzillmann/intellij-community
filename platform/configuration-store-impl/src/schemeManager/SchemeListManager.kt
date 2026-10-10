@@ -9,7 +9,6 @@ import com.intellij.openapi.options.ExternalizableScheme
 import com.intellij.openapi.options.Scheme
 import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.text.UniqueNameGenerator
-import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -51,6 +50,7 @@ internal class SchemeListManager<T : Scheme>(private val schemeManager: SchemeMa
     if (!schemeListRef.compareAndSet(oldList, newList)) {
       throw IllegalStateException("Scheme list was modified")
     }
+    schemeManager.incModificationCount()
   }
 
   inline fun mutate(task: (schemes: MutableList<T>,
@@ -60,8 +60,7 @@ internal class SchemeListManager<T : Scheme>(private val schemeManager: SchemeMa
     val list = ArrayList(old.list)
     val schemeToInfo = IdentityHashMap(old.schemeToInfo)
     task(list, schemeToInfo, readOnlyExternalizableSchemes)
-    replaceSchemeList(old, SchemeCollection(list = Collections.synchronizedList(list),
-                                            schemeToInfo = Collections.synchronizedMap(schemeToInfo)))
+    replaceSchemeList(old, toSchemeCollection(list, schemeToInfo))
   }
 
   fun getExternalInfo(scheme: T): ExternalInfo? = schemeListRef.get().schemeToInfo.get(scheme)
@@ -83,7 +82,7 @@ internal class SchemeListManager<T : Scheme>(private val schemeManager: SchemeMa
       }
 
       if (existing.javaClass != scheme.javaClass) {
-        LOG.warn("'${processor.getSchemeKey(scheme)}' ${existing.javaClass.simpleName} replaced with ${scheme.javaClass.simpleName}")
+        LOG.warn("'${processor.getSchemeKey(scheme)}' ${existing.javaClass} replaced with ${scheme.javaClass}")
       }
 
       if (replaceExisting && processor.isExternalizable(existing)) {
@@ -107,6 +106,7 @@ internal class SchemeListManager<T : Scheme>(private val schemeManager: SchemeMa
         schemes.add(scheme)
       }
     }
+    schemeManager.incModificationCount()
 
     if (processor.isExternalizable(scheme) && schemeManager.filesToDelete.isNotEmpty()) {
       schemeToInfo.get(scheme)?.let {
@@ -149,7 +149,7 @@ internal class SchemeListManager<T : Scheme>(private val schemeManager: SchemeMa
         schemeManager.activeScheme = newCurrentScheme
         newScheme = newCurrentScheme
       }
-      else if (oldCurrentScheme != null && !newSchemesMutable.contains(oldCurrentScheme)) {
+      else if (!newSchemesMutable.contains(oldCurrentScheme)) {
         newScheme = newSchemesMutable.firstOrNull()
         schemeManager.activeScheme = newScheme
       }

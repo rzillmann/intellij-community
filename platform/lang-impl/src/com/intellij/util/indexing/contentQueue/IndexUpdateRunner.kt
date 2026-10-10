@@ -1,10 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:OptIn(IntellijInternalApi::class)
-
 package com.intellij.util.indexing.contentQueue
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.readActionUndispatched
-import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.ThrottledLogger
 import com.intellij.openapi.fileTypes.FileTypeRegistry
@@ -13,7 +11,6 @@ import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
@@ -30,6 +27,8 @@ import com.intellij.platform.diagnostic.telemetry.Indexes
 import com.intellij.platform.diagnostic.telemetry.Scope
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager
 import com.intellij.platform.diagnostic.telemetry.helpers.useWithScope
+import com.intellij.serviceContainer.AlreadyDisposedException
+import com.intellij.util.ExceptionUtil
 import com.intellij.util.PathUtil
 import com.intellij.util.SystemProperties
 import com.intellij.util.SystemProperties.getBooleanProperty
@@ -48,6 +47,7 @@ import com.intellij.util.indexing.diagnostic.IndexStatisticGroup
 import com.intellij.util.indexing.diagnostic.IndexingFileSetStatistics
 import com.intellij.util.indexing.diagnostic.ProjectDumbIndexingHistoryImpl
 import com.intellij.util.indexing.events.FileIndexingRequest
+import com.intellij.util.io.ClosedStorageException
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
@@ -218,7 +218,8 @@ class IndexUpdateRunner(
               LOG.debug("Coroutine $workerNo has finished gracefully")
             }
             catch (e: Throwable) {
-              if (e !is ControlFlowException) {
+              rethrowControlFlowException(e)
+              if (!Logger.shouldRethrow(e)) {
                 LOG.warn("Coroutine $workerNo finished exceptionally", e)
               }
               else {
@@ -273,6 +274,10 @@ class IndexUpdateRunner(
       logFailedToLoadContentException(e)
     }
     catch (e: Throwable) {
+      rethrowControlFlowException(e)
+      if (indexer.isShutdownStarted() && ExceptionUtil.causedBy(e, ClosedStorageException::class.java)) {
+        throw AlreadyDisposedException("File-based index is shutting down")
+      }
       FileBasedIndexImpl.LOG.error("""
   Error while indexing ${fileIndexingRequest.file.presentableUrl}
   To reindex this file IDE has to be restarted
@@ -285,6 +290,9 @@ class IndexUpdateRunner(
     private val fileBasedIndex: FileBasedIndexImpl,
     private val indexingRequest: IndexingRequestToken,
   ) {
+    /** Stops file processing after the file-based index starts to close. */
+    fun isShutdownStarted(): Boolean = fileBasedIndex.isShutdownStarted
+
     companion object {
       private val badFileCounter = AtomicInteger(0)
     }
@@ -316,21 +324,20 @@ class IndexUpdateRunner(
         // ProjectRootManager.isExcluded looks safe enough, but not exactly the same check as done by scanning.
         // upd: also, files, registered as non indexable (see WorkspaceFileKind.CONTENT_NON_INDEXABLE) should be skipped during indexing.
         val workspaceFileIndex = WorkspaceFileIndex.getInstance(project)
-        val excluded = readActionUndispatched {
-          val isIndexable = workspaceFileIndex.isIndexable(file)
-          val belongsToNonIndexable = workspaceFileIndex.findFileSet(file,
-                                                                     true,
-                                                                     false,
-                                                                     includeContentNonIndexableSets = true,
-                                                                     false,
-                                                                     false,
-                                                                     includeExternalNonIndexableSets = true,
-                                                                     false) != null
-          // We don't want to just exclude all !isIndexable,
-          // because they may be contributed by an indexing contributor while WorkspaceFileIndex is not aware about it.
-          // We only want to exclude the files that are explicitly registered as non indexable.
-          ProjectRootManager.getInstance(project).fileIndex.isExcluded(file) || (!isIndexable && belongsToNonIndexable)
-        }
+
+        val isIndexable = workspaceFileIndex.isIndexable(file)
+        val belongsToNonIndexable = workspaceFileIndex.findFileSet(file,
+                                                                   true,
+                                                                   false,
+                                                                   includeContentNonIndexableSets = true,
+                                                                   false,
+                                                                   false,
+                                                                   includeExternalNonIndexableSets = true,
+                                                                   false) != null
+        // We don't want to just exclude all !isIndexable,
+        // because they may be contributed by an indexing contributor while WorkspaceFileIndex is not aware about it.
+        // We only want to exclude the files that are explicitly registered as non indexable.
+        val excluded = ProjectRootManager.getInstance(project).fileIndex.isExcluded(file) || (!isIndexable && belongsToNonIndexable)
         if (excluded) {
           val counter = badFileCounter.incrementAndGet()
           // respect user: only log file names in debug level
@@ -349,16 +356,16 @@ class IndexUpdateRunner(
       val indexingStamp = indexingRequest.getFileIndexingStamp(file)
 
       val (applier, contentLoadingTime, length) = if (fileIndexingRequest.isDeleteRequest) {
-        val applierOrNullIfResurrected = getApplierForFileIndexDelete(indexingStamp, file)
+        val applierOrNullIfResurrected = getApplierForFileIndexDelete(indexingStamp, file, fileIndexingRequest)
         if (applierOrNullIfResurrected == null) {
-          getApplierForFileIndexUpdate(indexingStamp, startTime, file, project, contentLoader)
+          getApplierForFileIndexUpdate(indexingStamp, startTime, file, project, contentLoader, fileIndexingRequest)
         }
         else {
           Triple(applierOrNullIfResurrected, 0L, 0L)
         }
       }
       else {
-        getApplierForFileIndexUpdate(indexingStamp, startTime, file, project, contentLoader)
+        getApplierForFileIndexUpdate(indexingStamp, startTime, file, project, contentLoader, fileIndexingRequest)
       }
 
       try {
@@ -380,9 +387,10 @@ class IndexUpdateRunner(
     private suspend fun getApplierForFileIndexDelete(
       indexingStamp: FileIndexingStamp,
       file: VirtualFile,
+      coveredRequest: FileIndexingRequest,
     ): FileIndexingResult? {
       val fileIndexingResult = readActionUndispatched {
-        fileBasedIndex.getApplierToRemoveDataFromIndexesForFile(file, indexingStamp)
+        fileBasedIndex.getApplierToRemoveDataFromIndexesForFile(file, indexingStamp, coveredRequest)
       }
       incIndexingSuccessfulCountAndLogIfNeeded()
       return fileIndexingResult
@@ -393,6 +401,7 @@ class IndexUpdateRunner(
       file: VirtualFile,
       project: Project,
       loader: CachedFileContentLoader,
+      coveredRequest: FileIndexingRequest,
     ): Triple<FileIndexingResult, Long, Long> {
       // Propagate ProcessCanceledException and unchecked exceptions. The latter fails the whole indexing.
       val loadingResult: ContentLoadingResult = loadContent(file, loader)
@@ -409,7 +418,7 @@ class IndexUpdateRunner(
         val fileIndexingResult = readActionUndispatched {
           indexingAttemptCount.incrementAndGet()
           val fileType = if (fileTypeChangeChecker.get()) type else null
-          fileBasedIndex.indexFileContent(project, fileContent, false, fileType, indexingStamp)
+          fileBasedIndex.indexFileContent(project, fileContent, false, fileType, indexingStamp, coveredRequest)
         }
         incIndexingSuccessfulCountAndLogIfNeeded()
         return Triple(fileIndexingResult, contentLoadingTime, length)

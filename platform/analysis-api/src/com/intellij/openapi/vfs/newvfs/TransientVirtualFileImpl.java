@@ -9,6 +9,7 @@ import com.intellij.openapi.util.text.Strings;
 import com.intellij.openapi.vfs.VFileProperty;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileSystem;
+import com.intellij.openapi.vfs.newvfs.persistent.BatchingFileSystem;
 import com.intellij.util.keyFMap.KeyFMap;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -23,6 +24,7 @@ import java.util.Arrays;
 import java.util.Objects;
 
 import static com.intellij.util.SystemProperties.getBooleanProperty;
+import static com.intellij.util.containers.CollectionFactory.createFilePathMap;
 
 /**
  * Non-cached implementation of {@link VirtualFile}.
@@ -50,7 +52,7 @@ import static com.intellij.util.SystemProperties.getBooleanProperty;
  */
 @ApiStatus.Internal
 @VisibleForTesting
-public final class TransientVirtualFileImpl extends VirtualFile implements CacheAvoidingVirtualFile {
+public final class TransientVirtualFileImpl extends VirtualFile implements CacheAvoidingVirtualFile, VirtualFileWithAttributes {
   private static final Logger LOG = Logger.getInstance(TransientVirtualFileImpl.class);
 
   /**
@@ -78,6 +80,15 @@ public final class TransientVirtualFileImpl extends VirtualFile implements Cache
     this.path = path;
     this.fileSystem = fileSystem;
     this.parent = parent;
+  }
+
+  TransientVirtualFileImpl(@NotNull String name,
+                           @NotNull String path,
+                           @NotNull NewVirtualFileSystem fileSystem,
+                           @NotNull VirtualFile parent,
+                           @NotNull FileAttributes attributes) {
+    this(name, path, fileSystem, parent);
+    this.cachedAttributes = attributes;
   }
 
   @Override
@@ -165,6 +176,17 @@ public final class TransientVirtualFileImpl extends VirtualFile implements Cache
   @Override
   public VirtualFile[] getChildren() {
     //MAYBE RC: cache children once calculated?
+    // TODO: on Win/NTFS .listWithAttributes() has almost the same cost as plain .list() -- but for other OSes it is not true.
+    //      So, the eager loading of all children's attributes may be an overhead on non-Win OSes, in use-cases there most of the loaded children are not really used.
+    //      In such cases lazy loading of children attributes may be preferable. So far we don't know how frequent such use-cases are, so eager loading is the default (if available) -- this may need adjustments after enough statistics will be collecte
+    if (fileSystem instanceof BatchingFileSystem bfs) {
+      return bfs.listWithAttributes(this).entrySet().stream()
+        .map(entry -> {
+          var childName = entry.getKey();
+          var attributes = entry.getValue();
+          return new TransientVirtualFileImpl(childName, path + '/' + childName, fileSystem, this, attributes);
+        }).toArray(VirtualFile[]::new);
+    }
     String[] childNames = fileSystem.list(this);
     return Arrays.stream(childNames)
       .map(childName -> new TransientVirtualFileImpl(childName, path + '/' + childName, fileSystem, this))
@@ -331,6 +353,11 @@ public final class TransientVirtualFileImpl extends VirtualFile implements Cache
   public boolean isUserDataEmpty() {
     logUnsupportedIfNeeded(LOG_USER_DATA_HOLDER_ACCESS);
     return super.isUserDataEmpty();
+  }
+
+  @Override
+  public @Nullable FileAttributes getAttributes() {
+    return fetchAttributes();
   }
 
   private static void logUnsupportedIfNeeded(boolean logUserDataHolderAccess) {

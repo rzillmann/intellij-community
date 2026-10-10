@@ -2,16 +2,16 @@
 package org.jetbrains.kotlin.idea.inspections.libraries
 
 import com.intellij.codeInsight.intention.HighPriorityAction
-import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.codeInspection.util.IntentionName
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.editor.Editor
-import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.project.Project
+import com.intellij.modcommand.ActionContext
+import com.intellij.modcommand.ModCommand
+import com.intellij.modcommand.ModCommandAction
+import com.intellij.modcommand.Presentation
+import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.ExternalLibraryDescriptor
-import com.intellij.psi.PsiFile
 import org.jetbrains.kotlin.idea.base.util.module
 import org.jetbrains.kotlin.idea.configuration.KotlinBuildSystemDependencyManager
+import org.jetbrains.kotlin.idea.configuration.KotlinDependencyProvider
 import org.jetbrains.kotlin.idea.configuration.isProjectSyncPendingOrInProgress
 
 class AddKotlinLibraryQuickFix(
@@ -19,30 +19,31 @@ class AddKotlinLibraryQuickFix(
     private val libraryDescriptor: ExternalLibraryDescriptor,
     @IntentionName
     private val quickFixText: String
-) : IntentionAction, HighPriorityAction {
-    override fun getText(): String = quickFixText
-    override fun getFamilyName(): String = quickFixText
-    override fun startInWriteAction(): Boolean = false
-    override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?): Boolean {
-        val module = file?.module ?: return false
-        return dependencyManager.isApplicable(module) && !dependencyManager.isProjectSyncPendingOrInProgress()
+) : ModCommandAction, HighPriorityAction {
+
+    private fun isApplicable(module: Module): Boolean =
+        dependencyManager.isApplicable(module) && !dependencyManager.isProjectSyncPendingOrInProgress()
+
+    override fun getPresentation(context: ActionContext): Presentation? {
+        val module = context.file.module ?: return null
+        return Presentation.of(familyName).takeIf { isApplicable(module) }
     }
 
-    override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
-        if (editor == null && !ApplicationManager.getApplication().isHeadlessEnvironment) return
-        if (file == null) return
-        val psiFile = file.originalFile
-        val module = psiFile.module ?: return
+    override fun getFamilyName(): String = quickFixText
 
-        ApplicationManager.getApplication().runWriteAction {
-            dependencyManager.addDependency(module, libraryDescriptor)
-        }
+    override fun availableInBatchMode(): Boolean = false
 
-        dependencyManager.startProjectSync()
+    override fun perform(context: ActionContext): ModCommand {
+        val file = context.file
+        val module = file.module?.takeIf { isApplicable(it) } ?: return ModCommand.nop()
 
-        val buildScriptFile = dependencyManager.getBuildScriptFile(module)
-        if (buildScriptFile != null) {
-            FileEditorManager.getInstance(module.project).openFile(buildScriptFile, false)
+        val addDependencyModCommand =
+            dependencyManager.addDependencyModCommand(file, module, libraryDescriptor)
+
+        return if (addDependencyModCommand != ModCommand.nop()) {
+            addDependencyModCommand
+        } else {
+            KotlinDependencyProvider.addLibraryModCommand(file, libraryDescriptor)
         }
     }
 }

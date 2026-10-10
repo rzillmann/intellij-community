@@ -12,6 +12,7 @@ import com.intellij.codeInsight.options.JavaClassValidator
 import com.intellij.codeInspection.AbstractBaseUastLocalInspectionTool
 import com.intellij.codeInspection.IntentionWrapper
 import com.intellij.codeInspection.LocalInspectionToolSession
+import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
 import com.intellij.codeInspection.flattenedAttributeValues
 import com.intellij.codeInspection.isAnonymousOrLocal
@@ -78,6 +79,7 @@ import com.intellij.psi.CommonClassNames.JAVA_UTIL_STREAM_INT_STREAM
 import com.intellij.psi.CommonClassNames.JAVA_UTIL_STREAM_LONG_STREAM
 import com.intellij.psi.CommonClassNames.JAVA_UTIL_STREAM_STREAM
 import com.intellij.psi.JavaPsiFacade
+import com.intellij.psi.LambdaUtil
 import com.intellij.psi.PsiAnnotation
 import com.intellij.psi.PsiAnnotationMemberValue
 import com.intellij.psi.PsiArrayInitializerMemberValue
@@ -125,7 +127,9 @@ import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_AFTER_EACH
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_BEFORE_ALL
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_BEFORE_EACH
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_AFTER_ALL_CALLBACK
+import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_AFTER_EACH_CALLBACK
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_BEFORE_ALL_CALLBACK
+import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_BEFORE_EACH_CALLBACK
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_EXTEND_WITH
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_EXTENSION
 import com.siyeh.ig.junit.JUnitCommonClassNames.ORG_JUNIT_JUPITER_API_EXTENSION_EXTENSIONS
@@ -554,13 +558,22 @@ private class JUnitMalformedSignatureVisitor(
   private fun checkMalformedCallbackExtension(field: UField) {
     val javaField = field.javaPsi?.asSafely<PsiField>() ?: return
     val type = field.javaPsi?.asSafely<PsiField>()?.type ?: return
-    if (!field.isStatic
-        && javaField.hasAnnotation(ORG_JUNIT_JUPITER_API_EXTENSION_REGISTER_EXTENSION)
-        && type.isInheritorOf(ORG_JUNIT_JUPITER_API_EXTENSION_BEFORE_ALL_CALLBACK, ORG_JUNIT_JUPITER_API_EXTENSION_AFTER_ALL_CALLBACK)
-    ) {
-      val message = JUnitBundle.message("jvm.inspections.junit.malformed.extension.class.level.descriptor", type.presentableText)
-      val fixes = createModifierQuickfixes(field, modifierRequest(JvmModifier.STATIC, shouldBePresent = true))
-      holder.registerUProblem(field, message, *fixes)
+    if (field.isStatic) return
+    if (!javaField.hasAnnotation(ORG_JUNIT_JUPITER_API_EXTENSION_REGISTER_EXTENSION)) return
+    if (!type.isInheritorOf(ORG_JUNIT_JUPITER_API_EXTENSION_BEFORE_ALL_CALLBACK, ORG_JUNIT_JUPITER_API_EXTENSION_AFTER_ALL_CALLBACK)) return
+    val containingClass = javaField.containingClass ?: return
+    if (TestUtils.testInstancePerClass(containingClass)) return
+
+    val fixes = createModifierQuickfixes(field, modifierRequest(JvmModifier.STATIC, shouldBePresent = true))
+    if (type.isInheritorOf(ORG_JUNIT_JUPITER_API_EXTENSION_BEFORE_EACH_CALLBACK, ORG_JUNIT_JUPITER_API_EXTENSION_AFTER_EACH_CALLBACK)) {
+      holder.registerUProblem(field,
+                              JUnitBundle.message("jvm.inspections.junit.malformed.extension.instance.level.descriptor", type.presentableText),
+                              *fixes, highlightType = ProblemHighlightType.INFORMATION)
+    }
+    else {
+      holder.registerUProblem(field,
+                              JUnitBundle.message("jvm.inspections.junit.malformed.extension.class.level.descriptor", type.presentableText),
+                              *fixes, highlightType = ProblemHighlightType.GENERIC_ERROR_OR_WARNING)
     }
   }
 
@@ -690,7 +703,7 @@ private class JUnitMalformedSignatureVisitor(
     if (!declaration.isParameterizedTest()) return
     val javaPsi = declaration.javaPsi as? PsiModifierListOwner ?: return
     if (declaration is UClass && javaPsi.hasModifierProperty(PsiModifier.ABSTRACT)) return
-    val usedSourceAnnotations = MetaAnnotationUtil.findMetaAnnotations(javaPsi, SOURCE_ANNOTATIONS).toList()
+    val usedSourceAnnotations = MetaAnnotationUtil.findMetaAnnotationsInHierarchy(javaPsi, SOURCE_ANNOTATIONS).toList()
     checkConflictingSourceAnnotations(usedSourceAnnotations, declaration)
     if (declaration is UClass) checkConflictingConstructors(declaration)
     usedSourceAnnotations.forEach { annotation ->
@@ -1037,7 +1050,22 @@ private class JUnitMalformedSignatureVisitor(
     if (InheritanceUtil.isInheritor(returnType, JAVA_UTIL_STREAM_DOUBLE_STREAM)) return PsiTypes.doubleType()
     val streamItemType = PsiUtil.substituteTypeParameter(returnType, JAVA_UTIL_STREAM_STREAM, 0, true)
     if (streamItemType != null) return streamItemType
-    return PsiUtil.substituteTypeParameter(returnType, JAVA_UTIL_ITERATOR, 0, true)
+    val iteratorItemType = PsiUtil.substituteTypeParameter(returnType, JAVA_UTIL_ITERATOR, 0, true)
+    if (iteratorItemType != null) return iteratorItemType
+    val sequenceItemType = PsiUtil.substituteTypeParameter(returnType, KOTLIN_SEQUENCES_SEQUENCE, 0, true)
+    if (sequenceItemType != null) return sequenceItemType
+    // `@MethodSource` accepts custom types that expose a parameterless `iterator()` method returning `java.util.Iterator`.
+    return getCustomIteratorItemType(returnType)
+  }
+
+  private fun getCustomIteratorItemType(type: PsiType?): PsiType? {
+    val resolveResult = PsiUtil.resolveGenericsClassInType(type)
+    val psiClass = resolveResult.element ?: return null
+    return psiClass.findMethodsByName(ITERATOR_METHOD_NAME, true).firstNotNullOfOrNull { iteratorMethod ->
+      if (iteratorMethod.parameterList.parameters.isNotEmpty()) return@firstNotNullOfOrNull null
+      val iteratorType = LambdaUtil.getSubstitutor(iteratorMethod, resolveResult).substitute(iteratorMethod.returnType)
+      PsiUtil.substituteTypeParameter(iteratorType, JAVA_UTIL_ITERATOR, 0, true)
+    }
   }
 
   private fun UDeclaration.hasProvidedParameterMismatch(): Boolean {
@@ -1179,7 +1207,7 @@ private class JUnitMalformedSignatureVisitor(
         val psiClass = PsiUtil.resolveClassInClassTypeOnly(paramType)
         if (psiClass != null && psiClass.isEnum) return
       }
-      if (param.annotations.firstOrNull { it.qualifiedName == ORG_JUNIT_JUPITER_PARAMS_CONVERTER_CONVERT_WITH } != null) return
+      if (MetaAnnotationUtil.isMetaAnnotated(param, setOf(ORG_JUNIT_JUPITER_PARAMS_CONVERTER_CONVERT_WITH))) return
       val message = JUnitBundle.message(
         "jvm.inspections.junit.malformed.param.method.source.assignable.descriptor",
         componentType.presentableText, paramType.presentableText
@@ -1669,6 +1697,8 @@ private class JUnitMalformedSignatureVisitor(
     const val METHOD_SOURCE_RETURN_TYPE = "java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments>"
     const val FIELD_SOURCE_TYPE = "java.util.Collection<org.junit.jupiter.params.provider.Arguments>"
     const val COROUTINES_CONTINUATION_TYPE = "kotlin.coroutines.Continuation<? super kotlin.Unit>"
+    const val KOTLIN_SEQUENCES_SEQUENCE = "kotlin.sequences.Sequence"
+    const val ITERATOR_METHOD_NAME = "iterator"
 
     val checkableRunners = listOf(
       "org.junit.runners.AllTests",

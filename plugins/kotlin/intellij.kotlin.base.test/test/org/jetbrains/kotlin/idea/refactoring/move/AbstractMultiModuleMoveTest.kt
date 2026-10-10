@@ -7,6 +7,7 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.IdeaTestUtil
+import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.refactoring.loadTestConfiguration
 import org.jetbrains.kotlin.idea.test.ConfigLibraryUtil
 import org.jetbrains.kotlin.idea.test.IDEA_TEST_DATA_DIR
@@ -15,23 +16,23 @@ import org.jetbrains.kotlin.idea.test.PluginTestCaseBase
 import java.io.File
 
 abstract class AbstractMultiModuleMoveTest : KotlinMultiFileTestCase() {
-    override fun getTestRoot(): String = "/refactoring/moveMultiModule/"
+    override fun getTestRoot(): String = "/moveMultiModule/"
 
-    override fun getTestDataDirectory() = IDEA_TEST_DATA_DIR
+    override fun getTestDataDirectory() = KotlinRoot.DIR.resolve("refactorings/kotlin.refactorings.tests.k2/testData")
 
     protected abstract fun runRefactoring(path: String, config: JsonObject, rootDir: VirtualFile, project: Project)
 
     fun doTest(path: String) {
         val config = loadTestConfiguration(File(path))
 
-        val isEnabled = config.get("enabledIn${pluginMode.name}").asBoolean
+        val isEnabled = config.get("enabledInK2").asBoolean
         if (!isEnabled) return
 
         isMultiModule = true
 
         doTestCommittingDocuments { rootDir, _ ->
             withConfiguredRuntime(config) {
-               runRefactoring(path, config, rootDir, project)
+                runRefactoring(path, config, rootDir, project)
             }
         }
     }

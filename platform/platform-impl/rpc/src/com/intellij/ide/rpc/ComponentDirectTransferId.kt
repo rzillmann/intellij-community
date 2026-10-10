@@ -2,11 +2,14 @@
 package com.intellij.ide.rpc
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.util.Disposer
+import com.intellij.ui.components.panels.Wrapper
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import fleet.util.openmap.SerializedValue
+import fleet.openmap.SerializedValue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import org.jetbrains.annotations.ApiStatus
+import java.awt.KeyboardFocusManager
 import javax.swing.JComponent
 
 /**
@@ -23,10 +26,10 @@ import javax.swing.JComponent
  * IMPORTANT. The provided `disposable` should be disposed on EDT.
  */
 @ApiStatus.Internal
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun JComponent.setupTransfer(disposable: Disposable): ComponentDirectTransferId {
-  val serializedValue = serializeToRpc(ComponentWithDisposable(this, disposable))
-  return ComponentDirectTransferId(serializedValue, this)
+  val localValue = ComponentWithDisposable(this, disposable)
+  return ComponentDirectTransferId(serializeToRpc(localValue), localValue)
 }
 
 /**
@@ -35,22 +38,41 @@ fun JComponent.setupTransfer(disposable: Disposable): ComponentDirectTransferId 
  * In monolith mode this just returns the original source component.
  *
  * @see JComponent.setupTransfer
+ * @see getFocusTargetForTransferredComponent
  */
 @ApiStatus.Internal
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun ComponentDirectTransferId.getComponent(): JComponent? {
-  return localComponent ?: deserializeFromRpc(serializedValue)
+  return localValue?.let {
+    Wrapper().apply {
+      if (Disposer.tryRegister(it.disposable) { setContent(null) }) {
+        setContent(it.component)
+      }
+    }
+  } ?: deserializeFromRpc(serializedValue)
 }
 
 /**
- * Id of the component that is created on the backend, but needs to be displayed on the frontend side.
+ * Can be used to request focus into the component returned by [ComponentDirectTransferId.getComponent]
+ * (working consistently both on the frontend side and in monolith).
+ * Will return the 'default' component as per the IDE default focus traversal policy.
+ */
+@ApiStatus.Internal
+@RequiresEdt
+fun getFocusTargetForTransferredComponent(component: JComponent): JComponent {
+  val focusTraversalPolicy = KeyboardFocusManager.getCurrentKeyboardFocusManager().defaultFocusTraversalPolicy
+  return focusTraversalPolicy.getDefaultComponent(component) as? JComponent ?: component
+}
+
+/**
+ * An id of the component that is created on the backend but needs to be displayed on the frontend side.
  *
  * @see JComponent.setupTransfer
  * @see ComponentDirectTransferId.getComponent
  */
 @ApiStatus.Internal
 @Serializable
-data class ComponentDirectTransferId(val serializedValue: SerializedValue?, @Transient val localComponent: JComponent? = null)
+data class ComponentDirectTransferId(val serializedValue: SerializedValue?, @Transient val localValue: ComponentWithDisposable? = null)
 
 @ApiStatus.Internal
 class ComponentWithDisposable(val component: JComponent, val disposable: Disposable)

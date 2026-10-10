@@ -4,6 +4,7 @@ package com.intellij.debugger.ui.impl.watch;
 import com.intellij.codeInsight.ChangeContextUtil;
 import com.intellij.debugger.JavaDebuggerBundle;
 import com.intellij.debugger.codeinsight.RuntimeTypeEvaluator;
+import com.intellij.debugger.engine.DebuggerUtils;
 import com.intellij.debugger.engine.evaluation.EvaluateException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
@@ -34,15 +35,23 @@ import java.util.Set;
 public final class DebuggerTreeNodeExpression {
   public static @Nullable PsiExpression substituteThis(@Nullable PsiElement expressionWithThis, PsiExpression howToEvaluateThis, Value howToEvaluateThisValue)
     throws EvaluateException {
+    return substituteThis(expressionWithThis, howToEvaluateThis, howToEvaluateThisValue, null);
+  }
+
+  public static @Nullable PsiExpression substituteThis(@Nullable PsiElement expressionWithThis,
+                                                       PsiExpression howToEvaluateThis,
+                                                       Value howToEvaluateThisValue,
+                                                       @Nullable String howToEvaluateThisDeclaredType)
+    throws EvaluateException {
     if (!(expressionWithThis instanceof PsiExpression)) return null;
     PsiExpression result = (PsiExpression)expressionWithThis.copy();
 
     PsiClass thisClass = PsiTreeUtil.getContextOfType(result, PsiClass.class, true);
 
-    if (thisClass instanceof PsiAnonymousClass) {
+    if (thisClass instanceof PsiAnonymousClass aClass) {
       // ChangeContextUtil.encodeContextInfo skips PsiAnonymousClass,
       // so re-create expression with named base class context for proper this-substitution
-      PsiClass baseClass = ((PsiAnonymousClass)thisClass).getBaseClassType().resolve();
+      PsiClass baseClass = aClass.getBaseClassType().resolve();
       if (baseClass != null) {
         result = JavaPsiFacade.getElementFactory(result.getProject()).createExpressionFromText(result.getText(), baseClass);
         thisClass = baseClass;
@@ -53,9 +62,14 @@ public final class DebuggerTreeNodeExpression {
 
     if (thisClass != null) {
       PsiType type = howToEvaluateThis.getType();
+      if (type == null && howToEvaluateThisDeclaredType != null) {
+        // If Java resolver cannot get the type of the expression,
+        // try to find the type by ValueDescriptorImpl#getDeclaredType obtained from JDI.
+        type = DebuggerUtils.getType(howToEvaluateThisDeclaredType, howToEvaluateThis.getProject());
+      }
       if (type != null) {
-        if (type instanceof PsiClassType) {
-          PsiClass psiClass = ((PsiClassType)type).resolve();
+        if (type instanceof PsiClassType classType) {
+          PsiClass psiClass = classType.resolve();
           if (psiClass != null && (psiClass == thisClass || psiClass.isInheritor(thisClass, true))) {
             castNeeded = false;
           }
@@ -94,11 +108,11 @@ public final class DebuggerTreeNodeExpression {
   public static final Key<Set<String>> ADDITIONAL_IMPORTS_KEY = Key.create("ADDITIONAL_IMPORTS");
 
   public static PsiExpression castToRuntimeType(PsiExpression expression, Value value) throws EvaluateException {
-    if (!(value instanceof ObjectReference)) {
+    if (!(value instanceof ObjectReference reference)) {
       return expression;
     }
 
-    ReferenceType valueType = ((ObjectReference)value).referenceType();
+    ReferenceType valueType = reference.referenceType();
     if (valueType == null) {
       return expression;
     }

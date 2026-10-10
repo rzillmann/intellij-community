@@ -1,4 +1,4 @@
-// "Delete redundant extension property" "true"
+// "Safe delete 'name'" "true"
 import java.io.File
 
 class C {
@@ -6,4 +6,4 @@ class C {
         get() = getName()
 }
 
-// FUS_QUICKFIX_NAME: org.jetbrains.kotlin.idea.inspections.ConflictingExtensionPropertyInspection$DeleteRedundantExtensionAction
+// FUS_QUICKFIX_NAME: com.intellij.codeInsight.daemon.impl.quickfix.SafeDeleteFix

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.util.net
 
 import com.intellij.credentialStore.Credentials
@@ -11,7 +11,6 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.popup.util.PopupUtil
 import com.intellij.util.WaitForProgressToShow
-import com.intellij.util.net.ProxyAuthentication.Companion.getInstance
 import com.intellij.util.net.internal.asDisabledProxyAuthPromptsManager
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
@@ -46,12 +45,12 @@ interface ProxyAuthentication {
    *  But if credentials are already remembered, they will be used in [getKnownAuthentication]/[getOrPromptAuthentication].
    *
    * @param prompt prompt from the authentication request to be shown to the user
-   * @return null if the user has refused to provide credentials
+   * @return `null` if the user has refused to provide credentials
    */
   fun getPromptedAuthentication(prompt: @Nls String, host: String, port: Int): Credentials?
 
   /**
-   * Whether the user refused to provide credentials for the specified proxy
+   * Whether the user refused to provide credentials for the specified proxy.
    */
   fun isPromptedAuthenticationCancelled(host: String, port: Int): Boolean
 
@@ -68,7 +67,6 @@ interface ProxyAuthentication {
  */
 fun ProxyAuthentication.getOrPromptAuthentication(prompt: @Nls String, host: String, port: Int): Credentials? =
   getKnownAuthentication(host, port) ?: getPromptedAuthentication(prompt, host, port)
-
 
 @ApiStatus.Internal
 interface DisabledProxyAuthPromptsManager {
@@ -135,39 +133,35 @@ class PlatformProxyAuthentication(
       return null
     }
     if (isPromptedAuthenticationCancelled(host, port)) {
-      LOG.debug { "prompted auth for $host:$port: prompted auth was cancelled " }
+      LOG.debug { "prompted auth for $host:$port: prompted auth was canceled" }
       return null
     }
     val credentialStore = getCredentialStore()
-    var result: Credentials? = null
-    val login: String = credentialStore.getCredentials(host, port)?.userName ?: ""
+    val credentials = credentialStore.getCredentials(host, port)
     if (LOG.isDebugEnabled) {
       LOG.debug(Exception("proxy auth stacktrace")) { "prompting auth for $host:$port" }
     }
+    var result: Credentials? = null
     runAboveAll {
       val dialog = AuthenticationDialog(
         PopupUtil.getActiveComponent(),
         IdeBundle.message("dialog.title.proxy.authentication", host),
         IdeBundle.message("dialog.message.please.enter.credentials.for", prompt),
-        login,
-        "",
-        @Suppress("DEPRECATION", "removal") // fix after migration to PasswordSafe
-        HttpConfigurable.getInstance().KEEP_PROXY_PASSWORD
+        /*login =*/ credentials?.userName ?: "",
+        /*password =*/ "",
+        /*rememberPassword =*/ credentials?.password != null
       )
       dialog.show()
       if (dialog.exitCode == DialogWrapper.OK_EXIT_CODE) {
-        val panel = dialog.panel
-        val credentials = Credentials(panel.login, panel.password)
-        credentialStore.setCredentials(host, port, credentials, panel.isRememberPassword)
-        @Suppress("DEPRECATION", "removal") // fix after migration to PasswordSafe
-        HttpConfigurable.getInstance().KEEP_PROXY_PASSWORD = panel.isRememberPassword
+        val credentials = Credentials(dialog.login, dialog.password)
+        credentialStore.setCredentials(host, port, credentials, dialog.isRememberPassword)
         result = credentials
       }
       else {
         getDisabledPromptsManager().disablePromptedAuthentication(host, port)
       }
     }
-    LOG.debug { if (result != null) "prompted auth for $host:$port: $result" else "prompted auth was cancelled" }
+    LOG.debug { if (result != null) "prompted auth for $host:$port: $result" else "prompted auth was canceled" }
     return result
   }
 

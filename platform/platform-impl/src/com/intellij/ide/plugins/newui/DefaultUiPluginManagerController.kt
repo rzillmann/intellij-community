@@ -1,12 +1,12 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins.newui
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.plugins.ContentModuleDescriptor
 import com.intellij.ide.plugins.CustomPluginRepositoryService
 import com.intellij.ide.plugins.DynamicPluginEnabler
 import com.intellij.ide.plugins.DynamicPlugins
-import com.intellij.ide.plugins.DynamicPlugins.allowLoadUnloadWithoutRestart
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.ide.plugins.IdeaPluginDescriptorImpl
 import com.intellij.ide.plugins.InstallPluginRequest
@@ -22,20 +22,13 @@ import com.intellij.ide.plugins.PluginInstaller
 import com.intellij.ide.plugins.PluginMainDescriptor
 import com.intellij.ide.plugins.PluginManager
 import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.ide.plugins.PluginManagerCore.buildPluginIdMap
-import com.intellij.ide.plugins.PluginManagerCore.getPluginNonLoadReason
-import com.intellij.ide.plugins.PluginManagerCore.getPluginSet
-import com.intellij.ide.plugins.PluginManagerCore.isCompatible
-import com.intellij.ide.plugins.PluginManagerCore.isDisabled
-import com.intellij.ide.plugins.PluginManagerCore.isIncompatible
-import com.intellij.ide.plugins.PluginManagerCore.isUpdatedBundledPlugin
-import com.intellij.ide.plugins.PluginManagerCore.looksLikePlatformPluginAlias
 import com.intellij.ide.plugins.PluginManagerMain
+import com.intellij.ide.plugins.PluginManagerStateService
 import com.intellij.ide.plugins.PluginModuleId
 import com.intellij.ide.plugins.PluginUtils.toPluginDescriptors
+import com.intellij.ide.plugins.RepositoryHelper
 import com.intellij.ide.plugins.api.PluginDto
 import com.intellij.ide.plugins.getMainDescriptor
-import com.intellij.ide.plugins.isBrokenPlugin
 import com.intellij.ide.plugins.marketplace.ApplyPluginsStateResult
 import com.intellij.ide.plugins.marketplace.CheckErrorsResult
 import com.intellij.ide.plugins.marketplace.IdeCompatibleUpdate
@@ -47,7 +40,9 @@ import com.intellij.ide.plugins.marketplace.PluginNameAndId
 import com.intellij.ide.plugins.marketplace.PluginReviewComment
 import com.intellij.ide.plugins.marketplace.PluginSearchResult
 import com.intellij.ide.plugins.marketplace.PrepareToUninstallResult
+import com.intellij.ide.plugins.marketplace.ResetPluginsStateResult
 import com.intellij.ide.plugins.marketplace.SetEnabledStateResult
+import com.intellij.ide.plugins.marketplace.collectInstalledDependencyDescriptors
 import com.intellij.ide.plugins.newui.PluginInstallationCustomization.Companion.findPluginInstallationCustomization
 import com.intellij.ide.plugins.pluginRequiresUltimatePluginButItsDisabled
 import com.intellij.openapi.application.ApplicationInfo
@@ -67,6 +62,8 @@ import com.intellij.openapi.progress.coroutineToIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.updateSettings.impl.PluginAutoUpdateService
 import com.intellij.openapi.updateSettings.impl.PluginDownloader
+import com.intellij.openapi.updateSettings.impl.PluginUpdateSource
+import com.intellij.openapi.updateSettings.impl.PluginUpdateSourceService
 import com.intellij.openapi.updateSettings.impl.UpdateCheckerFacade
 import com.intellij.openapi.updateSettings.impl.UpdateSettings
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.FUSEventSource
@@ -75,6 +72,7 @@ import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
+import com.intellij.util.io.HttpRequests
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -97,6 +95,16 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
   override fun getTarget(): PluginSource = PluginSource.LOCAL
 
+  override suspend fun getPluginInventory(): PluginInventorySnapshot {
+    val runtimeDescriptors = PluginManager.getVisiblePlugins(false).toList()
+    val state = InstalledPluginsState.getInstance()
+    val stagedDescriptors = state.installedPlugins + state.updatedPluginDescriptors
+    return PluginInventorySnapshot(
+      runtimePlugins = runtimeDescriptors.map(::toInventoryEntry),
+      stagedPlugins = stagedDescriptors.map(::toInventoryEntry),
+    )
+  }
+
   override suspend fun getPlugins(): List<PluginUiModel> {
     return PluginManagerCore.plugins.map { PluginUiModelAdapter(it).withSource() }
   }
@@ -107,20 +115,12 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
   fun initSessionSync(sessionId: String): InitSessionResult {
     val session = createSession(sessionId)
-    val applicationInfo = ApplicationInfo.getInstance()
-    val visiblePlugins = mutableListOf<PluginUiModel>()
-    for (plugin in getInstalledAndPendingPlugins()) {
-      val pluginId: PluginId = plugin.pluginId
-      if (applicationInfo.isEssentialPlugin(pluginId)) {
-        session.pluginStates[pluginId] = PluginEnabledState.ENABLED
-      }
-      else {
-        val state = if (isDisabled(pluginId)) PluginEnabledState.DISABLED else if (plugin.isEnabled()) PluginEnabledState.ENABLED else null
-        session.pluginStates[pluginId] = state
-        visiblePlugins.add(PluginUiModelAdapter(plugin))
-      }
-    }
-    return InitSessionResult(visiblePlugins, session.pluginStates.mapValues { it.value?.isEnabled })
+    val initialPluginState = collectInitialPluginState()
+    session.pluginStates.putAll(initialPluginState.pluginStates)
+    val initialPluginUpdateSourceStates = collectInitialPluginUpdateSources()
+    session.pluginUpdateSourceStates.putAll(initialPluginUpdateSourceStates)
+    return InitSessionResult(initialPluginState.visiblePlugins,
+                             session.pluginStates.mapValues { it.value?.isEnabled })
   }
 
   override suspend fun getVisiblePlugins(showImplementationDetails: Boolean): List<PluginUiModel> {
@@ -128,11 +128,8 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   }
 
   override suspend fun getInstalledPlugins(): List<PluginUiModel> {
-    return InstalledPluginsState.getInstance().installedPlugins.map { PluginUiModelAdapter(it) }.withSource()
-  }
-
-  override suspend fun getUpdates(): List<PluginUiModel> {
-    return PluginUpdatesService.getUpdates()?.map { PluginUiModelAdapter(it) }?.withSource() ?: emptyList()
+    val state = InstalledPluginsState.getInstance()
+    return (state.installedPlugins + state.updatedPluginDescriptors).map { PluginUiModelAdapter(it) }.withSource()
   }
 
   override suspend fun getPlugin(id: PluginId): PluginUiModel? {
@@ -145,11 +142,6 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
   override suspend fun isPluginInstalled(pluginId: PluginId): Boolean {
     return PluginManagerCore.isPluginInstalled(pluginId)
-  }
-
-  override suspend fun isNeedUpdate(pluginId: PluginId): Boolean {
-    val descriptor = PluginManagerCore.getPlugin(pluginId) ?: return false
-    return PluginUpdatesService.isNeedUpdate(descriptor)
   }
 
   override suspend fun isBundledUpdate(pluginIds: List<PluginId>): Boolean {
@@ -165,15 +157,36 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return CustomPluginRepositoryService.getInstance().getCustomRepositoryPluginMap()
   }
 
+  override suspend fun getCustomPluginRepositories(): List<CustomPluginRepository> {
+    return RepositoryHelper.getCustomPluginRepositoryHosts().map { repositoryId ->
+      CustomPluginRepository(repositoryId, PluginSource.LOCAL)
+    }
+  }
+
+  override suspend fun loadCustomPluginRepository(repository: CustomPluginRepository): CustomPluginRepositoryLoadResult {
+    return try {
+      CustomPluginRepositoryLoadResult(RepositoryHelper.loadPluginModels(repository.id, null, null).withSource())
+    }
+    catch (t: Throwable) {
+      rethrowControlFlowException(t)
+      CustomPluginRepositoryLoadResult(
+        emptyList(),
+        t.message ?: t.javaClass.simpleName,
+        (t as? HttpRequests.HttpStatusException)?.statusCode,
+      )
+    }
+  }
+
   override suspend fun installOrUpdatePlugin(
     sessionId: String,
-    parentComponent: JComponent?,
+    parentComponent: () -> JComponent?,
     descriptor: PluginUiModel,
     updateDescriptor: PluginUiModel?,
     installSource: FUSEventSource?,
     modalityState: ModalityState?,
     pluginEnabler: PluginEnabler?,
     customRepoPlugins: List<PluginUiModel>?,
+    progressSink: PluginInstallationProgressSink,
   ): InstallPluginResult {
     val session = findSession(sessionId) ?: return InstallPluginResult.FAILED
     val customPlugins = customRepoPlugins ?: CustomPluginRepositoryService.getInstance().getCustomRepositoryPlugins().toList()
@@ -181,7 +194,13 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     val context = getContextElement(modalityState)
     return withContext(context) {
       val isUpdate = updateDescriptor != null
-      val actionDescriptor: PluginUiModel = if (isUpdate) updateDescriptor else descriptor
+      val actionDescriptor = loadPluginActionDescriptor(
+        updateDescriptor ?: descriptor,
+        DefaultUiPluginManagerController,
+      ) ?: return@withContext InstallPluginResult.FAILED
+      val replacePendingUpdate = isUpdate && InstalledPluginsState.getInstance().updatedPluginDescriptors.any {
+        it.pluginId == actionDescriptor.pluginId && it.version != actionDescriptor.version
+      }
       if (!PluginManagerMain.checkThirdPartyPluginsAllowed(listOf(actionDescriptor.getDescriptor()))) {
         return@withContext InstallPluginResult.FAILED
       }
@@ -200,29 +219,26 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       }
 
       var installWithoutRestart = true
-      var uninstallPlugin = false
+      var pendingDynamicUpdate: IdeaPluginDescriptor? = null
       if (isUpdate) {
-        if (descriptor.isBundled) {
+        if (replacePendingUpdate || descriptor.isBundled) {
           installWithoutRestart = false
         }
-        else if (!allowLoadUnloadWithoutRestart(descriptor.pluginId)) {
+        else if (!checkCanUnloadWithoutRestart(descriptor.pluginId)) {
           installWithoutRestart = false
         }
         else if (!descriptor.isEnabled) {
           deletePluginFiles(descriptor.pluginId)
         }
         else if (allowLoadUnloadSynchronously(descriptor.pluginId)) {
-          installWithoutRestart = uninstallDynamicPlugin(parentComponent, sessionId, descriptor.pluginId, true)
+          installWithoutRestart = uninstallDynamicPlugin(sessionId, descriptor.pluginId)
         }
         else {
-          uninstallPlugin = true
+          pendingDynamicUpdate = PluginManagerCore.findPlugin(descriptor.pluginId)?.getMainDescriptor()?.takeIf(PluginManagerCore::isLoaded)
         }
       }
 
       return@withContext withContext(Dispatchers.IO) {
-        if (uninstallPlugin) {
-          performUninstall(sessionId, descriptor.pluginId)
-        }
         val pluginUiModel = loadDetails(actionDescriptor) ?: return@withContext InstallPluginResult.FAILED
 
         val pluginsToInstall = listOf(pluginUiModel.getDescriptor())
@@ -235,6 +251,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
         if (disabledPluginNames.isNotEmpty() || disabledDependantPlugins.isNotEmpty()) {
           if (isUpdate) {
             session.updatesInProgress[pluginUiModel.pluginId] = pluginUiModel
+            if (replacePendingUpdate) session.pendingUpdatesToReplace.add(pluginUiModel.pluginId)
           }
           else {
             session.installsInProgress[pluginUiModel.pluginId] = pluginUiModel
@@ -254,7 +271,12 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
                                                         session.needRestart
         )
 
-        return@withContext performInstallOperation(installPluginRequest, parentComponent, modalityState, pluginEnabler, customPlugins)
+        return@withContext performInstallOperation(
+          installPluginRequest, parentComponent, modalityState, pluginEnabler, customPlugins,
+          pluginUiModel.pluginId.takeIf { replacePendingUpdate },
+          progressSink,
+          pendingDynamicUpdate = pendingDynamicUpdate,
+        )
       }
     }
   }
@@ -266,22 +288,24 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     allowInstallWithoutRestart: Boolean,
     pluginEnabler: PluginEnabler?,
     modalityState: ModalityState?,
-    parentComponent: JComponent?,
+    parentComponent: () -> JComponent?,
     customRepoPlugins: List<PluginUiModel>?,
+    progressSink: PluginInstallationProgressSink,
   ): InstallPluginResult {
     val session = findSession(sessionId) ?: return InstallPluginResult.FAILED
     val customPlugins = customRepoPlugins ?: CustomPluginRepositoryService.getInstance().getCustomRepositoryPlugins().toList()
     val pluginEnabler = pluginEnabler ?: SessionStatePluginEnabler(session)
     val installDescriptor = session.installsInProgress.remove(pluginId)
     val updateDescriptor = session.updatesInProgress.remove(pluginId)
+    val replacePendingUpdate = session.pendingUpdatesToReplace.remove(pluginId)
     val descriptor = installDescriptor ?: updateDescriptor ?: return InstallPluginResult.FAILED
-    val modalityState = modalityState ?: parentComponent?.let { ModalityState.stateForComponent(it) } ?: ModalityState.any()
+    val modalityState = modalityState ?: ModalityState.any()
 
     withContext(Dispatchers.EDT + modalityState.asContextElement()) {
       val pluginsToInstall = listOf(descriptor.getDescriptor())
       val disabledPlugins = PluginManagerMain.getDisabledPlugins(pluginEnabler, pluginsToInstall, updateDescriptor != null)
       val disabledDependantPlugins = PluginManagerMain.getDisabledDependants(pluginEnabler, pluginsToInstall)
-      PluginManagerMain.enablePlugins(enableRequiredPlugins, disabledPlugins, disabledDependantPlugins, pluginEnabler)
+      enablePluginsForInstallation(session, enableRequiredPlugins, disabledPlugins, disabledDependantPlugins, pluginEnabler)
     }
 
     val installPluginRequest = InstallPluginRequest(sessionId,
@@ -292,21 +316,62 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
                                                     session.needRestart
     )
 
-    return performInstallOperation(installPluginRequest, parentComponent, modalityState, pluginEnabler, customPlugins)
+    return performInstallOperation(
+      installPluginRequest, parentComponent, modalityState, pluginEnabler, customPlugins,
+      pluginId.takeIf { replacePendingUpdate },
+      progressSink,
+      pendingDynamicUpdate = if (updateDescriptor != null && allowInstallWithoutRestart) {
+        PluginManagerCore.findPlugin(pluginId)?.getMainDescriptor()?.takeIf(PluginManagerCore::isLoaded)
+      }
+      else {
+        null
+      },
+    )
+  }
+
+  private fun enablePluginsForInstallation(
+    session: PluginManagerSession,
+    enableRequiredPlugins: Boolean,
+    disabledPlugins: Set<IdeaPluginDescriptor>,
+    disabledDependantPlugins: Set<IdeaPluginDescriptor>,
+    pluginEnabler: PluginEnabler,
+  ) {
+    if (pluginEnabler !is SessionStatePluginEnabler) {
+      PluginManagerMain.enablePlugins(enableRequiredPlugins, disabledPlugins, disabledDependantPlugins, pluginEnabler)
+      return
+    }
+
+    val descriptorsToEnable = LinkedHashSet<IdeaPluginDescriptor>()
+    if (enableRequiredPlugins) {
+      descriptorsToEnable.addAll(disabledPlugins)
+      descriptorsToEnable.addAll(disabledDependantPlugins)
+    }
+    else if (disabledPlugins.isNotEmpty()) {
+      descriptorsToEnable.addAll(disabledPlugins)
+    }
+
+    if (descriptorsToEnable.isEmpty()) {
+      return
+    }
+
+    val result = enableDependencies(session,
+                                    descriptorsToEnable.toList(),
+                                    PluginEnableDisableAction.ENABLE_GLOBALLY,
+                                    buildPluginIdMap(),
+                                    getPluginSet().buildContentModuleIdMap())
+    pluginEnabler.pluginsToEnable.addAll(result.changedStates.filterValues { it }.keys)
   }
 
   private suspend fun loadDetails(descriptor: PluginUiModel): PluginUiModel? {
+    if (descriptor.detailsLoaded) {
+      return descriptor
+    }
     if (descriptor.isFromMarketplace) {
-      if (descriptor.detailsLoaded) {
-        return descriptor
+      val model = coroutineToIndicator { MarketplaceRequests.getInstance().loadPluginDetails(descriptor, it) }
+      if (model != null) {
+        return model
       }
-      else {
-        val model = coroutineToIndicator { MarketplaceRequests.getInstance().loadPluginDetails(descriptor, it) }
-        if (model != null) {
-          return model
-        }
-        return null
-      }
+      return null
     }
     else {
       val builder = PluginUiModelBuilderFactory.getInstance().createBuilder(descriptor.pluginId)
@@ -322,7 +387,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   override suspend fun findPluginNames(pluginIds: List<PluginId>): List<String> {
     val requests = MarketplaceRequests.getInstance()
     return pluginIds.map {
-      PluginManagerCore.findPlugin(it)?.name ?: requests.getLastCompatiblePluginUpdate(it)?.name ?: it.idString
+      PluginManagerCore.findPlugin(it)?.name ?: requests.getLastCompatiblePluginUpdateModel(it)?.name ?: it.idString
     }
   }
 
@@ -341,7 +406,8 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   private fun isSingleSessionModified(session: PluginManagerSession): Boolean = session.dynamicPluginsToInstall.isNotEmpty() ||
                                                                                 session.dynamicPluginsToUninstall.isNotEmpty() ||
                                                                                 session.pluginsToRemoveOnCancel.isNotEmpty() ||
-                                                                                session.statesDiff.isNotEmpty()
+                                                                                session.statesDiff.isNotEmpty() ||
+                                                                                session.pluginUpdateSourceStatesDiff.values.any { it.isChanged() }
 
   override suspend fun apply(parent: JComponent?, project: Project?): ApplyPluginsStateResult {
     val context = parent?.let { (Dispatchers.EDT + ModalityState.stateForComponent(it).asContextElement()) } ?: Dispatchers.EDT
@@ -353,6 +419,41 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
                                 visiblePlugins = acc.visiblePlugins + res.visiblePlugins,
                                 installationStates = acc.installationStates + res.installationStates)
       }
+    }
+  }
+
+  suspend fun disablePluginsWithDependencies(pluginIds: List<PluginId>, project: Project?): ApplyPluginsStateResult {
+    if (pluginIds.isEmpty()) {
+      return ApplyPluginsStateResult()
+    }
+
+    val initialPluginState = collectInitialPluginState()
+    val pluginIdMap = buildPluginIdMap()
+    val contentModuleIdMap = getPluginSet().buildContentModuleIdMap()
+    val dependenciesByPlugin =
+      collectEnabledPluginDependencies(initialPluginState.pluginStates, emptySet(), pluginIdMap, contentModuleIdMap)
+    val pluginIdsToDisable = LinkedHashSet(pluginIds)
+    for ((pluginId, dependencies) in dependenciesByPlugin) {
+      if (pluginId !in pluginIds && !InstalledPluginsTableModel.isDisabled(pluginId, initialPluginState.pluginStates) &&
+          dependencies.any { it in pluginIds }) {
+        pluginIdsToDisable.add(pluginId)
+      }
+    }
+
+    val descriptors = pluginIdsToDisable.toPluginDescriptors()
+    if (descriptors.isEmpty()) {
+      return ApplyPluginsStateResult()
+    }
+
+    return withContext(Dispatchers.EDT) {
+      val pluginEnabler = PluginEnabler.getInstance()
+      val disabledWithoutRestart = if (pluginEnabler is DynamicPluginEnabler) {
+        pluginEnabler.disable(descriptors, project)
+      }
+      else {
+        pluginEnabler.disable(descriptors)
+      }
+      ApplyPluginsStateResult(needRestart = !disabledWithoutRestart)
     }
   }
 
@@ -380,7 +481,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       val pluginId: PluginId = pluginDescriptor.getPluginId()
 
       if (!needRestart) {
-        needRestart = !uninstallDynamicPlugin(parent, session.sessionId, pluginDescriptor.getPluginId(), false)
+        needRestart = !uninstallDynamicPlugin(session.sessionId, pluginDescriptor.getPluginId())
       }
 
       if (needRestart) {
@@ -420,10 +521,23 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       InstalledPluginsState.getInstance().isRestartRequired = true
     }
 
+    val pluginUpdateSourceStates = session.pluginUpdateSourceStatesDiff.toMap()
+    val pluginUpdateSourceService = PluginUpdateSourceService.getInstance()
+    for ((pluginId, updateSourceChangedState) in pluginUpdateSourceStates) {
+      if (!updateSourceChangedState.isChanged()) continue
+      val pluginUpdateSource = updateSourceChangedState.newValue.value
+      when (pluginUpdateSource) {
+        null -> pluginUpdateSourceService.erasePluginUpdateSourceId(pluginId)
+        else -> pluginUpdateSourceService.setPluginUpdateSourceId(pluginId, pluginUpdateSource)
+      }
+      session.pluginUpdateSourceStates[pluginId] = updateSourceChangedState.newValue
+    }
+    session.pluginUpdateSourceStatesDiff.clear()
+
     session.dynamicPluginsToInstall.clear()
     session.pluginsToRemoveOnCancel.clear()
 
-    needRestart = needRestart or !applyEnableDisablePlugins(session, pluginEnabler, parent, project)
+    needRestart = needRestart or !applyEnableDisablePlugins(session, pluginEnabler, project)
     session.dynamicPluginsToUninstall.clear()
     session.statesDiff.clear()
 
@@ -441,25 +555,34 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
                                    pluginInstallationStates)
   }
 
-  override suspend fun resetSession(sessionId: String, removeSession: Boolean, parentComponent: JComponent?): Map<PluginId, Boolean> {
+  override suspend fun resetSession(sessionId: String, removeSession: Boolean, parentComponent: JComponent?): ResetPluginsStateResult {
     val changedStates = mutableMapOf<PluginId, Boolean>()
+    val updateSourceStatesToRevert = mutableMapOf<PluginId, PluginUpdateSourceState>()
     val sessionManager = PluginManagerSessionService.getInstance()
-    val session = findSession(sessionId) ?: return changedStates
+    val session = findSession(sessionId) ?: return ResetPluginsStateResult(changedStates, updateSourceStatesToRevert)
 
     session.statesDiff.forEach {
       session.pluginStates[it.key.pluginId] = it.value.second
       changedStates[it.key.pluginId] = it.value.second.isEnabled
     }
-    session.statesDiff.clear();
+    session.statesDiff.clear()
 
     session.pluginsToRemoveOnCancel.forEach {
-      PluginInstaller.uninstallDynamicPlugin(parentComponent, it.getMainDescriptor(), false)
+      PluginInstaller.uninstallDynamicPlugin(it.getMainDescriptor())
     }
     session.pluginsToRemoveOnCancel.clear()
+
+    session.pluginUpdateSourceStatesDiff.forEach { (pluginId, diff) ->
+      if (diff.isChanged()) {
+        updateSourceStatesToRevert[pluginId] = diff.initialValue
+      }
+    }
+    session.pluginUpdateSourceStatesDiff.clear()
+
     if (removeSession) {
       sessionManager.removeSession(sessionId)
     }
-    return changedStates
+    return ResetPluginsStateResult(changedStates, updateSourceStatesToRevert)
   }
 
   override suspend fun isPluginEnabled(pluginId: PluginId): Boolean {
@@ -474,23 +597,19 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     val updateData = UpdateCheckerFacade.getInstance().getPluginUpdates(plugins = listOf(pluginId))
     return updateData.pluginUpdates.all.asSequence()
       .filter { it.pluginVersion != null }
-      .map { it.uiModel ?: PluginUiModelAdapter(it.descriptor) }
+      .map { it.uiModel }
       .firstOrNull()
-  }
-
-  override fun connectToUpdateServiceWithCounter(sessionId: String, callback: (Int?) -> Unit): PluginUpdatesService {
-    val session = PluginManagerSessionService.getInstance().getSession(sessionId)
-    val service = PluginUpdatesService.connectWithCounter(callback)
-    service.setFilter { session?.isPluginEnabled(it.pluginId) ?: true }
-    session?.updateService = service
-    return service
   }
 
   override fun getAllPluginsTags(): Set<String> {
     return MarketplaceRequests.getInstance().marketplaceTagsSupplier.get()
   }
 
-  override fun getAllVendors(): Set<String> {
+  override suspend fun getMarketplaceTagCounts(): Map<String, Int> {
+    return MarketplaceRequests.getInstance().marketplaceTagCountsSupplier.get()
+  }
+
+  override suspend fun getMarketplaceVendors(): Set<String> {
     return MarketplaceRequests.getInstance().marketplaceVendorsSupplier.get()
   }
 
@@ -517,21 +636,23 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
   suspend fun performInstallOperation(
     request: InstallPluginRequest,
-    parentComponent: JComponent?,
+    parentComponent: () -> JComponent?,
     modalityState: ModalityState?,
     pluginEnabler: PluginEnabler,
     customRepoPlugins: List<PluginUiModel>,
+    pendingUpdateToReplace: PluginId? = null,
+    progressSink: PluginInstallationProgressSink = PluginInstallationProgressSink.NONE,
+    pendingDynamicUpdate: IdeaPluginDescriptor? = null,
   ): InstallPluginResult {
     val session = findSession(request.sessionId) ?: return InstallPluginResult.FAILED
     val result = InstallPluginResult()
     val pluginsToInstallSynchronously: MutableList<PendingDynamicPluginInstall> = mutableListOf()
+    val dynamicInstallsToStageTogether: MutableList<PendingDynamicPluginInstall> = mutableListOf()
     coroutineToIndicator {
-      val operation = PluginInstallOperation(request.pluginsToInstall, customRepoPlugins, it, pluginEnabler)
+      val operation = PluginInstallOperation(request.pluginsToInstall, customRepoPlugins, it, pluginEnabler, progressSink)
       operation.setAllowInstallWithoutRestart(request.allowInstallWithoutRestart)
-      var cancel = false
-      var success = true
-      var showErrors = true
-      var restartRequired = true
+      operation.setPendingUpdateToReplace(pendingUpdateToReplace)
+      var terminalState = InstallPluginTerminalState.FAILED
       try {
         operation.run()
         for (install in operation.pendingDynamicPluginInstalls) {
@@ -539,36 +660,47 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
             pluginsToInstallSynchronously.add(install)
             session.pluginsToRemoveOnCancel.add(install.pluginDescriptor)
           }
+          else if (pendingDynamicUpdate != null) {
+            dynamicInstallsToStageTogether.add(install)
+          }
           else {
-            session.dynamicPluginsToInstall.put(install.pluginDescriptor.getPluginId(), install)
+            session.dynamicPluginsToInstall[install.pluginDescriptor.getPluginId()] = install
           }
         }
 
-        success = operation.isSuccess
-        showErrors = !operation.isShownErrors
-        restartRequired = operation.isRestartRequired
+        terminalState = InstallPluginTerminalState.completed(
+          success = operation.isSuccess,
+          showErrors = !operation.isShownErrors,
+          restartRequired = operation.isRestartRequired,
+        )
         if (pluginEnabler is SessionStatePluginEnabler) {
           result.pluginsToDisable = pluginEnabler.pluginsToDisable
           result.pluginsToEnable = pluginEnabler.pluginsToEnable
         }
+        result.dependentPluginUpdateSources = operation.dependentPluginUpdateSources
       }
       catch (@Suppress("IncorrectCancellationExceptionHandling") _: ProcessCanceledException) {
-        cancel = true
+        terminalState = InstallPluginTerminalState.CANCELED
       }
       catch (e: Throwable) {
         LOG.error(e)
-        success = false
+      }
+      finally {
+        result.installedDependencyDescriptors = collectInstalledDependencyDescriptors(
+          request.pluginId,
+          operation.installedDependentPlugins.map { installedPlugin -> PluginUiModelAdapter(installedPlugin.pluginDescriptor) },
+        )
       }
 
-      result.success = success
-      result.cancel = cancel
-      result.showErrors = showErrors
-      result.restartRequired = restartRequired
-      session.needRestart = session.needRestart || restartRequired
+      result.applyTerminalState(terminalState)
+      session.needRestart = session.needRestart || terminalState.restartRequired
     }
-    return withContext(getContextElement(modalityState)) {
-      installDynamicPluginsSynchronously(request, pluginsToInstallSynchronously, session, parentComponent, result)
+    val finalResult = withContext(getContextElement(modalityState)) {
+      installDynamicPluginsSynchronously(request, pluginsToInstallSynchronously, session, parentComponent(), result).also { finalResult ->
+        stagePreparedDynamicUpdate(session, pendingDynamicUpdate, dynamicInstallsToStageTogether, finalResult)
+      }
     }
+    return finalResult
   }
 
   override suspend fun updateDescriptorsForInstalledPlugins() {
@@ -577,6 +709,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
   override suspend fun performUninstall(sessionId: String, pluginId: PluginId): Boolean {
     val uninstalledPlugin = uninstallPlugin(pluginId)
+    persistPluginUpdateSource(sessionId, pluginId, null)
     val session = findSession(sessionId) ?: return false
 
     session.uninstalledPlugins.add(pluginId)
@@ -587,10 +720,10 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return uninstalledPlugin == null
   }
 
-  private fun uninstallDynamicPlugin(parentComponent: JComponent?, sessionId: String, pluginId: PluginId, isUpdate: Boolean): Boolean {
+  private fun uninstallDynamicPlugin(sessionId: String, pluginId: PluginId): Boolean {
     val session = findSession(sessionId) ?: return true
     val plugin = PluginManagerCore.findPlugin(pluginId)?.getMainDescriptor() ?: return false
-    val uninstalledWithoutRestart = PluginInstaller.uninstallDynamicPlugin(parentComponent, plugin, isUpdate)
+    val uninstalledWithoutRestart = PluginInstaller.uninstallDynamicPlugin(plugin)
     session.needRestart = session.needRestart || !uninstalledWithoutRestart
     return uninstalledWithoutRestart
   }
@@ -701,7 +834,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     val plugins = getInstalledAndPendingPlugins()
     for (pluginId in requiredPluginIds) {
       var result: IdeaPluginDescriptor? = plugins.find { pluginId == it.pluginId }
-      if (result == null && looksLikePlatformPluginAlias(pluginId)) {
+      if (result == null && PluginManagerCore.looksLikePlatformPluginAlias(pluginId)) {
         result = plugins.find { it is IdeaPluginDescriptorImpl && it.pluginAliases.contains(pluginId) }
         if (result != null) {
           requiredPlugins.add(result)
@@ -711,8 +844,9 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
         requiredPlugins.add(result)
       }
     }
-    return enableDependencies(session, requiredPlugins.toList(), PluginEnableDisableAction.ENABLE_GLOBALLY,
-                              buildPluginIdMap(), getPluginSet().buildContentModuleIdMap()).pluginsIdsToSwitch
+    val result = enableDependencies(session, requiredPlugins.toList(), PluginEnableDisableAction.ENABLE_GLOBALLY,
+                                    buildPluginIdMap(), getPluginSet().buildContentModuleIdMap())
+    return result.changedStates.filterValues { it }.keys
   }
 
   override suspend fun isDisabledInDiff(sessionId: String, pluginId: PluginId): Boolean {
@@ -729,7 +863,8 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   }
 
   override suspend fun isRestartRequired(sessionId: String): Boolean {
-    return findSession(sessionId)?.needRestart == true || InstalledPluginsState.getInstance().installedPlugins.isNotEmpty()
+    val state = InstalledPluginsState.getInstance()
+    return findSession(sessionId)?.needRestart == true || state.installedPlugins.isNotEmpty() || state.updatedPlugins.isNotEmpty()
   }
 
   override suspend fun setPluginsAutoUpdateEnabled(enabled: Boolean) {
@@ -756,9 +891,9 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return pluginIds.filter { pluginRequiresUltimatePluginButItsDisabled(it, idMap, contentModuleIdMap) }
   }
 
-  private fun allowLoadUnloadWithoutRestart(pluginId: PluginId): Boolean {
-    val descriptorImpl = PluginManagerCore.findPlugin(pluginId) ?: return false
-    return allowLoadUnloadWithoutRestart(descriptorImpl)
+  private suspend fun checkCanUnloadWithoutRestart(pluginId: PluginId): Boolean {
+    val plugin = PluginManagerCore.findPlugin(pluginId) as? PluginMainDescriptor ?: return false
+    return withContext(Dispatchers.Default) { DynamicPlugins.checkCanUnloadWithoutRestart(plugin) }
   }
 
   private fun allowLoadUnloadSynchronously(pluginId: PluginId): Boolean {
@@ -794,14 +929,14 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return MarketplaceRequests.getInstance().loadPluginDetails(model)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   @Throws(IOException::class)
   override suspend fun loadPluginReviews(pluginId: PluginId, page: Int): List<PluginReviewComment>? {
     return MarketplaceRequests.getInstance().loadPluginReviews(pluginId, page)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   override suspend fun loadPluginMetadata(externalPluginId: String): IntellijPluginMetadata? {
     return MarketplaceRequests.getInstance().loadPluginMetadata(externalPluginId)
@@ -828,12 +963,65 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return getErrors(session, pluginId)
   }
 
-  private fun getContextElement(modalityState: ModalityState?): CoroutineContext {
-    return modalityState?.let { Dispatchers.EDT + it.asContextElement() } ?: Dispatchers.EDT
+  override suspend fun getPendingPluginUpdateSource(sessionId: String, pluginId: PluginId): PluginUpdateSource? {
+    val session = findSession(sessionId) ?: return null
+    return getPendingUpdateSource(session, pluginId)
   }
 
-  private fun getContextElement(component: JComponent?): CoroutineContext {
-    return component?.let { Dispatchers.EDT + ModalityState.stateForComponent(it).asContextElement() } ?: Dispatchers.EDT
+  private fun getPendingUpdateSource(session: PluginManagerSession, pluginId: PluginId): PluginUpdateSource? {
+    val changedValue = session.pluginUpdateSourceStatesDiff[pluginId]
+    if (changedValue != null) return changedValue.newValue.value
+    return session.pluginUpdateSourceStates[pluginId]?.value
+  }
+
+  override suspend fun getPendingPluginUpdateSources(sessionId: String, pluginIds: List<PluginId>): Map<PluginId, PluginUpdateSource> {
+    val session = findSession(sessionId) ?: return emptyMap()
+    return pluginIds.mapNotNull { pluginId ->
+      val pendingUpdateSource = getPendingUpdateSource(session, pluginId)
+      if (pendingUpdateSource != null) pluginId to pendingUpdateSource else null
+    }.toMap()
+  }
+
+  override suspend fun setPendingPluginUpdateSourceInSession(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    val session = findSession(sessionId) ?: return
+    val value = PluginUpdateSourceState(pluginUpdateSource)
+    val diff = session.pluginUpdateSourceStatesDiff[pluginId]
+    val initialValue = session.pluginUpdateSourceStates[pluginId] ?: PluginUpdateSourceState(null)
+    when {
+      diff == null && initialValue == value -> return
+      diff == null -> session.pluginUpdateSourceStatesDiff[pluginId] = PluginUpdateSourceChangedState(initialValue, value)
+      diff.newValue == value -> return
+      initialValue == value -> session.pluginUpdateSourceStatesDiff.remove(pluginId)
+      else -> session.pluginUpdateSourceStatesDiff[pluginId] = PluginUpdateSourceChangedState(initialValue, value)
+    }
+  }
+
+  override suspend fun persistPluginUpdateSource(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    if (pluginUpdateSource == null) {
+      PluginUpdateSourceService.getInstance().erasePluginUpdateSourceId(pluginId)
+    }
+    else {
+      PluginUpdateSourceService.getInstance().setPluginUpdateSourceId(pluginId, pluginUpdateSource)
+    }
+    val session = findSession(sessionId) ?: return
+    session.pluginUpdateSourceStatesDiff.remove(pluginId)
+    session.pluginUpdateSourceStates[pluginId] = PluginUpdateSourceState(pluginUpdateSource)
+  }
+
+  override fun isPluginUpdateSourceVisibleInUI(): Boolean {
+    return PluginUpdateSourceService.isPluginUpdateSourceShownInUI()
+  }
+
+  override fun isMissingUpdateSourceWarningEnabled(): Boolean {
+    return PluginUpdateSourceService.isMissingUpdateSourceWarningEnabled()
+  }
+
+  override suspend fun getAllPluginUpdateSources(): List<PluginUpdateSource> {
+    return PluginUpdateSourceService.getInstance().getAllSources()
+  }
+
+  private fun getContextElement(modalityState: ModalityState?): CoroutineContext {
+    return modalityState?.let { Dispatchers.EDT + it.asContextElement() } ?: Dispatchers.EDT
   }
 
   private fun getErrors(session: PluginManagerSession, pluginId: PluginId): CheckErrorsResult {
@@ -847,7 +1035,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       return CheckErrorsResult() // suppress any errors for plugins that are marked disabled
     }
 
-    val loadingError = getPluginNonLoadReason(pluginId)
+    val loadingError = service<PluginManagerStateService>().getPluginNonLoadReason(pluginId)
     val disabledDependency = if (loadingError is PluginDependencyIsDisabled) loadingError.dependencyId else null
     if (disabledDependency == null) {
       return CheckErrorsResult(loadingError = loadingError?.shortMessage, isDisabledDependencyError = true)
@@ -862,7 +1050,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       return CheckErrorsResult()
     }
 
-    if (requiredPlugins.entries.none { it.value == null || isIncompatible(it.value!!) }) {
+    if (requiredPlugins.entries.none { it.value == null || PluginManagerCore.isIncompatible(it.value!!) }) {
       val pluginNames = requiredPlugins.map { InstalledPluginsTableModel.getPluginNameOrId(it.key, it.value) }
       return CheckErrorsResult(suggestToEnableRequiredPlugins = true,
                                requiredPluginNames = pluginNames.toSet())
@@ -882,7 +1070,6 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   private fun applyEnableDisablePlugins(
     session: PluginManagerSession,
     pluginEnabler: PluginEnabler,
-    parentComponent: JComponent?,
     project: Project?,
   ): Boolean {
     val descriptorsByAction = EnumMap<PluginEnableDisableAction, MutableList<IdeaPluginDescriptor>>(PluginEnableDisableAction::class.java)
@@ -911,7 +1098,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
 
       val applied: Boolean
       if (pluginEnabler is DynamicPluginEnabler) {
-        applied = if (enable) pluginEnabler.enable(descriptors, project) else pluginEnabler.disable(descriptors, project, parentComponent)
+        applied = if (enable) pluginEnabler.enable(descriptors, project) else pluginEnabler.disable(descriptors, project)
       }
       else {
         applied = if (enable) pluginEnabler.enable(descriptors) else pluginEnabler.disable(descriptors)
@@ -960,8 +1147,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       return
     }
 
-    if (isIncompatible(descriptor) ||
-        isBrokenPlugin(descriptor) ||
+    if (PluginDownloader.isIncompatibleOrBrokenPlugin(descriptor, null) ||
         hasProblematicDependencies(session, pluginId)) {
       session.errorPluginsToDisable.add(pluginId)
     }
@@ -1006,7 +1192,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       .map {
         val requiredDescriptor = pluginIdMap.get(it)
         val resolvedDescriptor =
-          if (requiredDescriptor == null && looksLikePlatformPluginAlias(it)) PluginManagerCore.findPluginByPlatformAlias(it) else requiredDescriptor
+          if (requiredDescriptor == null && PluginManagerCore.looksLikePlatformPluginAlias(it)) PluginManagerCore.findPluginByPlatformAlias(it) else requiredDescriptor
         Pair.create(it, resolvedDescriptor)
       }
   }
@@ -1074,7 +1260,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
       }
 
       for (dependencyPluginId in entry.value) {
-        if (looksLikePlatformPluginAlias(dependencyPluginId)) {
+        if (PluginManagerCore.looksLikePlatformPluginAlias(dependencyPluginId)) {
           continue
         }
         if (session.isPluginDisabled(dependencyPluginId)) {
@@ -1113,7 +1299,7 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     if (descriptor == null || descriptor.isBundled) {
       return false
     }
-    if (isUpdatedBundledPlugin(descriptor)) {
+    if (PluginManagerCore.isUpdatedBundledPlugin(descriptor)) {
       return true
     }
     if (PluginEnabler.HEADLESS.isDisabled(descriptor.getPluginId())) {
@@ -1152,21 +1338,20 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     return result
   }
 
-  private fun updatePluginDependencies(
-    session: PluginManagerSession,
+  private fun collectEnabledPluginDependencies(
+    pluginStates: Map<PluginId, PluginEnabledState?>,
+    uninstalledPlugins: Set<PluginId>,
     pluginIdMap: Map<PluginId, IdeaPluginDescriptorImpl>?,
     contentModuleIdMap: Map<PluginModuleId, ContentModuleDescriptor>?,
-  ): Set<PluginId> {
-    val pluginsToEnable = mutableSetOf<PluginId>()
+  ): Map<PluginId, Set<PluginId>> {
+    val dependenciesByPlugin = LinkedHashMap<PluginId, Set<PluginId>>()
     var pluginIdMap = pluginIdMap
     var contentModuleIdMap = contentModuleIdMap
-    session.dependentToRequiredListMap.clear()
 
-    val pluginsState = InstalledPluginsState.getInstance()
     for (rootDescriptor in getInstalledAndPendingPlugins()) {
-      val pluginId: PluginId = rootDescriptor.getPluginId()
-      session.dependentToRequiredListMap.remove(pluginId)
-      if (session.uninstalledPlugins.contains(rootDescriptor.pluginId) || !session.isPluginEnabled(pluginId)) {
+      val pluginId = rootDescriptor.getPluginId()
+      if (uninstalledPlugins.contains(rootDescriptor.pluginId) || !isPluginEnabled(pluginStates,
+                                                                                   pluginId) || rootDescriptor !is IdeaPluginDescriptorImpl) {
         continue
       }
 
@@ -1177,22 +1362,49 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
         contentModuleIdMap = getPluginSet().buildContentModuleIdMap()
       }
 
+      val dependencies = LinkedHashSet<PluginId>()
+      PluginManagerCore.processAllNonOptionalDependencyIds(rootDescriptor, pluginIdMap, contentModuleIdMap) { depId: PluginId ->
+        if (depId != pluginId) {
+          dependencies.add(depId)
+        }
+        FileVisitResult.CONTINUE
+      }
+      if (dependencies.isNotEmpty()) {
+        dependenciesByPlugin[pluginId] = dependencies
+      }
+    }
+
+    return dependenciesByPlugin
+  }
+
+  private fun updatePluginDependencies(
+    session: PluginManagerSession,
+    pluginIdMap: Map<PluginId, IdeaPluginDescriptorImpl>?,
+    contentModuleIdMap: Map<PluginModuleId, ContentModuleDescriptor>?,
+  ): Set<PluginId> {
+    val pluginsToEnable = mutableSetOf<PluginId>()
+    val dependenciesByPlugin =
+      collectEnabledPluginDependencies(session.pluginStates, session.uninstalledPlugins, pluginIdMap, contentModuleIdMap)
+    session.dependentToRequiredListMap.clear()
+
+    val pluginsState = InstalledPluginsState.getInstance()
+    for (rootDescriptor in getInstalledAndPendingPlugins()) {
+      val pluginId: PluginId = rootDescriptor.getPluginId()
+      session.dependentToRequiredListMap.remove(pluginId)
+      if (session.uninstalledPlugins.contains(rootDescriptor.pluginId) || !session.isPluginEnabled(pluginId)) {
+        continue
+      }
+
       val loaded: Boolean = session.pluginStates.contains(pluginId)
-      if (rootDescriptor is IdeaPluginDescriptorImpl) {
-        PluginManagerCore.processAllNonOptionalDependencyIds(rootDescriptor, pluginIdMap, contentModuleIdMap) { depId: PluginId ->
-          if (depId == pluginId) {
-            return@processAllNonOptionalDependencyIds FileVisitResult.CONTINUE
-          }
-          if ((!session.pluginStates.contains(depId) && !pluginsState.wasInstalled(depId) && !pluginsState.wasUpdated(depId) && !pluginsState.wasInstalledWithoutRestart(
-              depId)) || !session.isPluginEnabled(depId)) {
-            session.dependentToRequiredListMap.putIfAbsent(pluginId, mutableSetOf())
-            session.dependentToRequiredListMap[pluginId]!!.add(depId)
-          }
-          FileVisitResult.CONTINUE
+      dependenciesByPlugin[pluginId]?.forEach { depId ->
+        if ((!session.pluginStates.contains(depId) && !pluginsState.wasInstalled(depId) && !pluginsState.wasUpdated(depId) &&
+             !pluginsState.wasInstalledWithoutRestart(depId)) || !session.isPluginEnabled(depId)) {
+          session.dependentToRequiredListMap.putIfAbsent(pluginId, mutableSetOf())
+          session.dependentToRequiredListMap[pluginId]!!.add(depId)
         }
       }
 
-      if (!loaded && !session.dependentToRequiredListMap.containsKey(pluginId) && isCompatible(rootDescriptor)) {
+      if (!loaded && !session.dependentToRequiredListMap.containsKey(pluginId) && PluginManagerCore.isCompatible(rootDescriptor)) {
         setEnabledState(session, listOf(pluginId), true)
         pluginsToEnable.add(pluginId)
       }
@@ -1228,31 +1440,13 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
     pluginIdMap: Map<PluginId, IdeaPluginDescriptorImpl>,
     contentModuleIdMap: Map<PluginModuleId, ContentModuleDescriptor>,
   ): List<IdeaPluginDescriptor> {
-    val result = mutableListOf<IdeaPluginDescriptor>()
-
-    for (descriptor in getPluginSet().allPlugins) {
+    val dependenciesByPlugin = collectEnabledPluginDependencies(enabledMap, emptySet(), pluginIdMap, contentModuleIdMap)
+    return getPluginSet().allPlugins.filter { descriptor ->
       val pluginId = descriptor.getPluginId()
-      if (pluginIds.contains(pluginId) ||
-          InstalledPluginsTableModel.isDisabled(pluginId, enabledMap)) {
-        continue
-      }
-
-      PluginManagerCore.processAllNonOptionalDependencies(descriptor,
-                                                          pluginIdMap,
-                                                          contentModuleIdMap) { dependency: IdeaPluginDescriptorImpl? ->
-        val dependencyId = dependency!!.getPluginId()
-        if (!enabledMap.contains(dependencyId)) {
-          return@processAllNonOptionalDependencies FileVisitResult.TERMINATE
-        }
-
-        if (dependencyId != pluginId && pluginIds.contains(dependencyId)) {
-          result.add(descriptor)
-        }
-        FileVisitResult.CONTINUE
-      }
+      pluginId !in pluginIds &&
+      !InstalledPluginsTableModel.isDisabled(pluginId, enabledMap) &&
+      dependenciesByPlugin[pluginId]?.any { it in pluginIds } == true
     }
-
-    return result
   }
 
 
@@ -1293,5 +1487,92 @@ object DefaultUiPluginManagerController : UiPluginManagerController {
   private fun PluginUiModel.withSource(): PluginUiModel {
     source = PluginSource.LOCAL
     return this
+  }
+
+  private fun toInventoryEntry(descriptor: IdeaPluginDescriptor): PluginInventoryEntry {
+    return PluginInventoryEntry(
+      model = PluginUiModelAdapter(descriptor).withSource(),
+      side = PluginSource.LOCAL,
+    )
+  }
+
+  private fun collectInitialPluginState(): InitialPluginState {
+    val applicationInfo = ApplicationInfo.getInstance()
+    val visiblePlugins = mutableListOf<PluginUiModel>()
+    val pluginStates = mutableMapOf<PluginId, PluginEnabledState?>()
+    for (plugin in getInstalledAndPendingPlugins()) {
+      val pluginId = plugin.pluginId
+      if (applicationInfo.isEssentialPlugin(pluginId)) {
+        pluginStates[pluginId] = PluginEnabledState.ENABLED
+      }
+      else {
+        pluginStates[pluginId] =
+          if (isDisabled(pluginId)) PluginEnabledState.DISABLED else if (plugin.isEnabled()) PluginEnabledState.ENABLED else null
+        visiblePlugins.add(PluginUiModelAdapter(plugin))
+      }
+    }
+    return InitialPluginState(visiblePlugins, pluginStates)
+  }
+
+  private fun collectInitialPluginUpdateSources(): Map<PluginId, PluginUpdateSourceState> {
+    val sources = mutableMapOf<PluginId, PluginUpdateSourceState>()
+    val service = PluginUpdateSourceService.getInstance()
+    for (plugin in getInstalledAndPendingPlugins()) {
+      val pluginId = plugin.pluginId
+      val pluginUpdateSourceId = service.getPluginUpdateSourceId(pluginId)
+      sources[pluginId] = PluginUpdateSourceState(pluginUpdateSourceId)
+    }
+    return sources
+  }
+
+  private fun isDisabled(pluginId: PluginId): Boolean = PluginManagerCore.isDisabled(pluginId)
+
+  private fun buildPluginIdMap() = PluginManagerCore.buildPluginIdMap()
+
+  private fun getPluginSet() = PluginManagerCore.getPluginSet()
+
+  private fun isPluginEnabled(pluginStates: Map<PluginId, PluginEnabledState?>, pluginId: PluginId): Boolean {
+    return pluginStates[pluginId]?.isEnabled ?: true
+  }
+
+  private data class InitialPluginState(
+    val visiblePlugins: List<PluginUiModel>,
+    val pluginStates: MutableMap<PluginId, PluginEnabledState?>,
+  )
+}
+
+internal data class InstallPluginTerminalState(
+  val success: Boolean,
+  val cancel: Boolean,
+  val showErrors: Boolean,
+  val restartRequired: Boolean,
+) {
+  companion object {
+    val CANCELED = InstallPluginTerminalState(success = false, cancel = true, showErrors = false, restartRequired = false)
+    val FAILED = InstallPluginTerminalState(success = false, cancel = false, showErrors = true, restartRequired = false)
+
+    fun completed(success: Boolean, showErrors: Boolean, restartRequired: Boolean): InstallPluginTerminalState {
+      return InstallPluginTerminalState(success, cancel = false, showErrors, restartRequired)
+    }
+  }
+}
+
+internal fun InstallPluginResult.applyTerminalState(state: InstallPluginTerminalState) {
+  success = state.success
+  cancel = state.cancel
+  showErrors = state.showErrors
+  restartRequired = state.restartRequired
+}
+
+internal fun stagePreparedDynamicUpdate(
+  session: PluginManagerSession,
+  installedDescriptor: IdeaPluginDescriptor?,
+  pendingInstalls: List<PendingDynamicPluginInstall>,
+  result: InstallPluginResult,
+) {
+  if (installedDescriptor == null || !result.success || result.cancel || result.restartRequired) return
+  session.dynamicPluginsToUninstall.add(installedDescriptor)
+  pendingInstalls.forEach { install ->
+    session.dynamicPluginsToInstall[install.pluginDescriptor.getPluginId()] = install
   }
 }

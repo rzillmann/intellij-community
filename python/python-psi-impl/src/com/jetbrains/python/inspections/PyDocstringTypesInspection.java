@@ -1,4 +1,4 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
 import com.intellij.codeInspection.LocalInspectionToolSession;
@@ -23,7 +23,7 @@ import com.jetbrains.python.psi.StructuredDocString;
 import com.jetbrains.python.psi.types.PyClassType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeChecker;
-import com.jetbrains.python.psi.types.PyTypeParser;
+import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
 import com.jetbrains.python.psi.types.PyUnionType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import com.jetbrains.python.toolbox.Substring;
@@ -39,7 +39,11 @@ public final class PyDocstringTypesInspection extends PyInspection {
   public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder,
                                                  boolean isOnTheFly,
                                                  @NotNull LocalInspectionToolSession session) {
-    return new Visitor(holder, PyInspectionVisitor.getContext(session));
+    TypeEvalContext context = PyInspectionVisitor.getContext(session);
+    if (context.getUsesExternalTypeEngine()) {
+      return PsiElementVisitor.EMPTY_VISITOR;
+    }
+    return new Visitor(holder, context);
   }
 
   public static class Visitor extends PyInspectionVisitor {
@@ -91,9 +95,10 @@ public final class PyDocstringTypesInspection extends PyInspection {
     }
 
     private @Nullable String getShortestImportableName(@Nullable PsiElement anchor, @NotNull String type) {
-      final PyType pyType = PyTypeParser.getTypeByName(anchor, type, myTypeEvalContext);
+      final PyType pyType = PyLegacyDocstringTypeParser.getTypeByName(anchor, type, myTypeEvalContext);
       if (pyType instanceof PyClassType) {
-        return ((PyClassType)pyType).getPyClass().getQualifiedName();
+        // a builtin is spelled without its module both in docstrings and in the message
+        return PyNames.FQN.unqualifyBuiltinName(((PyClassType)pyType).getPyClass().getQualifiedName());
       }
 
       if (pyType != null) {
@@ -120,8 +125,8 @@ public final class PyDocstringTypesInspection extends PyInspection {
     }
 
     private boolean match(PsiElement anchor, String dynamicTypeName, String specifiedTypeName) {
-      final PyType dynamicType = PyTypeParser.getTypeByName(anchor, dynamicTypeName, myTypeEvalContext);
-      final PyType specifiedType = PyTypeParser.getTypeByName(anchor, specifiedTypeName, myTypeEvalContext);
+      final PyType dynamicType = PyLegacyDocstringTypeParser.getTypeByName(anchor, dynamicTypeName, myTypeEvalContext);
+      final PyType specifiedType = PyLegacyDocstringTypeParser.getTypeByName(anchor, specifiedTypeName, myTypeEvalContext);
       return PyTypeChecker.match(specifiedType, dynamicType, myTypeEvalContext);
     }
   }

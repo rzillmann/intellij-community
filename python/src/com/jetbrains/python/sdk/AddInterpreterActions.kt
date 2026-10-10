@@ -1,17 +1,23 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:JvmName("AddInterpreterActions")
 
 package com.jetbrains.python.sdk
 
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.PyProject.Companion.asPyProject
 import com.intellij.execution.target.TargetConfigurationWithLocalFsAccess
 import com.intellij.execution.target.TargetCustomToolWizardStep
 import com.intellij.execution.target.TargetEnvironmentType
 import com.intellij.execution.target.TargetEnvironmentWizard
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.runInEdt
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -29,20 +35,24 @@ import com.intellij.openapi.util.getOrCreateUserDataUnsafe
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.psi.util.ParameterizedCachedValue
-import com.intellij.python.pyproject.model.api.ModuleCreateInfo
-import com.intellij.python.pyproject.model.api.getModuleInfo
+import com.intellij.python.pyproject.model.api.ModuleSdkState
+import com.intellij.python.pyproject.model.api.SdkForModuleConfigInstruction
+import com.intellij.python.pyproject.model.api.getModuleSdkState
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
 import com.jetbrains.python.NON_INTERACTIVE_ROOT_TRACE_CONTEXT
 import com.jetbrains.python.PyBundle
+import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory
 import com.jetbrains.python.run.allowCreationTargetOfThisType
 import com.jetbrains.python.sdk.ModuleOrProject.ModuleAndProject
 import com.jetbrains.python.sdk.ModuleOrProject.ProjectOnly
+import com.intellij.python.community.common.promotion.PyAddInterpreterPopupPromo
 import com.jetbrains.python.sdk.add.collector.PythonNewInterpreterAddedCollector
 import com.jetbrains.python.sdk.add.v2.PythonAddLocalInterpreterDialog
 import com.jetbrains.python.sdk.add.v2.PythonAddLocalInterpreterPresenter
 import com.jetbrains.python.sdk.configuration.CreateSdkInfoWithTool
 import com.jetbrains.python.target.PythonLanguageRuntimeType
-import com.jetbrains.python.util.ShowingMessageErrorSync
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -61,9 +71,33 @@ abstract class DialogAction(
   dynamicText: Supplier<@NlsActions.ActionText String>,
   val icon: Icon,
   val target: @Nls String,
+  private val project: Project,
 ) : AnAction(dynamicText, icon) {
   abstract fun createDialog(): DialogWrapper?
+
+  override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+
+  override fun update(e: AnActionEvent) {
+    if (e.getData(PlatformCoreDataKeys.IS_MODAL_CONTEXT) == true) {
+      e.presentation.isEnabled = !project.isSdkConfigurationInProgress.value
+    }
+  }
+
+  final override fun actionPerformed(e: AnActionEvent) {
+    if (e.getData(PlatformCoreDataKeys.IS_MODAL_CONTEXT) == true && project.isSdkConfigurationInProgress.value) return
+    FileDocumentManager.getInstance().saveAllDocuments()
+    createDialog()?.show()
+  }
 }
+
+internal fun createAddInterpreterActionGroup(moduleOrProject: ModuleOrProject, onSdkCreated: Consumer<Sdk>): DefaultActionGroup =
+  DefaultActionGroup(collectAddInterpreterActions(moduleOrProject, onSdkCreated)).apply {
+    ActionManager.getInstance().getAction("Python.NewInterpreter.Extra")?.let { add(it) }
+    templatePresentation.putClientProperty(
+      ActionUtil.POPUP_AD_TEXT,
+      PyAddInterpreterPopupPromo.EP_NAME.computeSafeIfAny { it.getPopupFooterText() },
+    )
+  }
 
 @ApiStatus.Internal
 fun collectAddInterpreterActions(moduleOrProject: ModuleOrProject, onSdkCreated: Consumer<Sdk>): List<DialogAction> {
@@ -74,15 +108,15 @@ fun collectAddInterpreterActions(moduleOrProject: ModuleOrProject, onSdkCreated:
     is ProjectOnly -> null
   }
   return mutableListOf<DialogAction>().apply {
-    if (targetModuleSitsOn == null) {
+    if (targetModuleSitsOn == null || eelNativeMode) {
       add(createAddLocalInterpreterAction(moduleOrProject, onSdkCreated::accept))
     }
-    addAll(collectNewInterpreterOnTargetActions(moduleOrProject.project, targetModuleSitsOn, onSdkCreated::accept))
+    addAll(collectNewInterpreterOnTargetActions(moduleOrProject, targetModuleSitsOn, onSdkCreated::accept))
   }
 }
 
 private fun collectNewInterpreterOnTargetActions(
-  project: Project,
+  moduleOrProject: ModuleOrProject,
   targetTypeModuleSitsOn: TargetConfigurationWithLocalFsAccess?,
   onSdkCreated: (Sdk) -> Unit,
 ): List<DialogAction> =
@@ -90,8 +124,8 @@ private fun collectNewInterpreterOnTargetActions(
     .filter { it.getTargetType().isSystemCompatible() }
     .filter { targetTypeModuleSitsOn == null || targetTypeModuleSitsOn.allowCreationTargetOfThisType(it.getTargetType()) }
     // filter create new interpreter actions on targets that need to be associated with module like PyDockerComposeTargetEnvironmentFactory
-    .filterNot { project.isDefault && it.needAssociateWithModule() }
-    .map { AddInterpreterOnTargetAction(project, it.getTargetType(), onSdkCreated) }
+    .filterNot { moduleOrProject.project.isDefault && it.needAssociateWithModule() }
+    .map { AddInterpreterOnTargetAction(moduleOrProject, it.getTargetType(), onSdkCreated) }
 
 internal class AddLocalInterpreterAction(
   private val moduleOrProject: ModuleOrProject,
@@ -101,17 +135,11 @@ internal class AddLocalInterpreterAction(
   dynamicText = PyBundle.messagePointer("python.sdk.action.add.local.interpreter.text"),
   icon = AllIcons.Nodes.HomeFolder,
   target = PyBundle.message("sdk.create.targets.local"),
+  project = moduleOrProject.project,
 ), DumbAware {
-  override fun actionPerformed(e: AnActionEvent) {
-    runInEdt {
-      FileDocumentManager.getInstance().saveAllDocuments()
-    }
-    createDialog().show()
-  }
-
   override fun createDialog(): PythonAddLocalInterpreterDialog {
     val dialogPresenter = PythonAddLocalInterpreterPresenter(
-      moduleOrProject, errorSink = ShowingMessageErrorSync, bestGuessCreateSdkInfo = bestGuessCreateSdkInfo
+      moduleOrProject, errorSink = ErrorSink(), bestGuessCreateSdkInfo = bestGuessCreateSdkInfo
     ).apply {
       // Model provides flow, but we need to call Consumer
       sdkCreatedFlow.oneShotConsumer(onSdkCreated)
@@ -120,25 +148,22 @@ internal class AddLocalInterpreterAction(
   }
 }
 
-@ApiStatus.Internal
-fun addLocalInterpreter(moduleOrProject: ModuleOrProject, onSdkCreated: (Sdk) -> Unit): Unit =
-  createAddLocalInterpreterAction(moduleOrProject, onSdkCreated).createDialog().show()
-
 internal class AddInterpreterOnTargetAction(
-  private val project: Project,
+  private val moduleOrProject: ModuleOrProject,
   private val targetType: TargetEnvironmentType<*>,
   private val onSdkCreated: (Sdk) -> Unit,
 ) : DialogAction(
   dynamicText = PyBundle.messagePointer("python.sdk.action.add.interpreter.based.on.target.text", targetType.displayName),
   icon = targetType.icon,
   target = targetType.displayName,
+  project = moduleOrProject.project,
 ), DumbAware {
-  override fun actionPerformed(e: AnActionEvent) {
-    createDialog()?.show()
-  }
-
   override fun createDialog(): TargetEnvironmentWizard? {
-    val wizard = TargetEnvironmentWizard.createWizard(project, targetType, PythonLanguageRuntimeType.Helper.getInstance())
+    val runtimeType = PythonLanguageRuntimeType.Helper.getInstance()
+    val wizard = when (moduleOrProject) {
+      is ModuleAndProject -> TargetEnvironmentWizard.createWizard(moduleOrProject.module, targetType, runtimeType)
+      is ProjectOnly -> TargetEnvironmentWizard.createWizard(moduleOrProject.project, targetType, runtimeType)
+    }
 
     wizard?.let {
       Disposer.register(it.disposable, Disposable {
@@ -151,12 +176,12 @@ internal class AddInterpreterOnTargetAction(
 
   private fun exitHandler(dialogWrapper: TargetEnvironmentWizard) {
     if (dialogWrapper.exitCode != OK_EXIT_CODE) return
-    val sdk = (dialogWrapper.currentStepObject as? TargetCustomToolWizardStep)?.customTool as? Sdk ?: return
+    val pythonInterpreter = (dialogWrapper.currentStepObject as? TargetCustomToolWizardStep)?.customTool as? PythonInterpreter ?: return
 
     service<LogCollectorService>().coroutineScope.launch(Dispatchers.Default) {
-      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(sdk, isPreviouslyConfigured = true)
+      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(pythonInterpreter, isPreviouslyConfigured = true)
     }
-    onSdkCreated(sdk)
+    onSdkCreated(pythonInterpreter.getSdkAPI())
   }
 }
 
@@ -179,10 +204,16 @@ private class ToolDetectionService(project: Project, val coroutineScope: Corouti
   )
 
   private suspend fun detectBestToolForModule(module: Module): CreateSdkInfoWithTool? =
-    when (val i = module.getModuleInfo()) {
-      is ModuleCreateInfo.CreateSdkInfoWrapper -> CreateSdkInfoWithTool(i.createSdkInfo, i.toolId)
-      is ModuleCreateInfo.SameAs -> detectBestToolForModule(i.parentModule)
-      null -> null
+    module.asPyProject()?.let { detectBestTool(it) }
+
+  private suspend fun detectBestTool(pyProject: PyProject): CreateSdkInfoWithTool? =
+    when (val i = pyProject.getModuleSdkState()) {
+      is ModuleSdkState.HasSdk -> null
+      is ModuleSdkState.NoSdk -> when (val r = i.sdkConfigInstruction) {
+        is SdkForModuleConfigInstruction.CreateSdkInfoWrapper -> r.createSdkInfoWithTool
+        is SdkForModuleConfigInstruction.SameAs -> detectBestTool(r.parent)
+        null -> null
+      }
     }
 
   private fun detectBestToolAsync(module: Module): CachedValueProvider.Result<Deferred<CreateSdkInfoWithTool?>> {

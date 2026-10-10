@@ -1,9 +1,10 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("ReplaceGetOrSet")
 
 package com.intellij.openapi.fileEditor.impl
 
 import com.intellij.diagnostic.PluginException
+import com.intellij.ide.TrustedFiles
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.RoamingType
@@ -63,12 +64,21 @@ class FileEditorProviderManagerImpl
     val suppressors = FileEditorProviderSuppressor.EP_NAME.extensionList
     val hasDocument by lazy {
       runReadActionBlocking {
-        FileDocumentManager.getInstance().getDocument(file) != null
+        // Use the cheap predicate instead of getDocument() to avoid forcing
+        // content load (e.g. .class file decompilation) on EDT-blocking paths.
+        FileDocumentManager.getInstance().canHaveDocument(file)
       }
     }
 
+    val untrustedFile = !TrustedFiles.isTrusted(file, project)
+
     val fileType = file.fileType
     for (item in FileEditorProvider.EP_FILE_EDITOR_PROVIDER.filterableLazySequence()) {
+      // untrusted files are restricted to explicitly opted-in providers (plain text and large-file editors);
+      // checked before instantiation, so suppressed provider classes are never loaded
+      if (untrustedFile && !item.isAllowedInUntrustedFiles) {
+        continue
+      }
       if (!isAcceptedByFileType(item = item, fileType = fileType, file = file) || (item.isDocumentRequired && !hasDocument)) {
         continue
       }
@@ -78,11 +88,21 @@ class FileEditorProviderManagerImpl
         continue
       }
 
-      if (runReadActionBlocking {
+      val accepted = try {
+        runReadActionBlocking {
           SlowOperations.knownIssue("IDEA-307300, EA-816241").use {
             checkProvider(project = project, file = file, provider = provider, suppressors = suppressors)
           }
-        }) {
+        }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (e: Throwable) {
+        LOG.error(PluginException(e, item.pluginDescriptor.pluginId))
+        continue
+      }
+      if (accepted) {
         sharedProviders.add(provider)
       }
     }
@@ -109,6 +129,8 @@ class FileEditorProviderManagerImpl
     // collect all possible editors
     val suppressors = FileEditorProviderSuppressor.EP_NAME.extensionList
 
+    val untrustedFile = !TrustedFiles.isTrusted(file, project)
+
     // Not lazy - avoid thread starvation.
     // We run in parallel, and each provider can get blocked while getting the file type (e.g., during TextMate bundle initialization).
 
@@ -121,6 +143,11 @@ class FileEditorProviderManagerImpl
 
       FileEditorProvider.EP_FILE_EDITOR_PROVIDER.filterableLazySequence().mapNotNull { item ->
         if (excludeIds.contains(item.id)) {
+          return@mapNotNull null
+        }
+        // untrusted files are restricted to explicitly opted-in providers (plain text and large-file editors);
+        // checked before instantiation, so suppressed provider classes are never loaded
+        if (untrustedFile && !item.isAllowedInUntrustedFiles) {
           return@mapNotNull null
         }
 
@@ -139,7 +166,7 @@ class FileEditorProviderManagerImpl
           if (item.isDocumentRequired) {
             if (hasDocument == null) {
               val fileDocumentManager = serviceAsync<FileDocumentManager>()
-              hasDocument = readAction { fileDocumentManager.getDocument(file) != null }
+              hasDocument = readAction { fileDocumentManager.canHaveDocument(file) }
             }
 
             if (hasDocument == false) {
@@ -311,6 +338,9 @@ private object MyComparator : Comparator<FileEditorProvider> {
 
 private val LazyExtension<FileEditorProvider>.isDocumentRequired
   get() = getCustomAttribute("isDocumentRequired").toBoolean()
+
+private val LazyExtension<FileEditorProvider>.isAllowedInUntrustedFiles
+  get() = getCustomAttribute("allowedInUntrustedFiles").toBoolean()
 
 private val LazyExtension<FileEditorProvider>.fileType
   get() = getCustomAttribute("fileType")

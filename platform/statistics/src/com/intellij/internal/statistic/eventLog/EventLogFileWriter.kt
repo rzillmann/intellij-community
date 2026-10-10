@@ -1,7 +1,9 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.internal.statistic.eventLog
 
+import com.intellij.internal.statistic.config.eventLog.EventLogBuildType
 import com.intellij.openapi.util.text.StringUtil
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
 import java.io.BufferedOutputStream
 import java.io.File
@@ -21,12 +23,24 @@ import kotlin.time.Duration.Companion.days
  * @param maxFileAge How long file should be stored since last modification.
  * @param logFilePathProvider Function to build new log file path.
  */
+@ApiStatus.Internal
 open class EventLogFileWriter(
   private val dir: Path,
   private val maxFileSizeInBytes: Int,
   private val logFilePathProvider: (dir: Path) -> File,
-  private val maxFileAge: Duration = 7.days
+  private val maxFileAge: Duration = 7.days,
 ) : AutoCloseable {
+
+  @ApiStatus.Internal
+  constructor(
+    dir: Path,
+    maxFileSizeInBytes: Int,
+    logFilePathProvider: (dir: Path) -> File,
+    maxFileAge: Duration,
+    eventLogSystemCollector: EventLogSystemCollector?,
+  ) : this(dir, maxFileSizeInBytes, logFilePathProvider, maxFileAge) {
+    this.eventLogSystemCollector = eventLogSystemCollector
+  }
   private val lock = Any() // protects all mutable fields
   private val currentFileData: FileData by lazy { FileData(dir, logFilePathProvider) }
   private var closed = false
@@ -36,12 +50,17 @@ open class EventLogFileWriter(
     if (files == null || files.isEmpty()) emptyList() else files.toList()
   }
   private var lastCriticalFailureTimestamp = -1L
-
+  private var eventsCount: Int = 0
+  private var eventLogSystemCollector: EventLogSystemCollector? = null
   @TestOnly
-  constructor(dir: Path,
-              maxFileSize: Int,
-              logFilePathProvider: (dir: Path) -> File,
-              logFilesSupplier: Supplier<List<File>>) : this(dir, maxFileSize, logFilePathProvider) {
+  @ApiStatus.Internal
+  constructor(
+    dir: Path,
+    maxFileSize: Int,
+    logFilePathProvider: (dir: Path) -> File,
+    logFilesSupplier: Supplier<List<File>>,
+    eventLogSystemCollector: EventLogSystemCollector? = null,
+  ) : this(dir, maxFileSize, logFilePathProvider, 7.days, eventLogSystemCollector) {
     this.logFilesSupplier = logFilesSupplier
   }
 
@@ -61,7 +80,10 @@ open class EventLogFileWriter(
         val outputStream = currentFileData.getCountingOutputStream()
         outputStream.write(text.toByteArray())
         outputStream.write('\n'.code)
+        eventsCount++
         if (outputStream.bytesWritten > maxFileSizeInBytes) {
+          eventLogSystemCollector?.logFileMetricsCalculated(outputStream.bytesWritten, eventsCount)
+          eventsCount = 0
           rollOver()
           cleanUpOldFiles()
         }
@@ -114,14 +136,24 @@ open class EventLogFileWriter(
       if (logs.isEmpty()) {
         return
       }
+      val now = System.currentTimeMillis()
       val activeLog = getActiveLogName()
       var oldestFile: Long = -1
+      var failedDeletingFiles = 0
       for (file in logs) {
         if (StringUtil.equals(file.name, activeLog)) continue
         val lastModified = file.lastModified()
         if (lastModified < oldestAcceptable) {
+          val sizeBytes = file.length()
+          val buildType = EventLogFile(file).getType()
+          val firstEventMs = EventLogFileStats.readFirstEventMs(file)
           if (!file.delete()) {
             System.err.println("Failed deleting old FUS file $file")
+            failedDeletingFiles ++
+          }
+          else {
+            val ageMs = if (firstEventMs > 0) now - firstEventMs else -1L
+            logDeletedFile(FileDeletionCause.AGE, ageMs, now - lastModified, sizeBytes, buildType)
           }
         }
         else if (lastModified < oldestFile || oldestFile == -1L) {
@@ -129,18 +161,33 @@ open class EventLogFileWriter(
         }
       }
       oldestExistingFile = oldestFile
+      eventLogSystemCollector?.logDeletedFilesCalculated(logs.size, logs.size - failedDeletingFiles, failedDeletingFiles)
     }
+  }
+
+  /** Logs a single file removed by [cleanUpOldFiles]. Overridable so tests can capture the reported metrics. */
+  protected open fun logDeletedFile(
+    cause: FileDeletionCause,
+    ageMs: Long,
+    queuedMs: Long,
+    sizeBytes: Long,
+    buildType: EventLogBuildType,
+  ) {
+    eventLogSystemCollector?.logFileDeleted(cause, ageMs, queuedMs, sizeBytes, buildType)
   }
 
   fun cleanUp() {
     synchronized(lock) {
+      var failedDeletingFiles = 0
       currentFileData.close()
       val files = logFilesSupplier.get()
       for (file in files) {
         if (!file.delete()) {
           System.err.println("Failed deleting old FUS file $file")
+          failedDeletingFiles ++
         }
       }
+      eventLogSystemCollector?.logDeletedFilesCalculated(files.size, files.size - failedDeletingFiles, failedDeletingFiles)
       rollOver()
     }
   }

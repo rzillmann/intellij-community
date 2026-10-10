@@ -19,20 +19,27 @@ interface EditorTracker {
     fun getInstance(project: Project): EditorTracker = project.service<EditorTracker>()
   }
 
-  @get:RequiresEdt
+  @get:RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   val activeEditors: List<Editor>
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @TestOnly
   fun setActiveEditorsInTests(editors: List<Editor>)
 }
 
 interface EditorTrackerListener : EventListener {
+  @Internal
   companion object {
     @Topic.ProjectLevel
     @JvmField
     val TOPIC: Topic<EditorTrackerListener> = Topic(EditorTrackerListener::class.java, Topic.BroadcastDirection.NONE, true)
   }
 
+  /**
+   * Reports the editors of the focused window that are showing.
+   *
+   * The call comes on the EDT without the RW lock. It can come from a Swing hierarchy event on `Dispatchers.UI`.
+   * A listener that reads PSI or VFS takes its own read action, or moves that work to a coroutine.
+   */
   fun activeEditorsChanged(activeEditors: List<Editor>)
 }

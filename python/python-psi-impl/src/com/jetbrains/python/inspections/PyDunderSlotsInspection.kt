@@ -1,4 +1,4 @@
-// Copyright 2000-2017 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -87,7 +87,7 @@ class PyDunderSlotsInspection : PyInspection() {
 
       val classAttribute = pyClass.findClassAttribute(name, false, myTypeEvalContext)
       if (classAttribute != null && classAttribute.hasAssignedValue()) {
-        val message = PyPsiBundle.message("INSP.dunder.slots.name.in.slots.conflicts.with.class.variable", name)
+        val message = PyPsiBundle.problemMessage("INSP.dunder.slots.name.in.slots.conflicts.with.class.variable", name)
         registerProblem(slot, message)
       }
     }
@@ -102,7 +102,7 @@ class PyDunderSlotsInspection : PyInspection() {
 
       val qualifierType = myTypeEvalContext.getType(qualifier)
       if (qualifierType is PyClassLikeType && !qualifierType.isAttributeWritable(targetName, myTypeEvalContext)) {
-        val message = PyPsiBundle.message("INSP.dunder.slots.class.object.missing.attribute", qualifierType.name, targetName)
+        val message = PyPsiBundle.problemMessage("INSP.dunder.slots.class.object.missing.attribute", qualifierType.name, targetName)
         registerProblem(target, message)
       }
     }

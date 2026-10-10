@@ -1,11 +1,13 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package fleet.rpc.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CopyableThrowable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.serialization.Serializable
+import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 @Serializable
 data class FailureInfo(
   val authenticationError: String? = null,
@@ -19,6 +21,7 @@ data class FailureInfo(
   val serviceNotReady: String? = null,
 )
 
+@ApiStatus.Internal
 fun Throwable.toFailureInfo(): FailureInfo {
   return when (this) {
     is AssumptionsViolatedException -> FailureInfo(conflict = stackTraceToString())
@@ -27,6 +30,7 @@ fun Throwable.toFailureInfo(): FailureInfo {
   }
 }
 
+@ApiStatus.Internal
 fun FailureInfo.message(): String {
   val s = when {
     this.authenticationError != null -> this.authenticationError
@@ -44,13 +48,18 @@ fun FailureInfo.message(): String {
 }
 
 internal fun rpcCallFailureMessage(request: RpcMessage.CallRequest, message: String): String {
-  return "Remote call <${request.classMethodDisplayName()}> has failed: $message"
+  return rpcCallFailureMessage(request.classMethodDisplayName(), message)
+}
+
+internal fun rpcCallFailureMessage(callDisplayName: String, message: String): String {
+  return "Remote call <$callDisplayName> has failed: $message"
 }
 
 internal fun rpcStreamFailureMessage(displayName: String, message: String): String {
   return "Remote channel <${displayName}> was closed with error: $message"
 }
 
+@ApiStatus.Internal
 @OptIn(ExperimentalCoroutinesApi::class)
 class RpcException(
   message: String,

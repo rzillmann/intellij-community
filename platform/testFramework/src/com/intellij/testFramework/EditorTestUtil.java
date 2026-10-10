@@ -5,6 +5,7 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlighterPassFactory;
 import com.intellij.codeInsight.folding.CodeFoldingManager;
 import com.intellij.codeInsight.folding.impl.CodeFoldingManagerImpl;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.ide.DataManager;
 import com.intellij.lang.Language;
 import com.intellij.lang.folding.FoldingBuilder;
@@ -50,7 +51,9 @@ import com.intellij.openapi.editor.impl.softwrap.SoftWrapPainter;
 import com.intellij.openapi.editor.impl.softwrap.mapping.SoftWrapApplianceManager;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.fileEditor.FileEditor;
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx;
 import com.intellij.openapi.fileEditor.impl.CurrentEditorProvider;
+import com.intellij.openapi.fileEditor.impl.EditorHistoryManager;
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader;
 import com.intellij.openapi.fileEditor.impl.text.TextEditorImpl;
 import com.intellij.openapi.fileEditor.impl.text.TextEditorProvider;
@@ -95,6 +98,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.geom.Rectangle2D;
 import java.nio.charset.Charset;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -361,7 +365,7 @@ public final class EditorTestUtil {
     SoftWrapApplianceManager applianceManager = model.getApplianceManager();
     applianceManager.setWidthProvider(new TestWidthProvider(visibleWidthInPixels));
     setEditorVisibleSizeInPixels(editor, visibleWidthInPixels, visibleHeightInPixels);
-    applianceManager.registerSoftWrapIfNecessary();
+    applianceManager.recalculateIfNecessary("configureSoftWraps");
     return !model.getRegisteredSoftWraps().isEmpty();
   }
 
@@ -376,6 +380,24 @@ public final class EditorTestUtil {
       }
       return Unit.INSTANCE;
     });
+  }
+
+  /**
+   * Closes all opened file editors and clears editor history for the given {@code project}.
+   * <p>
+   * The editor history cleanup is scheduled via {@link PsiDocumentManager#performWhenAllCommitted(Runnable)}
+   * and runs after {@link FileEditorManagerEx#closeAllFiles()} finishes producing its asynchronous
+   * selection events: {@code closeAllFiles} eventually fires {@code selectionChanged}, which
+   * {@code EditorHistoryManager.MyEditorManagerListener} handles by recording the closed file into
+   * the history (postponed via {@code performWhenAllCommitted}). Calling
+   * {@code EditorHistoryManager.removeAllFiles()} synchronously here would race with that
+   * postponed history entry update, so the cleanup is queued after the same commit barrier.
+   */
+  public static void closeAllFilesAndClearEditorHistory(@NotNull Project project) {
+    PsiDocumentManager psiDocumentManager = PsiDocumentManager.getInstance(project);
+    psiDocumentManager.commitAllDocuments();
+    FileEditorManagerEx.getInstanceEx(project).closeAllFiles();
+    psiDocumentManager.performWhenAllCommitted(() -> EditorHistoryManager.getInstance(project).removeAllFiles());
   }
 
   public static void setEditorVisibleSize(@NotNull Editor editor, int widthInChars, int heightInChars) {
@@ -921,9 +943,14 @@ public final class EditorTestUtil {
   }
   @RequiresEdt
   public static void buildInitialFoldingsInBackground(@NotNull Editor editor) {
+    buildInitialFoldingsInBackground(editor, null);
+  }
+
+  @RequiresEdt
+  public static void buildInitialFoldingsInBackground(@NotNull Editor editor, @Nullable Duration timeout) {
     ThreadingAssertions.assertEventDispatchThread();
     assert !ApplicationManager.getApplication().isWriteAccessAllowed();
-    Runnable foldingState = PlatformTestUtil.waitForFuture(ReadAction.nonBlocking(() -> {
+    var future = ReadAction.nonBlocking(() -> {
       Project project = editor.getProject();
       if (project == null || editor.isDisposed()) {
         return null;
@@ -931,13 +958,15 @@ public final class EditorTestUtil {
       if (!((FoldingModelEx)editor.getFoldingModel()).isFoldingEnabled()) {
         return null;
       }
-      Document document = editor.getDocument();
-      PsiFile psiFile = PsiDocumentManager.getInstance(project).getPsiFile(document);
+      PsiFile psiFile = EditorContextManager.getPsiFileForEditor(editor, project);
       if (psiFile == null || !supportsDumbModeFolding(psiFile)) {
         return null;
       }
       return ((CodeFoldingManagerImpl)CodeFoldingManager.getInstance(project)).updateFoldRegionsAsync(editor, true, true);
-    }).submit(AppExecutorUtil.getAppExecutorService()));
+    }).submit(AppExecutorUtil.getAppExecutorService());
+    final Runnable foldingState = timeout != null
+                            ? PlatformTestUtil.waitForFuture(future, timeout.toMillis())
+                            : PlatformTestUtil.waitForFuture(future);
     if (foldingState != null) {
       foldingState.run();
     }
@@ -951,4 +980,3 @@ public final class EditorTestUtil {
     return true;
   }
 }
-

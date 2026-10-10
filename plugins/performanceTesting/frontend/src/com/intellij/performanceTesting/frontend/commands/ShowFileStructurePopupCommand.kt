@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.performanceTesting.frontend.commands
 
-import com.intellij.ide.actions.ViewStructureAction
+import com.intellij.platform.structureView.impl.actions.ViewStructureAction
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -9,25 +9,18 @@ import com.intellij.openapi.ui.playback.PlaybackContext
 import com.intellij.openapi.ui.playback.commands.AbstractCommand
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.platform.structureView.frontend.FileStructurePopup
-import com.intellij.platform.structureView.impl.StructureViewScopeHolder
-import com.intellij.platform.util.coroutines.childScope
 import com.jetbrains.performancePlugin.PerformanceTestSpan
 import com.jetbrains.performancePlugin.utils.ActionCallbackProfilerStopper
-import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.toPromise
-import java.util.function.Consumer
-import javax.swing.tree.TreePath
 
 class ShowFileStructurePopupCommand(text: String, line: Int) : AbstractCommand(text, line), Disposable {
   override fun _execute(context: PlaybackContext): Promise<Any?> {
     val actionCallback: ActionCallback = ActionCallbackProfilerStopper()
     ApplicationManager.getApplication().invokeAndWait(Context.current().wrap(Runnable {
       val project = context.getProject()
-      var fileEditor = FileEditorManager.getInstance(project).getSelectedEditor()
+      var fileEditor = FileEditorManager.getInstance(project).selectedEditor
       //fallback for the remote case to avoid changing the default monolith behavior
       if (fileEditor == null) {
         val editors = FileEditorManager.getInstance(project).selectedEditorWithRemotes
@@ -41,17 +34,17 @@ class ShowFileStructurePopupCommand(text: String, line: Int) : AbstractCommand(t
         val span = PerformanceTestSpan.TRACER.spanBuilder(SPAN_NAME).startSpan()
         span.makeCurrent().use {
           val popup = ViewStructureAction.createPopupForTest(project, fileEditor) as FileStructurePopup
-          val cs = StructureViewScopeHolder.getInstance(project).cs.childScope("$this scope")
           val spanShow = PerformanceTestSpan.TRACER.spanBuilder("$SPAN_NAME#Show").startSpan()
           val spanFill = PerformanceTestSpan.TRACER.spanBuilder("$SPAN_NAME#Fill").startSpan()
+          popup.addTestListener(object : FileStructurePopup.StructurePopupListener {
+            override fun rebuildAfterTreeChangeFinished() {
+              spanFill.end()
+              span.end()
+              actionCallback.setDone()
+            }
+          })
           popup.show()
           spanShow.end()
-          cs.launch(Dispatchers.Default) {
-            popup.waitUpdateFinished()
-            spanFill.end()
-            span.end()
-            actionCallback.setDone()
-          }
         }
       }
       else {

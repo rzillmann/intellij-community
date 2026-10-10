@@ -67,13 +67,14 @@ class ClassNameProvider(private val configuration: Configuration = Configuration
 
 
     @Suppress("UNUSED_PARAMETER")
+    @ApiStatus.ScheduledForRemoval
     @Deprecated("Use primary constructor}", replaceWith = ReplaceWith("ClassNameProvider(configuration)"))
     constructor(project: Project, searchScope: GlobalSearchScope, configuration: Configuration) : this(configuration)
 
     fun getCandidates(position: SourcePosition): List<String> = getCandidatesInfo(position).map { it.name }
 
     @ApiStatus.Internal
-    @RequiresReadLock
+    @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
     fun getCandidatesInfo(position: SourcePosition): List<ClassNameCandidateInfo> {
         val regularClassNames = position.elementAt?.let(::getCandidatesForElementInternal) ?: emptyList()
         val lambdaClassNames = getLambdasAtLineIfAny(position).flatMap(::getCandidatesForElementInternal)

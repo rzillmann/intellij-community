@@ -2,6 +2,7 @@
 package com.intellij.platform.debugger.impl.frontend
 
 import com.intellij.openapi.project.Project
+import com.intellij.platform.debugger.impl.frontend.util.SequentialRpcRequestsExecutor
 import com.intellij.platform.debugger.impl.rpc.XBreakpointDependencyDto
 import com.intellij.platform.debugger.impl.rpc.XBreakpointDependencyEvent
 import com.intellij.platform.debugger.impl.rpc.XBreakpointId
@@ -10,17 +11,16 @@ import com.intellij.platform.debugger.impl.shared.proxy.XBreakpointProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XDependentBreakpointManagerProxy
 import com.intellij.platform.project.projectId
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 internal class FrontendXDependentBreakpointManagerProxy(
   private val project: Project,
-  private val cs: CoroutineScope,
+  cs: CoroutineScope,
   private val breakpointById: (XBreakpointId) -> XBreakpointProxy?,
+  private val onDependencyChanged: (XBreakpointId) -> Unit,
 ) : XDependentBreakpointManagerProxy {
   private val dependantBreakpoints = mutableMapOf<XBreakpointId, XBreakpointDependencyDto>()
-
-  private val sequencedRequests = Channel<suspend () -> Unit>(capacity = Channel.UNLIMITED)
+  private val sequentialExecutor = SequentialRpcRequestsExecutor.create(cs)
 
   init {
     cs.launch {
@@ -28,28 +28,24 @@ internal class FrontendXDependentBreakpointManagerProxy(
         val breakpointsDependencies = XDependentBreakpointManagerApi.getInstance().breakpointDependencies(project.projectId())
 
         for (dto in breakpointsDependencies.initialDependencies) {
-          dependantBreakpoints[dto.child] = dto
+          updateDependency(dto)
         }
 
         breakpointsDependencies.dependencyEvents.toFlow().collect {
           when (it) {
             is XBreakpointDependencyEvent.Add -> {
-              dependantBreakpoints[it.dependency.child] = it.dependency
+              updateDependency(it.dependency)
             }
             is XBreakpointDependencyEvent.Remove -> {
-              dependantBreakpoints.remove(it.child)
+              removeDependency(it.child)
             }
           }
         }
       }, stateReset = {
+        val affectedBreakpoints = dependantBreakpoints.keys.toList()
         dependantBreakpoints.clear()
+        affectedBreakpoints.forEach(onDependencyChanged)
       })
-    }
-
-    cs.launch {
-      for (rpcRequest in sequencedRequests) {
-        rpcRequest()
-      }
     }
   }
 
@@ -62,21 +58,33 @@ internal class FrontendXDependentBreakpointManagerProxy(
   }
 
   override fun clearMasterBreakpoint(breakpoint: XBreakpointProxy) {
-    dependantBreakpoints.remove(breakpoint.id)
+    removeDependency(breakpoint.id)
 
-    sequencedRequests.trySend {
+    sequentialExecutor.execute {
       XDependentBreakpointManagerApi.getInstance().clearMasterBreakpoint(breakpoint.id)
     }
   }
 
   override fun setMasterBreakpoint(breakpoint: XBreakpointProxy, masterBreakpoint: XBreakpointProxy, selected: Boolean) {
-    dependantBreakpoints[breakpoint.id] = XBreakpointDependencyDto(
+    updateDependency(XBreakpointDependencyDto(
       child = breakpoint.id,
       parent = masterBreakpoint.id,
       isLeaveEnabled = selected,
-    )
-    sequencedRequests.trySend {
+    ))
+    sequentialExecutor.execute {
       XDependentBreakpointManagerApi.getInstance().setMasterDependency(breakpoint.id, masterBreakpoint.id, selected)
+    }
+  }
+
+  private fun updateDependency(dependency: XBreakpointDependencyDto) {
+    if (dependantBreakpoints.put(dependency.child, dependency) != dependency) {
+      onDependencyChanged(dependency.child)
+    }
+  }
+
+  private fun removeDependency(breakpointId: XBreakpointId) {
+    if (dependantBreakpoints.remove(breakpointId) != null) {
+      onDependencyChanged(breakpointId)
     }
   }
 }

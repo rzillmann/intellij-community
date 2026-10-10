@@ -751,7 +751,8 @@
         }
       },
       "DragAndDrop": {
-        "areaBackground": "#A0BDF84D"
+        "areaBackground": "#A0BDF84D",
+        "hintBackground": "#A0BDF81A"
       }
     },
 
@@ -1248,6 +1249,13 @@
       "disabledForeground": "Gray8",
       "infoForeground": "Gray3",
       "lineSeparatorColor": "Gray12"
+    },
+
+    "NuGet": {
+      "section": {
+        "background": "#F0F1F5",
+        "hoverBackground": "#E8E9ED"
+      }
     },
     
     "DataSummary.Chart.barColor": "Blue4",

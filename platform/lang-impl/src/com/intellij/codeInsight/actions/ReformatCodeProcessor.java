@@ -35,6 +35,7 @@ import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.codeStyle.ChangedRangesInfo;
 import com.intellij.psi.codeStyle.CodeStyleManager;
+import com.intellij.psi.codeStyle.CodeStyleSettings;
 import com.intellij.psi.impl.source.codeStyle.CodeFormatterFacade;
 import com.intellij.psi.impl.source.codeStyle.CodeFormattingData;
 import com.intellij.util.IncorrectOperationException;
@@ -160,9 +161,10 @@ public class ReformatCodeProcessor extends AbstractLayoutCodeProcessor {
     }
 
     boolean doNotKeepLineBreaks = confirmSecondReformat(psiFile);
+
+    CodeStyleSettings fileSettings = awaitFileCodeStyleSettings(fileToProcess);
     return new FutureTask<>(() -> {
       Ref<Boolean> result = new Ref<>();
-      final var fileSettings = CodeStyle.getSettings(fileToProcess);
       if (LOG.isDebugEnabled()) {
         //noinspection ObjectToString
         LOG.debug("reformat " + fileToProcess.getName() + " uses " + fileSettings);

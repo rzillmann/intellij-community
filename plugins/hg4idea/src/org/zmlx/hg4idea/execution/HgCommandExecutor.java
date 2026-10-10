@@ -3,10 +3,12 @@ package org.zmlx.hg4idea.execution;
 
 import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.ide.trustedProjects.TrustedProjects;
+import com.intellij.ide.welcomeScreen.WelcomeUtils;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.newvfs.ManagingFS;
 import com.intellij.vcsUtil.VcsImplUtil;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -121,10 +123,12 @@ public class HgCommandExecutor {
                                                boolean ignoreDefaultOptions,
                                                @NotNull HgLineProcessListener listener) {
     if (myProject == null || myProject.isDisposed() || myVcs == null) return false;
-    if (!myProject.isDefault() && !TrustedProjects.isProjectTrusted(myProject)) {
+    if (!myProject.isDefault() && (!TrustedProjects.isProjectTrusted(myProject) || WelcomeUtils.isWelcomeProject(myProject))) {
       throw new IllegalStateException("Shouldn't be possible to run a Hg command in the safe mode");
     }
 
+
+    ManagingFS.getInstance().flushPendingUpdatesOrNotify();
     ShellCommand shellCommand = createShellCommandWithArgs(repo, operation, arguments, ignoreDefaultOptions);
     try {
       long startTime = System.currentTimeMillis();

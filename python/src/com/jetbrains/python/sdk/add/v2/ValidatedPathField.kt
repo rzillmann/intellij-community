@@ -1,23 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2
 
-import com.intellij.execution.target.BrowsableTargetEnvironmentType
 import com.intellij.execution.target.TargetBrowserHints
-import com.intellij.execution.target.getTargetType
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
-import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.openapi.observable.properties.ObservableMutableProperty
 import com.intellij.openapi.observable.properties.ObservableProperty
 import com.intellij.openapi.observable.util.and
 import com.intellij.openapi.observable.util.not
+import com.intellij.openapi.observable.util.or
 import com.intellij.openapi.observable.util.transform
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.TextComponentAccessor
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.openapi.ui.ValidationInfo
@@ -36,10 +33,11 @@ import com.intellij.ui.components.fields.ExtendableTextComponent
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.Panel
-import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.components.ValidationType
 import com.intellij.ui.dsl.builder.components.validationTooltip
+import com.intellij.ui.dsl.gridLayout.UnscaledGaps
 import com.intellij.util.asDisposable
+import com.intellij.util.ui.AsyncProcessIcon
 import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.onSuccess
 import kotlinx.coroutines.CoroutineScope
@@ -65,7 +63,7 @@ import javax.swing.event.DocumentEvent
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
-interface PathValidator<T, P : PathHolder, VP : ValidatedPath<T, P>> {
+internal interface PathValidator<T, P : PathHolder, VP : ValidatedPath<T, P>> {
   /**
    * [backProperty] should only be used in [PathValidator] and its inheritors
    */
@@ -79,18 +77,16 @@ interface PathValidator<T, P : PathHolder, VP : ValidatedPath<T, P>> {
   }
 
   val isValidationSuccessful: ObservableProperty<Boolean>
-    get() = backProperty.transform { it?.validationResult?.successOrNull != null }
+    get() = backProperty.transform { it?.successOrNull != null }
 }
 
 private interface ValidationStatusExtension
 
-private class ValidationSuccessExtension<T>(val validationInfo: T) : ExtendableTextComponent.Extension, ValidationStatusExtension {
+
+private class ValidationSuccessExtension(private val validationInfo: @Nls String?) : ExtendableTextComponent.Extension, ValidationStatusExtension {
   override fun getIcon(hovered: Boolean): Icon = AllIcons.General.GreenCheckmark
   override fun getTooltip(): @NlsContexts.Tooltip String? {
-    val tooltip = when (validationInfo) {
-      is Unit -> null
-      else -> validationInfo.toString().takeIf { it.isNotEmpty() }
-    }
+    val tooltip = validationInfo.takeIf { it.isNullOrBlank() }
     return tooltip
   }
 }
@@ -106,6 +102,7 @@ private object ValidationInProgressExtension : ExtendableTextComponent.Extension
 internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
   val fileSystem: FileSystem<P>,
   val pathValidator: PathValidator<T, P, VP>,
+  val canBeEdited: Boolean,
   browseFolderDialogTitle: @Nls String,
   isFileSelectionMode: Boolean,
 ) : TextFieldWithBrowseButton() {
@@ -118,6 +115,13 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
    * Editor Mode means the user changed the value and the value wasn't delivered from upstream.
    */
   private val editorMode = AtomicBoolean(false)
+
+  /**
+   * `true` once the value came from the user (a browse via [fieldAccessor] or typing), as opposed to an
+   * autodetected fill (which writes [text] directly and leaves [editorMode] untouched). Used to persist
+   * a tool executable path only when the user explicitly chose it.
+   */
+  val isUserEdited: Boolean get() = editorMode.load()
 
   private val validationAction = object : DumbAwareAction(AllIcons.Gutter.SuggestedRefactoringBulb) {
     fun doValidate() {
@@ -146,6 +150,8 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
   }
 
   init {
+    setButtonVisible(canBeEdited)
+    isEnabled = canBeEdited
     addDocumentListener(object : DocumentAdapter() {
       override fun textChanged(e: DocumentEvent) {
         textInputFlow.value = text
@@ -169,8 +175,9 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
         return@afterChange
       }
 
-      if (validatedPath.pathHolder != null) {
-        text = validatedPath.pathHolder.toString()
+      val pathHolder = validatedPath.pathHolder.successOrNull
+      if (pathHolder != null) {
+        text = pathHolder.toStringForUI()
       }
       else {
         text = ""
@@ -191,13 +198,12 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
         }
         else {
           editorMode.store(false)
-          isEnabled = true
+          isEnabled = canBeEdited
 
-          pathValidator.backProperty.get()?.validationResult?.let { validationResult ->
-            validationResult
-              .onSuccess {
-                addExtension(ValidationSuccessExtension(it))
-              }
+          pathValidator.backProperty.get()?.let {
+            it.userReadableValidationResult.onSuccess {message->
+              addExtension(ValidationSuccessExtension(message))
+            }
           }
         }
       }
@@ -227,7 +233,7 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
         .map {
           if (it == null) return@map null
 
-          if (!editorMode.load() && (pathValidator.backProperty.get()?.pathHolder?.toString() ?: "") != it) {
+          if (!editorMode.load() && (pathValidator.backProperty.get()?.pathHolder?.successOrNull?.toStringForUI() ?: "") != it) {
             editorMode.store(true)
             pathValidator.markDirty()
           }
@@ -254,7 +260,6 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
     if (SystemInfo.isMac) {
       descriptor.isForcedToUseIdeaFileChooser = true
     }
-
     return descriptor
   }
 
@@ -262,52 +267,44 @@ internal class ValidatedPathField<T, P : PathHolder, VP : ValidatedPath<T, P>>(
   private fun createBrowseFolderListener(browseFolderDialogTitle: @Nls String, isFileSelectionMode: Boolean): ActionListener? {
     val descriptor = getFileChooserDescriptor(browseFolderDialogTitle, isFileSelectionMode)
     val targetBrowserHints = TargetBrowserHints(showLocalFsInBrowser = true, descriptor)
-    val targetEnvironmentConfiguration = (fileSystem as? FileSystem.Target)?.targetEnvironmentConfiguration
-
-    val listener = if (targetEnvironmentConfiguration == null) {
-      BrowseFolderActionListener(this, null, descriptor, fieldAccessor)
-    }
-    else {
-      val targetType = targetEnvironmentConfiguration.getTargetType()
-      if (targetType is BrowsableTargetEnvironmentType) {
-        targetType.createBrowser(
-          ProjectManager.getInstance().defaultProject,
-          browseFolderDialogTitle,
-          fieldAccessor,
-          this.textField,
-          { targetEnvironmentConfiguration },
-          targetBrowserHints
-        )
-      }
-      else {
-        null
-      }
-    }
-
-    return listener
+   return fileSystem.createBrowseFolderListener(textField = this,
+                                                descriptor = descriptor,
+                                                fieldAccessor = fieldAccessor,
+                                                targetHints=targetBrowserHints,
+                                                title=browseFolderDialogTitle)
   }
 }
 
-private fun <T, P : PathHolder, V : ValidatedPath<T, P>> Panel.installToolRow(
+/**
+ * Shows [missingExecutableText] in place of the tool path field. Returns the tooltip component, so that the
+ * caller can tell "hidden because this whole section is not selected" from "hidden because there is nothing
+ * to show" - see the validation guard in [validatablePathField].
+ */
+private fun <T, P : PathHolder, V : ValidatedPath<T, P>> Panel.missingToolRow(
   fileSystem: FileSystem<*>,
   missingExecutableText: @Nls String,
-  installAction: ActionLink,
+  installAction: ActionLink?,
   validatedPathField: ValidatedPathField<T, P, V>,
-): Row {
-  val selectExecutableLink = if (fileSystem.isBrowseable) ActionLink(message("sdk.create.custom.select.executable.link")) {
-    validatedPathField.button.doClick()
-  }
-  else null
+  visiblePredicate: ObservableProperty<Boolean>,
+): JPanel {
+  val selectExecutableLink =
+    if (fileSystem.isBrowsable && fileSystem.toolPathCanBePersisted) ActionLink(message("sdk.create.custom.select.executable.link")) {
+      validatedPathField.button.doClick()
+    }
+    else null
 
-  return row("") {
-    validationTooltip(missingExecutableText,
-                      installAction,
-                      selectExecutableLink,
-                      validationType = ValidationType.WARNING,
-                      inline = true)
+  lateinit var tooltip: JPanel
+  row("") {
+    tooltip = validationTooltip(missingExecutableText,
+                                installAction,
+                                selectExecutableLink,
+                                validationType = ValidationType.WARNING,
+                                inline = true)
       .align(Align.FILL)
       .component
-  }
+  }.visibleIf(visiblePredicate)
+
+  return tooltip
 }
 
 internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePathField(
@@ -319,6 +316,7 @@ internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePath
   installAction: ActionLink? = null,
   isFileSelectionMode: Boolean = true,
   venvExistenceValidationState: ObservableProperty<VenvExistenceValidationState>? = null,
+  canBeEdited: Boolean = true,
 ): ValidatedPathField<T, P, VP> {
 
   val validatedPathField = ValidatedPathField(
@@ -326,16 +324,39 @@ internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePath
     pathValidator = pathValidator,
     browseFolderDialogTitle = labelText,
     isFileSelectionMode = isFileSelectionMode,
+    canBeEdited = canBeEdited,
   )
 
-  if (missingExecutableText != null && installAction != null && !fileSystem.isReadOnly) {
-    installToolRow(
+  /** A lookup has produced a verdict, as opposed to "nothing has been looked up yet". */
+  val hasVerdict = pathValidator.backProperty.transform { it != null }
+
+  /** No path resolved: either nothing was found, or nothing has been looked up yet. */
+  val toolMissing = pathValidator.backProperty.transform { it?.pathHolder == null }
+
+  val missingToolTooltip = if (missingExecutableText != null) {
+    missingToolRow(
       fileSystem = fileSystem,
       missingExecutableText = missingExecutableText,
-      installAction = installAction,
-      validatedPathField = validatedPathField
-    ).visibleIf(pathValidator.backProperty.transform { it?.pathHolder == null }.and(pathValidator.isDirtyValue.not()))
+      installAction = if (canBeEdited) installAction else null,
+      validatedPathField = validatedPathField,
+      // Only claim that the tool is missing once we have actually looked for it.
+      visiblePredicate = hasVerdict.and(toolMissing).and(pathValidator.isDirtyValue.not()),
+    )
   }
+  else null
+
+  // The path field is hidden while the tool is being looked up (see below), and on a target that lookup is a
+  // remote probe. The existing environment selector also hides its interpreter combo until the tool validates,
+  // so without this row the whole section would render empty for the duration of the probe.
+  val detectingIcon = if (!canBeEdited) {
+    AsyncProcessIcon("$labelText detecting").also { icon ->
+      row(labelText) {
+        cell(icon).customize(UnscaledGaps(0))
+        label(message("sdk.create.custom.tool.detecting"))
+      }.visibleIf(hasVerdict.not() or pathValidator.isDirtyValue)
+    }
+  }
+  else null
 
   val initialValidationRequestor = (validationRequestor
     and WHEN_PROPERTY_CHANGED(pathValidator.isDirtyValue)
@@ -346,12 +367,19 @@ internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePath
   }
   else initialValidationRequestor
 
-  row(labelText) {
+  val fieldRow = row(labelText) {
     cell(validatedPathField)
       .align(AlignX.FILL)
       .validationRequestor(finalValidationRequestor)
       .validationOnInput { component ->
-        if (!component.isVisible) return@validationOnInput null
+        // This section is built for every environment manager and the unselected ones are hidden with
+        // `rowsRange { }.visibleIf(..)`, so an invisible field usually means "another manager is selected" and
+        // must not gate the dialog. But the field is also hidden when it has no path to show, and then the
+        // detecting row or the missing tool warning stands in its place - keep validating in that case, or a
+        // target without the tool installed would silently enable the action button.
+        if (!component.isVisible && detectingIcon?.isVisible != true && missingToolTooltip?.isVisible != true) {
+          return@validationOnInput null
+        }
 
         val isVenvOverridden = when (venvExistenceValidationState?.get()) {
           is VenvExistenceValidationState.Warning -> true
@@ -360,7 +388,7 @@ internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePath
 
         if (isVenvOverridden) return@validationOnInput null
 
-        val pyErrorMessage = pathValidator.backProperty.get()?.validationResult?.errorOrNull?.message
+        val pyErrorMessage = pathValidator.backProperty.get()?.errorOrNull?.message
 
         when {
           pyErrorMessage != null -> {
@@ -375,6 +403,14 @@ internal fun <T, P : PathHolder, VP : ValidatedPath<T, P>> Panel.validatablePath
           else -> null
         }
       }
+  }
+
+  // A path field the user cannot edit and that has no path in it carries no information: there is no browse
+  // button to pick another executable, and the missing tool row already says that the tool has to be installed
+  // on the target. Once a path is resolved keep the field even if the version probe failed, so that the error
+  // stays attached to something visible.
+  if (!canBeEdited) {
+    fieldRow.visibleIf(toolMissing.not())
   }
 
   return validatedPathField

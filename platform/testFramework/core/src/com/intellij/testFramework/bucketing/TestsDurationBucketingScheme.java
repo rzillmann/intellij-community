@@ -25,16 +25,8 @@ public class TestsDurationBucketingScheme implements BucketingScheme {
     long start = System.nanoTime();
 
     String season = System.getProperty("idea.bucketing.season");
-    Map<String, Integer> seasonData = TestsDurationBucketingUtils.loadSeasonData(season);
-    if (seasonData == null) {
-      seasonData = TestsDurationBucketingUtils.loadSeasonData(System.getProperty("idea.bucketing.season.fallback"));
-      if (seasonData != null) {
-        System.out.println("Tests duration bucketing with season fallback: " + season);
-      }
-    }
-    else {
-      System.out.println("Tests duration bucketing with season: " + season);
-    }
+    String fallbackSeason = System.getProperty("idea.bucketing.season.fallback");
+    Map<String, Integer> seasonData = TestsDurationBucketingUtils.loadSeasonData(season, fallbackSeason);
     if (seasonData != null) {
       myPutMissingToFirstBucket = true;
       myBucketFilters =
@@ -44,7 +36,7 @@ public class TestsDurationBucketingScheme implements BucketingScheme {
       if (season == null) throw new RuntimeException("Tests duration bucketing without season specified");
       // Specially formatted error message will fail the build
       // See https://www.jetbrains.com/help/teamcity/service-messages.html#Reporting+Build+Problems
-      //System.out.println("##teamcity[buildProblem description='Tests duration bucketing with season specified, but no data found for it, falling back to hashing bucketing']");
+      System.out.println("##teamcity[buildProblem description='Tests duration bucketing with season specified, but no data found for it, falling back to hashing bucketing']");
 
       myPutMissingToFirstBucket = false;
       myBucketFilters = Collections.emptyList();

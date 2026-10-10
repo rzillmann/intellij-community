@@ -78,6 +78,7 @@ import java.util.List;
 import java.util.Objects;
 
 import static com.intellij.codeInsight.completion.CompletionThreadingKt.checkForExceptions;
+import static com.intellij.codeInsight.completion.FusCompletionKeys.LOOKUP_SYNC_PHASE_DURATION_MILLIS;
 import static com.intellij.codeInsight.util.CodeCompletionKt.CodeCompletion;
 import static com.intellij.psi.stubs.StubInconsistencyReporter.SourceOfCheck.DeliberateAdditionalCheckInCompletion;
 
@@ -91,6 +92,14 @@ public class CodeCompletionHandlerBase {
    * and will not perform any additional processing such as multi-caret handling or insertion of completion character.
    */
   public static final Key<Boolean> DIRECT_INSERTION = Key.create("CodeCompletionHandlerBase.directInsertion");
+
+  /**
+   * Usual items rely on the fact that completion start offset can be computed by subtracting
+   * the item's lookup string (as it is already inserted) length from the current caret offset.
+   * See {@link com.intellij.codeInsight.completion.CompletionUtil#createInsertionContext(List, LookupElement, char, Editor, PsiFile, int, int, OffsetMap)}
+   * This does not work for {@link DIRECT_INSERTION} items, since they perform insertion themselves.
+   */
+  public static final Key<Integer> DIRECT_INSERTION_START_OFFSET = Key.create("CodeCompletionHandlerBase.directInsertionStartOffset");
 
   @ApiStatus.Internal
   public static final Key<FinishCompletionInfo> ITEM_PATTERN_AND_PREFIX_LENGTH = Key.create("CodeCompletionHandlerBase.prefix-length");
@@ -214,7 +223,7 @@ public class CodeCompletionHandlerBase {
 
     long startingTime = System.currentTimeMillis();
     Runnable initCmd = () -> {
-      WriteAction.run(() -> EditorUtil.fillVirtualSpaceUntilCaret(editor));
+      EditorUtil.fillVirtualSpaceUntilCaret(editor);
       CompletionInitializationContextImpl context = withTimeout(calcSyncTimeOut(startingTime), () -> {
         return CompletionInitializationUtil.createCompletionInitializationContext(project, editor, caret, effectiveInvocationCount, completionType);
       });
@@ -256,7 +265,7 @@ public class CodeCompletionHandlerBase {
       completionTracer.spanBuilder("invokeCompletion")
         .setAttribute("project", project.getName())
         .setAttribute("caretOffset", caret.hasSelection() ? caret.getSelectionStart() : caret.getOffset()),
-      span -> {
+      _ -> {
         invokeCompletion(project, editor, invocationCount, hasModifiers, caret);
         return null;
       }
@@ -316,12 +325,16 @@ public class CodeCompletionHandlerBase {
       CompletionServiceImpl.assertPhase(CompletionPhase.NoCompletion.getClass());
     }
 
-    CompletionProgressIndicator indicator = new CompletionProgressIndicator(editor, initContext.getCaret(),
-                                                                            initContext.getInvocationCount(), this,
-                                                                            initContext.getOffsetMap(),
-                                                                            initContext.getHostOffsets(),
-                                                                            hasModifiers, lookup);
-
+    CompletionProgressIndicator indicator = new CompletionProgressIndicator(
+      editor,
+      initContext.getCaret(),
+      initContext.getInvocationCount(),
+      this,
+      initContext.getOffsetMap(),
+      initContext.getHostOffsets(),
+      hasModifiers,
+      lookup
+    );
 
     if (synchronous && isValidContext) {
       OffsetsInFile hostCopyOffsets = withTimeout(calcSyncTimeOut(startingTime), () -> {
@@ -376,7 +389,8 @@ public class CodeCompletionHandlerBase {
                                         long startingTime,
                                         @NotNull CompletionProgressIndicator indicator,
                                         @NotNull OffsetsInFile hostCopyOffsets) {
-    CompletionServiceImpl.setCompletionPhase(new CompletionPhase.Synchronous(indicator));
+    CompletionPhase.Synchronous syncPhase = new CompletionPhase.Synchronous(indicator);
+    CompletionServiceImpl.setCompletionPhase(syncPhase);
 
     var future = startContributorThread(initContext, indicator, hostCopyOffsets, hasModifiers);
     if (future == null) {
@@ -384,7 +398,12 @@ public class CodeCompletionHandlerBase {
     }
 
     int timeout = calcSyncTimeOut(startingTime);
-    if (indicator.blockingWaitForFinish(timeout)) {
+    boolean isCompletionFinished = indicator.blockingWaitForFinish(timeout);
+
+    long syncPhaseDurationMs = System.currentTimeMillis() - startingTime;
+    indicator.getLookup().putUserData(LOOKUP_SYNC_PHASE_DURATION_MILLIS, syncPhaseDurationMs);
+
+    if (isCompletionFinished) {
       if (ApplicationManager.getApplication().isUnitTestMode()) {
         //noinspection TestOnlyProblems
         checkForExceptions(future);
@@ -398,6 +417,15 @@ public class CodeCompletionHandlerBase {
         indicator.closeAndFinish(true);
         CompletionServiceImpl.setCompletionPhase(CompletionPhase.NoCompletion);
       }
+      return;
+    }
+
+    // A reentrant scheduleRestart() (e.g. the remote-dev stale->actual swap) can run inside the
+    // blockingWaitForFinish() event pump above: it cancels this indicator and replaces our Synchronous
+    // phase with a CommittingDocuments restart phase. Moving to BgCalculation now would dispose that
+    // restart phase (CommittingDocuments.dispose -> closeAndFinish -> hideLookup), tear down the lookup
+    // the restart reuses, and showLookup() below would then hit a disposed lookup. Leave the restart alone.
+    if (CompletionServiceImpl.getCompletionPhase() != syncPhase) {
       return;
     }
 
@@ -712,9 +740,7 @@ public class CodeCompletionHandlerBase {
     if (item instanceof CompletionItemLookupElement) {
       // No additional special handling should be performed; 
       // everything is already done inside LookupImpl::insertItem
-      if (completionChar != Lookup.COMPLETE_STATEMENT_SELECT_CHAR) {
-        context.setAddCompletionChar(false);
-      }
+      context.setAddCompletionChar(false);
       return context;
     }
     ApplicationManager.getApplication().runWriteAction(() -> {
@@ -758,8 +784,17 @@ public class CodeCompletionHandlerBase {
     int idEndOffset = CompletionUtil.calcIdEndOffset(indicator.getOffsetMap(), editor, indicator.getCaret().getOffset());
     PsiFile psiFile = PsiUtilBase.getPsiFileInEditor(editor, indicator.getProject());
 
-    WatchingInsertionContext context = CompletionUtil.createInsertionContext(items, item, completionChar, editor, psiFile,
-                                                                             caretOffset, idEndOffset, indicator.getOffsetMap());
+    WatchingInsertionContext context;
+
+    Integer startOffset = item.getUserData(DIRECT_INSERTION_START_OFFSET);
+    if (startOffset != null) {
+      context = CompletionUtil.createInsertionContext(
+        items, completionChar, editor, psiFile, startOffset, caretOffset, idEndOffset, indicator.getOffsetMap());
+    } else {
+      context = CompletionUtil.createInsertionContext(
+        items, item, completionChar, editor, psiFile, caretOffset, idEndOffset, indicator.getOffsetMap());
+    }
+
     try {
       item.handleInsert(context);
     }

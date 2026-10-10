@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.kotlin.j2k.k2;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -23,12 +22,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/annotations")
     public static class Annotations extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -217,12 +210,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/anonymousBlock")
     public static class AnonymousBlock extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -306,12 +293,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/anonymousClass")
     public static class AnonymousClass extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -335,12 +316,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/arrayAccessExpression")
     public static class ArrayAccessExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -369,12 +344,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/arrayInitializerExpression")
     public static class ArrayInitializerExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -448,12 +417,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/arrayType")
     public static class ArrayType extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -517,12 +480,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/assertStatement")
     public static class AssertStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -556,12 +513,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/assignmentExpression")
     public static class AssignmentExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -710,12 +661,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/binaryExpression")
     public static class BinaryExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -854,12 +799,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/blocks")
     public static class Blocks extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -878,12 +817,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/boxedType")
     public static class BoxedType extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -967,12 +900,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/breakStatement")
     public static class BreakStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -991,12 +918,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/callChainExpression")
     public static class CallChainExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1035,12 +956,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/caseConversion")
     public static class CaseConversion extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1059,12 +974,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/class")
     public static class Class extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1258,12 +1167,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/classExpression")
     public static class ClassExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1292,12 +1195,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/comments")
     public static class Comments extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1406,12 +1303,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/conditionalExpression")
     public static class ConditionalExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1425,12 +1316,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/constructors")
     public static class Constructors extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1669,12 +1554,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/continueStatement")
     public static class ContinueStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1693,12 +1572,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/declarationStatement")
     public static class DeclarationStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1737,12 +1610,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/detectProperties")
     public static class DetectProperties extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -1900,6 +1767,21 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @TestMetadata("FalseSetter.java")
         public void testFalseSetter() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/detectProperties/FalseSetter.java");
+        }
+
+        @TestMetadata("FieldAnnotationOnBackingFieldProperty.java")
+        public void testFieldAnnotationOnBackingFieldProperty() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/detectProperties/FieldAnnotationOnBackingFieldProperty.java");
+        }
+
+        @TestMetadata("FieldAnnotationOnComputedProperty.java")
+        public void testFieldAnnotationOnComputedProperty() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/detectProperties/FieldAnnotationOnComputedProperty.java");
+        }
+
+        @TestMetadata("FieldOnlyAnnotationOnComputedProperty.java")
+        public void testFieldOnlyAnnotationOnComputedProperty() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/detectProperties/FieldOnlyAnnotationOnComputedProperty.java");
         }
 
         @TestMetadata("FieldUsagesInFactoryMethods.java")
@@ -2146,12 +2028,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/doWhileStatement")
     public static class DoWhileStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2185,12 +2061,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/docComments")
     public static class DocComments extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2245,6 +2115,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/docComments/linkTagWithLabel.java");
         }
 
+        @TestMetadata("markdownDocComment.java")
+        public void testMarkdownDocComment() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/docComments/markdownDocComment.java");
+        }
+
         @TestMetadata("onlyDeprecatedDocTag.java")
         public void testOnlyDeprecatedDocTag() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/docComments/onlyDeprecatedDocTag.java");
@@ -2274,12 +2149,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/enum")
     public static class Enum extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2327,6 +2196,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @TestMetadata("enumValueOf.java")
         public void testEnumValueOf() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/enum/enumValueOf.java");
+        }
+
+        @TestMetadata("enumValueOf2.java")
+        public void testEnumValueOf2() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/enum/enumValueOf2.java");
         }
 
         @TestMetadata("enumValues.java")
@@ -2413,12 +2287,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/equals")
     public static class Equals extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2462,12 +2330,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/explicitApiMode")
     public static class ExplicitApiMode extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2486,12 +2348,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/field")
     public static class Field extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2580,12 +2436,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/for")
     public static class For extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2864,12 +2714,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/foreachStatement")
     public static class ForeachStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2908,12 +2752,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/formatting")
     public static class Formatting extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -2987,12 +2825,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/function")
     public static class Function extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3226,12 +3058,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/functionalInterfaces")
     public static class FunctionalInterfaces extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3280,12 +3106,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/identifier")
     public static class Identifier extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3314,12 +3134,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/ifStatement")
     public static class IfStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3368,12 +3182,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/implicitCasts")
     public static class ImplicitCasts extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3452,12 +3260,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/importStatement")
     public static class ImportStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3491,12 +3293,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/inheritance")
     public static class Inheritance extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3530,12 +3326,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/interface")
     public static class Interface extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3604,12 +3394,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/invalidCode")
     public static class InvalidCode extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3643,12 +3427,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/isOperator")
     public static class IsOperator extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -3672,12 +3450,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/issues")
     public static class Issues extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4101,12 +3873,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/javaStandardMethods")
     public static class JavaStandardMethods extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4130,12 +3896,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/javaStreamsApi")
     public static class JavaStreamsApi extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4189,12 +3949,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/kotlinApiAccess")
     public static class KotlinApiAccess extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4298,12 +4052,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/labelStatement")
     public static class LabelStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4317,12 +4065,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/lambda")
     public static class Lambda extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4341,12 +4083,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/libraryUsage")
     public static class LibraryUsage extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4370,12 +4106,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/list")
     public static class List extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4394,12 +4124,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/literalExpression")
     public static class LiteralExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4503,12 +4227,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/localVariable")
     public static class LocalVariable extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4560,14 +4278,66 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     }
 
     @RunWith(JUnit3RunnerWithInners.class)
-    @TestMetadata("../../shared/tests/testData/newJ2k/methodCallExpression")
-    public static class MethodCallExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
+    @TestMetadata("../../shared/tests/testData/newJ2k/lombok")
+    public static class Lombok extends AbstractK2JavaToKotlinConverterSingleFileTest {
+        private void runTest(String testDataFilePath) throws Exception {
+            KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
 
+        @TestMetadata("allArgsConstructor.java")
+        public void testAllArgsConstructor() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/allArgsConstructor.java");
+        }
+
+        @TestMetadata("dataAccessLevel.java")
+        public void testDataAccessLevel() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/dataAccessLevel.java");
+        }
+
+        @TestMetadata("dataClass.java")
+        public void testDataClass() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/dataClass.java");
+        }
+
+        @TestMetadata("dataClassNotApplicable.java")
+        public void testDataClassNotApplicable() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/dataClassNotApplicable.java");
+        }
+
+        @TestMetadata("logAnnotations.java")
+        public void testLogAnnotations() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/logAnnotations.java");
+        }
+
+        @TestMetadata("noArgsConstructor.java")
+        public void testNoArgsConstructor() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/noArgsConstructor.java");
+        }
+
+        @TestMetadata("passThroughAnnotations.java")
+        public void testPassThroughAnnotations() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/passThroughAnnotations.java");
+        }
+
+        @TestMetadata("requiredArgsConstructor.java")
+        public void testRequiredArgsConstructor() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/requiredArgsConstructor.java");
+        }
+
+        @TestMetadata("requiredArgsConstructorNotApplicable.java")
+        public void testRequiredArgsConstructorNotApplicable() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/requiredArgsConstructorNotApplicable.java");
+        }
+
+        @TestMetadata("valueClass.java")
+        public void testValueClass() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/lombok/valueClass.java");
+        }
+    }
+
+    @RunWith(JUnit3RunnerWithInners.class)
+    @TestMetadata("../../shared/tests/testData/newJ2k/methodCallExpression")
+    public static class MethodCallExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4691,12 +4461,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/misc")
     public static class Misc extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4735,12 +4499,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/mutableCollections")
     public static class MutableCollections extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4814,12 +4572,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/newClassExpression")
     public static class NewClassExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -4906,12 +4658,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures/enhancedSwitchStatement")
         public static class EnhancedSwitchStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -4930,12 +4676,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures/patternMatching")
         public static class PatternMatching extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -4955,6 +4695,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
                 runTest("../../shared/tests/testData/newJ2k/newJavaFeatures/patternMatching/instanceofLocalVariable.java");
             }
 
+            @TestMetadata("instanceofNested.java")
+            public void testInstanceofNested() throws Exception {
+                runTest("../../shared/tests/testData/newJ2k/newJavaFeatures/patternMatching/instanceofNested.java");
+            }
+
             @TestMetadata("instanceofParameter.java")
             public void testInstanceofParameter() throws Exception {
                 runTest("../../shared/tests/testData/newJ2k/newJavaFeatures/patternMatching/instanceofParameter.java");
@@ -4964,12 +4709,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures/recordClass")
         public static class RecordClass extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -5058,12 +4797,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures/switchExpression")
         public static class SwitchExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -5157,12 +4890,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures/textBlocks")
         public static class TextBlocks extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -5221,12 +4948,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @RunWith(JUnit3RunnerWithInners.class)
         @TestMetadata("../../shared/tests/testData/newJ2k/newJavaFeatures")
         public static class Uncategorized extends AbstractK2JavaToKotlinConverterSingleFileTest {
-            @java.lang.Override
-            @org.jetbrains.annotations.NotNull
-            public final KotlinPluginMode getPluginMode() {
-                return KotlinPluginMode.K2;
-            }
-
             private void runTest(String testDataFilePath) throws Exception {
                 KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
             }
@@ -5241,12 +4962,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/nullability")
     public static class Nullability extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5396,9 +5111,19 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/nullability/MethodReturnsTernaryNull.java");
         }
 
+        @TestMetadata("notNullByDefault.java")
+        public void testNotNullByDefault() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullability/notNullByDefault.java");
+        }
+
         @TestMetadata("notNullCast.java")
         public void testNotNullCast() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullability/notNullCast.java");
+        }
+
+        @TestMetadata("notNullField.java")
+        public void testNotNullField() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullability/notNullField.java");
         }
 
         @TestMetadata("NullabilityByDfa.java")
@@ -5454,6 +5179,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @TestMetadata("NullableVariableDotAccess.java")
         public void testNullableVariableDotAccess() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullability/NullableVariableDotAccess.java");
+        }
+
+        @TestMetadata("optionalIsNotNull.java")
+        public void testOptionalIsNotNull() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullability/optionalIsNotNull.java");
         }
 
         @TestMetadata("OverrideWithInheritanceLoop.java")
@@ -5530,12 +5260,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/nullabilityGenerics")
     public static class NullabilityGenerics extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5570,6 +5294,21 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/javaInteropTodo.java");
         }
 
+        @TestMetadata("jpaToManyCollection.java")
+        public void testJpaToManyCollection() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/jpaToManyCollection.java");
+        }
+
+        @TestMetadata("jpaToManyNullEvidence.java")
+        public void testJpaToManyNullEvidence() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/jpaToManyNullEvidence.java");
+        }
+
+        @TestMetadata("jpaToManyTypeArguments.java")
+        public void testJpaToManyTypeArguments() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/jpaToManyTypeArguments.java");
+        }
+
         @TestMetadata("kotlinInteropTodo.java")
         public void testKotlinInteropTodo() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/kotlinInteropTodo.java");
@@ -5585,6 +5324,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/methodCallArgument.java");
         }
 
+        @TestMetadata("notNullGenericArray.java")
+        public void testNotNullGenericArray() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullGenericArray.java");
+        }
+
         @TestMetadata("notNullIterationParameterArray.java")
         public void testNotNullIterationParameterArray() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullIterationParameterArray.java");
@@ -5595,6 +5339,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullIterationParameterCollections.java");
         }
 
+        @TestMetadata("notNullIterationParameterMapViews.java")
+        public void testNotNullIterationParameterMapViews() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullIterationParameterMapViews.java");
+        }
+
         @TestMetadata("notNullIterationParameterMethodCall.java")
         public void testNotNullIterationParameterMethodCall() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullIterationParameterMethodCall.java");
@@ -5603,6 +5352,11 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
         @TestMetadata("notNullParameterAsArgument.java")
         public void testNotNullParameterAsArgument() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullParameterAsArgument.java");
+        }
+
+        @TestMetadata("notNullTypeArgument.java")
+        public void testNotNullTypeArgument() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/notNullTypeArgument.java");
         }
 
         @TestMetadata("notNullTypeArgumentFromKotlinTypeParameterInCall.java")
@@ -5660,9 +5414,24 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/simple.java");
         }
 
-        @TestMetadata("typeArgumentTodo.java")
-        public void testTypeArgumentTodo() throws Exception {
-            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/typeArgumentTodo.java");
+        @TestMetadata("typeArgumentFromJavaTypeParameter.java")
+        public void testTypeArgumentFromJavaTypeParameter() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/typeArgumentFromJavaTypeParameter.java");
+        }
+
+        @TestMetadata("typeArgumentInAbstractMethod.java")
+        public void testTypeArgumentInAbstractMethod() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/typeArgumentInAbstractMethod.java");
+        }
+
+        @TestMetadata("typeArgumentTodoK2_3.java")
+        public void testTypeArgumentTodoK2_3() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/typeArgumentTodoK2_3.java");
+        }
+
+        @TestMetadata("typeArgumentTodoK2_4.java")
+        public void testTypeArgumentTodoK2_4() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/nullabilityGenerics/typeArgumentTodoK2_4.java");
         }
 
         @TestMetadata("typeParameterNotNullUpperBound.java")
@@ -5679,12 +5448,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/objectLiteral")
     public static class ObjectLiteral extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5718,12 +5481,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/overloads")
     public static class Overloads extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5772,12 +5529,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/packageStatement")
     public static class PackageStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5791,12 +5542,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/parenthesizedExpression")
     public static class ParenthesizedExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5845,12 +5590,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/polyadicExpression")
     public static class PolyadicExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5889,12 +5628,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/postProcessing")
     public static class PostProcessing extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -5994,9 +5727,19 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
             runTest("../../shared/tests/testData/newJ2k/postProcessing/MapGetOrDefault.java");
         }
 
+        @TestMetadata("mutableFieldInJpaEntity.java")
+        public void testMutableFieldInJpaEntity() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/postProcessing/mutableFieldInJpaEntity.java");
+        }
+
         @TestMetadata("mutablePropertyAnnotatedWithJpaColumn.java")
         public void testMutablePropertyAnnotatedWithJpaColumn() throws Exception {
             runTest("../../shared/tests/testData/newJ2k/postProcessing/mutablePropertyAnnotatedWithJpaColumn.java");
+        }
+
+        @TestMetadata("mutablePropertyAnnotatedWithJpaMapping.java")
+        public void testMutablePropertyAnnotatedWithJpaMapping() throws Exception {
+            runTest("../../shared/tests/testData/newJ2k/postProcessing/mutablePropertyAnnotatedWithJpaMapping.java");
         }
 
         @TestMetadata("noDestructuringForPlainVariables.java")
@@ -6063,12 +5806,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/postfixOperator")
     public static class PostfixOperator extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6087,12 +5824,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/preAndPostprocessorExtensions")
     public static class PreAndPostprocessorExtensions extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6111,12 +5842,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/prefixOperator")
     public static class PrefixOperator extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6155,12 +5880,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/projections")
     public static class Projections extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6174,12 +5893,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/protected")
     public static class Protected extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6223,12 +5936,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/rawGenerics")
     public static class RawGenerics extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6257,12 +5964,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/returnStatement")
     public static class ReturnStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6301,12 +6002,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/settings")
     public static class Settings extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6335,12 +6030,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/simplifyNegatedBinaryExpression")
     public static class SimplifyNegatedBinaryExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6379,12 +6068,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/staticMembers")
     public static class StaticMembers extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6438,12 +6121,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/strings")
     public static class Strings extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6457,12 +6134,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/superExpression")
     public static class SuperExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6506,12 +6177,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/switch")
     public static class Switch extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6600,12 +6265,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/synchronizedStatement")
     public static class SynchronizedStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6619,12 +6278,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/thisExpression")
     public static class ThisExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6643,12 +6296,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/throwStatement")
     public static class ThrowStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6662,12 +6309,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/toArray")
     public static class ToArray extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6681,12 +6322,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/toKotlinClasses")
     public static class ToKotlinClasses extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6725,12 +6360,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/tryStatement")
     public static class TryStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6764,12 +6393,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/tryWithResource")
     public static class TryWithResource extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6838,12 +6461,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/typeCastExpression")
     public static class TypeCastExpression extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -6947,12 +6564,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/typeParameters")
     public static class TypeParameters extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -7036,12 +6647,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/types")
     public static class Types extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -7080,12 +6685,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/varArg")
     public static class VarArg extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -7109,12 +6708,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/visibility")
     public static class Visibility extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }
@@ -7188,12 +6781,6 @@ public abstract class K2JavaToKotlinConverterSingleFileTestGenerated extends Abs
     @RunWith(JUnit3RunnerWithInners.class)
     @TestMetadata("../../shared/tests/testData/newJ2k/whileStatement")
     public static class WhileStatement extends AbstractK2JavaToKotlinConverterSingleFileTest {
-        @java.lang.Override
-        @org.jetbrains.annotations.NotNull
-        public final KotlinPluginMode getPluginMode() {
-            return KotlinPluginMode.K2;
-        }
-
         private void runTest(String testDataFilePath) throws Exception {
             KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
         }

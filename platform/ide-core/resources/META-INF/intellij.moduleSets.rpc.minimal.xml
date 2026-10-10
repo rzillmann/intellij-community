@@ -1,6 +1,6 @@
 <!-- DO NOT EDIT: This file is auto-generated from Kotlin code -->
 <!-- To regenerate, run: `Generate Product Layouts` or `bazel run //platform/buildScripts:plugin-model-tool` -->
-<!-- Source: see moduleSet("rpc.minimal") function in UltimateModuleSets.kt -->
+<!-- Source: see moduleSet("rpc.minimal") function in CoreModuleSets.kt -->
 <!-- Note: Files are kept under VCS to support running products without dev mode (deprecated) -->
 <idea-plugin>
   <content namespace="jetbrains">
@@ -9,6 +9,8 @@
     <module name="fleet.fastutil" loading="embedded"/>
     <module name="fleet.kernel" loading="embedded"/>
     <module name="fleet.multiplatform.shims" loading="embedded"/>
+    <module name="fleet.openmap" loading="embedded"/>
+    <module name="fleet.radixTrie" loading="embedded"/>
     <module name="fleet.reporting.api" loading="embedded"/>
     <module name="fleet.reporting.shared" loading="embedded"/>
     <module name="fleet.rhizomedb" loading="embedded"/>
@@ -23,7 +25,9 @@
     <!-- endregion -->
 
     <!-- region direct modules -->
-    <module name="intellij.platform.rpc" loading="embedded"/>
+    <module name="intellij.platform.klogger" loading="embedded"/>
+    <module name="intellij.platform.rpc"/>
+    <module name="intellij.platform.rpc.lite" loading="embedded"/>
     <module name="intellij.platform.kernel" loading="embedded"/>
     <!-- endregion -->
   </content>

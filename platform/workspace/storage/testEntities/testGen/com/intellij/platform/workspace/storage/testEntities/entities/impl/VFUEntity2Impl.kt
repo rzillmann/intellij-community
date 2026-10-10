@@ -1,20 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
 import com.intellij.platform.workspace.storage.impl.containers.MutableWorkspaceList
 import com.intellij.platform.workspace.storage.impl.containers.toMutableWorkspaceList
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.VFUEntity2
@@ -26,38 +26,26 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntity2, WorkspaceEntityBase(dataSource) {
 
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
-
   override val data: String
     get() {
       readField("data")
       return dataSource.data
     }
-
   override val filePath: VirtualFileUrl?
     get() {
       readField("filePath")
       return dataSource.filePath
     }
-
   override val directoryPath: VirtualFileUrl
     get() {
       readField("directoryPath")
       return dataSource.directoryPath
     }
-
   override val notNullRoots: List<VirtualFileUrl>
     get() {
       readField("notNullRoots")
       return dataSource.notNullRoots
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -65,40 +53,13 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
-
 
   internal class Builder(result: VFUEntity2Data?) : ModifiableWorkspaceEntityBase<VFUEntity2, VFUEntity2Data>(result), VFUEntity2Builder {
     internal constructor() : this(VFUEntity2Data())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity VFUEntity2 is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      index(this, "filePath", this.filePath)
-      index(this, "directoryPath", this.directoryPath)
-      index(this, "notNullRoots", this.notNullRoots)
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -115,7 +76,7 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     override fun afterModification() {
@@ -130,12 +91,17 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
       dataSource as VFUEntity2
       if (this.entitySource != dataSource.entitySource) this.entitySource = dataSource.entitySource
       if (this.data != dataSource.data) this.data = dataSource.data
-      if (this.filePath != dataSource?.filePath) this.filePath = dataSource.filePath
+      if (this.filePath != dataSource.filePath) this.filePath = dataSource.filePath
       if (this.directoryPath != dataSource.directoryPath) this.directoryPath = dataSource.directoryPath
       if (this.notNullRoots != dataSource.notNullRoots) this.notNullRoots = dataSource.notNullRoots.toMutableList()
       updateChildToParentReferences(parents)
     }
 
+    override fun index() {
+      index(this, "filePath", this.filePath)
+      index(this, "directoryPath", this.directoryPath)
+      index(this, "notNullRoots", this.notNullRoots)
+    }
 
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
@@ -143,9 +109,7 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var data: String
       get() = getEntityData().data
       set(value) {
@@ -153,7 +117,6 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
         getEntityData(true).data = value
         changedProperty.add("data")
       }
-
     override var filePath: VirtualFileUrl?
       get() = getEntityData().filePath
       set(value) {
@@ -161,9 +124,10 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
         getEntityData(true).filePath = value
         changedProperty.add("filePath")
         val _diff = diff
-        if (_diff != null) index(this, "filePath", value)
+        if (_diff != null) {
+          index(this, "filePath", value)
+        }
       }
-
     override var directoryPath: VirtualFileUrl
       get() = getEntityData().directoryPath
       set(value) {
@@ -171,12 +135,14 @@ internal class VFUEntity2Impl(private val dataSource: VFUEntity2Data) : VFUEntit
         getEntityData(true).directoryPath = value
         changedProperty.add("directoryPath")
         val _diff = diff
-        if (_diff != null) index(this, "directoryPath", value)
+        if (_diff != null) {
+          index(this, "directoryPath", value)
+        }
       }
-
     private val notNullRootsUpdater: (value: List<VirtualFileUrl>) -> Unit = { value ->
-      val _diff = diff
-      if (_diff != null) index(this, "notNullRoots", value)
+      if (diff != null) {
+        index(this, "notNullRoots", value)
+      }
       changedProperty.add("notNullRoots")
     }
     override var notNullRoots: MutableList<VirtualFileUrl>
@@ -207,32 +173,13 @@ internal class VFUEntity2Data : WorkspaceEntityData<VFUEntity2>() {
   var filePath: VirtualFileUrl? = null
   lateinit var directoryPath: VirtualFileUrl
   lateinit var notNullRoots: MutableList<VirtualFileUrl>
-
   internal fun isDataInitialized(): Boolean = ::data.isInitialized
   internal fun isDirectoryPathInitialized(): Boolean = ::directoryPath.isInitialized
   internal fun isNotNullRootsInitialized(): Boolean = ::notNullRoots.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<VFUEntity2> {
-    val modifiable = VFUEntity2Impl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): VFUEntity2 {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = VFUEntity2Impl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): VFUEntity2 = VFUEntity2Impl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<VFUEntity2, *> = VFUEntity2Impl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.VFUEntity2") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.VFUEntity2") as EntityMetadata
   }
 
   override fun clone(): VFUEntity2Data {
@@ -260,9 +207,7 @@ internal class VFUEntity2Data : WorkspaceEntityData<VFUEntity2>() {
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as VFUEntity2Data
-
     if (this.entitySource != other.entitySource) return false
     if (this.data != other.data) return false
     if (this.filePath != other.filePath) return false
@@ -274,9 +219,7 @@ internal class VFUEntity2Data : WorkspaceEntityData<VFUEntity2>() {
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as VFUEntity2Data
-
     if (this.data != other.data) return false
     if (this.filePath != other.filePath) return false
     if (this.directoryPath != other.directoryPath) return false

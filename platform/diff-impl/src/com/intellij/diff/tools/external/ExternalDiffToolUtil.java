@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.diff.tools.external;
 
 import com.intellij.CommonBundle;
@@ -22,8 +22,10 @@ import com.intellij.execution.process.KillableProcessHandler;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.process.ProcessListener;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.execution.process.ProcessOutputTypes;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.diff.DiffBundle;
 import com.intellij.openapi.diff.impl.DiffUsageTriggerCollector;
@@ -98,7 +100,7 @@ public final class ExternalDiffToolUtil {
 
       Document document = FileDocumentManager.getInstance().getCachedDocument(file);
       if (document != null) {
-        FileDocumentManager.getInstance().saveDocument(document);
+        WriteAction.run(() -> FileDocumentManager.getInstance().saveDocument(document));
       }
 
       if (file.isInLocalFileSystem()) {
@@ -125,7 +127,7 @@ public final class ExternalDiffToolUtil {
   private static @NotNull File createTempFile(@Nullable Project project,
                                               @NotNull DocumentContent content,
                                               @NotNull FileNameInfo fileName) throws IOException {
-    FileDocumentManager.getInstance().saveDocument(content.getDocument());
+    WriteAction.run(() -> FileDocumentManager.getInstance().saveDocument(content.getDocument()));
 
     LineSeparator separator = content.getLineSeparator();
     if (separator == null) separator = LineSeparator.getSystemLineSeparator();
@@ -170,7 +172,7 @@ public final class ExternalDiffToolUtil {
 
       Document document = FileDocumentManager.getInstance().getCachedDocument(file);
       if (document != null) {
-        FileDocumentManager.getInstance().saveDocument(document);
+        WriteAction.run(() -> FileDocumentManager.getInstance().saveDocument(document));
       }
 
       if (file.isInLocalFileSystem()) {
@@ -289,8 +291,8 @@ public final class ExternalDiffToolUtil {
     processHandler.addProcessListener(new ProcessListener() {
       @Override
       public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
-        if (outputType == ProcessOutputTypes.STDOUT ||
-            outputType == ProcessOutputTypes.STDERR) {
+        if (ProcessOutputType.isStdout(outputType) ||
+            ProcessOutputType.isStderr(outputType)) {
           outputConsole.appendOutput(outputType, event.getText());
         }
       }
@@ -703,7 +705,7 @@ public final class ExternalDiffToolUtil {
   private static class TestKillableProcessHandler extends KillableProcessHandler {
     private static final BaseOutputReader.Options FULL_LINES_READER_OPTIONS = new BaseOutputReader.Options() {
       @Override
-      public BaseDataReader.SleepingPolicy policy() { return BaseDataReader.SleepingPolicy.NON_BLOCKING; }
+      public BaseDataReader.@NotNull SleepingPolicy policy() { return BaseDataReader.SleepingPolicy.NON_BLOCKING; }
 
       @Override
       public boolean sendIncompleteLines() { return false; }

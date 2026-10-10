@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -10,6 +11,7 @@ import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil
 import com.jetbrains.python.codeInsight.typeHints.PyTypeHintFile
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.documentation.PythonDocumentationProvider
+import com.jetbrains.python.inspections.PyInspectionMessages.CodifiedParam
 import com.jetbrains.python.psi.PyAnnotation
 import com.jetbrains.python.psi.PyAnnotationOwner
 import com.jetbrains.python.psi.PyAssignmentStatement
@@ -31,13 +33,17 @@ import com.jetbrains.python.psi.types.PyTypeParameterType
 import com.jetbrains.python.psi.types.TypeEvalContext
 
 class PyClassVarInspection : PyInspection() {
-
   override fun buildVisitor(
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor = Visitor(holder,
-                                 PyInspectionVisitor.getContext(session))
+  ): PsiElementVisitor {
+    val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
+    return Visitor(holder, context)
+  }
 
   private class Visitor(holder: ProblemsHolder, context: TypeEvalContext) : PyInspectionVisitor(holder, context) {
 
@@ -124,8 +130,8 @@ class PyClassVarInspection : PyInspection() {
             val expectedName = PythonDocumentationProvider.getTypeName(expectedType, myTypeEvalContext)
             val actualName = PythonDocumentationProvider.getTypeName(actualType, myTypeEvalContext)
             registerProblem(node.findAssignedValue(),
-                            PyPsiBundle.message("INSP.type.checker.expected.type.got.type.instead",
-                                                expectedName, actualName))
+                            PyPsiBundle.problemMessage("INSP.type.checker.expected.type.got.type.instead",
+                                                       expectedName, actualName))
           }
         }
       }
@@ -174,12 +180,15 @@ class PyClassVarInspection : PyInspection() {
       for (ancestor in cls.getAncestorClasses(myTypeEvalContext)) {
         val ancestorClassAttribute = ancestor.findClassAttribute(name, false, myTypeEvalContext)
         if (ancestorClassAttribute != null && ancestorClassAttribute.hasExplicitType() && target.hasExplicitType()) {
-          if (ancestorClassAttribute.isClassVar() && !target.isClassVar()) {
-            registerProblem(target, PyPsiBundle.message("INSP.class.var.can.not.override.class.variable", name, ancestor.name))
+          // PEP 591: a final attribute initialized in a class body is a class variable, not an instance variable,
+          // so it must not be reported as overriding a class variable with an instance one. The illegal narrowing
+          // of a writable attribute to a final one is reported separately by PyFinalInspection
+          if (ancestorClassAttribute.isClassVar() && !target.isClassVar() && !target.isFinalClassVariable()) {
+            registerProblem(target, PyPsiBundle.problemMessage("INSP.class.var.can.not.override.class.variable", name, CodifiedParam.ofReference(ancestor)))
             break
           }
           if (!ancestorClassAttribute.isClassVar() && target.isClassVar()) {
-            registerProblem(target, PyPsiBundle.message("INSP.class.var.can.not.override.instance.variable", name, ancestor.name))
+            registerProblem(target, PyPsiBundle.problemMessage("INSP.class.var.can.not.override.instance.variable", name, CodifiedParam.ofReference(ancestor)))
             break
           }
         }
@@ -191,7 +200,7 @@ class PyClassVarInspection : PyInspection() {
       for (ancestor in listOf(cls) + cls.getAncestorClasses(myTypeEvalContext)) {
         val inheritedClassAttribute = ancestor.findClassAttribute(name, false, myTypeEvalContext)
         if (inheritedClassAttribute != null && inheritedClassAttribute.isClassVar()) {
-          registerProblem(target, PyPsiBundle.message("INSP.class.var.can.not.be.assigned.to.instance", name))
+          registerProblem(target, PyPsiBundle.problemMessage("INSP.class.var.can.not.be.assigned.to.instance", name))
           return
         }
       }
@@ -202,6 +211,9 @@ class PyClassVarInspection : PyInspection() {
 
     private fun <T> T.isClassVar(): Boolean where T : PyAnnotationOwner, T : PyTypeCommentOwner =
       PyTypingTypeProvider.isClassVar(this, myTypeEvalContext)
+
+    private fun PyTargetExpression.isFinalClassVariable(): Boolean =
+      hasAssignedValue() && PyTypingTypeProvider.isFinal(this, myTypeEvalContext)
 
     private fun resolvesToClassVar(expression: PyExpression): Boolean {
       return expression is PyReferenceExpression &&

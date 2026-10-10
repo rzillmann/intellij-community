@@ -1,11 +1,13 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
 import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementVisitor
-import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.parentOfType
+import com.intellij.psi.util.parentOfTypes
 import com.jetbrains.python.PyPsiBundle
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.codeInsight.typing.isProtocol
@@ -23,17 +25,17 @@ import com.jetbrains.python.psi.PyStringLiteralExpression
 import com.jetbrains.python.psi.PySubscriptionExpression
 import com.jetbrains.python.psi.PyTargetExpression
 import com.jetbrains.python.psi.PyTupleExpression
-import com.jetbrains.python.psi.impl.PyCallExpressionHelper
+import com.jetbrains.python.psi.PyTypeDeclarationStatement
+import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.types.PyExpectedVarianceJudgment
 import com.jetbrains.python.psi.types.PyInferredVarianceJudgment
 import com.jetbrains.python.psi.types.PyTypeChecker
+import com.jetbrains.python.psi.types.PyTypeParameterType
 import com.jetbrains.python.psi.types.PyTypeVarType
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance.BIVARIANT
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance.CONTRAVARIANT
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance.COVARIANT
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance.INFER_VARIANCE
-import com.jetbrains.python.psi.types.PyTypeVarType.Variance.INVARIANT
+import com.jetbrains.python.psi.types.PyVariance
+import com.jetbrains.python.psi.types.PyVariance.BIVARIANT
+import com.jetbrains.python.psi.types.PyVariance.CONTRAVARIANT
+import com.jetbrains.python.psi.types.PyVariance.COVARIANT
 import com.jetbrains.python.psi.types.TypeEvalContext
 
 
@@ -41,8 +43,11 @@ class PyVarianceInspection : PyInspection() {
 
   override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean, session: LocalInspectionToolSession): PsiElementVisitor {
     val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
     val typeExpressionVisitor = TypeExpressionVisitor(holder, context)
-    return PotentialLocationsVisitor(typeExpressionVisitor, holder, PyInspectionVisitor.getContext(session))
+    return PotentialLocationsVisitor(typeExpressionVisitor, holder, context)
   }
 
   private class PotentialLocationsVisitor(
@@ -55,8 +60,6 @@ class PyVarianceInspection : PyInspection() {
     override fun visitPyAssignmentStatement(node: PyAssignmentStatement) {
       super.visitPyAssignmentStatement(node)
       val typeVarCall = node.assignedValue as? PyCallExpression ?: return
-      val callee = PyCallExpressionHelper.resolveCalleeClass(typeVarCall) ?: return
-      if (PyTypingTypeProvider.TYPE_VAR != callee.qualifiedName) return
       val typeVarType = PyTypingTypeProvider.getType(typeVarCall, context)?.get() as? PyTypeVarType ?: return
       if (typeVarType.constraints.size < 2) return
       if (typeVarType.constraints.size > 7) return // escape hatch wrt. performance
@@ -64,9 +67,8 @@ class PyVarianceInspection : PyInspection() {
       val argList = typeVarCall.argumentList ?: return
       val varianceArg = argList.arguments.firstOrNull { arg -> arg.name == "covariant" || arg.name == "contravariant" } ?: return
       // now check that at least two constraints have a subtype relation
-      for (idx1 in 0 until typeVarType.constraints.size) {
+      for ((idx1, c1) in typeVarType.constraints.withIndex()) {
         for (idx2 in idx1 + 1 until typeVarType.constraints.size) {
-          val c1 = typeVarType.constraints[idx1]
           val c2 = typeVarType.constraints[idx2]
           if (PyTypeChecker.match(c1, c2, context)) return
           if (PyTypeChecker.match(c2, c1, context)) return
@@ -120,40 +122,57 @@ class PyVarianceInspection : PyInspection() {
       node.acceptChildren(this)
     }
 
+    override fun visitPyStringLiteralExpression(node: PyStringLiteralExpression) {
+      val syntheticElement = PyUtil.createExpressionFromFragment(node.stringValue, node) ?: return
+      syntheticElement.acceptChildren(this)
+    }
+
     override fun visitPyReferenceExpression(node: PyReferenceExpression) {
       val type = PyTypingTypeProvider.getType(node, context)?.get() ?: return
       if (type !is PyTypeVarType) return
-      onPyTypeValTypeUsedInAnnotation(holder, node, context)
+      onPyTypeVarTypeUsedInAnnotation(holder, node, context)
     }
   }
 
 
-  private fun onPyTypeValTypeUsedInAnnotation(holder: ProblemsHolder, node: PyReferenceExpression, context: TypeEvalContext) {
+  private fun onPyTypeVarTypeUsedInAnnotation(holder: ProblemsHolder, node: PyReferenceExpression, context: TypeEvalContext) {
+    val typeParameterType = PyInferredVarianceJudgment.findTypeVariable(node, context) ?: return
+    if (isIgnoredLocation(node)) return
+    if (!isOpenTypeParameter(node, typeParameterType)) return
+
     val isInProtocol = node.parentOfType<PyClass>()?.isProtocol(context) ?: false
     val subscriptionExpression = node.parentOfType<PySubscriptionExpression>()
-    val isInProtocolHeader = subscriptionExpression?.parent is PyArgumentList && subscriptionExpression?.parent?.parent is PyClass
+    val isInProtocolHeader = subscriptionExpression?.parent is PyArgumentList && subscriptionExpression.parent?.parent is PyClass
     if (isInProtocol && isInProtocolHeader) {
-      checkProtocol(holder, node, context)
+      checkProtocol(holder, node, typeParameterType, context)
     }
     else {
-      checkClass(holder, node, context)
+      checkClass(holder, node, typeParameterType, context)
     }
   }
 
-  private fun checkProtocol(holder: ProblemsHolder, node: PyReferenceExpression, context: TypeEvalContext) {
-    val containingClass = node.parentOfType<PyClass>() ?: return
-    if (containingClass.hasQuotedTypesInMethodOrFieldDefinitions()) return
-
+  private fun checkProtocol(
+    holder: ProblemsHolder,
+    node: PyReferenceExpression,
+    typeParameterType: PyTypeParameterType,
+    context: TypeEvalContext,
+  ) {
     val varianceExpected = PyInferredVarianceJudgment.getInferredVariance(node, context) ?: return
-    val varianceActual = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(node, context) ?: return
+    val varianceActual = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(typeParameterType, context)
 
     val isInProtocolSubscriptionExpr = isInProtocolSubscriptionExpr(node)
     if (isInProtocolSubscriptionExpr) {
-      val varianceExpected = if (varianceExpected == BIVARIANT) COVARIANT else varianceExpected
       if (varianceExpected != varianceActual) {
-        val msg = PyPsiBundle.message("INSP.variance.checker.protocols.keep.effective.variance",
-                                      varianceExpected.name.lowercase(), varianceActual.name.lowercase())
-        holder.registerProblem(node, msg)
+        if (varianceExpected == BIVARIANT && varianceActual == COVARIANT) {
+          // skip since conformance tests expect BIVARIANT to be COVARIANT
+        }
+        else {
+          val varianceExpected = if (varianceExpected == BIVARIANT) COVARIANT else varianceExpected
+          val physicalNode = PyUtil.getFragmentContext(node) ?: return
+          val msg = PyPsiBundle.message("INSP.variance.checker.protocols.keep.effective.variance",
+                                        varianceExpected.name.lowercase(), varianceActual.name.lowercase())
+          holder.registerProblem(physicalNode, msg)
+        }
       }
     }
     else checkIncompatibleVariance(varianceActual, varianceExpected, holder, node)
@@ -169,67 +188,63 @@ class PyVarianceInspection : PyInspection() {
     return indexTupleExpression === nodeTupleParent
   }
 
-  // FIXME: Remove when PY-87942 is fixed
-  private fun PyClass.hasQuotedTypesInMethodOrFieldDefinitions(): Boolean {
-    return methods.any { it.hasQuotedTypesInDefinition() } || classAttributes.any { it.hasQuotedTypesInDefinition() }
-  }
-
-  private fun PyFunction.hasQuotedTypesInDefinition(): Boolean {
-    if (annotation?.hasQuotedTypes() == true) return true
-    return parameterList.parameters
-      .asSequence()
-      .filterIsInstance<PyNamedParameter>()
-      .any { it.annotation?.hasQuotedTypes() == true }
-  }
-
-  private fun PyTargetExpression.hasQuotedTypesInDefinition(): Boolean {
-    return annotation?.hasQuotedTypes() == true
-  }
-
-  private fun PyAnnotation.hasQuotedTypes(): Boolean {
-    val annotationValue = value ?: return false
-    return annotationValue is PyStringLiteralExpression ||
-           PsiTreeUtil.findChildOfType(annotationValue, PyStringLiteralExpression::class.java) != null
-  }
-
-  private fun checkClass(holder: ProblemsHolder, node: PyReferenceExpression, context: TypeEvalContext) {
-    val varianceExpected = PyExpectedVarianceJudgment.getExpectedVariance(node, context) ?: return
+  private fun checkClass(
+    holder: ProblemsHolder,
+    node: PyReferenceExpression,
+    typeParameterType: PyTypeParameterType,
+    context: TypeEvalContext,
+  ) {
+    val varianceExpected = PyExpectedVarianceJudgment.getExpectedVariance(node, context).toPyVariance() ?: return
     if (varianceExpected == BIVARIANT) return
-    val varianceInferred = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(node, context) ?: return
+    val varianceInferred = PyInferredVarianceJudgment.getDeclaredOrInferredVariance(typeParameterType, context)
 
     checkIncompatibleVariance(varianceInferred, varianceExpected, holder, node)
   }
 
+  private fun isIgnoredLocation(node: PyReferenceExpression): Boolean {
+    val parent = generateSequence(PyUtil.getFragmentContextAwareParent(node)) { PyUtil.getFragmentContextAwareParent(it) }
+      .firstOrNull { it is PyFunction || it is PyClass || it is PyTypeDeclarationStatement || it is PyAssignmentStatement }
+
+    when (parent) {
+      is PyFunction -> if (PyInferredVarianceJudgment.functionDoesNotAffectVarianceInference(parent)) return true
+      is PyTypeDeclarationStatement -> {
+        val tgtExpr = parent.target
+        if (tgtExpr is PyTargetExpression && PyInferredVarianceJudgment.attributeDoesNotAffectVarianceInference(tgtExpr)) return true
+      }
+      is PyAssignmentStatement -> {
+        for (tgtExpr in parent.targets) {
+          if (tgtExpr is PyTargetExpression && PyInferredVarianceJudgment.attributeDoesNotAffectVarianceInference(tgtExpr)) return true
+        }
+      }
+    }
+    return false
+  }
+
+  private fun isOpenTypeParameter(node: PyReferenceExpression, typeParameterType: PyTypeParameterType): Boolean {
+    val scopeOwner = typeParameterType.scopeOwner
+    if (scopeOwner !is PyClass) return false // type parameter is invariant
+    val containingOwnersCount = generateSequence<PsiElement>(node) { PyUtil.getFragmentContextAwareParent(it) }
+      .takeWhile { it != scopeOwner }
+    val containingClassesCount = containingOwnersCount.count { it is PyClass }
+    val containingFunctionsCount = containingOwnersCount.count { it is PyFunction }
+    if (containingClassesCount > 0 || containingFunctionsCount > 1) {
+      // type parameter is captured already
+      return false
+    }
+    return true
+  }
+
   private fun checkIncompatibleVariance(
-    varianceInferred: Variance,
-    varianceExpected: Variance,
+    varianceInferred: PyVariance,
+    varianceExpected: PyVariance,
     holder: ProblemsHolder,
     node: PyReferenceExpression,
   ) {
-    if (isCompatibleWith(varianceInferred, varianceExpected)) return
+    if (varianceExpected.isCompatibleWithActual(varianceInferred)) return
 
+    val physicalNode = PyUtil.getFragmentContext(node) ?: return
     val msg = PyPsiBundle.message("INSP.variance.checker.incompatible",
                                   varianceExpected.name.lowercase(), varianceInferred.name.lowercase())
-    holder.registerProblem(node, msg)
-  }
-
-  /**
-   * Returns true iff declared/actual variance is compatible with the required/expected variance.
-   *
-   * Compatibility rules (typical for variance checking):
-   * - INFER_VARIANCE is treated as "unknown / don't care" and is compatible with anything.
-   * - INVARIANT can be used in both co- and contravariant positions (but not vice versa).
-   * - COVARIANT is only compatible with a covariant position.
-   * - CONTRAVARIANT is only compatible with a contravariant position.
-   */
-  fun isCompatibleWith(actual: Variance, expected: Variance): Boolean {
-    if (actual == INFER_VARIANCE || expected == INFER_VARIANCE) return true
-
-    return when (expected) {
-      COVARIANT -> actual == COVARIANT || actual == INVARIANT
-      CONTRAVARIANT -> actual == CONTRAVARIANT || actual == INVARIANT
-      INVARIANT -> actual == INVARIANT
-      BIVARIANT -> true
-    }
+    holder.registerProblem(physicalNode, msg)
   }
 }

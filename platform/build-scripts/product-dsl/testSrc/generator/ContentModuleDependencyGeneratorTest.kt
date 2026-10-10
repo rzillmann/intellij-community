@@ -1,9 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.intellij.build.productLayout.generator
 
+import com.intellij.platform.buildScripts.concurrency.SharedTaskOwner
 import com.intellij.platform.pluginGraph.ContentModuleName
 import com.intellij.platform.pluginGraph.PluginId
+import com.intellij.platform.pluginGraph.PluginModuleId
 import com.intellij.platform.pluginGraph.TargetName
+import com.intellij.platform.pluginGraph.contentName
 import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -15,9 +18,9 @@ import org.jetbrains.intellij.build.productLayout.dependency.generateDependencie
 import org.jetbrains.intellij.build.productLayout.dependency.pluginGraph
 import org.jetbrains.intellij.build.productLayout.dependency.pluginTestSetup
 import org.jetbrains.intellij.build.productLayout.dependency.testGenerationModel
+import org.jetbrains.intellij.build.productLayout.deps.ContentModuleDependencyPlan
 import org.jetbrains.intellij.build.productLayout.graph.PluginGraphBuilder
 import org.jetbrains.intellij.build.productLayout.moduleSet
-import org.jetbrains.intellij.build.productLayout.moduleSetPluginModuleName
 import org.jetbrains.intellij.build.productLayout.pipeline.ComputeContextImpl
 import org.jetbrains.intellij.build.productLayout.pipeline.Slots
 import org.jetbrains.intellij.build.productLayout.stats.SuppressionType
@@ -35,10 +38,10 @@ import java.nio.file.Path
 @ExtendWith(TestFailureLogger::class)
 class ContentModuleDependencyGeneratorTest {
   /**
-   * Tests for test module dependency handling.
+   * Tests for test-only module dependency handling.
    *
-   * Test modules (content modules ending with `._test`) are test descriptors declared in module sets.
-   * They need their TEST scope JPS dependencies included in XML because they run in test context.
+   * A test-only module keeps its descriptor in a test resource root. It runs in a test context, so its TEST scope
+   * JPS dependencies are included in the written XML.
    *
    * Bug fix: Previously, generator used `withTests=false` for all modules, causing TEST scope deps
    * to be invisible and removed from test module XML files.
@@ -48,7 +51,7 @@ class ContentModuleDependencyGeneratorTest {
     @Test
     fun `test module includes TEST scope JPS dependencies in XML`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
-        // Setup: A test module (ending with ._test) with a TEST scope JPS dependency
+        // Setup: A test-only module (descriptor in a test resource root) with a TEST scope JPS dependency
         val setup = pluginTestSetup(tempDir) {
           // The dependency module (like a test library)
           contentModule("intellij.libraries.junit5.pioneer") {
@@ -56,7 +59,8 @@ class ContentModuleDependencyGeneratorTest {
           }
 
           // The test module with TEST scope dependency
-          contentModule("intellij.platform.testFramework._test") {
+          contentModule("intellij.platform.testFramework.tests") {
+            descriptorInTestResources = true
             descriptor = """
             <idea-plugin>
               <dependencies>
@@ -70,7 +74,7 @@ class ContentModuleDependencyGeneratorTest {
 
           // Plugin containing the test module
           plugin("intellij.platform.testFramework.plugin") {
-            content("intellij.platform.testFramework._test")
+            content("intellij.platform.testFramework.tests")
           }
         }
 
@@ -79,7 +83,7 @@ class ContentModuleDependencyGeneratorTest {
 
         // Verify: TEST scope dep is preserved in the test module's XML
         val diffs = setup.strategy.getDiffs()
-        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.platform.testFramework._test.xml") }
+        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.platform.testFramework.tests.xml") }
 
         // If there's no diff, the XML was unchanged (TEST dep was preserved)
         // If there IS a diff, verify it still contains the TEST scope dependency
@@ -103,7 +107,8 @@ class ContentModuleDependencyGeneratorTest {
           }
 
           // Test module with TEST scope JPS dependency and existing XML dependency
-          contentModule("intellij.feature._test") {
+          contentModule("intellij.feature.tests") {
+            descriptorInTestResources = true
             descriptor = """
             <idea-plugin>
               <dependencies>
@@ -115,7 +120,7 @@ class ContentModuleDependencyGeneratorTest {
           }
 
           plugin("intellij.feature.plugin") {
-            content("intellij.feature._test")
+            content("intellij.feature.tests")
           }
         }
 
@@ -123,7 +128,7 @@ class ContentModuleDependencyGeneratorTest {
 
         // Verify: No diff means dependency was preserved, or diff still contains the dep
         val diffs = setup.strategy.getDiffs()
-        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.feature._test.xml") }
+        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.feature.tests.xml") }
 
         if (testModuleDiff != null) {
           assertThat(testModuleDiff.expectedContent)
@@ -143,7 +148,7 @@ class ContentModuleDependencyGeneratorTest {
             descriptor = """<idea-plugin package="test.only"/>"""
           }
 
-          // Regular module (NOT ending with ._test) with TEST scope dependency
+          // Regular module (descriptor in a production resource root) with TEST scope dependency
           contentModule("intellij.regular.module") {
             descriptor = """<idea-plugin package="regular"/>"""
             // TEST scope - should NOT be included for regular modules
@@ -182,7 +187,8 @@ class ContentModuleDependencyGeneratorTest {
             descriptor = """<idea-plugin package="test.dep"/>"""
           }
 
-          contentModule("intellij.mixed._test") {
+          contentModule("intellij.mixed.tests") {
+            descriptorInTestResources = true
             descriptor = """
             <idea-plugin>
               <dependencies>
@@ -196,7 +202,7 @@ class ContentModuleDependencyGeneratorTest {
           }
 
           plugin("intellij.mixed.plugin") {
-            content("intellij.mixed._test")
+            content("intellij.mixed.tests")
           }
         }
 
@@ -204,7 +210,7 @@ class ContentModuleDependencyGeneratorTest {
 
         // Verify: Test module should have BOTH dependencies
         val diffs = setup.strategy.getDiffs()
-        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.mixed._test.xml") }
+        val testModuleDiff = diffs.find { it.path.toString().contains("intellij.mixed.tests.xml") }
 
         if (testModuleDiff != null) {
           assertThat(testModuleDiff.expectedContent)
@@ -220,28 +226,35 @@ class ContentModuleDependencyGeneratorTest {
 
   @Nested
   inner class TestPluginContentModuleTest {
+    private val owner = SharedTaskOwner("TestPluginContentModuleTest")
+
+    @org.junit.jupiter.api.AfterEach
+    fun closeSharedTasks() {
+      owner.close()
+    }
+
     @Test
     fun `test plugin content modules are processed`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.libraries.junit5.vintage") {
+          contentModule("intellij.libraries.junit6.vintage") {
             descriptor = """<idea-plugin package="org.junit.vintage"/>"""
           }
           contentModule("intellij.tools.testsBootstrap") {
             descriptor = """<idea-plugin package="com.intellij.tests.bootstrap"/>"""
-            jpsDependency("intellij.libraries.junit5.vintage", JpsJavaDependencyScope.COMPILE)
+            jpsDependency("intellij.libraries.junit6.vintage", JpsJavaDependencyScope.COMPILE)
           }
           plugin("intellij.test.plugin") {
             isTestPlugin = true
             content("intellij.tools.testsBootstrap")
-            content("intellij.libraries.junit5.vintage")
+            content("intellij.libraries.junit6.vintage")
           }
         }
 
         val model = testGenerationModel(
           pluginGraph = setup.pluginGraph,
           outputProvider = setup.jps.outputProvider,
-          fileUpdater = setup.strategy,
+          fileUpdater = setup.strategy, owner = owner,
         )
 
         val ctx = ComputeContextImpl(model)
@@ -261,12 +274,12 @@ class ContentModuleDependencyGeneratorTest {
           .describedAs("Test plugin content module should be processed by dependency planner")
           .isNotNull()
         assertThat(testBootstrapDiff!!.expectedContent)
-          .contains("<module name=\"intellij.libraries.junit5.vintage\"/>")
+          .contains("<module name=\"intellij.libraries.junit6.vintage\"/>")
       }
     }
 
     @Test
-    fun `test plugin only module includes TEST scope dependencies in written deps`(@TempDir tempDir: Path) {
+    fun `test plugin only production descriptor keeps TEST scope dependencies out of written deps`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
           contentModule("intellij.test.only.lib") {
@@ -297,7 +310,7 @@ class ContentModuleDependencyGeneratorTest {
         val model = testGenerationModel(
           pluginGraph = graph,
           outputProvider = setup.jps.outputProvider,
-          fileUpdater = setup.strategy,
+          fileUpdater = setup.strategy, owner = owner,
         )
 
         val ctx = ComputeContextImpl(model)
@@ -306,23 +319,376 @@ class ContentModuleDependencyGeneratorTest {
         val planCtx = ctx.forNode(ContentModuleDependencyPlanner.id)
         ContentModuleDependencyPlanner.execute(planCtx)
         ctx.finalizeNodeErrors(ContentModuleDependencyPlanner.id)
+        val plan = ctx.get(Slots.CONTENT_MODULE_PLAN).plans.single { it.contentModuleName == ContentModuleName("intellij.test.only.consumer") }
 
         val writeCtx = ctx.forNode(ContentModuleXmlWriter.id)
         ContentModuleXmlWriter.execute(writeCtx)
         ctx.finalizeNodeErrors(ContentModuleXmlWriter.id)
 
+        assertThat(plan.moduleDependencies)
+          .describedAs("Production descriptor XML should not include TEST scope dependencies")
+          .doesNotContain(ContentModuleName("intellij.test.only.lib"))
+        assertThat(plan.testDependencies)
+          .describedAs("TEST scope dependency should still be available for test-aware validation")
+          .contains(ContentModuleName("intellij.test.only.lib"))
         val diffs = setup.strategy.getDiffs()
         val consumerDiff = diffs.find { it.path.toString().contains("intellij.test.only.consumer.xml") }
         assertThat(consumerDiff)
-          .describedAs("Module used only from test plugin should include TEST scope dependency")
-          .isNotNull()
-        assertThat(consumerDiff!!.expectedContent)
-          .contains("<module name=\"intellij.test.only.lib\"/>")
+          .describedAs("Production descriptor should stay unchanged when it only has TEST scope JPS dependencies")
+          .isNull()
       }
     }
 
     @Test
-    fun `test plugin only module bypasses library filter for written and test deps`(@TempDir tempDir: Path) {
+    fun `production content module with test-support-like name keeps TEST scope dependency out of written deps`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val busModule = ContentModuleName("intellij.tools.ide.starter.bus")
+        val junit5 = ContentModuleName("intellij.libraries.junit6")
+        val setup = pluginTestSetup(tempDir) {
+          contentModule(junit5.value) {
+            descriptor = """<idea-plugin package="junit5"/>"""
+          }
+
+          contentModule(busModule.value) {
+            descriptor = """<idea-plugin package="starter.bus"/>"""
+            jpsDependency(junit5.value, JpsJavaDependencyScope.TEST)
+          }
+
+          plugin("intellij.performanceTesting") {
+            content(busModule.value)
+          }
+        }
+
+        val graph = pluginGraph {
+          moduleWithScopedDeps(junit5.value)
+          moduleWithScopedDeps(busModule.value, junit5.value to "TEST")
+          plugin("intellij.performanceTesting") {
+            content(busModule.value, loading = ModuleLoadingRuleValue.EMBEDDED)
+          }
+        }
+
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
+        val generation = planContentModuleDependenciesWithBothSets(
+          contentModuleName = busModule,
+          descriptorCache = descriptorCache,
+          outputProvider = setup.jps.outputProvider,
+          pluginGraph = graph,
+          suppressionConfig = SuppressionConfig(),
+          updateSuppressions = false,
+        )
+        val plan = generation.plan
+        assertThat(plan).isNotNull()
+
+        assertThat(plan!!.moduleDependencies)
+          .describedAs("Production plugin content must not write TEST scope dependencies based on module naming")
+          .doesNotContain(junit5)
+        assertThat(plan.testDependencies)
+          .describedAs("TEST scope dependency remains available for test-aware validation")
+          .contains(junit5)
+      }
+    }
+
+    @Test
+    fun `tests descriptor in test resources root gets TEST scope JPS deps`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        // a name that does not match any test-support pattern, so only the descriptor location can enable test scope
+        val testsModule = ContentModuleName("intellij.clion.profiling.tests")
+        val existingDep = ContentModuleName("intellij.platform.core")
+        val testOnlyDep = ContentModuleName("intellij.libraries.assertj.core")
+        val staleDep = ContentModuleName("intellij.platform.ide.progress")
+        val setup = pluginTestSetup(tempDir) {
+          contentModule(existingDep.value) {
+            descriptor = """<idea-plugin package="platform.core"/>"""
+          }
+          contentModule(testOnlyDep.value) {
+            descriptor = """<idea-plugin package="assertj"/>"""
+          }
+          contentModule(staleDep.value) {
+            descriptor = """<idea-plugin package="platform.ide.progress"/>"""
+          }
+
+          contentModule(testsModule.value) {
+            descriptorInTestResources = true
+            descriptor = """
+              <idea-plugin>
+                <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+                <dependencies>
+                  <module name="${existingDep.value}"/>
+                  <module name="${staleDep.value}"/>
+                </dependencies>
+                <!-- endregion -->
+              </idea-plugin>
+            """.trimIndent()
+            jpsDependency(existingDep.value, JpsJavaDependencyScope.COMPILE)
+            jpsDependency(testOnlyDep.value, JpsJavaDependencyScope.TEST)
+          }
+        }
+
+        val graph = pluginGraph {
+          moduleWithScopedDeps(existingDep.value)
+          moduleWithScopedDeps(testOnlyDep.value)
+          moduleWithScopedDeps(staleDep.value)
+          moduleWithScopedDeps(testsModule.value, existingDep.value to "COMPILE", testOnlyDep.value to "TEST")
+        }
+
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
+        val generation = planContentModuleDependenciesWithBothSets(
+          contentModuleName = testsModule,
+          descriptorCache = descriptorCache,
+          outputProvider = setup.jps.outputProvider,
+          pluginGraph = graph,
+          suppressionConfig = SuppressionConfig(),
+          updateSuppressions = false,
+        )
+        val plan = generation.plan
+        assertThat(plan).isNotNull()
+
+        assertThat(plan!!.moduleDependencies)
+          .describedAs("descriptor under a test resource root is regenerated from JPS including TEST scope (IJPL-248736)")
+          .containsExactlyInAnyOrder(existingDep, testOnlyDep)
+        assertThat(plan.testDependencies)
+          .containsExactlyInAnyOrder(existingDep, testOnlyDep)
+        assertThat(plan.moduleDependencies)
+          .describedAs("an XML dep that is no longer a JPS dep is removed instead of being preserved")
+          .doesNotContain(staleDep)
+        assertThat(plan.suppressedModules).isEmpty()
+      }
+    }
+
+    @Test
+    fun `tests descriptor does not add new plugin dependency on plugin main module`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val scopes = listOf(
+          JpsJavaDependencyScope.TEST to "TEST",
+          JpsJavaDependencyScope.PROVIDED to "PROVIDED",
+          JpsJavaDependencyScope.COMPILE to "COMPILE",
+          JpsJavaDependencyScope.RUNTIME to "RUNTIME",
+        )
+        for ((jpsScope, graphScope) in scopes) {
+          val plan = planTestsDescriptorWithPluginDep(
+            tempDir = tempDir,
+            jpsScope = jpsScope,
+            graphScope = graphScope,
+          )
+
+          assertThat(plan.moduleDependencies)
+            .describedAs("TEST scope module deps are still written for $graphScope plugin dependencies")
+            .contains(ContentModuleName("intellij.libraries.assertj.core"))
+          assertThat(plan.pluginDependencies)
+            .describedAs("a test-scope descriptor must not introduce a $graphScope plugin gate")
+            .isEmpty()
+          assertThat(plan.writtenPluginDependencies).isEmpty()
+          assertThat(plan.requiredPluginDependencies).isEmpty()
+          assertThat(plan.suppressedPlugins).isEmpty()
+        }
+      }
+    }
+
+    @Test
+    fun `tests descriptor keeps plugin dependency already present in XML`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val plan = planTestsDescriptorWithPluginDep(
+          tempDir = tempDir,
+          jpsScope = JpsJavaDependencyScope.TEST,
+          graphScope = "TEST",
+          existingPluginDepInXml = true,
+        )
+
+        assertThat(plan.pluginDependencies)
+          .describedAs("an already declared plugin dep is kept - only adding a new one is forbidden")
+          .containsExactly(PluginId("dep.plugin"))
+        assertThat(plan.writtenPluginDependencies).containsExactly(PluginId("dep.plugin"))
+        assertThat(plan.requiredPluginDependencies).containsExactly(PluginId("dep.plugin"))
+      }
+    }
+
+    @Test
+    fun `tests descriptor omitted plugin dependency is not captured in updateSuppressions`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val plan = planTestsDescriptorWithPluginDep(
+          tempDir = tempDir,
+          jpsScope = JpsJavaDependencyScope.TEST,
+          graphScope = "TEST",
+          updateSuppressions = true,
+        )
+
+        assertThat(plan.requiredPluginDependencies).isEmpty()
+        assertThat(plan.suppressedPlugins)
+          .describedAs("nothing has to be suppressed - the dep is omitted by policy, not by configuration")
+          .isEmpty()
+        assertThat(plan.suppressionUsages)
+          .noneMatch { it.type == SuppressionType.PLUGIN_DEP && it.suppressedDep == "dep.plugin" }
+      }
+    }
+
+    @Test
+    fun `production descriptor still writes plugin dependency for COMPILE scope dep`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val setup = pluginTestSetup(tempDir) {
+          contentModule("dep.plugin") {
+            descriptor = """<idea-plugin package="dep.plugin"/>"""
+          }
+          contentModule("owner.content") {
+            descriptor = """<idea-plugin package="owner.content"/>"""
+            jpsDependency("dep.plugin", JpsJavaDependencyScope.COMPILE)
+          }
+          plugin("owner.plugin") {
+            content("owner.content")
+          }
+          plugin("dep.plugin")
+        }
+
+        val graph = pluginGraph {
+          moduleWithScopedDeps("owner.content", "dep.plugin" to "COMPILE")
+          plugin("owner.plugin") {
+            pluginId("owner.plugin")
+            content("owner.content")
+          }
+          plugin("dep.plugin") {
+            pluginId("dep.plugin")
+          }
+          linkPluginMainTarget("dep.plugin")
+        }
+
+        val generation = planContentModuleDependenciesWithBothSets(
+          contentModuleName = ContentModuleName("owner.content"),
+          descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner),
+          outputProvider = setup.jps.outputProvider,
+          pluginGraph = graph,
+          suppressionConfig = SuppressionConfig(),
+          updateSuppressions = false,
+        )
+        val plan = generation.plan
+        assertThat(plan).isNotNull()
+
+        assertThat(plan!!.pluginDependencies)
+          .describedAs("production descriptors keep writing plugin deps inferred from JPS")
+          .containsExactly(PluginId("dep.plugin"))
+        assertThat(plan.requiredPluginDependencies).containsExactly(PluginId("dep.plugin"))
+      }
+    }
+
+    /**
+     * Plans deps for a descriptor located in a test resource root (so test scope is included) that has a JPS dependency
+     * on the main module of another plugin (`dep.plugin`) with [jpsScope] / [graphScope].
+     */
+    private fun planTestsDescriptorWithPluginDep(
+      tempDir: Path,
+      jpsScope: JpsJavaDependencyScope,
+      graphScope: String,
+      existingPluginDepInXml: Boolean = false,
+      updateSuppressions: Boolean = false,
+    ): ContentModuleDependencyPlan {
+      val testsModule = ContentModuleName("intellij.clion.profiling.tests")
+      val prodDep = ContentModuleName("intellij.platform.core")
+      val testOnlyDep = ContentModuleName("intellij.libraries.assertj.core")
+      val setup = pluginTestSetup(tempDir) {
+        contentModule(prodDep.value) {
+          descriptor = """<idea-plugin package="platform.core"/>"""
+        }
+        contentModule(testOnlyDep.value) {
+          descriptor = """<idea-plugin package="assertj"/>"""
+        }
+        contentModule("dep.plugin") {
+          descriptor = """<idea-plugin package="dep.plugin"/>"""
+        }
+
+        contentModule(testsModule.value) {
+          descriptorInTestResources = true
+          descriptor = """
+            <idea-plugin>
+              <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+              <dependencies>
+                <module name="${prodDep.value}"/>${if (existingPluginDepInXml) "\n    <plugin id=\"dep.plugin\"/>" else ""}
+              </dependencies>
+              <!-- endregion -->
+            </idea-plugin>
+          """.trimIndent()
+          jpsDependency(prodDep.value, JpsJavaDependencyScope.COMPILE)
+          jpsDependency(testOnlyDep.value, JpsJavaDependencyScope.TEST)
+          jpsDependency("dep.plugin", jpsScope)
+        }
+        plugin("dep.plugin")
+      }
+
+      val graph = pluginGraph {
+        moduleWithScopedDeps(prodDep.value)
+        moduleWithScopedDeps(testOnlyDep.value)
+        moduleWithScopedDeps(
+          testsModule.value,
+          prodDep.value to "COMPILE",
+          testOnlyDep.value to "TEST",
+          "dep.plugin" to graphScope,
+        )
+        plugin("dep.plugin") {
+          pluginId("dep.plugin")
+        }
+        linkPluginMainTarget("dep.plugin")
+      }
+
+      val generation = planContentModuleDependenciesWithBothSets(
+        contentModuleName = testsModule,
+        descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner),
+        outputProvider = setup.jps.outputProvider,
+        pluginGraph = graph,
+        suppressionConfig = SuppressionConfig(),
+        updateSuppressions = updateSuppressions,
+      )
+      val plan = generation.plan
+      assertThat(plan).isNotNull()
+      return plan!!
+    }
+
+    @Test
+    fun `tests named module with production descriptor keeps TEST scope deps out`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val testsModule = ContentModuleName("intellij.clion.profiling.tests")
+        val prodDep = ContentModuleName("intellij.platform.core")
+        val testOnlyDep = ContentModuleName("intellij.libraries.assertj.core")
+        val setup = pluginTestSetup(tempDir) {
+          contentModule(prodDep.value) {
+            descriptor = """<idea-plugin package="platform.core"/>"""
+          }
+          contentModule(testOnlyDep.value) {
+            descriptor = """<idea-plugin package="assertj"/>"""
+          }
+
+          // same `.tests` name, but the descriptor lives in a production resource root
+          contentModule(testsModule.value) {
+            descriptor = """<idea-plugin package="clion.profiling.tests"/>"""
+            jpsDependency(prodDep.value, JpsJavaDependencyScope.COMPILE)
+            jpsDependency(testOnlyDep.value, JpsJavaDependencyScope.TEST)
+          }
+        }
+
+        val graph = pluginGraph {
+          moduleWithScopedDeps(prodDep.value)
+          moduleWithScopedDeps(testOnlyDep.value)
+          moduleWithScopedDeps(testsModule.value, prodDep.value to "COMPILE", testOnlyDep.value to "TEST")
+        }
+
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
+        val generation = planContentModuleDependenciesWithBothSets(
+          contentModuleName = testsModule,
+          descriptorCache = descriptorCache,
+          outputProvider = setup.jps.outputProvider,
+          pluginGraph = graph,
+          suppressionConfig = SuppressionConfig(),
+          updateSuppressions = false,
+        )
+        val plan = generation.plan
+        assertThat(plan).isNotNull()
+
+        assertThat(plan!!.moduleDependencies)
+          .describedAs("test scope inclusion follows descriptor location, not the `.tests` name suffix")
+          .containsExactly(prodDep)
+        assertThat(plan.testDependencies)
+          .containsExactlyInAnyOrder(prodDep, testOnlyDep)
+      }
+    }
+
+    @Test
+    fun `test plugin only production descriptor keeps filtered library out of written deps`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
           contentModule("intellij.libraries.assertj.core") {
@@ -350,24 +716,23 @@ class ContentModuleDependencyGeneratorTest {
           }
         }
 
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("intellij.test.only.consumer"),
           descriptorCache = descriptorCache,
+          outputProvider = setup.jps.outputProvider,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = SuppressionConfig(),
           updateSuppressions = false,
-          libraryModuleFilter = { libraryModuleName -> !libraryModuleName.contains(".assertj.") },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
 
         assertThat(plan!!.moduleDependencies)
-          .describedAs("Test-only module should keep filtered library in written deps")
-          .contains(ContentModuleName("intellij.libraries.assertj.core"))
+          .describedAs("Production descriptor should not write TEST scope library deps")
+          .doesNotContain(ContentModuleName("intellij.libraries.assertj.core"))
         assertThat(plan.testDependencies)
-          .describedAs("Test-only module should keep filtered library in test deps")
+          .describedAs("TEST scope library dep should still be available for test-aware validation")
           .contains(ContentModuleName("intellij.libraries.assertj.core"))
       }
     }
@@ -413,167 +778,76 @@ class ContentModuleDependencyGeneratorTest {
     }
 
     @Test
-    fun `module shared with production source still applies library filter`(@TempDir tempDir: Path) {
+    fun `production module updateSuppressions removes existing TEST scope dependency`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
+        val testFramework = ContentModuleName("intellij.platform.testFramework")
+        val consumer = ContentModuleName("intellij.shared.consumer")
         val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.libraries.assertj.core") {
-            descriptor = """<idea-plugin package="assertj"/>"""
+          contentModule(testFramework.value) {
+            descriptor = """<idea-plugin package="test.framework"/>"""
           }
 
-          contentModule("intellij.shared.consumer") {
-            descriptor = """<idea-plugin package="shared.consumer"/>"""
-            jpsDependency("intellij.libraries.assertj.core", JpsJavaDependencyScope.TEST)
+          contentModule(consumer.value) {
+            descriptor = """
+              <idea-plugin package="shared.consumer">
+                <dependencies>
+                  <module name="${testFramework.value}"/>
+                </dependencies>
+              </idea-plugin>
+            """.trimIndent()
+            jpsDependency(testFramework.value, JpsJavaDependencyScope.TEST)
           }
 
           plugin("intellij.production.plugin") {
-            content("intellij.shared.consumer")
-          }
-
-          plugin("intellij.test.plugin") {
-            isTestPlugin = true
-            content("intellij.shared.consumer")
-            content("intellij.libraries.assertj.core")
+            content(consumer.value)
           }
         }
 
-        val graph = pluginGraph {
-          moduleWithScopedDeps("intellij.libraries.assertj.core")
-          moduleWithScopedDeps("intellij.shared.consumer", "intellij.libraries.assertj.core" to "TEST")
-          plugin("intellij.production.plugin") {
-            content("intellij.shared.consumer")
-          }
-          testPlugin("intellij.test.plugin") {
-            testContent("intellij.shared.consumer")
-            testContent("intellij.libraries.assertj.core")
-          }
-        }
-
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
-          contentModuleName = ContentModuleName("intellij.shared.consumer"),
+          contentModuleName = consumer,
           descriptorCache = descriptorCache,
-          pluginGraph = graph,
-          isTestDescriptor = false,
+          outputProvider = setup.jps.outputProvider,
+          pluginGraph = setup.pluginGraph,
           suppressionConfig = SuppressionConfig(),
-          updateSuppressions = false,
-          libraryModuleFilter = { libraryModuleName -> !libraryModuleName.contains(".assertj.") },
+          updateSuppressions = true,
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
 
         assertThat(plan!!.moduleDependencies)
-          .describedAs("Shared module should keep production library filtering in written deps")
-          .doesNotContain(ContentModuleName("intellij.libraries.assertj.core"))
+          .describedAs("Production XML should not contain TEST scope dependencies")
+          .doesNotContain(testFramework)
         assertThat(plan.testDependencies)
-          .describedAs("Shared module should keep production library filtering in test deps")
-          .doesNotContain(ContentModuleName("intellij.libraries.assertj.core"))
+          .describedAs("TEST scope dependency should still be available for test-aware validation")
+          .contains(testFramework)
+        assertThat(plan.suppressedModules)
+          .describedAs("Stale TEST scope XML dependency should be removed, not preserved via suppression")
+          .doesNotContain(testFramework)
+        assertThat(plan.suppressionUsages)
+          .noneMatch {
+            it.type == SuppressionType.MODULE_DEP &&
+            it.sourceModule == consumer &&
+            it.suppressedDep == testFramework.value
+          }
       }
     }
   }
 
   @Nested
-  inner class ModuleSetPluginExtensionPointQualificationTest {
-    @Test
-    fun `qualifyModuleSetExtensionPoints rewrites name attribute without reformatting`() {
-      val original = """
-        <idea-plugin>
-          <extensionPoints>
-            <extensionPoint name="frontendChangesViewContentProvider"
-                            interface="com.intellij.platform.vcs.impl.frontend.changes.FrontendChangesViewContentProvider"
-                            dynamic="true"/>
-          </extensionPoints>
-        </idea-plugin>
-      """.trimIndent()
+  inner class ExtensionPointNameRewritingTest {
+    private val owner = SharedTaskOwner("ExtensionPointNameRewritingTest")
 
-      val expected = """
-        <idea-plugin>
-          <extensionPoints>
-            <extensionPoint qualifiedName="com.intellij.frontendChangesViewContentProvider"
-                            interface="com.intellij.platform.vcs.impl.frontend.changes.FrontendChangesViewContentProvider"
-                            dynamic="true"/>
-          </extensionPoints>
-        </idea-plugin>
-      """.trimIndent()
-
-      assertThat(qualifyModuleSetExtensionPoints(original)).isEqualTo(expected)
+    @org.junit.jupiter.api.AfterEach
+    fun closeSharedTasks() {
+      owner.close()
     }
 
     @Test
-    fun `qualifyModuleSetExtensionPoints leaves existing qualified names intact`() {
-      val original = """
-        <idea-plugin>
-          <extensionPoints>
-            <extensionPoint qualifiedName="com.intellij.frontendChangesViewContentProvider"
-                            interface="com.intellij.platform.vcs.impl.frontend.changes.FrontendChangesViewContentProvider"
-                            dynamic="true"/>
-          </extensionPoints>
-        </idea-plugin>
-      """.trimIndent()
-
-      assertThat(qualifyModuleSetExtensionPoints(original)).isEqualTo(original)
-    }
-
-    @Test
-    fun `wrapper plugin source rewrites extension point names in descriptor`(@TempDir tempDir: Path) {
+    fun `plugin source does not rewrite extension point names in shared descriptor`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
-        val moduleName = ContentModuleName("intellij.platform.recentFiles.frontend")
-        val setup = pluginTestSetup(tempDir) {
-          contentModule(moduleName.value) {
-            descriptor = """
-            <idea-plugin>
-              <extensionPoints>
-                <extensionPoint name="recentFiles.navigator"
-                                interface="com.intellij.platform.recentFiles.frontend.RecentFilesNavigator"
-                                dynamic="true"/>
-              </extensionPoints>
-            </idea-plugin>
-          """.trimIndent()
-          }
-        }
-
-        val builder = PluginGraphBuilder()
-        builder.addModuleSetContent(moduleSet("recentFiles") {
-          module(moduleName.value)
-        })
-        val wrapperPluginName = moduleSetPluginModuleName("recentFiles")
-        builder.addPlugin(name = wrapperPluginName, isTest = false, isModuleSetWrapper = true)
-        builder.linkPluginContent(wrapperPluginName, moduleName, ModuleLoadingRuleValue.OPTIONAL, isTest = false)
-        val model = testGenerationModel(
-          pluginGraph = builder.build(),
-          outputProvider = setup.jps.outputProvider,
-          fileUpdater = setup.strategy,
-        )
-
-        val ctx = ComputeContextImpl(model)
-        ctx.initSlot(Slots.CONTENT_MODULE_PLAN)
-        ctx.initSlot(Slots.CONTENT_MODULE)
-        val planCtx = ctx.forNode(ContentModuleDependencyPlanner.id)
-        ContentModuleDependencyPlanner.execute(planCtx)
-        ctx.finalizeNodeErrors(ContentModuleDependencyPlanner.id)
-
-        val writeCtx = ctx.forNode(ContentModuleXmlWriter.id)
-        ContentModuleXmlWriter.execute(writeCtx)
-        ctx.finalizeNodeErrors(ContentModuleXmlWriter.id)
-
-        val diff = setup.strategy.getDiffs().single()
-        assertThat(diff.expectedContent).isEqualTo(
-          """
-          <idea-plugin>
-            <extensionPoints>
-              <extensionPoint qualifiedName="com.intellij.recentFiles.navigator"
-                              interface="com.intellij.platform.recentFiles.frontend.RecentFilesNavigator"
-                              dynamic="true"/>
-            </extensionPoints>
-          </idea-plugin>
-          """.trimIndent()
-        )
-      }
-    }
-
-    @Test
-    fun `regular plugin source does not rewrite extension point names in shared descriptor`(@TempDir tempDir: Path) {
-      runBlocking(Dispatchers.Default) {
-        val moduleName = ContentModuleName("intellij.platform.recentFiles.frontend")
+        val moduleId = PluginModuleId("intellij.platform.recentFiles.frontend", namespace = "jetbrains")
+        val moduleName = moduleId.contentName()
         val setup = pluginTestSetup(tempDir) {
           contentModule(moduleName.value) {
             descriptor = """
@@ -594,11 +868,11 @@ class ContentModuleDependencyGeneratorTest {
         })
         val regularPluginName = TargetName("intellij.regular.plugin")
         builder.addPlugin(name = regularPluginName, isTest = false)
-        builder.linkPluginContent(regularPluginName, moduleName, ModuleLoadingRuleValue.OPTIONAL, isTest = false)
+        builder.linkPluginContent(regularPluginName, moduleId, ModuleLoadingRuleValue.OPTIONAL, isTest = false)
         val model = testGenerationModel(
           pluginGraph = builder.build(),
           outputProvider = setup.jps.outputProvider,
-          fileUpdater = setup.strategy,
+          fileUpdater = setup.strategy, owner = owner,
         )
 
         val ctx = ComputeContextImpl(model)
@@ -618,19 +892,17 @@ class ContentModuleDependencyGeneratorTest {
   }
 
   /**
-   * Tests for globally embedded module filtering.
+   * Tests that dependencies on embedded modules stay explicit.
    *
-   * Globally embedded modules (in EMBEDDED sources across all relevant products,
-   * including bundled plugin content) are skipped when generating dependencies for content modules
-   * that are in plugins.
-   * Content modules directly in products DO include embedded module dependencies.
+   * A dependency is written to XML even when the target is EMBEDDED in every product that loads
+   * the source module - product-layout topology must not influence generated dependencies.
    */
   @Nested
-  inner class EmbeddedModuleFilteringTest {
+  inner class EmbeddedDependencyExplicitnessTest {
     @Test
-    fun `content module in plugin skips globally embedded dependency`(@TempDir tempDir: Path) {
+    fun `content module in plugin keeps dependency embedded in every product`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
-        // Setup: Content module in a plugin depends on a globally embedded module
+        // Setup: Content module in a plugin depends on a module embedded in every product
         val setup = pluginTestSetup(tempDir) {
           // The embedded module - in EMBEDDED module set, no plugin source
           contentModule("intellij.platform.core") {
@@ -654,23 +926,69 @@ class ContentModuleDependencyGeneratorTest {
             moduleSet("essential") {
               module(
                 "intellij.platform.core",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
+                ModuleLoadingRuleValue.EMBEDDED
               )
             }
           }
         }
 
-        setup.generateDependencies(listOf("intellij.my.plugin"))
+        val result = setup.generateDependencies(listOf("intellij.my.plugin"))
+        val contentResult = result.files
+          .flatMap { it.contentModuleResults }
+          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
 
-        // Verify: Content module XML should NOT have the embedded dependency
+        assertThat(contentResult.writtenDependencies)
+          .describedAs("Embedded platform deps must be declared explicitly")
+          .contains(ContentModuleName("intellij.platform.core"))
+
         val diffs = setup.strategy.getDiffs()
         val contentModuleDiff = diffs.find { it.path.toString().contains("intellij.my.feature.xml") }
 
         if (contentModuleDiff != null) {
           assertThat(contentModuleDiff.expectedContent)
-            .describedAs("Content module in plugin should skip globally embedded dependency")
-            .doesNotContain("<module name=\"intellij.platform.core\"/>")
+            .describedAs("Generated XML should contain the embedded dependency")
+            .contains("""<module name="intellij.platform.core"/>""")
         }
+      }
+    }
+
+    @Test
+    fun `content module in build-declared module set wrapper keeps embedded dependency`(@TempDir tempDir: Path) {
+      runBlocking(Dispatchers.Default) {
+        val wrapperPluginName = "intellij.platform.tasks.plugin"
+        val setup = pluginTestSetup(tempDir) {
+          contentModule("intellij.platform.core") {
+            descriptor = """<idea-plugin package="com.intellij.core"/>"""
+          }
+
+          contentModule("intellij.my.feature") {
+            descriptor = """<idea-plugin package="com.intellij.feature"/>"""
+            jpsDependency("intellij.platform.core")
+          }
+
+          plugin(wrapperPluginName) {
+            content("intellij.my.feature")
+          }
+
+          product("TestProduct") {
+            bundlesPlugin(wrapperPluginName)
+            moduleSet("essential") {
+              module(
+                "intellij.platform.core",
+                ModuleLoadingRuleValue.EMBEDDED,
+              )
+            }
+          }
+        }
+
+        val result = setup.generateDependencies(listOf(wrapperPluginName))
+        val contentResult = result.files
+          .flatMap { it.contentModuleResults }
+          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
+
+        assertThat(contentResult.writtenDependencies)
+          .describedAs("build-declared wrapper content keeps embedded deps needed for extension point resolution")
+          .contains(ContentModuleName("intellij.platform.core"))
       }
     }
 
@@ -772,93 +1090,7 @@ class ContentModuleDependencyGeneratorTest {
     }
 
     @Test
-    fun `content module in plugin excludes embedded deps from written list`(@TempDir tempDir: Path) {
-      runBlocking(Dispatchers.Default) {
-        val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.platform.core") {
-            descriptor = """<idea-plugin package="com.intellij.core"/>"""
-          }
-
-          contentModule("intellij.my.feature") {
-            descriptor = """<idea-plugin package="com.intellij.feature"/>"""
-            jpsDependency("intellij.platform.core")
-          }
-
-          plugin("intellij.my.plugin") {
-            content("intellij.my.feature")
-          }
-
-          product("TestProduct") {
-            bundlesPlugin("intellij.my.plugin")
-            moduleSet("essential") {
-              module(
-                "intellij.platform.core",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
-              )
-            }
-          }
-        }
-
-        val result = setup.generateDependencies(listOf("intellij.my.plugin"))
-        val contentResult = result.files
-          .flatMap { it.contentModuleResults }
-          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
-
-        assertThat(contentResult.writtenDependencies)
-          .describedAs("Content module in plugin should not write globally embedded deps")
-          .doesNotContain(ContentModuleName("intellij.platform.core"))
-      }
-    }
-
-    @Test
-    fun `module with plugin source is still treated as globally embedded`(@TempDir tempDir: Path) {
-      runBlocking(Dispatchers.Default) {
-        val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.platform.core") {
-            descriptor = """<idea-plugin package="com.intellij.core"/>"""
-          }
-
-          contentModule("intellij.my.feature") {
-            descriptor = """<idea-plugin package="com.intellij.feature"/>"""
-            jpsDependency("intellij.platform.core")
-          }
-
-          plugin("intellij.core.plugin") {
-            content(
-              "intellij.platform.core",
-              com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
-            )
-          }
-
-          plugin("intellij.my.plugin") {
-            content("intellij.my.feature")
-          }
-
-          product("TestProduct") {
-            bundlesPlugin("intellij.my.plugin")
-            bundlesPlugin("intellij.core.plugin")
-            moduleSet("essential") {
-              module(
-                "intellij.platform.core",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
-              )
-            }
-          }
-        }
-
-        val result = setup.generateDependencies(listOf("intellij.my.plugin", "intellij.core.plugin"))
-        val contentResult = result.files
-          .flatMap { it.contentModuleResults }
-          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
-
-        assertThat(contentResult.writtenDependencies)
-          .describedAs("Target remains globally embedded when reachable from product/module sets")
-          .doesNotContain(ContentModuleName("intellij.platform.core"))
-      }
-    }
-
-    @Test
-    fun `content module in module set does not skip embedded deps`(@TempDir tempDir: Path) {
+    fun `content module in module set keeps embedded deps`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
           contentModule("intellij.platform.core") {
@@ -879,7 +1111,7 @@ class ContentModuleDependencyGeneratorTest {
             moduleSet("essential") {
               module(
                 "intellij.platform.core",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
+                ModuleLoadingRuleValue.EMBEDDED
               )
             }
             moduleSet("shared.set") {
@@ -900,50 +1132,7 @@ class ContentModuleDependencyGeneratorTest {
     }
 
     @Test
-    fun `content module in plugin keeps dependency embedded only in subset of products`(@TempDir tempDir: Path) {
-      runBlocking(Dispatchers.Default) {
-        val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.platform.frontend.split") {
-            descriptor = """<idea-plugin package="com.intellij.frontend.split"/>"""
-          }
-
-          contentModule("intellij.my.feature") {
-            descriptor = """<idea-plugin package="com.intellij.feature"/>"""
-            jpsDependency("intellij.platform.frontend.split")
-          }
-
-          plugin("intellij.my.plugin") {
-            content("intellij.my.feature")
-          }
-
-          product("Idea") {
-            bundlesPlugin("intellij.my.plugin")
-          }
-
-          product("JetBrainsClient") {
-            bundlesPlugin("intellij.my.plugin")
-            moduleSet("client.set") {
-              module(
-                "intellij.platform.frontend.split",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
-              )
-            }
-          }
-        }
-
-        val result = setup.generateDependencies(listOf("intellij.my.plugin"))
-        val contentResult = result.files
-          .flatMap { it.contentModuleResults }
-          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
-
-        assertThat(contentResult.writtenDependencies)
-          .describedAs("Dependency must be kept when target is not globally embedded")
-          .contains(ContentModuleName("intellij.platform.frontend.split"))
-      }
-    }
-
-    @Test
-    fun `content module in plugin skips dependency embedded in all bundled products`(@TempDir tempDir: Path) {
+    fun `content module in plugin keeps dependency embedded in all bundled products`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
           contentModule("intellij.platform.frontend.split") {
@@ -968,7 +1157,7 @@ class ContentModuleDependencyGeneratorTest {
             moduleSet("client.set") {
               module(
                 "intellij.platform.frontend.split",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
+                ModuleLoadingRuleValue.EMBEDDED
               )
             }
           }
@@ -980,58 +1169,69 @@ class ContentModuleDependencyGeneratorTest {
           .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
 
         assertThat(contentResult.writtenDependencies)
-          .describedAs("Dependency should be skipped when embedded in all products where owner plugin is bundled")
-          .doesNotContain(ContentModuleName("intellij.platform.frontend.split"))
+          .describedAs("Product embedding topology must not affect generated deps")
+          .contains(ContentModuleName("intellij.platform.frontend.split"))
       }
     }
 
     @Test
-    fun `content module in plugin skips dependency when only CodeServer misses bundled owner`(@TempDir tempDir: Path) {
+    fun `content module in plugin keeps embedded dependency that registers overridden service`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
+        val serviceInterface = "com.intellij.util.xml.ConverterManager"
         val setup = pluginTestSetup(tempDir) {
-          contentModule("intellij.platform.ide.impl") {
-            descriptor = """<idea-plugin package="com.intellij.ide.impl"/>"""
+          contentModule("intellij.xml.dom.impl") {
+            descriptor = """
+              <idea-plugin>
+                <extensions defaultExtensionNs="com.intellij">
+                  <applicationService serviceInterface="$serviceInterface"
+                                      serviceImplementation="com.intellij.util.xml.impl.ConverterManagerImpl"
+                                      open="true"/>
+                </extensions>
+              </idea-plugin>
+            """.trimIndent()
           }
 
-          contentModule("intellij.my.feature") {
-            descriptor = """<idea-plugin package="com.intellij.feature"/>"""
-            jpsDependency("intellij.platform.ide.impl")
+          contentModule("intellij.java.xml.dom.impl") {
+            descriptor = """
+              <idea-plugin>
+                <extensions defaultExtensionNs="com.intellij">
+                  <applicationService serviceInterface="$serviceInterface"
+                                      serviceImplementation="com.intellij.util.xml.impl.JavaDomConverterManagerImpl"
+                                      overrides="true"/>
+                </extensions>
+              </idea-plugin>
+            """.trimIndent()
+            jpsDependency("intellij.xml.dom.impl")
           }
 
-          plugin("intellij.platform.owner") {
-            content(
-              "intellij.platform.ide.impl",
-              com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
-            )
-          }
-
-          plugin("intellij.my.plugin") {
-            content("intellij.my.feature")
-          }
-
-          product("CodeServer") {
-            bundlesPlugin("intellij.my.plugin")
+          plugin("com.intellij.java") {
+            content("intellij.java.xml.dom.impl")
           }
 
           product("Idea") {
-            bundlesPlugin("intellij.my.plugin")
-            bundlesPlugin("intellij.platform.owner")
+            bundlesPlugin("com.intellij.java")
+            moduleSet("xml") {
+              module(
+                "intellij.xml.dom.impl",
+                ModuleLoadingRuleValue.EMBEDDED
+              )
+            }
           }
         }
 
-        val result = setup.generateDependencies(listOf("intellij.my.plugin", "intellij.platform.owner"))
+        val result = setup.generateDependencies(listOf("com.intellij.java"))
         val contentResult = result.files
           .flatMap { it.contentModuleResults }
-          .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
+          .single { it.contentModuleName == ContentModuleName("intellij.java.xml.dom.impl") }
 
         assertThat(contentResult.writtenDependencies)
-          .describedAs("CodeServer must be excluded from embedded-check scope")
-          .doesNotContain(ContentModuleName("intellij.platform.ide.impl"))
+          .describedAs("Overriding service registration needs the base service descriptor to load first")
+          .contains(ContentModuleName("intellij.xml.dom.impl"))
       }
     }
 
     @Test
-    fun `content module in non-bundled plugin skips globally embedded dependency`(@TempDir tempDir: Path) {
+    fun `content module in non-bundled plugin keeps embedded dependency`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
         val setup = pluginTestSetup(tempDir) {
           contentModule("intellij.platform.core") {
@@ -1052,7 +1252,7 @@ class ContentModuleDependencyGeneratorTest {
             moduleSet("essential") {
               module(
                 "intellij.platform.core",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.EMBEDDED
+                ModuleLoadingRuleValue.EMBEDDED
               )
             }
           }
@@ -1064,17 +1264,17 @@ class ContentModuleDependencyGeneratorTest {
           .single { it.contentModuleName == ContentModuleName("intellij.my.feature") }
 
         assertThat(contentResult.writtenDependencies)
-          .describedAs("Non-bundled plugin content should skip globally embedded dependency")
-          .doesNotContain(ContentModuleName("intellij.platform.core"))
+          .describedAs("Non-bundled plugin content should keep embedded dependency")
+          .contains(ContentModuleName("intellij.platform.core"))
       }
     }
 
     @Test
     fun `content module with dependency in plugin does not skip it`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
-        // Setup: Dependency module is in a plugin (not globally embedded)
+        // Setup: Dependency module is owned by another plugin
         val setup = pluginTestSetup(tempDir) {
-          // Dependency module - in a plugin, so NOT globally embedded
+          // Dependency module - owned by another plugin
           contentModule("intellij.vcs.core") {
             descriptor = """<idea-plugin package="com.intellij.vcs"/>"""
           }
@@ -1110,7 +1310,7 @@ class ContentModuleDependencyGeneratorTest {
         // Either no change (dep already exists) or change includes the dep
         if (contentModuleDiff != null) {
           assertThat(contentModuleDiff.expectedContent)
-            .describedAs("Dependency in plugin is NOT globally embedded, should be included")
+            .describedAs("Dependency owned by another plugin should be included")
             .contains("<module name=\"intellij.vcs.core\"/>")
         }
       }
@@ -1121,7 +1321,7 @@ class ContentModuleDependencyGeneratorTest {
       runBlocking(Dispatchers.Default) {
         // Setup: Module in module set but with REQUIRED loading (not EMBEDDED)
         val setup = pluginTestSetup(tempDir) {
-          // Module with REQUIRED loading (not globally embedded)
+          // Module with REQUIRED loading
           contentModule("intellij.platform.optional") {
             descriptor = """<idea-plugin package="com.intellij.optional"/>"""
           }
@@ -1141,7 +1341,7 @@ class ContentModuleDependencyGeneratorTest {
               // REQUIRED loading, not EMBEDDED
               module(
                 "intellij.platform.optional",
-                com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue.REQUIRED
+                ModuleLoadingRuleValue.REQUIRED
               )
             }
           }
@@ -1155,7 +1355,7 @@ class ContentModuleDependencyGeneratorTest {
 
         if (contentModuleDiff != null) {
           assertThat(contentModuleDiff.expectedContent)
-            .describedAs("Module with REQUIRED loading is NOT globally embedded, should be included")
+            .describedAs("Module with REQUIRED loading should be included")
             .contains("<module name=\"intellij.platform.optional\"/>")
         }
       }
@@ -1193,6 +1393,13 @@ class ContentModuleDependencyGeneratorTest {
 
   @Nested
   inner class UpdateSuppressionsDslTestPluginPolicyTest {
+    private val owner = SharedTaskOwner("UpdateSuppressionsDslTestPluginPolicyTest")
+
+    @org.junit.jupiter.api.AfterEach
+    fun closeSharedTasks() {
+      owner.close()
+    }
+
     @Test
     fun `pure dsl test owned module respects explicit suppressions config in regular generation`(@TempDir tempDir: Path) {
       runBlocking(Dispatchers.Default) {
@@ -1231,15 +1438,13 @@ class ContentModuleDependencyGeneratorTest {
           )
         )
 
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("owner.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = suppressionConfig,
           updateSuppressions = false,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
@@ -1297,15 +1502,13 @@ class ContentModuleDependencyGeneratorTest {
           )
         )
 
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("shared.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = suppressionConfig,
           updateSuppressions = false,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
@@ -1338,15 +1541,13 @@ class ContentModuleDependencyGeneratorTest {
         }
 
         val graph = buildContentModuleAliasGraph(aliasId)
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("owner.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = SuppressionConfig(),
           updateSuppressions = false,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
@@ -1391,12 +1592,11 @@ class ContentModuleDependencyGeneratorTest {
         }
 
         val graph = buildContentModuleAliasGraph(aliasId)
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("owner.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = SuppressionConfig(
             contentModules = mapOf(
               ContentModuleName("owner.content") to org.jetbrains.intellij.build.productLayout.config.ContentModuleSuppression(
@@ -1405,7 +1605,6 @@ class ContentModuleDependencyGeneratorTest {
             )
           ),
           updateSuppressions = true,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
@@ -1447,20 +1646,18 @@ class ContentModuleDependencyGeneratorTest {
           linkPluginMainTarget("dep.plugin")
         }
 
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("owner.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = SuppressionConfig(),
           updateSuppressions = true,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
 
-        assertThat(plan!!.allJpsPluginDependencies)
+        assertThat(plan!!.requiredPluginDependencies)
           .containsExactly(PluginId("dep.plugin"))
         assertThat(plan.suppressedPlugins)
           .describedAs("updateSuppressions should auto-capture missing plugin deps into suppressions")
@@ -1503,15 +1700,13 @@ class ContentModuleDependencyGeneratorTest {
           linkPluginMainTarget("dep.plugin")
         }
 
-        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider)
+        val descriptorCache = ModuleDescriptorCache(setup.jps.outputProvider, owner = owner)
         val generation = planContentModuleDependenciesWithBothSets(
           contentModuleName = ContentModuleName("owner.content"),
           descriptorCache = descriptorCache,
           pluginGraph = graph,
-          isTestDescriptor = false,
           suppressionConfig = SuppressionConfig(),
           updateSuppressions = true,
-          libraryModuleFilter = { true },
         )
         val plan = generation.plan
         assertThat(plan).isNotNull()
@@ -1532,7 +1727,7 @@ class ContentModuleDependencyGeneratorTest {
 private fun buildContentModuleAliasGraph(aliasId: PluginId) = PluginGraphBuilder().apply {
   val ownerPlugin = TargetName("owner.plugin")
   addPlugin(ownerPlugin, isTest = false, pluginId = PluginId("owner.plugin"))
-  linkPluginContent(ownerPlugin, ContentModuleName("owner.content"), ModuleLoadingRuleValue.REQUIRED, isTest = false)
+  linkPluginContent(ownerPlugin, PluginModuleId("owner.content", namespace = "jetbrains"), ModuleLoadingRuleValue.REQUIRED, isTest = false)
   linkPluginMainTarget(ownerPlugin)
   addAliasPlugin(aliasId)
 }.build()

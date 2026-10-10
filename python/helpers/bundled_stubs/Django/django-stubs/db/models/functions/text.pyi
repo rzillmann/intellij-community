@@ -3,7 +3,7 @@ from typing import Any, ClassVar
 from django.db import models
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Func, Transform
-from django.db.models.expressions import Combinable, Expression, Value
+from django.db.models.expressions import Combinable, Expression, Value, _OutputField
 from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
 from typing_extensions import override
 
@@ -36,20 +36,27 @@ class ConcatPair(Func):
 class Concat(Func):
     def __init__(self, *expressions: Any, **extra: Any) -> None: ...
 
-class Left(Func):
-    output_field: ClassVar[models.CharField]
-    def __init__(self, expression: Combinable | str, length: Expression | int, **extra: Any) -> None: ...
+class Left(Func[_OutputField]):
+    output_field: ClassVar[models.CharField[Any, Any]]
+    def __init__(
+        self,
+        expression: Combinable | str,
+        length: Expression | int,
+        *,
+        output_field: _OutputField | None = None,
+        **extra: Any,
+    ) -> None: ...
     def get_substr(self) -> Substr: ...
     def as_oracle(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 
 class Length(Transform):
-    output_field: ClassVar[models.IntegerField]
+    output_field: ClassVar[models.IntegerField[Any, Any]]
     def as_mysql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 
 class Lower(Transform): ...
 
 class LPad(Func):
-    output_field: ClassVar[models.CharField]
+    output_field: ClassVar[models.CharField[Any, Any]]
     def __init__(
         self, expression: Combinable | str, length: Expression | int | None, fill_text: Expression = ..., **extra: Any
     ) -> None: ...
@@ -58,11 +65,11 @@ class LTrim(Transform): ...
 class MD5(OracleHashMixin, Transform): ...
 
 class Ord(Transform):
-    output_field: ClassVar[models.IntegerField]
+    output_field: ClassVar[models.IntegerField[Any, Any]]
     def as_mysql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 
 class Repeat(Func):
-    output_field: ClassVar[models.CharField]
+    output_field: ClassVar[models.CharField[Any, Any]]
     def __init__(self, expression: Combinable | str, number: Expression | int | None, **extra: Any) -> None: ...
     def as_oracle(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 
@@ -72,7 +79,7 @@ class Replace(Func):
 class Reverse(Transform):
     def as_oracle(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 
-class Right(Left):
+class Right(Left[_OutputField]):
     @override
     def get_substr(self) -> Substr: ...
 
@@ -88,15 +95,21 @@ class SHA384(MySQLSHA2Mixin, OracleHashMixin, PostgreSQLSHAMixin, Transform): ..
 class SHA512(MySQLSHA2Mixin, OracleHashMixin, PostgreSQLSHAMixin, Transform): ...
 
 class StrIndex(Func):
-    output_field: ClassVar[models.IntegerField]
+    output_field: ClassVar[models.IntegerField[Any, Any]]
     def as_postgresql(
         self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any
     ) -> _AsSqlType: ...
 
-class Substr(Func):
-    output_field: ClassVar[models.CharField]
+class Substr(Func[_OutputField]):
+    output_field: ClassVar[models.CharField[Any, Any]]
     def __init__(
-        self, expression: Combinable | str, pos: Expression | int, length: Expression | int | None = None, **extra: Any
+        self,
+        expression: Combinable | str,
+        pos: Expression | int,
+        length: Expression | int | None = None,
+        *,
+        output_field: _OutputField | None = None,
+        **extra: Any,
     ) -> None: ...
     def as_oracle(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any) -> _AsSqlType: ...
 

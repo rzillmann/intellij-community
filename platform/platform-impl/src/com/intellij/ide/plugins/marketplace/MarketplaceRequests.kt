@@ -28,13 +28,13 @@ import com.intellij.openapi.updateSettings.impl.UpdateCheckerFacade
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.PluginAdvertiserService
 import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.PluginAdvertiserService.Companion.marketplaceIdeCodes
 import com.intellij.openapi.util.BuildNumber
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.TimeoutCachedValue
 import com.intellij.openapi.vfs.DiskQueryRelay
 import com.intellij.util.PlatformUtils
 import com.intellij.util.Urls
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
+import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.io.HttpRequests
 import com.intellij.util.io.RequestBuilder
 import com.intellij.util.io.computeDetached
@@ -54,6 +54,7 @@ import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.VisibleForTesting
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
+import tools.jackson.core.JacksonException
 import tools.jackson.core.type.TypeReference
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.json.JsonMapper
@@ -66,17 +67,21 @@ import java.net.URI
 import java.net.URLConnection
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 import javax.xml.parsers.ParserConfigurationException
 import javax.xml.parsers.SAXParserFactory
+import kotlin.io.path.absolutePathString
 import kotlin.io.path.exists
 import kotlin.time.Duration.Companion.seconds
 
@@ -93,10 +98,15 @@ private val objectMapper: ObjectMapper by lazy {
     .build()
 }
 
-@OptIn(IntellijInternalApi::class, DelicateCoroutinesApi::class)
+@OptIn(DelicateCoroutinesApi::class)
 @ApiStatus.Internal
 class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginInfoProvider {
   companion object {
+    private val cacheFileUpdateLocks = ContainerUtil.createConcurrentWeakValueMap<String, Any>()
+      .takeIf { System.getProperty("revert.IJPL244583") == null }
+    private val cacheFilePublicationLocks = ContainerUtil.createConcurrentWeakValueMap<String, Any>()
+      .takeIf { System.getProperty("revert.IJPL244583") == null }
+
     @JvmStatic
     fun getInstance(): MarketplaceRequests = PluginInfoProvider.getInstance() as MarketplaceRequests
 
@@ -129,7 +139,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     }
 
     @Deprecated("use #loadLastCompatiblePluginModels(Set<PluginId>, BuildNumber, Boolean)")
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     @JvmStatic
     @JvmOverloads
@@ -141,7 +151,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       return loadLastCompatiblePluginModels(pluginIds, buildNumber, throwExceptions).mapNotNull { it.getDescriptor() as? PluginNode }
     }
 
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     @JvmStatic
     @JvmOverloads
@@ -214,7 +224,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       }
     }
 
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     @JvmStatic
     @JvmOverloads
@@ -278,7 +288,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       }
     }
 
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     @JvmStatic
     @JvmOverloads
@@ -310,7 +320,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       }
     }
 
-    @RequiresBackgroundThread
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     @RequiresReadLockAbsence
     @JvmStatic
     @JvmOverloads
@@ -328,7 +338,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       ideCompatibleUpdate: IdeCompatibleUpdate,
       indicator: ProgressIndicator? = null,
     ): PluginUiModel {
-      val updateMetadataFile = Paths.get(PathManager.getPluginTempPath(), "meta")
+      val updateMetadataFile = Paths.get(PathManager.getPluginTempPath(), "update-meta")
       val metadata = readOrUpdateFile(
         updateMetadataFile.resolve(ideCompatibleUpdate.externalUpdateId + ".json"),
         MarketplaceUrls.getUpdateMetaUrl(ideCompatibleUpdate.externalPluginId, ideCompatibleUpdate.externalUpdateId),
@@ -464,75 +474,175 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       @Nls indicatorMessage: String,
       parser: (InputStream) -> T,
     ): T {
-      val eTag = if (file == null) null else loadETagForFile(file)
-      LOG.debug { "Cached response $file for $url has eTag=$eTag" }
-      return HttpRequests.request(url)
-        .tuner { connection ->
-          if (eTag != null) {
-            connection.setRequestProperty("If-None-Match", eTag)
-          }
-          if (LoadingState.COMPONENTS_REGISTERED.isOccurred) {
-            serviceOrNull<PluginRepositoryAuthService>()
-              ?.connectionTuner
-              ?.tune(connection)
-          }
+      return withCacheFileUpdateLock(file) {
+        val eTag = withCacheFilePublicationLock(file) {
+          file
+            ?.takeIf { it.exists() && Files.size(it) > 0 }
+            ?.let(::loadETagForFile)
+            ?.takeUnless(String::isEmpty)
         }
-        .productNameAsUserAgent()
-        .connect { request ->
-          try {
-            indicator?.checkCanceled()
-            val connection = request.connection
-            if (file != null && isNotModified(connection, file)) {
-              LOG.debug { "Response $file from Marketplace is not modified" }
-              return@connect Files.newInputStream(file).use(parser)
+        LOG.debug { "Cached response $file for $url has eTag=$eTag" }
+        HttpRequests.request(url)
+          .tuner { connection ->
+            if (eTag != null) {
+              connection.setRequestProperty("If-None-Match", eTag)
             }
-
-            if (indicator != null) {
-              indicator.checkCanceled()
-              indicator.text2 = indicatorMessage
+            if (LoadingState.COMPONENTS_REGISTERED.isOccurred) {
+              serviceOrNull<PluginRepositoryAuthService>()
+                ?.connectionTuner
+                ?.tune(connection)
             }
-            if (file == null) {
-              return@connect request.inputStream.use(parser)
-            }
-
-            synchronized(this) {
-              LOG.debug { "Downloading new $file from Marketplace for $url" }
-              request.saveToFile(file, indicator)
-              val newEtag = connection.getHeaderField("ETag")
-              LOG.debug { "Downloaded new $file from Marketplace for $url, new etag=$newEtag" }
-              if (newEtag != null) {
-                saveETagForFile(file, newEtag)
+          }
+          .productNameAsUserAgent()
+          .connect { request ->
+            try {
+              indicator?.checkCanceled()
+              val connection = request.connection
+              if (file != null && isNotModified(connection, file)) {
+                LOG.debug { "Response $file from Marketplace is not modified" }
+                return@connect readCacheFile(file, parser)
+                               ?: throw IOException("Cannot read cached Marketplace response from '$file'")
               }
+
+              if (indicator != null) {
+                indicator.checkCanceled()
+                indicator.text2 = indicatorMessage
+              }
+              if (file == null) {
+                return@connect request.inputStream.use(parser)
+              }
+
+              LOG.debug { "Downloading new $file from Marketplace for $url" }
+              val newEtag = connection.getHeaderField("ETag")
+              val result = updateCacheFileUnderUpdateLock(file, { request.saveToFile(it, indicator) }, parser) {
+                updateETagForFile(file, newEtag)
+              }
+              LOG.debug { "Downloaded new $file from Marketplace for $url, new etag=$newEtag" }
+              return@connect result
             }
-            return@connect Files.newInputStream(file).use(parser)
-          }
-          catch (pce: ProcessCanceledException) {
-            throw pce
-          }
-          catch (te: InterruptedIOException) {
-            LOG.infoWithDebug("Cannot load data from ${url}, interrupted", te)
-            throw te
-          }
-          catch (e: HttpRequests.HttpStatusException) {
-            LOG.infoWithDebug("Cannot load data from ${url} (statusCode=${e.statusCode})", e)
-            throw e
-          }
-          catch (e: Exception) {
-            LOG.infoWithDebug("Error reading Marketplace file: ${e} (file=${file} URL=${url})", e)
-            if (file != null && LOG.isDebugEnabled) {
-              LOG.debug("File content:\n${runCatching { Files.readString(file) }.getOrElse { IoErrorText.message(e) }}")
+            catch (pce: ProcessCanceledException) {
+              throw pce
             }
-            throw e
+            catch (te: InterruptedIOException) {
+              LOG.infoWithDebug("Cannot load data from ${url}, interrupted", te)
+              throw te
+            }
+            catch (e: HttpRequests.HttpStatusException) {
+              LOG.infoWithDebug("Cannot load data from ${url} (statusCode=${e.statusCode})", e)
+              throw e
+            }
+            catch (e: Exception) {
+              LOG.infoWithDebug("Error reading Marketplace file: ${e} (file=${file} URL=${url})", e)
+              if (file != null && LOG.isDebugEnabled) {
+                LOG.debug("File content:\n${runCatching { Files.readString(file) }.getOrElse { IoErrorText.message(e) }}")
+              }
+              throw e
+            }
           }
+      }
+    }
+
+    @VisibleForTesting
+    internal fun <T> updateCacheFile(
+      file: Path,
+      downloader: (Path) -> Unit,
+      parser: (InputStream) -> T,
+    ): T = withCacheFileUpdateLock(file) {
+      updateCacheFileUnderUpdateLock(file, downloader, parser)
+    }
+
+    @VisibleForTesting
+    internal fun <T> readCacheFile(file: Path, parser: (InputStream) -> T): T? = withCacheFilePublicationLock(file) {
+      readCacheFileUnderLock(file, parser)
+    }
+
+    private fun <T> updateCacheFileUnderUpdateLock(
+      file: Path,
+      downloader: (Path) -> Unit,
+      parser: (InputStream) -> T,
+      onPublished: () -> Unit = {},
+    ): T {
+      val targetFile = file.toAbsolutePath()
+      val parent = targetFile.parent
+      Files.createDirectories(parent)
+      val temporaryFile = Files.createTempFile(parent, ".${targetFile.fileName}.", ".tmp")
+      try {
+        downloader(temporaryFile)
+        val result = Files.newInputStream(temporaryFile).use(parser)
+        withCacheFilePublicationLock(file) {
+          replaceCacheFile(temporaryFile, targetFile)
+          onPublished()
         }
+        return result
+      }
+      finally {
+        try {
+          Files.deleteIfExists(temporaryFile)
+        }
+        catch (e: IOException) {
+          LOG.warn("Cannot delete temporary Marketplace cache file '$temporaryFile'", e)
+        }
+      }
+    }
+
+    private fun <T> readCacheFileUnderLock(file: Path, parser: (InputStream) -> T): T? {
+      try {
+        if (!file.exists()) return null
+        if (Files.size(file) == 0L) {
+          invalidateCacheFile(file)
+          return null
+        }
+        return Files.newInputStream(file).use(parser)
+      }
+      catch (e: Exception) {
+        if (e !is IOException && e !is JacksonException) throw e
+
+        LOG.infoOrDebug("Cannot read Marketplace cache file '$file'", e)
+        invalidateCacheFile(file)
+        return null
+      }
+    }
+
+    private fun <T> withCacheFileUpdateLock(file: Path?, action: () -> T): T {
+      return withCacheFileLock(file, cacheFileUpdateLocks, action)
+    }
+
+    private fun <T> withCacheFilePublicationLock(file: Path?, action: () -> T): T {
+      return withCacheFileLock(file, cacheFilePublicationLocks, action)
+    }
+
+    private fun <T> withCacheFileLock(file: Path?, locks: ConcurrentMap<String, Any>?, action: () -> T): T {
+      val lock = if (file == null || locks == null) {
+        Any()
+      }
+      else {
+        locks.getOrPut(file.absolutePathString()) { Any() }
+      }
+      return synchronized(lock, action)
+    }
+
+    private fun replaceCacheFile(source: Path, target: Path) {
+      try {
+        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+      }
+      catch (_: AtomicMoveNotSupportedException) {
+        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+      }
+    }
+
+    private fun invalidateCacheFile(file: Path) {
+      deleteFile(file, "invalid Marketplace cache file")
+      deleteFile(getETagFile(file), "Marketplace cache ETag")
     }
   }
 
   private val mutex: Mutex = Mutex()
 
-  val marketplaceTagsSupplier: Supplier<Set<String>> = TimeoutCachedValue(1, TimeUnit.HOURS) {
-    getAllPluginsTags()
+  val marketplaceTagCountsSupplier: Supplier<Map<String, Int>> = TimeoutCachedValue(24, TimeUnit.HOURS) {
+    getMarketplaceTagCounts()
   }
+
+  val marketplaceTagsSupplier: Supplier<Set<String>> = Supplier { marketplaceTagCountsSupplier.get().keys }
 
   val marketplaceVendorsSupplier: Supplier<Set<String>> = TimeoutCachedValue(1, TimeUnit.HOURS) {
     getAllPluginsVendors()
@@ -578,7 +688,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     return getFeatures(param)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @JvmOverloads
   fun getMarketplacePlugins(indicator: ProgressIndicator? = null): Set<PluginId> {
     try {
@@ -589,6 +699,10 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
         IdeBundle.message("progress.downloading.available.plugins"),
         ::parseXmlIds,
       )
+    }
+    catch (e: JacksonException) {
+      LOG.infoOrDebug("Cannot parse plugins from Marketplace (corrupted or truncated response)", e)
+      return emptySet()
     }
     catch (e: IOException) {
       LOG.infoOrDebug("Cannot get plugins from Marketplace", e)
@@ -603,15 +717,18 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
   }
 
   override fun loadCachedPlugins(): Set<PluginId>? {
-    val pluginXmlIdsFile = Paths.get(PathManager.getPluginTempPath(), MarketplaceUrls.FULL_PLUGINS_XML_IDS_FILENAME)
     try {
-      if (Files.size(pluginXmlIdsFile) > 0) {
-        return Files.newInputStream(pluginXmlIdsFile).use(::parseXmlIds)
-      }
+      val pluginXmlIdsFile = Paths.get(PathManager.getPluginTempPath(), MarketplaceUrls.FULL_PLUGINS_XML_IDS_FILENAME)
+      return readCacheFile(pluginXmlIdsFile, ::parseXmlIds)
     }
-    catch (_: IOException) {
+    catch (e: IOException) {
+      LOG.error("Cannot get plugin ids from Marketplace", e)
+      return null
     }
-    return null
+    catch (e: JacksonException) {
+      LOG.error("Cannot get plugin ids from Marketplace", e)
+      return null
+    }
   }
 
   @Deprecated("Compatibility method for external usages. Use executePluginSearch")
@@ -729,7 +846,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     }
   }
 
-  private fun getAllPluginsTags(): Set<String> {
+  private fun getMarketplaceTagCounts(): Map<String, Int> {
     try {
       return HttpRequests
         .request(MarketplaceUrls.getSearchAggregationUrl("tags"))
@@ -737,18 +854,18 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
         .productNameAsUserAgent()
         .throwStatusCodeException(false)
         .connect {
-          objectMapper.readValue(it.inputStream, AggregationSearchResponse::class.java).aggregations.keys.toSet()
+          objectMapper.readValue(it.inputStream, AggregationSearchResponse::class.java).aggregations.toMap()
         }
     }
     catch (e: Exception) {
       LOG.infoOrDebug("Can not get tags from Marketplace", e)
-      return emptySet()
+      return emptyMap()
     }
   }
 
   @Deprecated("Compatibility method for external usages. Use loadPluginDetails(PluginUiModel, ProgressIndicator?)")
-  @RequiresBackgroundThread
-  @RequiresReadLockAbsence
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  @RequiresReadLockAbsence(generateAssertion = false /* IJPL-115548 */)
   @JvmOverloads
   fun loadPluginDetails(
     pluginNode: PluginNode,
@@ -757,8 +874,8 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     return loadPluginDetails(PluginUiModelAdapter(pluginNode), indicator)?.getDescriptor() as? PluginNode
   }
 
-  @RequiresBackgroundThread
-  @RequiresReadLockAbsence
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  @RequiresReadLockAbsence(generateAssertion = false /* IJPL-115548 */)
   @JvmOverloads
   fun loadPluginDetails(
     pluginUiModel: PluginUiModel,
@@ -789,19 +906,19 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   internal fun loadPluginMetadata(pluginNode: PluginNode): IntellijPluginMetadata? {
     val externalPluginId = pluginNode.externalPluginId ?: return null
     return loadPluginMetadata(externalPluginId)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   internal fun loadPluginMetadata(externalPluginId: String): IntellijPluginMetadata? {
     try {
       return readOrUpdateFile(
-        Paths.get(PathManager.getPluginTempPath(), "${externalPluginId}-meta.json"),
+        Paths.get(PathManager.getPluginTempPath(), "plugin-meta", "${externalPluginId}.json"),
         MarketplaceUrls.getPluginMetaUrl(externalPluginId),
         null,
         ""
@@ -814,7 +931,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
   }
 
   @Deprecated("use #getLastCompatiblePluginUpdateModel(PluginId, BuildNumber, ProgressIndicator)")
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   @JvmOverloads
   fun getLastCompatiblePluginUpdate(
@@ -825,7 +942,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
     return getLastCompatiblePluginUpdateModel(pluginId, buildNumber, indicator)?.getDescriptor() as? PluginNode
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   @JvmOverloads
   fun getLastCompatiblePluginUpdateModel(
@@ -869,7 +986,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
 
   private val jetbrainsPluginsIds: AtomicReference<Set<PluginId>?> = AtomicReference(null)
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun loadJetBrainsMarketplacePlugins(indicator: ProgressIndicator? = null) {
     if (jetbrainsPluginsIds.get() != null) return
 
@@ -904,13 +1021,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
 
     val pluginIds = try {
       DiskQueryRelay.compute<Set<PluginId>?, IOException> {
-        val pluginXmlIdsPath = getPluginXmlIdsPath()
-        if (Files.size(pluginXmlIdsPath) > 0) {
-          Files.newInputStream(pluginXmlIdsPath).use(::parseXmlIds)
-        }
-        else {
-          null
-        }
+        readCacheFile(getPluginXmlIdsPath(), ::parseXmlIds)
       }
     }
     catch (t: IOException) {
@@ -1004,7 +1115,7 @@ class MarketplaceRequests(private val coroutineScope: CoroutineScope) : PluginIn
       .mapTo(HashSet()) { PluginId.getId(it) }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   fun loadPluginReviews(pluginId: PluginId, page: Int): List<PluginReviewComment>? {
     try {
@@ -1037,9 +1148,13 @@ fun RequestBuilder.setHeadersViaTuner(): RequestBuilder {
   }
 }
 
+private const val NO_ETAG = ""
+
 private fun loadETagForFile(file: Path): String {
   val eTagFile = getETagFile(file)
   try {
+    if (!eTagFile.exists()) return NO_ETAG
+
     val lines = Files.readAllLines(eTagFile)
     if (lines.size == 1) {
       return lines[0]
@@ -1053,7 +1168,7 @@ private fun loadETagForFile(file: Path): String {
   catch (e: IOException) {
     LOG.warn("Can't load ETag from '$eTagFile'", e)
   }
-  return ""
+  return NO_ETAG
 }
 
 private fun getETagFile(file: Path): Path = file.parent.resolve("${file.fileName}.etag")
@@ -1065,6 +1180,24 @@ private fun saveETagForFile(file: Path, eTag: String) {
   }
   catch (e: IOException) {
     LOG.warn("Can't save ETag to '$eTagFile'", e)
+  }
+}
+
+private fun updateETagForFile(file: Path, eTag: String?) {
+  if (eTag != null) {
+    saveETagForFile(file, eTag)
+  }
+  else {
+    deleteFile(getETagFile(file), "obsolete Marketplace cache ETag")
+  }
+}
+
+private fun deleteFile(file: Path, description: String) {
+  try {
+    Files.deleteIfExists(file)
+  }
+  catch (e: IOException) {
+    LOG.warn("Cannot delete $description '$file'", e)
   }
 }
 

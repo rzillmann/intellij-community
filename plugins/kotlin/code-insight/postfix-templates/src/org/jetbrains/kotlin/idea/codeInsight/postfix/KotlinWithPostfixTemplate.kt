@@ -3,12 +3,11 @@ package org.jetbrains.kotlin.idea.codeInsight.postfix
 
 import com.intellij.codeInsight.template.postfix.templates.StringBasedPostfixTemplate
 import com.intellij.psi.PsiElement
-import org.jetbrains.kotlin.analysis.api.KaContextParameterApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.isMarkedNullable
-import org.jetbrains.kotlin.analysis.api.components.isPrimitive
-import org.jetbrains.kotlin.analysis.api.components.isUnitType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDeclaration
@@ -33,6 +32,7 @@ internal class KotlinWithPostfixTemplate : StringBasedPostfixTemplate {
 
     override fun getTemplateString(element: PsiElement): String = "kotlin.with(\$expr$) {\n\$END$\n}"
     override fun getElementToRemove(expr: PsiElement): PsiElement = expr
+    override fun isApplicableForModCommand(): Boolean = true
 }
 
 private object WhenTargetFilter : (KtExpression) -> Boolean {
@@ -53,8 +53,7 @@ private object WhenTargetFilter : (KtExpression) -> Boolean {
     }
 }
 
-@OptIn(KaContextParameterApi::class)
 context(_: KaSession)
 private fun isWithTargetType(type: KaType): Boolean {
-    return !type.isUnitType && !type.isMarkedNullable && !type.isPrimitive
+    return type.classId != KaStandardTypeClassIds.UNIT && !type.isMarkedNullable && type.classId !in KaStandardTypeClassIds.PRIMITIVES
 }

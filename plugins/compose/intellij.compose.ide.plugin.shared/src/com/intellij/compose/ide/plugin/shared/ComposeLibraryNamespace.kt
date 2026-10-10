@@ -17,6 +17,7 @@
  */
 package com.intellij.compose.ide.plugin.shared
 
+import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -24,6 +25,8 @@ import org.jetbrains.kotlin.name.Name
 val COMPOSABLE_ANNOTATION_NAME: Name = Name.identifier("Composable")
 val COMPOSABLE_ANNOTATION_FQ_NAME: FqName = FqName("androidx.compose.runtime.$COMPOSABLE_ANNOTATION_NAME")
 val COMPOSABLE_ANNOTATION_CLASS_ID: ClassId = ClassId.topLevel(COMPOSABLE_ANNOTATION_FQ_NAME)
+val REMEMBER_IN_COMPOSITION_FQ_NAME: FqName = FqName("androidx.compose.runtime.annotation.RememberInComposition")
+val REMEMBER_IN_COMPOSITION_CLASS_ID: ClassId = ClassId.topLevel(REMEMBER_IN_COMPOSITION_FQ_NAME)
 val COMPOSE_MODIFIER_NAME: Name = Name.identifier("Modifier")
 val COMPOSE_MODIFIER_FQN: FqName = FqName("androidx.compose.ui.$COMPOSE_MODIFIER_NAME")
 val COMPOSE_MODIFIER_CLASS_ID: ClassId = ClassId.topLevel(COMPOSE_MODIFIER_FQN)
@@ -45,3 +48,16 @@ val JETPACK_PREVIEW_FQ_NAME: FqName = FqName("$JETPACK_PREVIEW_TOOLING_PACKAGE.$
 val JETPACK_PREVIEW_CLASS_ID: ClassId = ClassId.topLevel(JETPACK_PREVIEW_FQ_NAME)
 val JETPACK_PREVIEW_PARAMETER_FQ_NAME: FqName = FqName("$JETPACK_PREVIEW_TOOLING_PACKAGE.$PREVIEW_PARAMETER_CLASS_NAME")
 val JETPACK_PREVIEW_PARAMETER_CLASS_ID: ClassId = ClassId.topLevel(JETPACK_PREVIEW_PARAMETER_FQ_NAME)
+
+const val COMPOSE_RESOURCES_PACKAGE: String = "org.jetbrains.compose.resources"
+
+val COMPOSE_IMAGE_RESOURCE_NAME: Name = Name.identifier("imageResource")
+val COMPOSE_IMAGE_RESOURCE_CALLABLE_ID: CallableId = CallableId(FqName(COMPOSE_RESOURCES_PACKAGE), COMPOSE_IMAGE_RESOURCE_NAME)
+val COMPOSE_PAINTER_RESOURCE_NAME: Name = Name.identifier("painterResource")
+val COMPOSE_PAINTER_RESOURCE_FQ_NAME: FqName = FqName("$COMPOSE_RESOURCES_PACKAGE.$COMPOSE_PAINTER_RESOURCE_NAME")
+val COMPOSE_FOUNDATION_IMAGE_CALLABLE_ID: CallableId = CallableId(FqName("androidx.compose.foundation"), Name.identifier("Image"))
+
+const val COMPOSE_RUNTIME_GROUP_ID: String = "org.jetbrains.compose.runtime"
+const val COMPOSE_PLUGIN_GROUP_ID: String = "org.jetbrains.compose"
+const val COMPOSE_PLUGIN_ARTIFACT_ID: String = "compose-gradle-plugin"
+const val COMPOSE_RUNTIME_ARTIFACT_ID: String = "runtime"

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.application;
 
 import com.intellij.openapi.diagnostic.Logger;
@@ -50,7 +50,6 @@ public final class PathManager {
   public static final String OPTIONS_DIRECTORY = "options";
   public static final String DEFAULT_EXT = ".xml";
 
-  private static final String PROPERTY_HOME = "idea.home";  // a reduced variant of PROPERTY_HOME_PATH, now deprecated
   private static final String PROPERTY_VENDOR_NAME = "idea.vendor.name";
 
   private static final String JRE_DIRECTORY = "jbr";
@@ -125,7 +124,6 @@ public final class PathManager {
       if (result != null) return result;
 
       Path explicit = getExplicitPath(PROPERTY_HOME_PATH);
-      if (explicit == null) explicit = getExplicitPath(PROPERTY_HOME);
       if (explicit != null) {
         result = explicit;
         if (!Files.isDirectory(result)) {
@@ -138,7 +136,7 @@ public final class PathManager {
         result = getHomeDirFor(PathManager.class);
         if (result == null) {
           String advice = OS.CURRENT == OS.macOS ? "reinstall the software." : "make sure product-info.json is present in the installation directory.";
-          throw new RuntimeException("Could not find installation home path. Please " + advice);
+          throw new RuntimeException("Could not find the installation home path. Please " + advice);
         }
       }
 
@@ -155,16 +153,32 @@ public final class PathManager {
         ourBinDirectories = Collections.emptyList();
       }
       else {
-        Path root = result;
+        // The distribution's own `bin` first, always: a dev distribution now carries the same native helpers a
+        // production one does (`OsSpecificDistributionBuilder.copyNativeBinFiles`), so it is self-sufficient
+        // wherever it is read from - including a Bazel output on a read-only share, which is how UI-test workers
+        // run one, and where walking up to a checkout finds nothing but the filesystem root.
+        List<Path> binDirectories = getBinDirectories(result);
         if (Boolean.getBoolean("idea.use.dev.build.server")) {
-          while (root.getParent() != null) {
-            if (Files.exists(root.resolve(ULTIMATE_MARKER)) || Files.exists(root.resolve(COMMUNITY_MARKER))) {
+          // Then the checkout's `community/bin`, for a dev distribution assembled before those files were part
+          // of one. Worth keeping as a fallback rather than a replacement, because the failure it prevents is
+          // silent: every `findBinFile` caller reads a missing file as "the feature is unavailable here", so the
+          // IDE just runs with no file watcher, no screen menu and no restarter.
+          for (Path candidate = result; candidate.getParent() != null; candidate = candidate.getParent()) {
+            if (Files.exists(candidate.resolve(ULTIMATE_MARKER)) || Files.exists(candidate.resolve(COMMUNITY_MARKER))) {
+              if (!candidate.equals(result)) {
+                List<Path> withCheckout = new ArrayList<>(binDirectories);
+                for (Path directory : getBinDirectories(candidate)) {
+                  if (!withCheckout.contains(directory)) {
+                    withCheckout.add(directory);
+                  }
+                }
+                binDirectories = withCheckout;
+              }
               break;
             }
-            root = root.getParent();
           }
         }
-        ourBinDirectories = getBinDirectories(root);
+        ourBinDirectories = binDirectories;
       }
 
       ourHomePath = result;
@@ -244,9 +258,7 @@ public final class PathManager {
       return ideaHomeUpwards;
     }
 
-    // classes compiled to .jar files with Bazel
-    // but we're running not under Bazel, like with delegating compilation to Bazel
-    // (monorepo.devkit.use.bazel.compile=true)
+    // classes compiled to .jar files with Bazel, but we're not running under Bazel (like with delegating compilation to Bazel)
     try {
       Path ideaHomeFromBazelOut = getIdeaHomeFromBazelExecRoot(root);
       if (ideaHomeFromBazelOut != null) {
@@ -267,12 +279,8 @@ public final class PathManager {
     return root;
   }
 
-  /**
-   * classes compiled to .jar files with Bazel,
-   * but we're running not under Bazel, like with delegating compilation to Bazel
-   * (monorepo.devkit.use.bazel.compile=true)
-   * this is a temporary solution while we're still using JPS model for ultimate monorepo
-   */
+  // classes compiled to .jar files with Bazel, but we're not running under Bazel (like with delegating compilation to Bazel)
+  // this is a temporary solution while we're still using JPS model for ultimate monorepo (old branches)
   private static @Nullable Path getIdeaHomeFromBazelExecRoot(Path start) throws IOException {
     String workspacePrefix = "WORKSPACE: ";
 
@@ -414,12 +422,12 @@ public final class PathManager {
   }
 
   /**
-   * Returns the path to the directory where data common for all IntelliJ-based IDEs is stored. 
+   * Returns the path to the directory where data common for all IntelliJ-based IDEs is stored.
    */
   public static synchronized @NotNull Path getCommonDataPath() {
     Path path = ourCommonDataPath;
     if (path == null) {
-      path = Paths.get(platformPath("", "Application Support", "", "APPDATA", "", "XDG_DATA_HOME", ".local/share", ""));
+      path = Paths.get(getDefaultCommonDataPathFor(OS.CURRENT, System.getProperty("user.home"), System.getenv()));
       if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
         try {
           Files.createDirectories(path);
@@ -431,6 +439,13 @@ public final class PathManager {
       ourCommonDataPath = path;
     }
     return path;
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull String getDefaultCommonDataPathFor(@NotNull OS os,
+                                                             @NotNull String userHome,
+                                                             @NotNull Map<String, String> env) {
+    return platformPath(os, env, userHome, "", "Application Support", "", "APPDATA", "", "XDG_DATA_HOME", ".local/share", "");
   }
 
   /**
@@ -451,7 +466,7 @@ public final class PathManager {
     ourPathSelector = newValue;
     System.setProperty(PROPERTY_PATHS_SELECTOR, newValue);
   }
-  
+
   /**
    * Returns the path to the directory where settings are stored.
    * Usually, you don't need to access this directory directly, use {@link com.intellij.openapi.components.PersistentStateComponent} instead.
@@ -460,10 +475,12 @@ public final class PathManager {
     Path path = ourConfigPath;
     if (path == null) {
       Path explicit = getExplicitPath(PROPERTY_CONFIG_PATH);
-      ourConfigPath = path =
+      //noinspection SSBasedInspection
+      ourConfigPath = path = (
         explicit != null ? explicit :
         ourPathSelector != null ? Paths.get(getDefaultConfigPathFor(ourPathSelector)) :
-        getHomeDir().resolve(CONFIG_DIRECTORY);
+        getHomeDir().resolve(CONFIG_DIRECTORY)
+      );
     }
     return path;
   }
@@ -493,13 +510,14 @@ public final class PathManager {
     Path path = ourScratchPath;
     if (path == null) {
       Path explicit = getExplicitPath(PROPERTY_SCRATCH_PATH);
+      //noinspection SSBasedInspection
       ourScratchPath = path = explicit == null ? getConfigDir() : explicit;
     }
     return path;
   }
 
   /**
-   * Returns the path to the directory where settings are stored by default for IDE designated by {@code selector}.
+   * Returns the path to the directory where settings are stored by default for an IDE with the given path selector.
    */
   public static @NotNull String getDefaultConfigPathFor(@NotNull String selector) {
     return platformPath(selector, "Application Support", "", "APPDATA", "", "XDG_CONFIG_HOME", ".config", "");
@@ -543,16 +561,18 @@ public final class PathManager {
     Path path = ourPluginPath;
     if (path == null) {
       Path explicit = getExplicitPath(PROPERTY_PLUGINS_PATH);
-      ourPluginPath = path =
+      //noinspection SSBasedInspection
+      ourPluginPath = path = (
         explicit != null ? explicit :
         ourPathSelector != null && System.getProperty(PROPERTY_CONFIG_PATH) == null ? Paths.get(getDefaultPluginPathFor(ourPathSelector)) :
-        getConfigDir().resolve(PLUGINS_DIRECTORY);
+        getConfigDir().resolve(PLUGINS_DIRECTORY)
+      );
     }
     return path;
   }
 
   /**
-   * Return the path to the directory where custom plugins are stored by default for IDE with the given path selector.
+   * Return the path to the directory where custom plugins are stored by default for an IDE with the given path selector.
    */
   @ApiStatus.Internal
   public static @NotNull String getDefaultPluginPathFor(@NotNull String selector) {
@@ -568,19 +588,21 @@ public final class PathManager {
   }
 
   /**
-   * Returns the path to the directory where caches are stored. 
+   * Returns the path to the directory where caches are stored.
    * To store plugin-related caches, always use a subdirectory named after the plugin.
-   * To store caches related to a particular project, use 
+   * To store caches related to a particular project, use
    * {@link com.intellij.openapi.project.ProjectUtil#getProjectDataPath} instead.
    */
   public static @NotNull Path getSystemDir() {
     Path path = ourSystemPath;
     if (path == null) {
       Path explicit = getExplicitPath(PROPERTY_SYSTEM_PATH);
-      ourSystemPath = path =
+      //noinspection SSBasedInspection
+      ourSystemPath = path = (
         explicit != null ? explicit :
         ourPathSelector != null ? Paths.get(getDefaultSystemPathFor(ourPathSelector)) :
-        getHomeDir().resolve(SYSTEM_DIRECTORY);
+        getHomeDir().resolve(SYSTEM_DIRECTORY)
+      );
     }
     return path;
   }
@@ -638,6 +660,7 @@ public final class PathManager {
     Path path = ourLogPath;
     if (path == null) {
       Path explicit = getExplicitPath(PROPERTY_LOG_PATH);
+      //noinspection SSBasedInspection
       ourLogPath = path =
         explicit != null ? explicit :
         ourPathSelector != null && System.getProperty(PROPERTY_SYSTEM_PATH) == null ? Paths.get(getDefaultLogPathFor(ourPathSelector)) :
@@ -675,6 +698,7 @@ public final class PathManager {
    */
   @Deprecated
   @ApiStatus.ScheduledForRemoval
+  @SuppressWarnings("DeprecatedIsStillUsed")
   public static @NotNull String getPluginTempPath() {
     return getSystemDir().resolve(PLUGINS_DIRECTORY).toString();
   }
@@ -697,7 +721,7 @@ public final class PathManager {
    *         SomeClass.java/
    * </pre>
    * <p>
-   * Calling this method with {@code SomeClass.java} as first argument and {@code resources/META-INF/some_file} as the second argument
+   * Calling this method with {@code SomeClass.java} as the first argument and {@code resources/META-INF/some_file} as the second argument
    * will return something like {@code /home/user/absolute/path/to/jar_root.jar}.
    */
   public static @Nullable String getResourceRoot(@NotNull Class<?> cls, @NotNull String path) {
@@ -715,7 +739,7 @@ public final class PathManager {
   }
 
   /**
-   * Attempts to extract classpath entry part from passed URL.
+   * Attempts to extract a classpath entry part from the passed URL.
    */
   private static @Nullable String extractRoot(URL resourceURL, String resourcePath) {
     if (resourcePath.isEmpty() || resourcePath.charAt(0) != '/' && resourcePath.charAt(0) != '\\') {
@@ -835,7 +859,7 @@ public final class PathManager {
         new Properties() {
           @Override
           public Object put(Object key, Object value) {
-            if (PROPERTY_HOME_PATH.equals(key) || PROPERTY_HOME.equals(key)) {
+            if (PROPERTY_HOME_PATH.equals(key)) {
               log(file + ": '" + key + "' cannot be redefined");
             }
             else if (!sysProperties.containsKey(key)) {
@@ -847,7 +871,7 @@ public final class PathManager {
       }
       catch (NoSuchFileException | AccessDeniedException ignore) { }
       catch (IOException e) {
-        log("Can't read property file '" + file + "': " + e.getMessage());
+        log("Can't read the property file '" + file + "': " + e.getMessage());
       }
     }
 
@@ -891,7 +915,7 @@ public final class PathManager {
   }
 
   /**
-   * Return original value of the config path ignoring possible customizations made by {@link PathCustomizer}. 
+   * Return the original value of the config path ignoring possible customizations made by {@link PathCustomizer}.
    */
   @ApiStatus.Internal
   public static @NotNull Path getOriginalConfigDir() {
@@ -899,7 +923,7 @@ public final class PathManager {
   }
 
   /**
-   * Return original value of the system path ignoring possible customizations made by {@link PathCustomizer}.
+   * Return the original value of the system path ignoring possible customizations made by {@link PathCustomizer}.
    */
   @ApiStatus.Internal
   public static @NotNull Path getOriginalSystemDir() {
@@ -907,7 +931,7 @@ public final class PathManager {
   }
 
   /**
-   * Return original value of the log path ignoring possible customizations made by {@link PathCustomizer}.
+   * Return the original value of the log path ignoring possible customizations made by {@link PathCustomizer}.
    */
   @ApiStatus.Internal
   public static @NotNull Path getOriginalLogDir() {
@@ -920,7 +944,8 @@ public final class PathManager {
     if (s == null) return null;
 
     if (s.startsWith("..")) {
-      s = ideaHomePath + '/' + BIN_DIRECTORY + '/' + s;
+      @SuppressWarnings({"IO_FILE_USAGE", "UnnecessaryFullyQualifiedName"}) char separator = java.io.File.separatorChar;
+      s = ideaHomePath + separator + BIN_DIRECTORY + separator + s;
     }
 
     Matcher m = Lazy.PROPERTY_REF.matcher(s);
@@ -931,7 +956,6 @@ public final class PathManager {
       if (value == null) {
         switch (key) {
           case PROPERTY_HOME_PATH:
-          case PROPERTY_HOME:
             value = ideaHomePath;
             break;
           case PROPERTY_CONFIG_PATH:
@@ -1002,7 +1026,7 @@ public final class PathManager {
   }
 
   /**
-   * Convert the given path to an absolute path substituting '~' symbol with the user home path.
+   * Converts the given path to an absolute path by substituting the '~' symbol with the user home directory.
    */
   public static @NotNull String getAbsolutePath(@NotNull String path) {
     if (path.startsWith("~/") || path.startsWith("~\\")) {

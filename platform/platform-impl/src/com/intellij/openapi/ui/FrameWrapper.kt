@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.ui
 
 import com.intellij.ide.ui.UISettings.Companion.setupAntialiasing
@@ -38,6 +38,7 @@ import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomFrameDia
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomHeader
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.platform.util.coroutines.childScope
+import com.intellij.ui.AppUIUtil
 import com.intellij.ui.BalloonLayout
 import com.intellij.ui.ComponentUtil
 import com.intellij.ui.DisposableWindow
@@ -46,8 +47,8 @@ import com.intellij.ui.FullScreenSupport
 import com.intellij.ui.ToolbarService
 import com.intellij.ui.mac.screenmenu.Menu
 import com.intellij.ui.mac.touchbar.TouchbarSupport
-import com.intellij.ui.updateAppWindowIcon
 import com.intellij.util.ui.ImageUtil
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,7 @@ open class FrameWrapper @JvmOverloads constructor(
   private var isCloseOnEsc = false
   private var onCloseHandler: BooleanSupplier? = null
   private var frame: Window? = null
+  internal var fullScreenSupport: FullScreenSupport? = null
   @JvmField
   internal var isDisposing: Boolean = false
 
@@ -141,7 +143,9 @@ open class FrameWrapper @JvmOverloads constructor(
       ToolbarService.getInstance().setTransparentTitleBar(
         window = frame,
         rootPane = frame.rootPane,
-        handlerProvider = { FullScreenSupport.NEW.apply("com.intellij.ui.mac.MacFullScreenSupport") },
+        handlerProvider = {
+          FullScreenSupport.NEW.apply("com.intellij.ui.mac.MacFullScreenSupport").also { fullScreenSupport = it }
+        },
         onDispose = { runnable ->
           executeOnDispose { runnable.run() }
         },
@@ -183,7 +187,7 @@ open class FrameWrapper @JvmOverloads constructor(
     }
 
     if (images.isEmpty()) {
-      updateAppWindowIcon(frame)
+      AppUIUtil.updateAppWindowIcon(frame)
     }
     else {
       // unwrap the image before setting as frame's icon
@@ -246,6 +250,7 @@ open class FrameWrapper @JvmOverloads constructor(
 
     val frame = frame
     this.frame = null
+    fullScreenSupport = null
     preferredFocusedComponent = null
     component = null
     images = emptyList()
@@ -355,11 +360,13 @@ private class MyJFrame(
     }
     MouseGestureManager.getInstance().add(this)
     focusTraversalPolicy = IdeFocusTraversalPolicy()
+
+    rootPane.border = JBUI.CurrentTheme.Window.getDialogBorder(isUndecorated)
   }
 
   override fun isWindowDisposed(): Boolean = owner.isDisposed
 
-  override fun isInFullScreen() = false
+  override fun isInFullScreen(): Boolean = owner.fullScreenSupport?.isFullScreen() == true
 
   override fun toggleFullScreen(state: Boolean): Job = CompletableDeferred(value = Unit)
 
@@ -471,6 +478,8 @@ private class MyJDialog(
     background = UIUtil.getPanelBackground()
     MouseGestureManager.getInstance().add(this)
     focusTraversalPolicy = IdeFocusTraversalPolicy()
+
+    rootPane.border = JBUI.CurrentTheme.Window.getDialogBorder(isUndecorated)
   }
 
   override fun setFrameTitle(title: String) {

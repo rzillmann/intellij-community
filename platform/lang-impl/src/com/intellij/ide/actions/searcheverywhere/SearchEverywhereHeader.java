@@ -2,6 +2,7 @@
 package com.intellij.ide.actions.searcheverywhere;
 
 import com.intellij.ide.IdeBundle;
+import com.intellij.ide.actions.bigPopup.ShowFilterAction;
 import com.intellij.ide.actions.searcheverywhere.statistics.SearchEverywhereUsageTriggerCollector;
 import com.intellij.ide.util.gotoByName.SearchEverywhereConfiguration;
 import com.intellij.ide.util.scopeChooser.ScopeDescriptor;
@@ -60,6 +61,11 @@ import java.util.stream.Stream;
 import static com.intellij.ide.actions.searcheverywhere.SearchEverywhereFiltersStatisticsCollector.ContributorFilterCollector;
 import static com.intellij.ide.actions.searcheverywhere.statistics.SearchEverywhereUsageTriggerCollector.getReportableContributorID;
 
+/**
+ * @deprecated The old Search Everywhere is being sunset.
+ * Use {@link com.intellij.platform.searchEverywhere.frontend.ui.SePopupHeaderPane} instead.
+ */
+@Deprecated
 @ApiStatus.Internal
 public final class SearchEverywhereHeader {
   private final @NotNull Runnable myScopeChangedCallback;
@@ -220,8 +226,17 @@ public final class SearchEverywhereHeader {
       result.add(createAllTab(contributors, onChanged));
     }
 
-    SearchEverywhereContributor<?> originalMainFileContributor = ContainerUtil.find(contributors, FilesTabSEContributor::isMainFilesContributor);
-    if (originalMainFileContributor != null) originalMainFileContributor = FilesTabSEContributor.asMainFilesContributorOrNull(originalMainFileContributor);
+    FileSearchEverywhereContributor originalMainFileContributor = null;
+
+    SearchEverywhereContributor<?> originalMainFileContributorWrapped = ContainerUtil.find(contributors, FilesTabSEContributor::isMainFilesContributor);
+    if (originalMainFileContributorWrapped != null) {
+      originalMainFileContributor = FilesTabSEContributor.asMainFilesContributorOrNull(originalMainFileContributorWrapped);
+    }
+
+    if (originalMainFileContributor != null) {
+      var otherFilesContributors = contributors.stream().filter(FilesTabSEContributor::isFilesTabContributor).toList();
+      originalMainFileContributor.linkFilesTabContributorsFrom(otherFilesContributors);
+    }
 
     List<SearchEverywhereContributor<?>> separateTabContributors;
     try {
@@ -412,6 +427,7 @@ public final class SearchEverywhereHeader {
     private final @NotNull List<SearchEverywhereContributor<?>> contributors;
     private final List<AnAction> actions;
     private final @Nullable SearchEverywhereToggleAction everywhereAction;
+    private final @Nullable ShowFilterAction myFilterAction;
     private final @Nullable PersistentSearchEverywhereContributorFilter<String> myContributorsFilter;
     private final @Nullable PersistentSearchEverywhereContributorFilter<?> myFilterToReset;
 
@@ -431,14 +447,30 @@ public final class SearchEverywhereHeader {
       this.actions = actions;
 
       everywhereAction = (SearchEverywhereToggleAction)ContainerUtil.find(actions, o -> o instanceof SearchEverywhereToggleAction);
+      myFilterAction = ContainerUtil.findInstance(actions, ShowFilterAction.class);
       myFilterToReset = actions.stream()
         .filter(a -> a instanceof SearchEverywhereFiltersAction)
         .findAny().map(a -> ((SearchEverywhereFiltersAction)a).getFilter())
         .orElse(null);
     }
 
+    @ApiStatus.Internal
+    public void closeFilterPopup() {
+      if (myFilterAction != null) myFilterAction.closeFilterPopup();
+    }
+
     public void setSelected(boolean selected) {
       isSelected = selected;
+
+      if (isSelected) {
+        for (SearchEverywhereContributor<?> c : contributors) {
+          FileSearchEverywhereContributor mainFileContributor = FilesTabSEContributor.asMainFilesContributorOrNull(c);
+          if (mainFileContributor != null) {
+            mainFileContributor.applyCurrentScopeToLinkedContributors();
+            break;
+          }
+        }
+      }
     }
 
     public @NotNull @NonNls String getID() {

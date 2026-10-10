@@ -2,21 +2,24 @@
 package org.jetbrains.plugins.terminal
 
 import com.intellij.diagnostic.PluginException
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.execution.configuration.EnvironmentVariablesData
 import com.intellij.execution.wsl.WslPath
 import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.PathMacroManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.io.NioFiles
+import com.intellij.openapi.util.io.toCanonicalPath
 import com.intellij.openapi.util.text.Strings
 import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelDescriptor
@@ -30,21 +33,38 @@ import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.platform.eel.provider.getRemoteProjectBaseNioPath
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.util.PathUtil
 import com.intellij.util.text.nullize
 import com.intellij.util.xmlb.annotations.Property
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.future
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.settings.TerminalLocalOptions
-import org.jetbrains.plugins.terminal.startup.ShellExecOptionsCustomizer
+import org.jetbrains.plugins.terminal.settings.impl.TerminalProjectOptionsMigration
+import org.jetbrains.plugins.terminal.startup.TerminalWorkingDirectoryCustomizer
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import kotlin.reflect.KMutableProperty0
 import kotlin.reflect.KProperty
 
 @Service(Service.Level.PROJECT)
-@State(name = "TerminalProjectNonSharedOptionsProvider", storages = [(Storage(StoragePathMacros.WORKSPACE_FILE))])
-class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComponent<TerminalProjectOptionsProvider.State> {
+@State(name = TerminalProjectOptionsProvider.COMPONENT_NAME, storages = [(Storage(StoragePathMacros.WORKSPACE_FILE))])
+class TerminalProjectOptionsProvider(
+  val project: Project,
+  coroutineScope: CoroutineScope,
+) : PersistentStateComponent<TerminalProjectOptionsProvider.State> {
 
   private val state = State()
+
+  private val defaultStartingDirectoryFuture: CompletableFuture<String?> = coroutineScope.future(Dispatchers.IO) {
+    callWorkingDirectoryCustomizers(project)
+    ?: callDeprecatedWorkingDirectoryCustomizers(project)
+    ?: PathUtil.toSystemDependentName(getDefaultWorkingDirectory())
+  }
 
   override fun getState(): State {
     return state
@@ -54,6 +74,17 @@ class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComp
     state.startingDirectory = newState.startingDirectory
     state.shellPath = newState.shellPath
     state.envDataOptions = newState.envDataOptions
+
+    val backendState = TerminalProjectOptionsMigration.getInstance(project).getBackendStateOnce()
+    if (backendState != null) {
+      state.startingDirectory = backendState.startingDirectory
+      state.shellPath = backendState.shellPath
+      state.envDataOptions = backendState.envDataOptions
+    }
+  }
+
+  override fun noStateLoaded() {
+    loadState(State())
   }
 
   fun getEnvData(): EnvironmentVariablesData {
@@ -62,6 +93,21 @@ class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComp
 
   fun setEnvData(envData: EnvironmentVariablesData) {
     state.envDataOptions.set(envData)
+  }
+
+  /**
+   * Returns [getEnvData] prepared for launching a process: values are expanded with [PathMacroManager],
+   * and for untrusted projects user-defined variables are dropped (IJPL-111912)
+   * while [EnvironmentVariablesData.isPassParentEnvs] is preserved.
+   */
+  @ApiStatus.Internal
+  fun getEffectiveEnvData(): EnvironmentVariablesData {
+    val envData = getEnvData()
+    if (envData.envs.isEmpty()) return envData
+    // user-defined envs are passed for trusted projects only (IJPL-111912)
+    if (!TrustedProjects.isProjectTrusted(project)) return envData.with(emptyMap())
+    val macroManager = PathMacroManager.getInstance(project)
+    return envData.with(envData.envs.mapValues { (_, value) -> macroManager.expandPath(value) })
   }
 
   class State {
@@ -73,41 +119,67 @@ class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComp
 
   var startingDirectory: String? by ValueWithDefault(state::startingDirectory) { defaultStartingDirectory }
 
+  /**
+   * The value is computed once, in the background, when the service is created.
+   * The getter blocks the calling thread only if the computation is still running.
+   */
   val defaultStartingDirectory: String?
     get() {
-      for (customizer in ShellExecOptionsCustomizer.EP_NAME.extensionList) {
-        try {
-          val dir = customizer.getDefaultStartWorkingDirectory(project)
-          if (dir != null) {
-            return dir.toString()
-          }
-        }
-        catch (e: Throwable) {
-          rethrowControlFlowException(e)
-          LOG.error(PluginException.createByClass(
-            "Exception during getting start directory by ${customizer::class.java}",
-            e,
-            customizer::class.java
-          ))
-        }
+      try {
+        return defaultStartingDirectoryFuture.get()
       }
-      @Suppress("DEPRECATION")
-      for (customizer in LocalTerminalCustomizer.EP_NAME.extensionList) {
-        try {
-          val directory = customizer.getDefaultFolder(project)
-          if (directory != null) {
-            return PathUtil.toSystemDependentName(directory)
-          }
-        }
-        catch (e: Exception) {
-          LOG.error("Exception during getting default folder", e)
-        }
+      catch (e: ExecutionException) {
+        throw e.cause ?: e
       }
-      return PathUtil.toSystemDependentName(getDefaultWorkingDirectory())
     }
 
+  private fun callWorkingDirectoryCustomizers(project: Project): String? {
+    for (customizer in TerminalWorkingDirectoryCustomizer.EP_NAME.extensionList) {
+      try {
+        val dir = customizer.getDefaultStartWorkingDirectory(project)
+        if (dir != null) {
+          return dir.toString()
+        }
+      }
+      catch (e: Throwable) {
+        rethrowControlFlowException(e)
+        LOG.error(PluginException.createByClass(
+          "Exception during getting start directory by ${customizer::class.java}",
+          e,
+          customizer::class.java
+        ))
+      }
+    }
+    return null
+  }
+
+  private fun callDeprecatedWorkingDirectoryCustomizers(project: Project): String? {
+    @Suppress("DEPRECATION")
+    for (customizer in LocalTerminalCustomizer.EP_NAME.extensionList) {
+      try {
+        val directory = customizer.getDefaultFolder(project)
+        if (directory != null) {
+          return PathUtil.toSystemDependentName(directory)
+        }
+      }
+      catch (e: Exception) {
+        LOG.error("Exception during getting default folder", e)
+      }
+    }
+    return null
+  }
+
   private fun getDefaultWorkingDirectory(): String? {
-    return project.guessProjectDir()?.canonicalPath
+    return if (ApplicationManager.getApplication().isUnitTestMode) {
+      // Use just `guessProjectDir` in unit tests because in this case it is "temp:///src"
+      // and `EelPath.parse` call in `getRemoteProjectBaseNioPath` will fail for this path on Windows.
+      project.guessProjectDir()?.canonicalPath
+    }
+    else {
+      // Can't just use `guessProjectDir` because in RD case it would return a path to the fake thin client project.
+      // While we need a true "MultiRoutingFileSystem" path that points to the remote project path.
+      project.getRemoteProjectBaseNioPath()?.toCanonicalPath()
+    }
   }
 
   var shellPath: String
@@ -122,7 +194,9 @@ class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComp
       }
     }
 
-  internal var shellPathWithoutDefault: String?
+  @get:ApiStatus.Internal
+  @set:ApiStatus.Internal
+  var shellPathWithoutDefault: String?
     get() {
       val workingDirectory = startingDirectory
       val shellPath = when {
@@ -217,6 +291,8 @@ class TerminalProjectOptionsProvider(val project: Project) : PersistentStateComp
 
   companion object {
     private val LOG = Logger.getInstance(TerminalProjectOptionsProvider::class.java)
+
+    internal const val COMPONENT_NAME: String = "TerminalProjectNonSharedOptionsProvider"
 
     @JvmStatic
     fun getInstance(project: Project): TerminalProjectOptionsProvider {

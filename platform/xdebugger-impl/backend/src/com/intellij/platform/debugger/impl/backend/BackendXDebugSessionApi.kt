@@ -8,7 +8,6 @@ import com.intellij.ide.ui.colors.rpcId
 import com.intellij.ide.ui.icons.rpcId
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.application.smartReadAction
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
@@ -46,8 +45,9 @@ import com.intellij.platform.debugger.impl.rpc.XSuspendContextDto
 import com.intellij.platform.debugger.impl.rpc.XSuspendContextId
 import com.intellij.platform.debugger.impl.rpc.toRpc
 import com.intellij.platform.debugger.impl.rpc.xExpression
+import com.intellij.platform.debugger.impl.shared.awaitCommited
 import com.intellij.platform.project.ProjectId
-import com.intellij.platform.project.findProject
+import com.intellij.platform.project.findProjectOrNull
 import com.intellij.platform.util.coroutines.attachAsChildTo
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.ui.FileColorManager
@@ -60,6 +60,7 @@ import com.intellij.xdebugger.evaluation.XDebuggerEditorsProvider
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XExecutionStackGroup
 import com.intellij.xdebugger.frame.XStackFrame
+import com.intellij.xdebugger.frame.XStackFrameVisibilityInfoProvider
 import com.intellij.xdebugger.frame.XSuspendContext
 import com.intellij.xdebugger.impl.XDebugSessionImpl
 import com.intellij.xdebugger.impl.XSourceKind
@@ -77,6 +78,7 @@ import com.intellij.xdebugger.stepping.XSmartStepIntoVariant
 import fleet.rpc.core.toRpc
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -89,6 +91,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.future.asDeferred
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.await
@@ -103,7 +106,7 @@ internal class BackendXDebugSessionApi : XDebugSessionApi {
   }
 
   override suspend fun supportedLanguages(projectId: ProjectId, editorsProviderId: XDebuggerEditorsProviderId, sourcePositionDto: XSourcePositionDto?): List<LanguageDto> {
-    val project = projectId.findProject()
+    val project = projectId.findProjectOrNull() ?: return emptyList()
     val editorsProvider = editorsProviderId.findValue() ?: return emptyList()
     val position = sourcePositionDto?.sourcePosition()
     return smartReadAction(project) {
@@ -164,7 +167,7 @@ internal class BackendXDebugSessionApi : XDebugSessionApi {
     val handler = session.debugProcess.smartStepIntoHandler ?: return
     withContext(Dispatchers.EDT) {
       @Suppress("UNCHECKED_CAST")
-      session.smartStepInto(handler as XSmartStepIntoHandler<XSmartStepIntoVariant?>, targetModel.target)
+      session.smartStepInto(handler as XSmartStepIntoHandler<XSmartStepIntoVariant>, targetModel.target)
     }
   }
 
@@ -447,7 +450,7 @@ internal suspend fun XDebugSessionImpl.suspendData(): SuspendData? {
   )
 }
 
-internal fun XStackFrame.toRpc(coroutineScope: CoroutineScope, session: XDebugSessionImpl): XStackFrameDto {
+internal suspend fun XStackFrame.toRpc(coroutineScope: CoroutineScope, session: XDebugSessionImpl): XStackFrameDto {
   val id = getOrStoreGlobally(coroutineScope, session)
   val serializedEqualityObject = when (val equalityObject = equalityObject) {
     is String -> XStackFrameStringEqualityObject(equalityObject)
@@ -466,7 +469,8 @@ internal fun XStackFrame.toRpc(coroutineScope: CoroutineScope, session: XDebugSe
     computeTextPresentation(),
     captionInfo(),
     backgroundInfo(session.project),
-    canDrop(session)
+    canDrop(session),
+    shouldHide(),
   )
 }
 
@@ -478,9 +482,10 @@ internal suspend fun XExecutionStack.toRpc(coroutineScope: CoroutineScope, sessi
     stack.icon?.rpcId(),
     stack.iconFlow.map { it?.rpcId() }.toRpc(),
     stack.xExecutionStackDescriptorAsync?.asDeferred(),
-    stack.topFrameAsync.thenApply { frame ->
-      frame?.toRpc(coroutineScope, session)
-    }.asDeferred()
+    coroutineScope.async {
+      val topFrame = stack.topFrameAsync.await()
+      topFrame?.toRpc(coroutineScope, session)
+    }
   )
 }
 
@@ -502,12 +507,12 @@ private fun XStackFrame.captionInfo(): XStackFrameCaptionInfo {
   }
 }
 
-private fun XStackFrame.backgroundInfo(project: Project): XStackFrameBackgroundColor? {
+private suspend fun XStackFrame.backgroundInfo(project: Project): XStackFrameBackgroundColor? {
   if (this is XStackFrameWithCustomBackgroundColor) {
     return XStackFrameBackgroundColor(backgroundColor?.rpcId())
   }
   val file = sourcePosition?.file ?: return null
-  val fileColor = runReadActionBlocking {
+  val fileColor = readAction {
     FileColorManager.getInstance(project).getFileColor(file)
   } ?: return null
   return XStackFrameBackgroundColor(fileColor.rpcId())
@@ -518,6 +523,10 @@ private fun XStackFrame.canDrop(session: XDebugSessionImpl): ThreeState {
   return handler.canDropFrame(this)
 }
 
+private fun XStackFrame.shouldHide(): Boolean {
+  return (this as? XStackFrameVisibilityInfoProvider)?.shouldHide() == true
+}
+
 internal fun XStackFrame.computeTextPresentation(): XStackFramePresentation {
   val parts = mutableListOf<XStackFramePresentationFragment>()
   customizeTextPresentation { fragment, attributes -> parts += XStackFramePresentationFragment(fragment, attributes.rpcId()) }
@@ -526,5 +535,11 @@ internal fun XStackFrame.computeTextPresentation(): XStackFramePresentation {
 
 private suspend fun <T> Promise<T>.awaitOrNullIfRejected(): T? {
   if (this === rejectedPromise<T>()) return null
-  return await()
+  try {
+    return await()
+  }
+  catch (e: RuntimeException) {
+    if (e.message == "rejected") return null
+    throw e
+  }
 }

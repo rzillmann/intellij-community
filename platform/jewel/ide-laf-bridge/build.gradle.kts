@@ -14,7 +14,6 @@ plugins {
 // from settings.gradle.kts is overridden and we have to redeclare everything here.
 repositories {
     google()
-    maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     mavenCentral()
 
     intellijPlatform {
@@ -58,3 +57,5 @@ fun ModuleDependency.excludeCoroutines() {
 }
 
 sourceSets { test { kotlin { srcDirs("ide-laf-bridge-tests/src/test/kotlin") } } }
+
+tasks.withType<Test>().configureEach { jvmArgs("--enable-native-access=ALL-UNNAMED") }

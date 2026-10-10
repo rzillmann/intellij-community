@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.xdebugger.impl.proxy
 
 import com.intellij.openapi.Disposable
@@ -15,11 +15,10 @@ import com.intellij.platform.debugger.impl.shared.proxy.XDependentBreakpointMana
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointInstallationInfo
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointTypeProxy
-import com.intellij.util.ThrowableRunnable
 import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.breakpoints.XBreakpoint
 import com.intellij.xdebugger.breakpoints.XBreakpointListener
-import com.intellij.xdebugger.breakpoints.XLineBreakpointPlacement
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointBase
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointItem
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointManagerImpl
@@ -65,7 +64,7 @@ private class MonolithBreakpointManager(val breakpointManager: XBreakpointManage
     return breakpointManager.allBreakpoints.map { it.asProxy() }
   }
 
-  override fun getLineBreakpointManager(): XLineBreakpointManager {
+  override fun getLineBreakpointManager(): XLineBreakpointManager<XLineBreakpointProxy> {
     return breakpointManager.lineBreakpointManager
   }
 
@@ -113,9 +112,9 @@ private class MonolithBreakpointManager(val breakpointManager: XBreakpointManage
     if (breakpoint !is MonolithBreakpointProxy) {
       return
     }
-    WriteAction.run<RuntimeException?>(ThrowableRunnable {
+    WriteAction.run<RuntimeException?> {
       breakpointManager.restoreLastRemovedBreakpoint()
-    })
+    }
   }
 
   override fun copyLineBreakpoint(breakpoint: XLineBreakpointProxy, file: VirtualFile, line: Int) {
@@ -138,7 +137,7 @@ private class MonolithBreakpointManager(val breakpointManager: XBreakpointManage
     breakpointManager.rememberRemovedBreakpoint(breakpoint.breakpoint)
   }
 
-  override fun findBreakpointsAtLine(type: XLineBreakpointTypeProxy, file: VirtualFile, line: Int, placement: XLineBreakpointPlacement): List<XLineBreakpointProxy> {
+  override fun findBreakpointsAtLine(type: XLineBreakpointTypeProxy, file: VirtualFile, line: Int, placement: XLineBreakpointVerticalPlacement): List<XLineBreakpointProxy> {
     val breakpointType = (type as MonolithLineBreakpointTypeProxy).breakpointType
     return breakpointManager.findBreakpointsAtLine(breakpointType, file, line, placement)
       .filterIsInstance<XLineBreakpointImpl<*>>()

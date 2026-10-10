@@ -13,9 +13,11 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.projectRoots.Sdk;
-import com.intellij.python.community.impl.conda.icons.PythonCommunityImplCondaIcons;
+import com.intellij.python.community.impl.conda.common.icons.PythonCommunityImplCondaCommonIcons;
 import com.intellij.webcore.packaging.InstalledPackage;
 import com.intellij.webcore.packaging.InstalledPackagesPanel;
+import com.intellij.webcore.packaging.ManagePackagesDialog;
+import com.intellij.webcore.packaging.PackageManagementService;
 import com.intellij.webcore.packaging.PackagesNotificationPanel;
 import com.jetbrains.python.PyBundle;
 import com.jetbrains.python.packaging.PyPackage;
@@ -24,12 +26,13 @@ import com.jetbrains.python.packaging.PyPackagesNotificationPanel;
 import com.jetbrains.python.packaging.PyPackagingSettings;
 import com.jetbrains.python.packaging.bridge.PythonPackageManagementServiceBridge;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Set;
 
-import static com.jetbrains.python.SdkUiUtilKt.isVirtualEnv;
+import static com.jetbrains.python.SdkUiUtilKt.isNonToolVirtualEnv;
 
 
 public class PyInstalledPackagesPanel extends InstalledPackagesPanel {
@@ -77,7 +80,7 @@ public class PyInstalledPackagesPanel extends InstalledPackagesPanel {
     if (sdk == null) return false;
     if (!PyPackageUtil.packageManagementEnabled(sdk, false, false)) return false;
 
-    if (isVirtualEnv(sdk) && pkg instanceof PyPackage) {
+    if (isNonToolVirtualEnv(sdk) && pkg instanceof PyPackage) {
       final String location = ((PyPackage)pkg).getLocation();
       if (location != null && location.startsWith(PythonSdkUtil.getUserSite())) {
         return false;
@@ -114,7 +117,7 @@ public class PyInstalledPackagesPanel extends InstalledPackagesPanel {
   protected AnAction @NotNull [] getExtraActions() {
     AnAction useCondaButton = new DumbAwareToggleAction(
       PyBundle.messagePointer("action.AnActionButton.text.use.conda.package.manager"),
-      Presentation.NULL_STRING, PythonCommunityImplCondaIcons.Anaconda) {
+      Presentation.NULL_STRING, PythonCommunityImplCondaCommonIcons.Anaconda) {
       @Override
       public boolean isSelected(@NotNull AnActionEvent e) {
         final Sdk sdk = getSelectedSdk();
@@ -175,5 +178,30 @@ public class PyInstalledPackagesPanel extends InstalledPackagesPanel {
   @Override
   protected @NotNull PackagesNotificationPanel createNotificationPanel() {
     return new PyPackagesNotificationPanel();
+  }
+
+  @ApiStatus.Internal
+  @Override
+  protected final @NotNull ManagePackagesDialog createManagePackagesDialog() {
+    return new PyManagePackagesDialog(
+      myProject,
+      myPackageManagementService,
+      new PackageManagementService.Listener() {
+        @Override
+        public void operationStarted(@NotNull String packageName) {
+          myNotificationArea.hide();
+          myPackagesTable.setPaintBusy(true);
+        }
+
+        @Override
+        public void operationFinished(@NotNull String packageName,
+                                      @Nullable PackageManagementService.ErrorDescription errorDescription) {
+          myNotificationArea.showResult(packageName, errorDescription);
+          myPackagesTable.clearSelection();
+          doUpdatePackages(myPackageManagementService);
+        }
+      },
+      createNotificationPanel()
+    );
   }
 }

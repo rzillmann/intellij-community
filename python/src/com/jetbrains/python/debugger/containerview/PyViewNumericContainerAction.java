@@ -1,5 +1,5 @@
 /*
- * Copyright 2000-2016 JetBrains s.r.o.
+ * Copyright 2000-2026 JetBrains s.r.o.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,31 +18,35 @@ package com.jetbrains.python.debugger.containerview;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.project.Project;
-import com.intellij.xdebugger.impl.ui.tree.actions.XDebuggerTreeActionBase;
-import com.intellij.xdebugger.impl.ui.tree.nodes.XValueNodeImpl;
+import com.intellij.openapi.util.NlsSafe;
+import com.intellij.xdebugger.frame.XValue;
+import com.intellij.xdebugger.impl.ui.tree.actions.XDebuggerTreeBackendOnlyActionBase;
 import com.jetbrains.python.PyBundle;
 import com.jetbrains.python.debugger.NodeTypes;
 import com.jetbrains.python.debugger.PyDebugValue;
+import com.jetbrains.python.debugger.PyXDebugValue;
 import org.jetbrains.annotations.NotNull;
-
-import java.util.List;
 
 /**
  * @author amarch
  */
 
-public class PyViewNumericContainerAction extends XDebuggerTreeActionBase {
+public class PyViewNumericContainerAction extends XDebuggerTreeBackendOnlyActionBase {
 
   @Override
-  protected void perform(XValueNodeImpl node, @NotNull String nodeName, AnActionEvent e) {
+  protected void perform(@NotNull XValue value, @NlsSafe @NotNull String nodeName, @NotNull AnActionEvent e) {
     Project p = e.getProject();
-    if (p != null && node != null && node.getValueContainer() instanceof PyDebugValue debugValue && node.isComputed()) {
+    if (p != null && value instanceof PyXDebugValue debugValue) {
       showNumericViewer(p, debugValue);
     }
   }
 
   public static void showNumericViewer(Project project, PyDebugValue debugValue) {
     PyDataView.Companion.getInstance(project).show(debugValue);
+  }
+
+  private static void showNumericViewer(Project project, PyXDebugValue debugValue) {
+    showNumericViewer(project, debugValue.toPyDebugValue());
   }
 
   @Override
@@ -52,40 +56,56 @@ public class PyViewNumericContainerAction extends XDebuggerTreeActionBase {
 
   @Override
   public void update(@NotNull AnActionEvent e) {
-    List<XValueNodeImpl> selectedNodes = getSelectedNodes(e.getDataContext());
-    if (selectedNodes.size() != 1) {
+    XValue value = getSelectedValue(e.getDataContext());
+    if (!(value instanceof PyXDebugValue debugValue)) {
       e.getPresentation().setVisible(false);
       return;
     }
 
-    XValueNodeImpl node = selectedNodes.get(0);
-    if (!(node.getValueContainer() instanceof PyDebugValue debugValue) || !node.isComputed()) {
+    if (!isViewNumericContainerSupported(debugValue)) {
       e.getPresentation().setVisible(false);
       return;
     }
 
     String nodeType = debugValue.getType();
-    if (NodeTypes.NDARRAY_NODE_TYPE.equals(nodeType) ||
-        NodeTypes.RECARRAY_NODE_TYPE.equals(nodeType) ||
-        NodeTypes.EAGER_TENSOR_NODE_TYPE.equals(nodeType) ||
-        NodeTypes.RESOURCE_VARIABLE_NODE_TYPE.equals(nodeType) ||
-        NodeTypes.SPARSE_TENSOR_NODE_TYPE.equals(nodeType) ||
-        NodeTypes.TENSOR_NODE_TYPE.equals(nodeType)) {
+    if (isArrayNodeType(nodeType)) {
       e.getPresentation().setText(PyBundle.message("debugger.numeric.view.as.array"));
       e.getPresentation().setVisible(true);
     }
-    else if (NodeTypes.DATA_FRAME_NODE_TYPE.equals(nodeType) ||
-             NodeTypes.GEO_DATA_FRAME_NODE_TYPE.equals(nodeType) ||
-             NodeTypes.DATASET_NODE_TYPE.equals(nodeType)) {
+    else if (isDataFrameNodeType(nodeType)) {
       e.getPresentation().setText(PyBundle.message("debugger.numeric.view.as.dataframe"));
       e.getPresentation().setVisible(true);
     }
-    else if (NodeTypes.SERIES_NODE_TYPE.equals(nodeType) || NodeTypes.GEO_SERIES_NODE_TYPE.equals(nodeType)) {
+    else if (isSeriesNodeType(nodeType)) {
       e.getPresentation().setText(PyBundle.message("debugger.numeric.view.as.series"));
       e.getPresentation().setVisible(true);
     }
     else {
       e.getPresentation().setVisible(false);
     }
+  }
+
+  public static boolean isViewNumericContainerSupported(@NotNull PyXDebugValue debugValue) {
+    String nodeType = debugValue.getType();
+    return isArrayNodeType(nodeType) || isDataFrameNodeType(nodeType) || isSeriesNodeType(nodeType);
+  }
+
+  private static boolean isArrayNodeType(String nodeType) {
+    return NodeTypes.NDARRAY_NODE_TYPE.equals(nodeType) ||
+        NodeTypes.RECARRAY_NODE_TYPE.equals(nodeType) ||
+        NodeTypes.EAGER_TENSOR_NODE_TYPE.equals(nodeType) ||
+        NodeTypes.RESOURCE_VARIABLE_NODE_TYPE.equals(nodeType) ||
+        NodeTypes.SPARSE_TENSOR_NODE_TYPE.equals(nodeType) ||
+        NodeTypes.TENSOR_NODE_TYPE.equals(nodeType);
+  }
+
+  private static boolean isDataFrameNodeType(String nodeType) {
+    return NodeTypes.DATA_FRAME_NODE_TYPE.equals(nodeType) ||
+           NodeTypes.GEO_DATA_FRAME_NODE_TYPE.equals(nodeType) ||
+           NodeTypes.DATASET_NODE_TYPE.equals(nodeType);
+  }
+
+  private static boolean isSeriesNodeType(String nodeType) {
+    return NodeTypes.SERIES_NODE_TYPE.equals(nodeType) || NodeTypes.GEO_SERIES_NODE_TYPE.equals(nodeType);
   }
 }

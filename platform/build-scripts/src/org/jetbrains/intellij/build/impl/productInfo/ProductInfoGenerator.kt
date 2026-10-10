@@ -16,7 +16,6 @@ import org.jetbrains.intellij.build.BuiltinModulesFileData
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.impl.Git
-import org.jetbrains.intellij.build.impl.client.createFrontendContextForLaunchers
 import org.jetbrains.intellij.build.impl.client.getAdditionalEmbeddedClientVmOptions
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import java.nio.file.Files
@@ -56,7 +55,7 @@ internal fun generateProductInfoJson(
     emptyList()
   }
   val productProperties = context.productProperties
-  val productFlavors = productProperties.getProductFlavors(context).map { ProductFlavorData(it) }
+  val productFlavors = productProperties.getProductFlavors().map { ProductFlavorData(it) }
   val json = ProductInfoData.create(
     name = appInfo.fullProductName,
     version = appInfo.fullVersion,
@@ -125,17 +124,51 @@ internal fun writeProductInfoJson(targetFile: Path, json: String, context: Build
   Files.setLastModifiedTime(targetFile, FileTime.from(context.options.buildDateInSeconds, TimeUnit.SECONDS))
 }
 
-internal suspend fun generateEmbeddedFrontendLaunchData(
+internal fun generateEmbeddedFrontendLaunchData(
   arch: JvmArchitecture,
   os: OsFamily,
   ideContext: BuildContext,
   vmOptionsFilePath: (BuildContext) -> String
-): CustomCommandLaunchData? = createFrontendContextForLaunchers(ideContext)?.let { clientContext ->
+): CustomCommandLaunchData? = ideContext.getEmbeddedFrontendProductContext()?.let { clientContext ->
   CustomCommandLaunchData(
     commands = listOf("thinClient", "thinClient-headless", "installFrontendPlugins"),
     vmOptionsFilePath = vmOptionsFilePath(clientContext),
     bootClassPathJarNames = clientContext.bootClassPathJarNames,
     additionalJvmArguments = clientContext.getAdditionalJvmArguments(os, arch) + getAdditionalEmbeddedClientVmOptions(os, ideContext),
+    mainClass = clientContext.ideMainClassName,
+    envVarBaseName = "JETBRAINS_CLIENT",
+    dataDirectoryName = clientContext.systemSelector,
+  )
+}
+
+/** The JVM arguments the `ijLight` command adds to those of the frontend it starts. */
+internal val IJ_LIGHT_JVM_ARGUMENTS: List<String> = listOf(
+  "-Dintellij.platform.product.mode=light_remote",
+  "-Dintellij.platform.use.proxies.for.open.services=true",
+  "-Didea.vfs.max-file-length-to-cache=0",
+  "-Dcom.intellij.openapi.fileTypes.impl.FileTypeDetectionService.allowDetectionByContent=false",
+  "-Ddisable.implicit.soft.compatibility.dependencies=true",
+)
+
+internal fun generateIjLightLaunchData(
+  arch: JvmArchitecture,
+  os: OsFamily,
+  ideContext: BuildContext,
+  vmOptionsFilePath: (BuildContext) -> String,
+): CustomCommandLaunchData? {
+  val clientContext = ideContext.getEmbeddedFrontendProductContext()
+                      ?: ideContext.takeIf { it.productProperties.platformPrefix == "JetBrainsClient" }
+                      ?: return null
+
+  return CustomCommandLaunchData(
+    commands = listOf("ijLight"),
+    vmOptionsFilePath = vmOptionsFilePath(clientContext),
+    bootClassPathJarNames = clientContext.bootClassPathJarNames,
+    additionalJvmArguments = buildList {
+      addAll(clientContext.getAdditionalJvmArguments(os, arch))
+      addAll(getAdditionalEmbeddedClientVmOptions(os, ideContext))
+      addAll(IJ_LIGHT_JVM_ARGUMENTS)
+    },
     mainClass = clientContext.ideMainClassName,
     envVarBaseName = "JETBRAINS_CLIENT",
     dataDirectoryName = clientContext.systemSelector,

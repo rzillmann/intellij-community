@@ -30,12 +30,9 @@
     <extensionPoint qualifiedName="com.intellij.weigher" beanClass="com.intellij.psi.WeigherExtensionPoint" dynamic="true">
       <with attribute="implementationClass" implements="com.intellij.psi.Weigher"/>
     </extensionPoint>
-  </extensionPoints>
+    <extensionPoint qualifiedName="com.intellij.newRdCompletionVeto" interface="com.intellij.codeInsight.completion.NewRdCompletionVeto" dynamic="true"/>
 
-  <extensions defaultExtensionNs="com.intellij">
-    <applicationService serviceInterface="com.intellij.codeInsight.completion.NewRdCompletionSupport"
-                        serviceImplementation="com.intellij.codeInsight.completion.NoOpNewCompletionSupport"
-                        open="true"
-    />
-  </extensions>
+    <extensionPoint qualifiedName="com.intellij.languageInjector" interface="com.intellij.psi.LanguageInjector" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.highlightErrorFilter" interface="com.intellij.codeInsight.highlighting.HighlightErrorFilter" area="IDEA_PROJECT" dynamic="true"/>
+  </extensionPoints>
 </idea-plugin>

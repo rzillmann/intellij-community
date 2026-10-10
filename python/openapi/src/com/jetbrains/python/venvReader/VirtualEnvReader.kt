@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.venvReader
 
 import com.intellij.execution.Platform
@@ -59,7 +59,7 @@ class VirtualEnvReader private constructor(
   /**
    * Dir with virtual envs
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun getVEnvRootDir(eel: EelApi? = getLocalEelIfApp()): Directory {
     return resolveDirFromEnvOrElseGetDirInHomePath(eel, "WORKON_HOME", DEFAULT_VIRTUALENVS_DIR)
   }
@@ -67,26 +67,24 @@ class VirtualEnvReader private constructor(
   /**
    * Pythons from virtualenvs
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun findVEnvInterpreters(): List<PythonBinary> =
     findVenvsInDir(getVEnvRootDir())
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun getPyenvRootDir(eel: EelApi? = getLocalEelIfApp()): Directory {
     return resolveDirFromEnvOrElseGetDirInHomePath(eel, "PYENV_ROOT", PYENV_DEFAULT_DIR_NAME)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun findPyenvInterpreters(): List<PythonBinary> =
     findVenvsInDir(getPyenvVersionsDir())
 
   /**
    * List contents of [root] looking for envs there, returns all pythons it were able to find
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun findVenvsInDir(root: Directory): List<PythonBinary> {
-
-    val candidates: ArrayList<Path> = arrayListOf()
     val children = try {
       root.listDirectoryEntries()
     }
@@ -97,14 +95,16 @@ class VirtualEnvReader private constructor(
       return emptyList()
     }
 
-    for (dir in children) {
-      findPythonInPythonRoot(dir)?.let { candidates.add(it) }
-    }
-
-    return candidates
+    // This code sorts only the directories that hold a Python. The order is the same as a sort of all the children.
+    // The list is much smaller, and a child without a Python needs no string.
+    val layout = getLayout(forcedOs ?: root.osFamily)
+    return children
+      .mapNotNull { dir -> findPythonInPythonRoot(dir, layout)?.let { python -> dir.name to python } }
+      .sortedBy { it.first }
+      .map { it.second }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun isPyenvSdk(path: String?): Boolean {
     if (path.isNullOrEmpty()) {
       return false
@@ -114,18 +114,18 @@ class VirtualEnvReader private constructor(
     return isPyenvSdk(path)
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun isPyenvSdk(path: Path): Boolean {
     val real = tryReadLink(path) ?: return false
     return real.startsWith(getPyenvRootDir().toCanonicalPath())
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun getPyenvVersionsDir(): Directory {
     return getPyenvRootDir().resolve("versions")
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun tryReadLink(path: Path): Path? {
     try {
       // `toRealPath` throws exception if file doesn't exist
@@ -137,13 +137,42 @@ class VirtualEnvReader private constructor(
   }
 
 
+  /** Returns the layout for [path]. Reuse it when searching directories in the same environment. */
+  fun getLayout(path: Path): PythonOsLayout = getLayout(forcedOs ?: path.osFamily)
+
+  /**
+   * Finds Python in [directory], using a supplied directory listing to skip unnecessary filesystem searches.
+   *
+   * [childNames] must contain all immediate child names, including files and directories. Supply names, not paths.
+   * An empty sequence returns `null` without searching the filesystem.
+   * A possible interpreter name or directory name triggers a filesystem search through [findPythonInPythonRoot].
+   * Directory and binary names follow the case rules of [layout].
+   * Reuse [layout] across a directory traversal to resolve the environment only once.
+   *
+   * Call [findPythonInPythonRoot] directly when the directory listing is unavailable.
+   */
+  @RequiresBackgroundThread
+  fun findPythonUsingDirectoryListing(
+    directory: Directory,
+    childNames: Sequence<String>,
+    layout: PythonOsLayout = getLayout(directory),
+  ): PythonBinary? {
+    if (childNames.none { layout.isDirWithPython(it) || layout.isPythonBinaryName(it) }) return null
+    return findPythonInPythonRoot(directory, layout)
+  }
+
   /**
    * [pathOrDir] is either a direct path to a Python binary or a root directory of python installation or virtualenv
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun findPythonInPythonRoot(pathOrDir: PythonHomePath): PythonBinary? {
-    val pythonPattern = getPythonBinaryPattern(pathOrDir.osFamily)
-    if (pathOrDir.isRegularFile() && pythonPattern.matches(pathOrDir.name)) {
+    val layout = getLayout(forcedOs ?: pathOrDir.osFamily)
+    return findPythonInPythonRoot(pathOrDir, layout)
+  }
+
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  private fun findPythonInPythonRoot(pathOrDir: PythonHomePath, layout: PythonOsLayout): PythonBinary? {
+    if (layout.isPythonBinaryName(pathOrDir.name) && pathOrDir.isRegularFile()) {
       return pathOrDir
     }
 
@@ -151,62 +180,75 @@ class VirtualEnvReader private constructor(
       return null
     }
 
-    val bin = pathOrDir.resolve("bin")
+    val bin = pathOrDir.resolve(layout.dirWithPython)
     if (bin.isDirectory()) {
-      findInterpreter(bin)?.let { return it }
+      findInterpreter(bin, layout)?.let { return it }
     }
 
-    val scripts = pathOrDir.resolve("Scripts")
-    if (scripts.isDirectory()) {
-      findInterpreter(scripts)?.let { return it }
-    }
-
-    return findInterpreter(pathOrDir)
+    return findInterpreter(pathOrDir, layout)
   }
 
   /**
    * [binaryOrDir] is either a venv root or a python binary
    */
   fun findPythonInPythonRootForTarget(binaryOrDir: FullPathOnTarget, platform: Platform): FullPathOnTarget {
-    val pythonPattern = getPythonBinaryPattern(platform)
+    val layout = getLayout(platform)
     val separator = platform.fileSeparator
     val binaryOrDirWithoutSeparatorSuffix = binaryOrDir.removeSuffix(separator.toString())
-    if (pythonPattern.matches(binaryOrDirWithoutSeparatorSuffix.substringAfterLast(separator))) {
+    if (layout.isPythonBinaryName(binaryOrDirWithoutSeparatorSuffix.substringAfterLast(separator))) {
       return binaryOrDir
     }
-
-    return when (platform) {
-      Platform.WINDOWS -> "${binaryOrDirWithoutSeparatorSuffix}${separator}Scripts${separator}python.exe"
-      Platform.UNIX -> "${binaryOrDirWithoutSeparatorSuffix}${separator}bin${separator}python"
-    }
+    return arrayOf(binaryOrDirWithoutSeparatorSuffix,
+                   layout.dirWithPython,
+                   layout.defaultPyName).joinToString(separator.toString())
   }
 
-  fun getVenvName(path: Path): String? {
-    val bin = path.parent
+  /**
+   * Returns the Python home for [binaryOrDir].
+   *
+   * [binaryOrDir] is either the Python binary of a venv or a directory. This function reads no file,
+   * so it can not tell a file from a directory. It returns [binaryOrDir] unchanged unless the name is
+   * a Python binary name and the parent is the venv [PythonOsLayout.dirWithPython] directory. A directory
+   * named `python` therefore stays unchanged.
+   *
+   * Use [resolvePythonHomeFromPythonBinary] when the caller knows the path is a Python binary.
+   */
+  fun resolvePythonHomeFromBinaryOrDir(binaryOrDir: Path): PythonHomePath {
+    val layout = getLayout(forcedOs ?: binaryOrDir.osFamily)
+    val componentsToDrop = layout.componentsToPythonHome(binaryOrDir.name, binaryOrDir.parent?.name)
+    return generateSequence(binaryOrDir) { it.parent }.elementAtOrNull(componentsToDrop) ?: binaryOrDir
+  }
 
-    val binFolderName = when (forcedOs ?: path.osFamily) {
-      EelOsFamily.Posix -> "bin"
-      EelOsFamily.Windows -> "Scripts"
-    }
+  /**
+   * The [resolvePythonHomeFromBinaryOrDir] rule for a path on a target.
+   */
+  fun resolvePythonHomeFromBinaryOrDir(binaryOrDir: FullPathOnTarget, platform: Platform): FullPathOnTarget {
+    val layout = getLayout(platform)
+    val separator = platform.fileSeparator
+    val binaryOrDirWithoutSeparatorSuffix = binaryOrDir.removeSuffix(separator.toString())
+    val binaryDirectory = binaryOrDirWithoutSeparatorSuffix.substringBeforeLast(separator)
+    val componentsToDrop = layout.componentsToPythonHome(binaryOrDirWithoutSeparatorSuffix.substringAfterLast(separator),
+                                                         binaryDirectory.substringAfterLast(separator))
+    return if (componentsToDrop == 0) binaryOrDir else binaryDirectory.substringBeforeLast(separator)
+  }
 
-    if (bin == null || bin.fileName.pathString != binFolderName) {
+  fun getVenvRoot(path: Path): Path? {
+    val bin = path.parent ?: return null
+
+    if (!getLayout(forcedOs ?: path.osFamily).isDirWithPython(bin.fileName?.pathString)) {
       return null
     }
 
-    val venv = bin.parent
-    return venv?.name
+    return bin.parent
   }
+
+  fun getVenvName(path: Path): String? = getVenvRoot(path)?.name
 
   fun getVenvNameForTarget(path: FullPathOnTarget, platform: Platform): String? {
     val separator = platform.fileSeparator
     val bin = path.substringBeforeLast(separator)
 
-    val binFolderName = when (platform) {
-      Platform.UNIX -> "bin"
-      Platform.WINDOWS -> "Scripts"
-    }
-
-    if (bin.substringAfterLast(separator) != binFolderName) {
+    if (!getLayout(platform).isDirWithPython(bin.substringAfterLast(separator))) {
       return null
     }
 
@@ -215,24 +257,37 @@ class VirtualEnvReader private constructor(
   }
 
   /**
+   * Returns the Python home for [pythonBinary].
+   *
+   * The caller must know that [pythonBinary] is a Python binary, because this function never reads the
+   * binary name. A binary that [PythonOsLayout.pyBinaryPattern] does not match, such as the macOS
+   * framework build `python3.13-intel64`, therefore still resolves.
+   *
+   * Use [resolvePythonHomeFromBinaryOrDir] when the caller does not know what the path holds.
+   */
+  fun resolvePythonHomeFromPythonBinary(pythonBinary: PythonBinary): PythonHomePath {
+    val layout = getLayout(forcedOs ?: pythonBinary.osFamily)
+    val parent = pythonBinary.parent ?: return pythonBinary
+    return if (layout.isDirWithPython(parent.name)) parent.parent ?: parent else parent
+  }
+
+  /**
    * Looks for python binary among directory entries.
    * Prefers the shortest name (e.g., "python" over "python3.12") to ensure consistent results,
    * since virtual environments create multiple symlinks (python, python3, python3.12)
    * and Files.newDirectoryStream() order is undefined.
    */
-  @RequiresBackgroundThread
-  private fun findInterpreter(dir: Path): PythonBinary? =
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  private fun findInterpreter(dir: Path, layout: PythonOsLayout): PythonBinary? =
     try {
       Files.newDirectoryStream(dir).use { stream ->
-        val pythonPattern = getPythonBinaryPattern(forcedOs ?: dir.osFamily)
-        
+
         val candidates = stream.filter {
-          it.isRegularFile() && pythonPattern.matches(it.name)
+          layout.isPythonBinaryName(it.name) && it.isRegularFile()
         }.toList()
-        
+
         candidates.minByOrNull { it.name.length }
       }
-
     }
     catch (_: NotDirectoryException) {
       return null
@@ -241,7 +296,7 @@ class VirtualEnvReader private constructor(
       return null
     }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun resolveDirFromEnvOrElseGetDirInHomePath(eel: EelApi?, env: String, dirName: String): Path {
     if (EDT.isCurrentThreadEdt()) {
       // This check should have been done by @RequiresBackgroundThread
@@ -276,26 +331,25 @@ class VirtualEnvReader private constructor(
 
     const val PYENV_DEFAULT_DIR_NAME: String = ".pyenv"
 
-    private val POSIX_PYTHON_PATTERN = Regex("^(pypy|pythonw?)(\\d+(\\.\\d+)*)?t?$")
-    private val WIN_PYTHON_PATTERN = Regex("^(pypy|pythonw?)(\\d+(\\.\\d+)*)?t?\\.exe$", RegexOption.IGNORE_CASE)
+    private val WIN_LAYOUT =
+      PythonOsLayout(Regex("^(pypy|pythonw?)(\\d+(\\.\\d+)*)?t?(_d)?\\.exe$", RegexOption.IGNORE_CASE), "Scripts", "python.exe", true)
+    private val POSIX_LAYOUT = PythonOsLayout(Regex("^(pypy|pythonw?)(\\d+(\\.\\d+)*)?t?$"), "bin", "python", false)
+
     private fun getLocalEelIfApp(): EelApi? = if (ApplicationManager.getApplication() != null) localEel else null
 
-    /**
-     * Returns a regex pattern that matches Python binary names.
-     * Matches: python, python3, python3.X, python3.X.Y, python3.X.Y.Z, etc., pypy, pypy3, pypy3.X, pypy3.X.Y, etc.
-     * (and .exe versions on Windows).
-     */
-    private fun getPythonBinaryPattern(osFamily: EelOsFamily): Regex {
-      return when (osFamily) {
-        EelOsFamily.Posix -> POSIX_PYTHON_PATTERN
-        EelOsFamily.Windows -> WIN_PYTHON_PATTERN
-      }
-    }
 
-    private fun getPythonBinaryPattern(platform: Platform): Regex = when (platform) {
-      Platform.UNIX -> POSIX_PYTHON_PATTERN
-      Platform.WINDOWS -> WIN_PYTHON_PATTERN
-    }
+    private fun getLayout(osFamily: EelOsFamily): PythonOsLayout =
+      when (osFamily) {
+        EelOsFamily.Posix -> POSIX_LAYOUT
+        EelOsFamily.Windows -> WIN_LAYOUT
+      }
+
+    private fun getLayout(platform: Platform): PythonOsLayout =
+      getLayout(
+        when (platform) {
+          Platform.UNIX -> EelOsFamily.Posix
+          Platform.WINDOWS -> EelOsFamily.Windows
+        })
   }
 }
 
@@ -304,3 +358,42 @@ class VirtualEnvReader private constructor(
  */
 @ApiStatus.Internal
 fun VirtualEnvReader(): VirtualEnvReader = Instance
+
+/**
+ * The layout of a Python installation on one OS family.
+ *
+ * [pyBinaryPattern] is a regex pattern that matches Python binary names.
+ * Matches: python, python3, python3.X, python3.X.Y, python3.X.Y.Z, etc., pypy, pypy3, pypy3.X, pypy3.X.Y, etc.
+ * (and .exe versions on Windows).
+ *
+ * [dirWithPython] is `Scripts` for Windows, `bin` for POSIX.
+ * [defaultPyName] is a python name.
+ * [ignoreCase] is true when the OS ignores the case of a file or directory name.
+ */
+@ApiStatus.Internal
+class PythonOsLayout internal constructor(
+  internal val pyBinaryPattern: Regex,
+  internal val dirWithPython: String,
+  internal val defaultPyName: String,
+  private val ignoreCase: Boolean,
+) {
+  /**
+   * True if [name] is the name of a Python binary.
+   */
+  internal fun isPythonBinaryName(name: String): Boolean = pyBinaryPattern.matches(name)
+
+  /**
+   * True if [name] is the name of the directory that holds the Python binary of a venv.
+   */
+  internal fun isDirWithPython(name: String?): Boolean = name != null && name.equals(dirWithPython, ignoreCase = ignoreCase)
+
+  /**
+   * The number of trailing path components between a Python binary and its home.
+   *
+   * [lastName] is the name of the path itself. [parentName] is the name of the directory that holds it,
+   * or null at the root. This function reads no file, so the same rule holds for a local path and for a
+   * path on a target.
+   */
+  internal fun componentsToPythonHome(lastName: String, parentName: String?): Int =
+    if (isPythonBinaryName(lastName) && isDirWithPython(parentName)) 2 else 0
+}

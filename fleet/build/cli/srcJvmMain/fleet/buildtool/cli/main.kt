@@ -4,6 +4,8 @@ package fleet.buildtool.cli
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.main
 import com.github.ajalt.clikt.core.subcommands
+import fleet.buildtool.cli.commands.GenerateFleetPluginServicesResourcesCommand
+import fleet.buildtool.cli.commands.GenerateFleetWasmServiceAccessorsCommand
 import kotlin.io.path.Path
 import kotlin.io.path.readLines
 
@@ -12,7 +14,8 @@ class Haven : CliktCommand(name = "haven") {
 }
 
 fun main(args: Array<String>): Unit = Haven().subcommands(
-  // TODO: add commands here
+  GenerateFleetPluginServicesResourcesCommand(),
+  GenerateFleetWasmServiceAccessorsCommand(),
 ).main(parseArgs(args))
 
 private fun parseArgs(startupArgs: Array<String>): List<String> {

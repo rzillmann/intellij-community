@@ -1,5 +1,6 @@
 // "Opt in for 'MyExperimentalAPI' on 'bar'" "true"
 // PRIORITY: HIGH
+// ACTION: Introduce import alias
 // ACTION: Opt in for 'MyExperimentalAPI' in containing file 'nestedClasses.kts'
 // ACTION: Opt in for 'MyExperimentalAPI' in module 'light_idea_test_case'
 // ACTION: Opt in for 'MyExperimentalAPI' on 'bar'
@@ -12,6 +13,7 @@
 // ACTION: Propagate 'MyExperimentalAPI' opt-in requirement to containing class 'Inner'
 // ACTION: Propagate 'MyExperimentalAPI' opt-in requirement to containing class 'Outer'
 // RUNTIME_WITH_SCRIPT_RUNTIME
+// K2_ERROR: OPT_IN_USAGE_ERROR
 
 @RequiresOptIn
 annotation class MyExperimentalAPI

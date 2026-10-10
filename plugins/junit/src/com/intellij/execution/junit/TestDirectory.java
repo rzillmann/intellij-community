@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.junit;
 
 import com.intellij.execution.CantRunException;
@@ -23,7 +23,7 @@ import com.intellij.openapi.util.Conditions;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JavaDirectoryService;
@@ -51,7 +51,7 @@ class TestDirectory extends TestPackage {
   @Override
   public @Nullable SourceScope getSourceScope() {
     final String dirName = getConfiguration().getPersistentData().getDirName();
-    final VirtualFile file = LocalFileSystem.getInstance().findFileByPath(FileUtil.toSystemIndependentName(dirName));
+    final VirtualFile file = StandardFileSystems.local().findFileByPath(FileUtil.toSystemIndependentName(dirName));
     final Project project = getConfiguration().getProject();
     final GlobalSearchScope globalSearchScope =
       file == null ? GlobalSearchScope.EMPTY_SCOPE : GlobalSearchScopesCore.directoryScope(project, file, true);
@@ -106,7 +106,7 @@ class TestDirectory extends TestPackage {
     if (dirName == null || dirName.isEmpty()) {
       throw new RuntimeConfigurationError(JUnitBundle.message("directory.is.not.specified.error.message"));
     }
-    final VirtualFile file = LocalFileSystem.getInstance().findFileByPath(FileUtil.toSystemIndependentName(dirName));
+    final VirtualFile file = StandardFileSystems.local().findFileByPath(FileUtil.toSystemIndependentName(dirName));
     if (file == null) {
       throw new RuntimeConfigurationError(JUnitBundle.message("directory.0.is.not.found.error.message", dirName));
     }
@@ -191,20 +191,27 @@ class TestDirectory extends TestPackage {
 
   @Override
   protected @NotNull PsiPackage getPackage() throws CantRunException {
-    final PsiDirectory directory = getDirectory(getConfiguration().getPersistentData());
-    PsiPackage aPackage = ReadAction.compute(() -> JavaDirectoryService.getInstance().getPackageInSources(directory));
-    if (aPackage == null) throw CantRunException.packageNotFound(directory.getName());
+    PsiPackage aPackage = getPackage(getConfiguration().getPersistentData());
+    if (aPackage == null) {
+      final PsiDirectory directory = getDirectory(getConfiguration().getPersistentData());
+      throw CantRunException.packageNotFound(directory.getName());
+    }
     return aPackage;
+  }
+
+  private @Nullable PsiPackage getPackage(JUnitConfiguration.Data data) throws CantRunException {
+    return ReadAction.compute(() -> JavaDirectoryService.getInstance().getPackageInSources(getDirectory(data)));
   }
 
   @Override
   protected @NotNull String getPackageName(JUnitConfiguration.Data data) throws CantRunException {
-    return getPackage().getQualifiedName();
+    PsiPackage aPackage = getPackage(data);
+    return aPackage == null ? "" : aPackage.getQualifiedName();
   }
 
   private PsiDirectory getDirectory(JUnitConfiguration.Data data) throws CantRunException {
     final String dirName = data.getDirName();
-    final VirtualFile file = LocalFileSystem.getInstance().findFileByPath(FileUtil.toSystemIndependentName(dirName));
+    final VirtualFile file = StandardFileSystems.local().findFileByPath(FileUtil.toSystemIndependentName(dirName));
     if (file == null) {
       throw new CantRunException(JUnitBundle.message("directory.not.found.error.message", dirName));
     }

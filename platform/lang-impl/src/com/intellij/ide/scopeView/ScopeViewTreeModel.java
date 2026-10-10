@@ -33,6 +33,7 @@ import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.module.ModuleType;
+import com.intellij.openapi.project.BaseProjectDirectories;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.roots.ProjectFileIndex;
@@ -78,6 +79,7 @@ import com.intellij.util.concurrency.InvokerSupplier;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.messages.MessageBusConnection;
 import com.intellij.util.ui.tree.TreeModelAdapter;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -93,16 +95,20 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
-final class ScopeViewTreeModel extends BaseTreeModel<AbstractTreeNode<?>> implements InvokerSupplier {
+import static java.util.Collections.emptySet;
+
+@ApiStatus.Internal
+public final class ScopeViewTreeModel extends BaseTreeModel<AbstractTreeNode<?>> implements InvokerSupplier {
   private static final Logger LOG = Logger.getInstance(ScopeViewTreeModel.class);
   private volatile Comparator<? super NodeDescriptor<?>> comparator;
   private final ProjectFileTreeModel model;
   private final ProjectNode root;
 
-  ScopeViewTreeModel(@NotNull Project project, @NotNull ViewSettings settings) {
+  public ScopeViewTreeModel(@NotNull Project project, @NotNull ViewSettings settings) {
     model = new ProjectFileTreeModel(project);
     model.addTreeModelListener(new TreeModelAdapter() {
       @Override
@@ -165,7 +171,7 @@ final class ScopeViewTreeModel extends BaseTreeModel<AbstractTreeNode<?>> implem
     applyViewSettings();
   }
 
-  void setStructureProvider(TreeStructureProvider provider) {
+  public void setStructureProvider(TreeStructureProvider provider) {
     model.onValidThread(() -> {
       if (root.provider == null && provider == null) return;
       root.provider = provider;
@@ -173,7 +179,7 @@ final class ScopeViewTreeModel extends BaseTreeModel<AbstractTreeNode<?>> implem
     });
   }
 
-  void setNodeDecorator(ProjectViewNodeDecorator decorator) {
+  public void setNodeDecorator(ProjectViewNodeDecorator decorator) {
     model.onValidThread(() -> {
       if (root.decorator == null && decorator == null) return;
       root.decorator = decorator;
@@ -830,9 +836,12 @@ final class ScopeViewTreeModel extends BaseTreeModel<AbstractTreeNode<?>> implem
     }
 
     private @NotNull @NlsSafe String getLocation(boolean allowEmpty) {
-      VirtualFile dir = ProjectFileNode.findBaseDir(getProject());
-      String location = dir == null ? null : VfsUtilCore.getRelativePath(getVirtualFile(), dir);
-      if (location != null && (allowEmpty || !location.isEmpty())) return location;
+      Project project = getProject();
+      Set<VirtualFile> baseDirectories = project == null ? emptySet() : BaseProjectDirectories.getBaseDirectories(project);
+      for (VirtualFile baseDirectory : baseDirectories) {
+        String location = VfsUtilCore.getRelativePath(getVirtualFile(), baseDirectory);
+        if (location != null && (allowEmpty || !location.isEmpty())) return location;
+      }
       return FileUtil.getLocationRelativeToUserHome(getVirtualFile().getPresentableUrl());
     }
 

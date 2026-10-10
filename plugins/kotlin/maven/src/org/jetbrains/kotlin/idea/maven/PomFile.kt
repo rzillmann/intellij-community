@@ -44,6 +44,7 @@ import org.jetbrains.kotlin.idea.base.codeInsight.CliArgumentStringBuilder.build
 import org.jetbrains.kotlin.idea.compiler.configuration.IdeKotlinVersion
 import org.jetbrains.kotlin.idea.maven.configuration.KotlinMavenConfigurator
 import org.jetbrains.kotlin.idea.maven.configuration.KotlinMavenConfigurator.Companion.KOTLIN_VERSION_PROPERTY
+import org.jetbrains.kotlin.idea.maven.configuration.KotlinMavenConfigurator.Companion.javacMavenId
 import org.jetbrains.kotlin.idea.maven.configuration.KotlinMavenConfigurator.Companion.kotlinPluginId
 import org.jetbrains.kotlin.idea.projectConfiguration.KotlinProjectConfigurationBundle
 import org.jetbrains.kotlin.idea.projectConfiguration.RepositoryDescription
@@ -51,7 +52,9 @@ import org.jetbrains.kotlin.idea.util.application.isUnitTestMode
 import org.jetbrains.kotlin.psi.psiUtil.getChildrenOfType
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import org.jetbrains.kotlin.utils.SmartList
-import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.Paths
 
 private const val KOTLIN_SOURCE_ENTRY = "src/main/kotlin"
 private const val KOTLIN_TEST_SOURCE_ENTRY = "src/test/kotlin"
@@ -91,7 +94,7 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
         })
 
         require(projectElement != null) { "pom file should have project element" }
-        this.projectElement = projectElement!!
+        this.projectElement = projectElement
     }
 
     fun addProperty(name: String, value: String) {
@@ -162,7 +165,8 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
         ensureBuild()
 
         val groupArtifact = artifact.withNoVersion()
-        val plugin = findPlugin(groupArtifact) ?: domModel.build.plugins.addPlugin()
+        val plugin = domModel.build.plugins.plugins.firstOrNull { it.matches(groupArtifact) }
+            ?: domModel.build.plugins.addPlugin()
         plugin.groupId.stringValue = artifact.groupId
         plugin.artifactId.stringValue = artifact.artifactId
         if (artifact.version != null) {
@@ -194,14 +198,18 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
         }
     }
 
-    fun findPlugin(groupArtifact: MavenId): MavenDomPlugin? = domModel.build.plugins.plugins.firstOrNull { it.matches(groupArtifact) }
+    fun findPlugin(groupArtifact: MavenId): MavenDomPlugin? =
+        domModel.build.plugins.plugins.firstOrNull { it.matches(groupArtifact) }
+            ?: domModel.build.pluginManagement.plugins.plugins.firstOrNull { it.matches(groupArtifact) }
 
     fun isPluginAfter(plugin: MavenDomPlugin, referencePlugin: MavenDomPlugin): Boolean {
-        require(plugin.parent === referencePlugin.parent) { "Plugins should be siblings" }
         require(plugin !== referencePlugin)
 
         val referenceElement = referencePlugin.xmlElement!!
         var e: PsiElement = plugin.xmlElement!!
+        // `pluginManagement/plugins` and `build/plugins` can both contain the same Maven plugin.
+        // In that case there is no shared sibling order to compare inside one XML container.
+        if (e.parent !== referenceElement.parent) return false
 
         while (e !== referenceElement) {
             val prev = e.prevSibling ?: return false
@@ -212,13 +220,21 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
     }
 
     private fun ensurePluginAfter(plugin: MavenDomPlugin, referencePlugin: MavenDomPlugin): MavenDomPlugin {
+        // Only reorder plugins that already live in the same XML list. Moving a plugin across
+        // `pluginManagement` and `build/plugins` would change the POM structure instead of order.
+        if (plugin.xmlElement?.parent !== referencePlugin.xmlElement?.parent) {
+            return plugin
+        }
+
         if (!isPluginAfter(plugin, referencePlugin)) {
             // rearrange
             val referenceElement = referencePlugin.xmlElement!!
             val newElement = referenceElement.parent.addAfter(plugin.xmlElement!!, referenceElement)
             plugin.xmlTag?.delete()
 
-            return domModel.build.plugins.plugins.single { it.xmlElement == newElement }
+            return (domModel.build.plugins.plugins + domModel.build.pluginManagement.plugins.plugins)
+                .singleOrNull { it.xmlElement == newElement }
+                ?: error("Failed to find plugin after reordering in ${xmlFile.name}")
         }
 
         return plugin
@@ -226,13 +242,13 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
 
     fun findKotlinPlugins(): List<MavenDomPlugin> = domModel.build.plugins.plugins.filter { it.isKotlinMavenPlugin() }
     fun findKotlinExecutions(vararg goals: String): List<MavenDomPluginExecution> =
-        findKotlinExecutions().filter { it.goals.goals.any { it.rawText in goals } }
+        findKotlinExecutions().filter { it.goals.goals.any { goal -> goal.rawText in goals } }
 
     fun findKotlinExecutions(): List<MavenDomPluginExecution> = findKotlinPlugins().flatMap { it.executions.executions }
 
     private fun findExecutions(plugin: MavenDomPlugin) = plugin.executions.executions
     fun findExecutions(plugin: MavenDomPlugin, vararg goals: String): List<MavenDomPluginExecution> =
-        findExecutions(plugin).filter { it.goals.goals.any { it.rawText in goals } }
+        findExecutions(plugin).filter { it.goals.goals.any { goal -> goal.rawText in goals } }
 
     fun addExecution(plugin: MavenDomPlugin, executionId: String, phase: String, goals: List<String>): MavenDomPluginExecution {
         require(executionId.isNotEmpty()) { "executionId shouldn't be empty" }
@@ -257,45 +273,41 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
         executionId: String,
         phase: String,
         isTest: Boolean,
-        goals: List<String>
+        goals: List<String>,
+        kotlinVersion: String? = null
     ) {
         val contentEntries = ModuleRootManager.getInstance(module).contentEntries
 
         val sourceDirs = contentEntries
-            .flatMap { it.sourceFolders.filter { it.isRelatedSourceRoot(isTest) } }
+            .flatMap { it.sourceFolders.filter { sourceFolder -> sourceFolder.isRelatedSourceRoot(isTest) } }
             .mapNotNull { it.file } // filters out source paths for which directories don't exist
             .mapNotNull { VfsUtilCore.getRelativePath(it, xmlFile.virtualFile.parent, '/') }
             .toMutableSet()
 
-        // Adds a Kotlin source path if it exists
-        for (contentEntry in contentEntries) {
-            val contentEntryPath = contentEntry.file?.path ?: return
-            val kotlinEntry = if (isTest) KOTLIN_TEST_SOURCE_ENTRY else KOTLIN_SOURCE_ENTRY
-            val file = resolveRelativePath(kotlinEntry, contentEntryPath)
-            if (file.exists()) sourceDirs.add(kotlinEntry) else continue
-        }
-
         val execution = addExecution(plugin, executionId, phase, goals)
-        executionSourceDirs(execution, sourceDirs.toList())
+        // If we don't know the Kotlin version, we add source entities just in case because it doesn't break anything
+        if (kotlinVersion == null || !isKotlinVersionAtLeast(kotlinVersion, LanguageVersion.KOTLIN_2_4)) {
+            // Adds a Kotlin source path if it exists
+            for (contentEntry in contentEntries) {
+                val contentEntryPath = contentEntry.file?.path ?: return
+                val kotlinEntry = if (isTest) KOTLIN_TEST_SOURCE_ENTRY else KOTLIN_SOURCE_ENTRY
+                val path = resolveRelativePath(kotlinEntry, contentEntryPath)
+                if (Files.exists(path)) sourceDirs.add(kotlinEntry) else continue
+            }
+            executionSourceDirs(execution, sourceDirs.toList())
+        }
     }
 
     fun isPluginExecutionMissing(plugin: MavenPlugin?, excludedExecutionId: String, goal: String): Boolean =
         plugin == null || plugin.executions.none { it.executionId != excludedExecutionId && goal in it.goals }
 
-    fun hasJavacPlugin(): Boolean {
-        return findPlugin(
-            MavenId(
-                "org.apache.maven.plugins",
-                "maven-compiler-plugin",
-                null
-            )
-        ) != null
-    }
+    fun hasJavacPlugin(): Boolean =
+        findPlugin(javacMavenId) != null
 
     fun addJavacExecutions(module: Module, kotlinPlugin: MavenDomPlugin) {
         val javacPlugin =
             ensurePluginAfter(
-                addPlugin(MavenId("org.apache.maven.plugins", "maven-compiler-plugin", null)),
+                addPlugin(javacMavenId),
                 kotlinPlugin
             )
 
@@ -336,7 +348,7 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
                 error("Can't find maven project for $module")
             }
 
-        val plugin = project.findPlugin("org.apache.maven.plugins", "maven-compiler-plugin")
+        val plugin = project.findPlugin(javacMavenId.groupId, javacMavenId.artifactId)
 
         if (isPluginExecutionMissing(plugin, "default-compile", "compile")) {
             addExecution(javacPlugin, "compile", DefaultPhases.Compile, listOf("compile"))
@@ -370,13 +382,17 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
             execution.configuration.xmlTag?.findSubTags("sourceDirs")?.forEach { it.deleteCascade() }
             singleDirectoryElement.undefine()
         } else if (sourceDirs.size == 1 && !forceSingleSource) {
-            singleDirectoryElement.stringValue = sourceDirs.single()
+            if (sourceDirs.first().isNotEmpty()) {
+                singleDirectoryElement.stringValue = sourceDirs.single()
+            }
             execution.configuration.xmlTag?.findSubTags("sourceDirs")?.forEach { it.deleteCascade() }
         } else {
             val sourceDirsTag = executionConfiguration(execution, "sourceDirs")
             execution.configuration.createChildTag("sourceDirs")?.let { newSourceDirsTag ->
                 for (dir in sourceDirs) {
-                    newSourceDirsTag.add(newSourceDirsTag.createChildTag("sourceDir", dir))
+                    if (dir.isNotEmpty()) {
+                        newSourceDirsTag.add(newSourceDirsTag.createChildTag("sourceDir", dir))
+                    }
                 }
                 sourceDirsTag.replace(newSourceDirsTag)
             }
@@ -388,7 +404,7 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
             ?.getChildrenOfType<XmlTag>()
             ?.firstOrNull { it.localName == "sourceDirs" }
             ?.getChildrenOfType<XmlTag>()
-            ?.map { it.getChildrenOfType<XmlText>().joinToString("") { it.text } }
+            ?.map { it.getChildrenOfType<XmlText>().joinToString("") { xmlText -> xmlText.text } }
             ?: emptyList()
     }
 
@@ -614,7 +630,7 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
         private val LOG = Logger.getInstance(PomFile::class.java)
 
         fun forFileOrNull(xmlFile: XmlFile): PomFile? =
-            MavenDomUtil.getMavenDomProjectModel(xmlFile.project, xmlFile.virtualFile)?.let { PomFile(xmlFile, it) }
+            MavenDomUtil.getMavenDomModel<MavenDomProjectModel>(xmlFile)?.let { PomFile(xmlFile, it) }
 
         @Suppress("DeprecatedCallableAddReplaceWith")
         @Deprecated("We shouldn't use phase but additional compiler configuration in most cases")
@@ -685,7 +701,7 @@ class PomFile private constructor(private val xmlFile: XmlFile, val domModel: Ma
 
 @ApiStatus.Internal
 fun PomFile.changeLanguageVersion(languageVersion: String?, apiVersion: String?): PsiElement? {
-    val kotlinPlugin = findPlugin(kotlinPluginId(null)) ?: return null
+    val kotlinPlugin = findPlugin(kotlinPluginId) ?: return null
     val languageElement = languageVersion?.let {
         changeConfigurationOrProperty(kotlinPlugin, "languageVersion", "kotlin.compiler.languageVersion", it)
     }
@@ -697,7 +713,7 @@ fun PomFile.changeLanguageVersion(languageVersion: String?, apiVersion: String?)
 
 @ApiStatus.Internal
 fun PomFile.addKotlinCompilerPlugin(name: String): MavenDomPlugin? {
-    val kotlinPlugin = findPlugin(kotlinPluginId(null)) ?: return null
+    val kotlinPlugin = findPlugin(kotlinPluginId) ?: return null
     val configurationTag = kotlinPlugin.configuration.ensureTagExists()
     val compilerPluginsTag = configurationTag.findSubTagOrCreate("compilerPlugins")
     compilerPluginsTag.findSubTags("plugin").firstOrNull { it.value.trimmedText == name } ?: run {
@@ -754,7 +770,7 @@ private fun PomFile.changeConfigurationOrProperty(
 }
 
 fun PomFile.changeCoroutineConfiguration(value: String): PsiElement? {
-    val kotlinPlugin = findPlugin(kotlinPluginId(null)) ?: return null
+    val kotlinPlugin = findPlugin(kotlinPluginId) ?: return null
     return changeConfigurationOrProperty(kotlinPlugin, "experimentalCoroutines", "kotlin.compiler.experimental.coroutines", value)
 }
 
@@ -762,7 +778,7 @@ fun PomFile.changeFeatureConfiguration(
     feature: LanguageFeature,
     state: LanguageFeature.State
 ): PsiElement? {
-    val kotlinPlugin = findPlugin(kotlinPluginId(null)) ?: return null
+    val kotlinPlugin = findPlugin(kotlinPluginId) ?: return null
     val configurationTag = kotlinPlugin.configuration.ensureTagExists()
     val argsSubTag = configurationTag.findSubTagOrCreate("args")
     argsSubTag.findSubTags("arg").filter { feature.name in it.value.text }.forEach { it.deleteCascade() }
@@ -775,10 +791,10 @@ fun PomFile.changeFeatureConfiguration(
 private fun MavenDomElement.createChildTag(name: String, value: String? = null): XmlTag? =
     xmlTag?.createChildTag(name, value)
 
-private fun XmlTag.createChildTag(name: String, value: String? = null): XmlTag =
+internal fun XmlTag.createChildTag(name: String, value: String? = null): XmlTag =
     createChildTag(name, namespace, value, false)!!
 
-private fun XmlTag.findSubTagOrCreate(name: String): XmlTag =
+internal fun XmlTag.findSubTagOrCreate(name: String): XmlTag =
     findSubTags(name).firstOrNull() ?: run {
         val childTag = createChildTag(name)
         add(childTag) as XmlTag
@@ -793,7 +809,7 @@ private tailrec fun XmlTag.deleteCascade() {
     }
 }
 
-private fun resolveRelativePath(relativePath: String, contentEntryPath: String): File {
-    return File(contentEntryPath, relativePath.replace("/", File.separator))
+private fun resolveRelativePath(relativePath: String, contentEntryPath: String): Path {
+    return Paths.get(contentEntryPath, relativePath)
 }
 

@@ -1,117 +1,20 @@
-*:com.intellij.analysis.problemsView.HighlightingDuplicateProblem
-- com.intellij.analysis.problemsView.FileProblem
-com.intellij.analysis.problemsView.Problem
-- *:getContextGroup():com.intellij.codeInsight.multiverse.CodeInsightContext
-f:com.intellij.analysis.problemsView.toolWindow.ProblemNode
-- com.intellij.analysis.problemsView.toolWindow.Node
-- *f:getContext():com.intellij.codeInsight.multiverse.CodeInsightContext
-a:com.intellij.build.AbstractViewManager
-- com.intellij.build.BuildProgressListener
-- com.intellij.build.BuildProgressObservable
-- com.intellij.build.ViewManager
-- com.intellij.openapi.Disposable
-- *:addListener(com.intellij.build.BuildProgressListener,com.intellij.openapi.Disposable):V
-f:com.intellij.build.BuildConsoleUtils
-- *s:getDataContext(java.lang.Object,com.intellij.build.AbstractViewManager):com.intellij.openapi.actionSystem.DataContext
-- *s:getDataContext(java.lang.Object,com.intellij.build.BuildProgressListener,com.intellij.openapi.ui.ComponentContainer):com.intellij.openapi.actionSystem.DataContext
-*:com.intellij.build.BuildEventDispatcher
-- com.intellij.build.BuildProgressListener
-- java.io.Closeable
-- java.lang.Appendable
-- append(C):com.intellij.build.BuildEventDispatcher
-- append(java.lang.CharSequence):com.intellij.build.BuildEventDispatcher
-- append(java.lang.CharSequence,I,I):com.intellij.build.BuildEventDispatcher
-- close():V
-- invokeOnCompletion(java.util.function.Consumer):V
-- setStdOut(Z):V
-*:com.intellij.build.BuildProgressObservable
-- a:addListener(com.intellij.build.BuildProgressListener,com.intellij.openapi.Disposable):V
-f:com.intellij.build.BuildTreeFilters
-- *sf:createFilteringActionsGroup(java.util.function.Supplier):com.intellij.openapi.actionSystem.DefaultActionGroup
-c:com.intellij.build.BuildView
-- com.intellij.build.BuildProgressListener
-- com.intellij.build.Filterable
-- com.intellij.execution.runners.RunContentActionsContributor
-- com.intellij.execution.ui.ConsoleView
-- com.intellij.execution.ui.ObservableConsoleView
-- com.intellij.ide.OccurenceNavigator
-- com.intellij.openapi.actionSystem.UiDataProvider
-- com.intellij.openapi.ui.ComponentContainer
-- javax.swing.JPanel
-- *sf:RESTART_ACTIONS:com.intellij.openapi.actionSystem.DataKey
-c:com.intellij.build.BuildViewManager
-- com.intellij.build.AbstractViewManager
-- *s:createBuildProgress(com.intellij.openapi.project.Project):com.intellij.build.progress.BuildProgress
-c:com.intellij.build.DefaultBuildDescriptor
-- com.intellij.build.BuildDescriptor
-- *:getActions():java.util.List
-- *:getContextActions(com.intellij.build.ExecutionNode):java.util.List
-- *:getExecutionFilters():java.util.List
-- *:getRestartActions():java.util.List
-- *:withAction(com.intellij.openapi.actionSystem.AnAction):com.intellij.build.DefaultBuildDescriptor
-- *:withActions(com.intellij.openapi.actionSystem.AnAction[]):com.intellij.build.DefaultBuildDescriptor
-- *:withContextAction(java.util.function.Function):com.intellij.build.DefaultBuildDescriptor
-- *:withContextActions(com.intellij.openapi.actionSystem.AnAction[]):com.intellij.build.DefaultBuildDescriptor
-- *:withExecutionFilter(com.intellij.execution.filters.Filter):com.intellij.build.DefaultBuildDescriptor
-- *:withExecutionFilters(com.intellij.execution.filters.Filter[]):com.intellij.build.DefaultBuildDescriptor
-- *:withRestartAction(com.intellij.openapi.actionSystem.AnAction):com.intellij.build.DefaultBuildDescriptor
-- *:withRestartActions(com.intellij.openapi.actionSystem.AnAction[]):com.intellij.build.DefaultBuildDescriptor
-c:com.intellij.build.ExecutionNode
-- com.intellij.ide.util.treeView.PresentableNodeDescriptor
-- *:isAlwaysLeaf():Z
-- *:setAlwaysLeaf(Z):V
-c:com.intellij.build.SyncViewManager
-- com.intellij.build.AbstractViewManager
-- *s:createBuildProgress(com.intellij.openapi.project.Project):com.intellij.build.progress.BuildProgress
-*f:com.intellij.build.issue.quickfix.OpenFileQuickFix
-- com.intellij.build.issue.BuildIssueQuickFix
-- *sf:Companion:com.intellij.build.issue.quickfix.OpenFileQuickFix$Companion
-- <init>(java.nio.file.Path,java.lang.String):V
-- getId():java.lang.String
-- runQuickFix(com.intellij.openapi.project.Project,com.intellij.openapi.actionSystem.DataContext):java.util.concurrent.CompletableFuture
-- sf:showFile(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,java.lang.String):V
-- sf:showFile(com.intellij.openapi.project.Project,java.nio.file.Path,java.lang.String):V
-*f:com.intellij.build.issue.quickfix.OpenFileQuickFix$Companion
-- f:showFile(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,java.lang.String):V
-- f:showFile(com.intellij.openapi.project.Project,java.nio.file.Path,java.lang.String):V
-c:com.intellij.build.output.BuildOutputInstantReaderImpl
-- com.intellij.build.output.BuildOutputInstantReader
-- java.io.Closeable
-- java.lang.Appendable
-- *f:disableActiveReading():V
-*:com.intellij.build.progress.BuildProgress
-- a:buildIssue(com.intellij.build.issue.BuildIssue,com.intellij.build.events.MessageEvent$Kind):com.intellij.build.progress.BuildProgress
-- a:cancel():com.intellij.build.progress.BuildProgress
-- a:cancel(J,java.lang.String):com.intellij.build.progress.BuildProgress
-- a:fail():com.intellij.build.progress.BuildProgress
-- a:fail(J,java.lang.String):com.intellij.build.progress.BuildProgress
-- a:fileMessage(java.lang.String,java.lang.String,com.intellij.build.events.MessageEvent$Kind,com.intellij.build.FilePosition):com.intellij.build.progress.BuildProgress
-- a:finish():com.intellij.build.progress.BuildProgress
-- a:finish(J):com.intellij.build.progress.BuildProgress
-- a:finish(J,java.lang.String,com.intellij.build.events.EventResult):com.intellij.build.progress.BuildProgress
-- a:finish(J,Z,java.lang.String):com.intellij.build.progress.BuildProgress
-- a:finish(com.intellij.build.events.EventResult):com.intellij.build.progress.BuildProgress
-- a:finish(java.lang.String,com.intellij.build.events.EventResult):com.intellij.build.progress.BuildProgress
-- a:finish(Z):com.intellij.build.progress.BuildProgress
-- a:getId():java.lang.Object
-- a:message(java.lang.String,java.lang.String,com.intellij.build.events.MessageEvent$Kind,com.intellij.pom.Navigatable):com.intellij.build.progress.BuildProgress
-- a:output(java.lang.String,com.intellij.execution.process.ProcessOutputType):com.intellij.build.progress.BuildProgress
-- output(java.lang.String,Z):com.intellij.build.progress.BuildProgress
-- a:presentable(java.lang.String,com.intellij.build.events.BuildEventPresentationData):com.intellij.build.progress.BuildProgress
-- a:progress(java.lang.String):com.intellij.build.progress.BuildProgress
-- a:progress(java.lang.String,J,J,java.lang.String):com.intellij.build.progress.BuildProgress
-- a:start(com.intellij.build.progress.BuildProgressDescriptor):com.intellij.build.progress.BuildProgress
-- a:start(java.lang.String,com.intellij.build.progress.BuildProgressDescriptor):com.intellij.build.progress.BuildProgress
-- a:startChildProgress(java.lang.String):com.intellij.build.progress.BuildProgress
-*:com.intellij.build.progress.BuildProgressDescriptor
-- a:getBuildDescriptor():com.intellij.build.BuildDescriptor
-- a:getTitle():java.lang.String
+*a:com.intellij.build.FlowWithHistory
+- <init>(kotlinx.coroutines.CoroutineScope):V
+- f:getFlowWithHistory():kotlinx.coroutines.flow.Flow
+- pa:getHistory():java.util.List
+- pf:updateHistoryAndEmit(kotlin.jvm.functions.Function0):V
+a:com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
+- *p:runTask(com.intellij.openapi.vfs.VirtualFile,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
+- *psf:runUnderDefaultWriteCommandAction(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
+c:com.intellij.codeInsight.actions.OptimizeImportsProcessor
+- com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
+- *p:runTask(com.intellij.openapi.vfs.VirtualFile,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
 c:com.intellij.codeInsight.actions.VcsFacade
 - *:createPatchPreviewComponent(com.intellij.openapi.project.Project,java.util.Map):javax.swing.JComponent
 - *:getLinesWithRemovedRangesAfter(com.intellij.psi.PsiFile):java.util.List
 *:com.intellij.codeInsight.codeVision.CodeVisionProvider
 - *sf:Companion:com.intellij.codeInsight.codeVision.CodeVisionProvider$Companion
-- sf:EP_NAME:java.lang.String
+- *sf:EP_NAME:java.lang.String
 - computeCodeVision(com.intellij.openapi.editor.Editor,java.lang.Object):com.intellij.codeInsight.codeVision.CodeVisionState
 - computeForEditor(com.intellij.openapi.editor.Editor,java.lang.Object):java.util.List
 - a:getDefaultAnchor():com.intellij.codeInsight.codeVision.CodeVisionAnchorKind
@@ -131,12 +34,6 @@ c:com.intellij.codeInsight.actions.VcsFacade
 *f:com.intellij.codeInsight.codeVision.CodeVisionProvider$Companion
 - sf:EP_NAME:java.lang.String
 - f:getProvidersExtensionPoint():com.intellij.openapi.extensions.ExtensionPointName
-*f:com.intellij.codeInsight.completion.command.CommandCompletionDocumentationProvider
-- com.intellij.platform.backend.documentation.LookupElementDocumentationTargetProvider
-- <init>():V
-- documentationTarget(com.intellij.psi.PsiFile,com.intellij.codeInsight.lookup.LookupElement,I):com.intellij.platform.backend.documentation.DocumentationTarget
-*f:com.intellij.codeInsight.completion.command.CommandCompletionDocumentationProviderKt
-- sf:combineFragments(java.util.List,java.util.List):java.util.List
 *a:com.intellij.codeInsight.completion.command.commands.AbstractChangeSignatureCompletionCommandProvider
 - com.intellij.codeInsight.completion.command.commands.ActionCommandProvider
 - <init>():V
@@ -249,6 +146,13 @@ c:com.intellij.codeInsight.actions.VcsFacade
 - p:createCommand(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):com.intellij.codeInsight.completion.command.commands.ActionCompletionCommand
 - a:findOffsetToCall(I,com.intellij.psi.PsiFile):java.lang.Integer
 - p:isApplicable(I,com.intellij.psi.PsiFile,com.intellij.openapi.editor.Editor):Z
+*a:com.intellij.codeInsight.completion.command.commands.AbstractInlineVariableCompletionCommandProvider
+- com.intellij.codeInsight.completion.command.CommandProvider
+- <init>():V
+- pa:findElementToInline(I,com.intellij.psi.PsiFile,com.intellij.openapi.editor.Editor):com.intellij.psi.PsiElement
+- f:getCommands(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):java.util.List
+- p:getHighlightRange(I,com.intellij.psi.PsiFile):com.intellij.openapi.util.TextRange
+- pa:getPresentableName():java.lang.String
 *a:com.intellij.codeInsight.completion.command.commands.AbstractMoveCompletionCommandProvider
 - com.intellij.codeInsight.completion.command.commands.ActionCommandProvider
 - <init>():V
@@ -321,7 +225,7 @@ c:com.intellij.codeInsight.actions.VcsFacade
 - b:<init>(java.lang.String,java.lang.String,javax.swing.Icon,java.lang.Integer,java.lang.String,java.util.List,I,kotlin.jvm.internal.DefaultConstructorMarker):V
 - p:createCommand(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):com.intellij.codeInsight.completion.command.commands.ActionCompletionCommand
 - pf:createCommandWithNameIdentifier(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):com.intellij.codeInsight.completion.command.commands.ActionCompletionCommand
-- *pf:createCommandWithNameIdentifierAndLastAdjusted(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):com.intellij.codeInsight.completion.command.commands.ActionCompletionCommand
+- *pf:createNavigationCommandWithNameIdentifier(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):com.intellij.codeInsight.completion.command.commands.ActionCompletionCommand
 - f:getActionId():java.lang.String
 - getCommands(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):java.util.List
 - f:getIcon():javax.swing.Icon
@@ -352,11 +256,11 @@ c:com.intellij.codeInsight.actions.VcsFacade
 - a:skipCommandFromHighlighting(com.intellij.codeInsight.completion.command.CompletionCommand):Z
 *f:com.intellij.codeInsight.completion.command.commands.DirectInspectionFixCompletionCommand
 - com.intellij.codeInsight.completion.command.CompletionCommand
-- <init>(java.lang.String,java.lang.String,java.lang.Integer,javax.swing.Icon,com.intellij.codeInsight.completion.command.HighlightInfoLookup,I,kotlin.jvm.functions.Function0):V
+- <init>(java.util.List,java.lang.String,java.lang.Integer,javax.swing.Icon,com.intellij.codeInsight.completion.command.HighlightInfoLookup,I,kotlin.jvm.functions.Function0):V
 - execute(I,com.intellij.psi.PsiFile,com.intellij.openapi.editor.Editor):V
 - getHighlightInfo():com.intellij.codeInsight.completion.command.HighlightInfoLookup
 - getIcon():javax.swing.Icon
-- f:getInspectionId():java.lang.String
+- f:getInspectionIds():java.util.List
 - getPresentableName():java.lang.String
 - getPreview():com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 - getPriority():java.lang.Integer
@@ -422,10 +326,6 @@ f:com.intellij.codeInsight.highlighting.HighlightUsagesHandler
 - <init>(com.intellij.openapi.editor.Inlay):V
 - contentChanged(java.awt.Rectangle):V
 - sizeChanged(java.awt.Dimension,java.awt.Dimension):V
-*f:com.intellij.codeInsight.hints.InlayHintsFactory
-- *sf:Companion:com.intellij.codeInsight.hints.InlayHintsFactory$Companion
-- <init>():V
-*f:com.intellij.codeInsight.hints.InlayHintsFactory$Companion
 *f:com.intellij.codeInsight.hints.InlayHintsSinkImpl
 - com.intellij.codeInsight.hints.InlayHintsSink
 - <init>(com.intellij.openapi.editor.Editor):V
@@ -555,19 +455,71 @@ f:com.intellij.codeInsight.highlighting.HighlightUsagesHandler
 - sf:SEARCH_EVERYWHERE:com.intellij.codeInsight.intention.IntentionSource
 - s:valueOf(java.lang.String):com.intellij.codeInsight.intention.IntentionSource
 - s:values():com.intellij.codeInsight.intention.IntentionSource[]
-*:com.intellij.codeInsight.intention.impl.preview.IntentionPreviewComponentHolder
-- com.intellij.openapi.Disposable
-- a:isDisposed():Z
-- a:jComponent():javax.swing.JComponent
 *:com.intellij.codeInsight.lookup.LookupBottomPanelProvider
 - *sf:Companion:com.intellij.codeInsight.lookup.LookupBottomPanelProvider$Companion
 - a:createBottomPanel(com.intellij.codeInsight.lookup.Lookup):javax.swing.JComponent
 *f:com.intellij.codeInsight.lookup.LookupBottomPanelProvider$Companion
+f:com.intellij.codeInsight.navigation.NavigationUtil
+- *sf:getRelatedItemsPopup(java.util.List,java.lang.String,Z,com.intellij.openapi.project.Project,com.intellij.platform.ide.navigation.NavigationOptions):com.intellij.openapi.ui.popup.JBPopup
+- *sf:navigateToRelatedItem(com.intellij.openapi.project.Project,com.intellij.navigation.GotoRelatedItem,com.intellij.platform.ide.navigation.NavigationOptions):V
 *:com.intellij.codeInsight.navigation.SymbolTypeProvider
 - a:getSymbolTypes(com.intellij.openapi.project.Project,com.intellij.model.Symbol):java.util.List
 f:com.intellij.codeInsight.navigation.UtilKt
 - *sf:fileLocation(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.util.TextWithIcon
 - *sf:fileStatusAttributes(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.editor.markup.TextAttributes
+c:com.intellij.codeInsight.template.postfix.completion.PostfixTemplateLookupElement
+- com.intellij.codeInsight.template.impl.CustomLiveTemplateLookupElement
+- com.intellij.codeInsight.lookup.LookupElementCustomPreviewHolder
+- *:preview(com.intellij.modcommand.ActionContext):com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
+*c:com.intellij.codeInsight.template.postfix.templates.ExpressionSelectorModExpander
+- com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+- <init>(com.intellij.codeInsight.template.postfix.templates.PostfixTemplateExpressionSelector,com.intellij.codeInsight.template.postfix.templates.ExpressionSelectorModExpander$ModExpandAction):V
+- expand(com.intellij.modcommand.ActionContext,com.intellij.codeInsight.template.postfix.templates.PostfixTemplateProvider,com.intellij.openapi.util.TextRange):com.intellij.modcommand.ModCommand
+*:com.intellij.codeInsight.template.postfix.templates.ExpressionSelectorModExpander$ModExpandAction
+- a:expand(com.intellij.modcommand.ActionContext,com.intellij.modcommand.ModPsiUpdater,com.intellij.psi.PsiElement):V
+c:com.intellij.codeInsight.template.postfix.templates.NotPostfixTemplate
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplateWithExpressionSelector
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+c:com.intellij.codeInsight.template.postfix.templates.ParenthesizedPostfixTemplate
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplateWithExpressionSelector
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+c:com.intellij.codeInsight.template.postfix.templates.PostfixLiveTemplate
+- com.intellij.codeInsight.template.CustomLiveTemplateBase
+- *s:computeTemplateKeyWithoutContextChecking(com.intellij.codeInsight.template.postfix.templates.PostfixTemplateProvider,com.intellij.openapi.project.Project,com.intellij.lang.Language,java.lang.CharSequence,I):java.lang.String
+*:com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+- a:expand(com.intellij.modcommand.ActionContext,com.intellij.codeInsight.template.postfix.templates.PostfixTemplateProvider,com.intellij.openapi.util.TextRange):com.intellij.modcommand.ModCommand
+- s:psiUpdateRemovingTemplateKey(com.intellij.modcommand.ActionContext,com.intellij.openapi.util.TextRange,java.util.function.Consumer):com.intellij.modcommand.ModCommand
+- s:rangesToHighlight(com.intellij.modcommand.ActionContext,com.intellij.openapi.util.TextRange[]):com.intellij.openapi.util.TextRange[]
+a:com.intellij.codeInsight.template.postfix.templates.PostfixTemplate
+- com.intellij.openapi.project.PossiblyDumbAware
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+- *:isApplicableForModCommand():Z
+com.intellij.codeInsight.template.postfix.templates.PostfixTemplateProvider
+- *:prepareCopyForModCommand(com.intellij.psi.PsiFile,I):V
+a:com.intellij.codeInsight.template.postfix.templates.PostfixTemplateWithExpressionSelector
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplate
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+- *pf:createModExpander(com.intellij.codeInsight.template.postfix.templates.ExpressionSelectorModExpander$ModExpandAction):com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+*f:com.intellij.codeInsight.template.postfix.templates.StringBasedModExpandAction
+- com.intellij.codeInsight.template.postfix.templates.ExpressionSelectorModExpander$ModExpandAction
+- <init>(com.intellij.codeInsight.template.postfix.templates.StringBasedPostfixTemplate):V
+- expand(com.intellij.modcommand.ActionContext,com.intellij.modcommand.ModPsiUpdater,com.intellij.psi.PsiElement):V
+a:com.intellij.codeInsight.template.postfix.templates.StringBasedPostfixTemplate
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplateWithExpressionSelector
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+a:com.intellij.codeInsight.template.postfix.templates.SurroundPostfixTemplateBase
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplateWithExpressionSelector
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+a:com.intellij.codeInsight.template.postfix.templates.editable.EditablePostfixTemplate
+- com.intellij.codeInsight.template.postfix.templates.PostfixTemplate
+- *:createModExpander():com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+*c:com.intellij.codeInsight.template.postfix.templates.editable.EditableTemplateModExpander
+- com.intellij.codeInsight.template.postfix.templates.PostfixModExpander
+- <init>(com.intellij.codeInsight.template.postfix.templates.editable.EditablePostfixTemplate):V
+- expand(com.intellij.modcommand.ActionContext,com.intellij.codeInsight.template.postfix.templates.PostfixTemplateProvider,com.intellij.openapi.util.TextRange):com.intellij.modcommand.ModCommand
+*:com.intellij.codeInspection.actions.RunInspectionDialogExtension
+- com.intellij.codeInspection.options.OptionContainer
+- beforeInspectionRun(com.intellij.openapi.project.Project):V
 *f:com.intellij.codeInspection.ui.OptPaneUtils
 - <init>():V
 - s:editOptions(com.intellij.openapi.project.Project,com.intellij.codeInspection.options.OptionContainer,com.intellij.codeInspection.options.OptPane,java.lang.String,java.lang.Runnable):V
@@ -608,6 +560,11 @@ f:com.intellij.codeInsight.navigation.UtilKt
 c:com.intellij.find.actions.FindUsagesAction
 - com.intellij.openapi.actionSystem.AnAction
 - *sf:SEARCH_TARGETS:com.intellij.openapi.actionSystem.DataKey
+c:com.intellij.find.findUsages.CommonFindUsagesDialog
+- com.intellij.find.findUsages.AbstractFindUsagesDialog
+- *s:precomputeFindUsagesDialogData(com.intellij.find.findUsages.FindUsagesHandlerBase):V
+f:com.intellij.find.findUsages.FindUsagesManager
+- *:getFindUsagesHandlerForDialog(com.intellij.psi.PsiElement,com.intellij.find.findUsages.FindUsagesHandlerFactory$OperationMode):com.intellij.find.findUsages.FindUsagesHandler
 *:com.intellij.find.impl.livePreview.EditorSearchAreaProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - s:getEnabled(com.intellij.openapi.editor.Editor,com.intellij.find.FindModel):java.util.List
@@ -629,10 +586,10 @@ c:com.intellij.find.actions.FindUsagesAction
 - a:createPointer():com.intellij.model.Pointer
 - a:getFile():com.intellij.psi.PsiFile
 - a:getRange():com.intellij.openapi.util.TextRange
-- s:textUsage(com.intellij.model.psi.PsiSymbolDeclaration):com.intellij.find.usages.api.PsiUsage
-- s:textUsage(com.intellij.model.psi.PsiSymbolReference):com.intellij.find.usages.api.PsiUsage
-- s:textUsage(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange):com.intellij.find.usages.api.PsiUsage
-- s:textUsage(com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange):com.intellij.find.usages.api.PsiUsage
+- *s:textUsage(com.intellij.model.psi.PsiSymbolDeclaration):com.intellij.find.usages.api.PsiUsage
+- *s:textUsage(com.intellij.model.psi.PsiSymbolReference):com.intellij.find.usages.api.PsiUsage
+- *s:textUsage(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange):com.intellij.find.usages.api.PsiUsage
+- *s:textUsage(com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange):com.intellij.find.usages.api.PsiUsage
 *f:com.intellij.find.usages.api.PsiUsage$Companion
 - f:textUsage(com.intellij.model.psi.PsiSymbolDeclaration):com.intellij.find.usages.api.PsiUsage
 - f:textUsage(com.intellij.model.psi.PsiSymbolReference):com.intellij.find.usages.api.PsiUsage
@@ -689,42 +646,13 @@ c:com.intellij.find.actions.FindUsagesAction
 a:com.intellij.ide.actions.searcheverywhere.AbstractEqualityProvider
 - com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider
 - *f:compareItemsCollection(com.intellij.ide.actions.searcheverywhere.SearchEverywhereFoundElementInfo,java.util.Collection):com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider$SEEqualElementsActionType
-*:com.intellij.ide.actions.searcheverywhere.PromoAction
-- a:getCallToAction():java.lang.String
-- a:getPromotedProductIcon():javax.swing.Icon
 com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider
 - *:compareItemsCollection(com.intellij.ide.actions.searcheverywhere.SearchEverywhereFoundElementInfo,java.util.Collection):com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider$SEEqualElementsActionType
-com.intellij.ide.actions.searcheverywhere.SearchEverywhereManager
-- *a:getCurrentlyShownPopupInstance():com.intellij.ide.actions.searcheverywhere.SearchEverywherePopupInstance
-*:com.intellij.ide.actions.searcheverywhere.SearchEverywherePopupInstance
-- a:addSearchListener(com.intellij.ide.actions.searcheverywhere.SearchListener):V
-- a:addSplitSearchListener(com.intellij.ide.actions.searcheverywhere.SplitSearchListener):V
-- a:closePopup():V
-- a:getSearchFieldDocument():javax.swing.text.Document
-- a:getSearchText():java.lang.String
-- a:setSearchText(java.lang.String):V
 f:com.intellij.ide.actions.searcheverywhere.SearchEverywhereUI
 - com.intellij.ide.actions.BigPopupUI
-- com.intellij.ide.actions.searcheverywhere.SearchEverywherePopupInstance
 - com.intellij.ide.util.gotoByName.QuickSearchComponent
 - com.intellij.openapi.actionSystem.UiDataProvider
-- *:addSplitSearchListener(com.intellij.ide.actions.searcheverywhere.SplitSearchListener):V
 - *:selectFirstItem():V
-com.intellij.ide.actions.searcheverywhere.SearchListener
-- *:standardSearchFoundNoResults(com.intellij.ide.actions.searcheverywhere.SearchEverywhereContributor):V
-*a:com.intellij.ide.actions.searcheverywhere.SplitSearchAdapter
-- com.intellij.ide.actions.searcheverywhere.SplitSearchListener
-- <init>():V
-- elementsAdded(java.util.Map):V
-- elementsRemoved(I):V
-- searchFinished(I):V
-- searchStarted(java.lang.String,java.lang.String):V
-*:com.intellij.ide.actions.searcheverywhere.SplitSearchListener
-- a:elementsAdded(java.util.Map):V
-- elementsRemoved(I):V
-- a:searchFinished(I):V
-- a:searchStarted(java.lang.String,java.lang.String):V
-- toSearchListener():com.intellij.ide.actions.searcheverywhere.SearchListener
 *a:com.intellij.ide.fileTemplates.actions.CustomCreateFromTemplateAction
 - com.intellij.ide.actions.CreateFileFromTemplateAction
 - p:<init>(java.lang.String):V
@@ -743,9 +671,6 @@ com.intellij.ide.projectView.impl.ProjectViewListener
 - sf:EP:com.intellij.openapi.extensions.ExtensionPointName
 - a:createNode(com.intellij.platform.workspace.storage.WorkspaceEntity,com.intellij.openapi.project.Project,com.intellij.ide.projectView.ViewSettings):com.intellij.ide.util.treeView.AbstractTreeNode
 - a:getWorkspaceClass():java.lang.Class
-c:com.intellij.ide.util.scopeChooser.ScopeDescriptor
-- com.intellij.openapi.util.ColoredItem
-- *:needsUserInputForScope():Z
 *f:com.intellij.ide.util.treeView.TreeChildrenPreloaderKt
 - *sf:isChildrenPreloadingEnabled(javax.swing.JTree):Z
 - *sf:setChildrenPreloadingEnabled(javax.swing.JTree,Z):V
@@ -788,9 +713,6 @@ c:com.intellij.ide.util.scopeChooser.ScopeDescriptor
 *f:com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder$Companion
 - f:create(javax.swing.Icon,com.intellij.util.NotNullFunction):com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder
 - f:create(javax.swing.Icon,com.intellij.util.NotNullFunction,com.intellij.util.NotNullFunction):com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder
-f:com.intellij.mock.MockPsiManager
-- com.intellij.psi.impl.PsiManagerEx
-- *:addPsiTreeChangeListenerBackgroundable(com.intellij.psi.PsiTreeChangeListener,com.intellij.openapi.Disposable):V
 *:com.intellij.openapi.editor.actions.lists.ListSplitJoinContext
 - *sf:Companion:com.intellij.openapi.editor.actions.lists.ListSplitJoinContext$Companion
 - a:extractData(com.intellij.psi.PsiElement):com.intellij.openapi.editor.actions.lists.ListWithElements
@@ -823,7 +745,7 @@ f:com.intellij.mock.MockPsiManager
 - a:handleText(I,I,java.lang.StringBuilder,java.lang.Runnable):V
 *:com.intellij.openapi.roots.ui.configuration.SdkLookupProvider
 - *sf:Companion:com.intellij.openapi.roots.ui.configuration.SdkLookupProvider$Companion
-- s:getInstance(com.intellij.openapi.project.Project,com.intellij.openapi.roots.ui.configuration.SdkLookupProvider$Id):com.intellij.openapi.roots.ui.configuration.SdkLookupProvider
+- *s:getInstance(com.intellij.openapi.project.Project,com.intellij.openapi.roots.ui.configuration.SdkLookupProvider$Id):com.intellij.openapi.roots.ui.configuration.SdkLookupProvider
 - a:getProgressIndicator():com.intellij.openapi.progress.ProgressIndicator
 - a:getSdk():com.intellij.openapi.projectRoots.Sdk
 - a:getSdkInfo():com.intellij.openapi.roots.ui.configuration.SdkLookupProvider$SdkInfo
@@ -911,14 +833,110 @@ f:com.intellij.platform.ide.documentation.ActionsKt
 c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.refactoring.BaseRefactoringProcessor
 - *:<init>(com.intellij.psi.PsiElement,java.util.List,com.intellij.refactoring.util.DocCommentPolicy,Z):V
+*f:com.intellij.refactoring.rename.HeadlessRenameConflict
+- <init>(java.lang.String,java.lang.String):V
+- f:component1():java.lang.String
+- f:component2():java.lang.String
+- f:copy(java.lang.String,java.lang.String):com.intellij.refactoring.rename.HeadlessRenameConflict
+- bs:copy$default(com.intellij.refactoring.rename.HeadlessRenameConflict,java.lang.String,java.lang.String,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameConflict
+- equals(java.lang.Object):Z
+- f:getDescription():java.lang.String
+- f:getFilePath():java.lang.String
+- hashCode():I
+*e:com.intellij.refactoring.rename.HeadlessRenameFailure
+- java.lang.Enum
+- sf:INCOMPLETE_USE_SCOPE:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:INDEX_NOT_READY:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:LANGUAGE_NOT_SUPPORTED:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:NEW_NAME_REFUSED:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:PLAN_STALE:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:READ_ONLY_USAGES:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:TARGET_NOT_RENAMABLE:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:UNKNOWN:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:UNSUPPORTED_REFERENCE_LANGUAGE:com.intellij.refactoring.rename.HeadlessRenameFailure
+- sf:WRITE_FAILED:com.intellij.refactoring.rename.HeadlessRenameFailure
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.refactoring.rename.HeadlessRenameFailure
+- s:values():com.intellij.refactoring.rename.HeadlessRenameFailure[]
+*f:com.intellij.refactoring.rename.HeadlessRenameProcessor
+- sf:INSTANCE:com.intellij.refactoring.rename.HeadlessRenameProcessor
+- sf:analyze(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String):com.intellij.refactoring.rename.HeadlessRenameResult
+- sf:analyze(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.rename.ReadOnlyUsagePolicy):com.intellij.refactoring.rename.HeadlessRenameResult
+- sf:analyze(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.rename.ReadOnlyUsagePolicy,Z):com.intellij.refactoring.rename.HeadlessRenameResult
+- sf:analyze(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.rename.ReadOnlyUsagePolicy,Z,Z):com.intellij.refactoring.rename.HeadlessRenameResult
+- sf:analyze(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.rename.ReadOnlyUsagePolicy,Z,Z,Z):com.intellij.refactoring.rename.HeadlessRenameResult
+- bs:analyze$default(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.rename.ReadOnlyUsagePolicy,Z,Z,Z,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameResult
+- sf:canRename(com.intellij.psi.PsiElement):Z
+*:com.intellij.refactoring.rename.HeadlessRenameResult
+*f:com.intellij.refactoring.rename.HeadlessRenameResult$Applied
+- com.intellij.refactoring.rename.HeadlessRenameResult
+- <init>(I,java.util.List,java.util.List,java.util.List):V
+- f:component1():I
+- f:component2():java.util.List
+- f:component3():java.util.List
+- f:component4():java.util.List
+- f:copy(I,java.util.List,java.util.List,java.util.List):com.intellij.refactoring.rename.HeadlessRenameResult$Applied
+- bs:copy$default(com.intellij.refactoring.rename.HeadlessRenameResult$Applied,I,java.util.List,java.util.List,java.util.List,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameResult$Applied
+- equals(java.lang.Object):Z
+- f:getAffectedFiles():java.util.List
+- f:getAffectedUsages():I
+- f:getNotes():java.util.List
+- f:getSkippedFiles():java.util.List
+- hashCode():I
+*f:com.intellij.refactoring.rename.HeadlessRenameResult$Failed
+- com.intellij.refactoring.rename.HeadlessRenameResult
+- <init>(com.intellij.refactoring.rename.HeadlessRenameFailure,java.lang.String):V
+- f:component1():com.intellij.refactoring.rename.HeadlessRenameFailure
+- f:component2():java.lang.String
+- f:copy(com.intellij.refactoring.rename.HeadlessRenameFailure,java.lang.String):com.intellij.refactoring.rename.HeadlessRenameResult$Failed
+- bs:copy$default(com.intellij.refactoring.rename.HeadlessRenameResult$Failed,com.intellij.refactoring.rename.HeadlessRenameFailure,java.lang.String,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameResult$Failed
+- equals(java.lang.Object):Z
+- f:getDetail():java.lang.String
+- f:getKind():com.intellij.refactoring.rename.HeadlessRenameFailure
+- hashCode():I
+*f:com.intellij.refactoring.rename.HeadlessRenameResult$Planned
+- com.intellij.refactoring.rename.HeadlessRenameResult
+- <init>(com.intellij.refactoring.rename.RenamePlan):V
+- f:component1():com.intellij.refactoring.rename.RenamePlan
+- f:copy(com.intellij.refactoring.rename.RenamePlan):com.intellij.refactoring.rename.HeadlessRenameResult$Planned
+- bs:copy$default(com.intellij.refactoring.rename.HeadlessRenameResult$Planned,com.intellij.refactoring.rename.RenamePlan,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameResult$Planned
+- equals(java.lang.Object):Z
+- f:getPlan():com.intellij.refactoring.rename.RenamePlan
+- hashCode():I
+*f:com.intellij.refactoring.rename.HeadlessRenameResult$Refused
+- com.intellij.refactoring.rename.HeadlessRenameResult
+- <init>(java.util.List):V
+- f:component1():java.util.List
+- f:copy(java.util.List):com.intellij.refactoring.rename.HeadlessRenameResult$Refused
+- bs:copy$default(com.intellij.refactoring.rename.HeadlessRenameResult$Refused,java.util.List,I,java.lang.Object):com.intellij.refactoring.rename.HeadlessRenameResult$Refused
+- equals(java.lang.Object):Z
+- f:getConflicts():java.util.List
+- hashCode():I
+*e:com.intellij.refactoring.rename.ReadOnlyUsagePolicy
+- java.lang.Enum
+- sf:REFUSE:com.intellij.refactoring.rename.ReadOnlyUsagePolicy
+- sf:SKIP:com.intellij.refactoring.rename.ReadOnlyUsagePolicy
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.refactoring.rename.ReadOnlyUsagePolicy
+- s:values():com.intellij.refactoring.rename.ReadOnlyUsagePolicy[]
+*f:com.intellij.refactoring.rename.RenamePlan
+- f:apply():com.intellij.refactoring.rename.HeadlessRenameResult
+- f:getAffectedFiles():java.util.List
+- f:getAffectedUsages():I
+- f:getNotes():java.util.List
+- f:getPrimaryElement():com.intellij.psi.PsiElement
+- f:getUsages():java.util.List
+c:com.intellij.refactoring.rename.RenameProcessor
+- com.intellij.refactoring.BaseRefactoringProcessor
+- *p:showRenameErrorMessage(com.intellij.util.IncorrectOperationException,com.intellij.psi.PsiElement):V
 *a:com.intellij.refactoring.rename.api.FileOperation
 - *sf:Companion:com.intellij.refactoring.rename.api.FileOperation$Companion
-- sf:addFile(java.nio.file.Path,java.lang.CharSequence):com.intellij.refactoring.rename.api.FileOperation
-- sf:modifyFile(com.intellij.psi.PsiFile,com.intellij.util.text.StringOperation,com.intellij.util.text.StringOperation[]):com.intellij.refactoring.rename.api.FileOperation
-- sf:modifyFile(com.intellij.psi.PsiFile,java.util.Collection):com.intellij.refactoring.rename.api.FileOperation
-- sf:moveFile(com.intellij.openapi.vfs.VirtualFile,java.nio.file.Path):com.intellij.refactoring.rename.api.FileOperation
-- sf:removeFile(com.intellij.openapi.vfs.VirtualFile):com.intellij.refactoring.rename.api.FileOperation
-- sf:renameFile(com.intellij.openapi.vfs.VirtualFile,java.lang.String):com.intellij.refactoring.rename.api.FileOperation
+- *sf:addFile(java.nio.file.Path,java.lang.CharSequence):com.intellij.refactoring.rename.api.FileOperation
+- *sf:modifyFile(com.intellij.psi.PsiFile,com.intellij.util.text.StringOperation,com.intellij.util.text.StringOperation[]):com.intellij.refactoring.rename.api.FileOperation
+- *sf:modifyFile(com.intellij.psi.PsiFile,java.util.Collection):com.intellij.refactoring.rename.api.FileOperation
+- *sf:moveFile(com.intellij.openapi.vfs.VirtualFile,java.nio.file.Path):com.intellij.refactoring.rename.api.FileOperation
+- *sf:removeFile(com.intellij.openapi.vfs.VirtualFile):com.intellij.refactoring.rename.api.FileOperation
+- *sf:renameFile(com.intellij.openapi.vfs.VirtualFile,java.lang.String):com.intellij.refactoring.rename.api.FileOperation
 *f:com.intellij.refactoring.rename.api.FileOperation$Companion
 - f:addFile(java.nio.file.Path,java.lang.CharSequence):com.intellij.refactoring.rename.api.FileOperation
 - f:modifyFile(com.intellij.psi.PsiFile,com.intellij.util.text.StringOperation,com.intellij.util.text.StringOperation[]):com.intellij.refactoring.rename.api.FileOperation
@@ -944,7 +962,7 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.refactoring.rename.api.PsiRenameUsage
 - *sf:Companion:com.intellij.refactoring.rename.api.PsiModifiableRenameUsage$Companion
 - a:createPointer():com.intellij.model.Pointer
-- s:defaultPsiModifiableRenameUsage(com.intellij.find.usages.api.PsiUsage):com.intellij.refactoring.rename.api.PsiModifiableRenameUsage
+- *s:defaultPsiModifiableRenameUsage(com.intellij.find.usages.api.PsiUsage):com.intellij.refactoring.rename.api.PsiModifiableRenameUsage
 - getFileUpdater():com.intellij.refactoring.rename.api.ModifiableRenameUsage$FileUpdater
 *f:com.intellij.refactoring.rename.api.PsiModifiableRenameUsage$Companion
 - f:defaultPsiModifiableRenameUsage(com.intellij.find.usages.api.PsiUsage):com.intellij.refactoring.rename.api.PsiModifiableRenameUsage
@@ -952,7 +970,7 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.refactoring.rename.api.RenameUsage
 - *sf:Companion:com.intellij.refactoring.rename.api.PsiRenameUsage$Companion
 - a:createPointer():com.intellij.model.Pointer
-- s:defaultPsiRenameUsage(com.intellij.find.usages.api.PsiUsage):com.intellij.refactoring.rename.api.PsiRenameUsage
+- *s:defaultPsiRenameUsage(com.intellij.find.usages.api.PsiUsage):com.intellij.refactoring.rename.api.PsiRenameUsage
 - a:getFile():com.intellij.psi.PsiFile
 - a:getRange():com.intellij.openapi.util.TextRange
 *f:com.intellij.refactoring.rename.api.PsiRenameUsage$Companion
@@ -960,7 +978,7 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 *:com.intellij.refactoring.rename.api.RenameConflict
 - *sf:Companion:com.intellij.refactoring.rename.api.RenameConflict$Companion
 - a:description():java.lang.String
-- s:fromText(java.lang.String):com.intellij.refactoring.rename.api.RenameConflict
+- *s:fromText(java.lang.String):com.intellij.refactoring.rename.api.RenameConflict
 *f:com.intellij.refactoring.rename.api.RenameConflict$Companion
 - f:fromText(java.lang.String):com.intellij.refactoring.rename.api.RenameConflict
 *:com.intellij.refactoring.rename.api.RenameTarget
@@ -989,10 +1007,10 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.model.search.Searcher
 *:com.intellij.refactoring.rename.api.RenameValidationResult
 - *sf:Companion:com.intellij.refactoring.rename.api.RenameValidationResult$Companion
-- s:invalid():com.intellij.refactoring.rename.api.RenameValidationResult
-- s:invalid(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
-- s:ok():com.intellij.refactoring.rename.api.RenameValidationResult
-- s:warn(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
+- *s:invalid():com.intellij.refactoring.rename.api.RenameValidationResult
+- *s:invalid(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
+- *s:ok():com.intellij.refactoring.rename.api.RenameValidationResult
+- *s:warn(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
 *f:com.intellij.refactoring.rename.api.RenameValidationResult$Companion
 - f:invalid():com.intellij.refactoring.rename.api.RenameValidationResult
 - f:invalid(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
@@ -1000,7 +1018,7 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - f:warn(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
 *:com.intellij.refactoring.rename.api.RenameValidator
 - *sf:Companion:com.intellij.refactoring.rename.api.RenameValidator$Companion
-- s:empty():com.intellij.refactoring.rename.api.RenameValidator
+- *s:empty():com.intellij.refactoring.rename.api.RenameValidator
 - a:validate(java.lang.String):com.intellij.refactoring.rename.api.RenameValidationResult
 *f:com.intellij.refactoring.rename.api.RenameValidator$Companion
 - f:empty():com.intellij.refactoring.rename.api.RenameValidator
@@ -1046,8 +1064,8 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - onSelect(com.intellij.codeInsight.template.impl.TemplateState):V
 *:com.intellij.refactoring.rename.inplace.VirtualTemplateElement
 - *sf:Companion:com.intellij.refactoring.rename.inplace.VirtualTemplateElement$Companion
-- s:findInTemplate(com.intellij.codeInsight.template.impl.TemplateState):com.intellij.refactoring.rename.inplace.VirtualTemplateElement
-- s:installOnTemplate(com.intellij.codeInsight.template.impl.TemplateState,com.intellij.refactoring.rename.inplace.VirtualTemplateElement):V
+- *s:findInTemplate(com.intellij.codeInsight.template.impl.TemplateState):com.intellij.refactoring.rename.inplace.VirtualTemplateElement
+- *s:installOnTemplate(com.intellij.codeInsight.template.impl.TemplateState,com.intellij.refactoring.rename.inplace.VirtualTemplateElement):V
 - a:onSelect(com.intellij.codeInsight.template.impl.TemplateState):V
 *f:com.intellij.refactoring.rename.inplace.VirtualTemplateElement$Companion
 - f:findInTemplate(com.intellij.codeInsight.template.impl.TemplateState):com.intellij.refactoring.rename.inplace.VirtualTemplateElement
@@ -1068,8 +1086,8 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.refactoring.safeDelete.api.SafeDeleteUsage
 - *sf:Companion:com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage$Companion
 - a:createPointer():com.intellij.model.Pointer
-- s:defaultPsiSafeDeleteUsage(com.intellij.find.usages.api.PsiUsage,Z):com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage
-- s:defaultPsiSafeDeleteUsage(com.intellij.psi.PsiElement,Z):com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage
+- *s:defaultPsiSafeDeleteUsage(com.intellij.find.usages.api.PsiUsage,Z):com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage
+- *s:defaultPsiSafeDeleteUsage(com.intellij.psi.PsiElement,Z):com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage
 - a:getFile():com.intellij.psi.PsiFile
 - a:getRange():com.intellij.openapi.util.TextRange
 *f:com.intellij.refactoring.safeDelete.api.PsiSafeDeleteUsage$Companion
@@ -1110,16 +1128,6 @@ c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - a:setSafeToDelete(Z):V
 *:com.intellij.refactoring.safeDelete.api.SafeDeleteUsageSearcher
 - com.intellij.model.search.Searcher
-f:com.intellij.task.impl.ProjectTaskManagerImpl
-- com.intellij.task.ProjectTaskManager
-- *:createProjectTaskExecutionEnvironment(com.intellij.task.ProjectTask):com.intellij.execution.runners.ExecutionEnvironment
-- *s:waitForPromise(org.jetbrains.concurrency.Promise):java.lang.Object
-*:com.intellij.task.impl.ProjectTaskManagerListener
-- a:afterRun(com.intellij.task.ProjectTaskManager$Result):V
-- a:beforeRun(com.intellij.task.ProjectTaskContext):V
-*:com.intellij.task.impl.ProjectTaskScope
-- sf:KEY:com.intellij.openapi.util.Key
-- a:getRequestedTasks(java.lang.Class):java.util.List
 f:com.intellij.testIntegration.TestFinderHelper
 - *s:navigateToTestImmediately(com.intellij.psi.PsiElement):Z
 *f:com.intellij.ui.preview.DescriptorPreview
@@ -1128,8 +1136,6 @@ f:com.intellij.testIntegration.TestFinderHelper
 - f:editor():com.intellij.openapi.editor.Editor
 - f:open(com.intellij.openapi.fileEditor.OpenFileDescriptor):V
 - f:showEmptyText(java.lang.String):V
-*:com.intellij.unscramble.StacktraceTabContentProvider
-- a:createRunTabDescriptor(com.intellij.openapi.project.Project,java.lang.String,kotlin.coroutines.Continuation):java.lang.Object
 *f:com.intellij.util.gist.GistModificationTracker
 - com.intellij.openapi.util.ModificationTracker
 - <init>(com.intellij.openapi.vfs.VirtualFile):V
@@ -1151,7 +1157,7 @@ f:com.intellij.testIntegration.TestFinderHelper
 - <init>(com.intellij.util.indexing.IndexableSetContributor,com.intellij.openapi.project.Project):V
 - <init>(com.intellij.util.indexing.IndexableSetContributor,java.util.Collection,Z):V
 - <init>(java.lang.String,java.lang.String,Z,java.util.Set,com.intellij.util.indexing.IndexableSetContributor):V
-- sf:createProjectUnAwareIndexableSetContributors():java.util.List
+- *sf:createProjectUnAwareIndexableSetContributors():java.util.List
 - getDebugName():java.lang.String
 - getIndexingProgressText():java.lang.String
 - getOrigin():com.intellij.util.indexing.roots.kind.IndexableSetOrigin

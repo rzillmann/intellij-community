@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.roots.impl
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.plugins.DynamicPluginListener
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.ApplicationManager
@@ -12,7 +13,6 @@ import com.intellij.openapi.diagnostic.Attachment
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.checkCanceled
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.DumbModeTask
@@ -27,28 +27,26 @@ import com.intellij.openapi.roots.ContentIteratorEx
 import com.intellij.openapi.roots.ModuleRootEvent
 import com.intellij.openapi.roots.ModuleRootListener
 import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.openapi.roots.impl.FilesScanExecutor.runOnAllThreads
 import com.intellij.openapi.util.Condition
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileWithId
 import com.intellij.openapi.vfs.newvfs.events.VFileCopyEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
-import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.util.coroutines.forEachConcurrent
-import com.intellij.platform.workspace.jps.entities.ModuleEntity
-import com.intellij.platform.workspace.storage.EntityStorage
 import com.intellij.psi.impl.PsiManagerEx
 import com.intellij.psi.impl.file.impl.FileManagerEx
+import com.intellij.psi.impl.file.impl.signalBulkInvalidationNeeded
 import com.intellij.util.ModalityUiUtil
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.containers.TreeNodeProcessingResult
 import com.intellij.util.gist.GistManager
 import com.intellij.util.gist.GistManagerImpl
+import com.intellij.util.indexing.DumbModeReindexingScheduler
 import com.intellij.util.indexing.FileBasedIndex
-import com.intellij.util.indexing.FileBasedIndexImpl
-import com.intellij.util.indexing.FileBasedIndexProjectHandler
+import com.intellij.util.indexing.FileBasedIndexEx
 import com.intellij.util.indexing.FilePropertyPusherEx
 import com.intellij.util.indexing.IndexingBundle
 import com.intellij.util.indexing.UnindexedFilesUpdater
@@ -56,14 +54,16 @@ import com.intellij.util.indexing.diagnostic.ChangedFilesPushedDiagnostic.addEve
 import com.intellij.util.indexing.diagnostic.ChangedFilesPushingStatistics
 import com.intellij.util.indexing.diagnostic.IndexDiagnosticDumper.Companion.shouldDumpInUnitTestMode
 import com.intellij.util.indexing.isFirstProjectScanningRequested
-import com.intellij.util.indexing.roots.IndexableEntityProviderMethods.createIterators
 import com.intellij.util.indexing.roots.IndexableFileScanner
 import com.intellij.util.indexing.roots.IndexableFileScanner.IndexableFileVisitor
 import com.intellij.util.indexing.roots.IndexableFilesDeduplicateFilter
 import com.intellij.util.indexing.roots.IndexableFilesIterator
 import com.intellij.util.indexing.roots.ProjectIndexableFilesIteratorImpl
 import com.intellij.util.indexing.roots.kind.IndexableSetOrigin
-import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModule
+import com.intellij.util.indexing.roots.processModuleRoot
+import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetWithCustomData
+import com.intellij.workspaceModel.core.fileIndex.impl.ModuleRelatedRootData
+import com.intellij.workspaceModel.core.fileIndex.impl.WorkspaceFileIndexEx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -72,6 +72,7 @@ import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.NonNls
 import java.io.IOException
 import java.util.Queue
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.function.Function
 import kotlin.coroutines.coroutineContext
@@ -149,8 +150,9 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
         }
       }
     }
+    // Threshold shared with FileBasedIndexProjectHandler via the "ide.dumb.mode.minFilesToStart" registry key.
     val pushingSomethingSynchronously =
-      !syncTasks.isEmpty() && syncTasks.size < FileBasedIndexProjectHandler.ourMinFilesToStartDumbMode
+      !syncTasks.isEmpty() && syncTasks.size < Registry.intValue("ide.dumb.mode.minFilesToStart", 20)
     if (pushingSomethingSynchronously) {
       // push synchronously to avoid entering dumb mode in the middle of a meaningful write action
       // when only a few files are created/moved
@@ -217,6 +219,7 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
   }
 
   private fun queueTasks(actions: List<TaskFactory>, reason: @NonNls String) {
+    signalBulkInvalidationNeeded()
     actions.forEach { myTasks.offer(it) }
     val task: DumbModeTask = MyDumbModeTask(reason, this)
     myProject.messageBus.connect(task).subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
@@ -276,7 +279,8 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
   }
 
   private fun scheduleDumbModeReindexingIfNeeded() {
-    FileBasedIndexProjectHandler.scheduleReindexingInDumbMode(myProject)
+    signalBulkInvalidationNeeded()
+    myProject.getService(DumbModeReindexingScheduler::class.java).scheduleReindexingInDumbMode()
   }
 
   override fun filePropertiesChanged(fileOrDir: VirtualFile, acceptFileCondition: Condition<in VirtualFile>) {
@@ -324,7 +328,7 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
     }
   }
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   private fun doApplyPushersToFile(fileOrDir: VirtualFile,
                                    pushers: List<FilePropertyPusher<*>>,
                                    moduleValues: Array<Any?>?) {
@@ -355,9 +359,17 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
   @Deprecated("Deprecated in Java")
   override fun filePropertiesChanged(file: VirtualFile) {
     ApplicationManager.getApplication().assertReadAccessAllowed()
+    // A file with no recorded indexed state yet (never indexed by anything) will already be
+    // scheduled for indexing by the normal "unindexed file" check, regardless of this pusher's
+    // value - requesting reindex here would be redundant. It's only needed for a file that was
+    // already indexed before, since a pushed property change alone doesn't affect any content
+    // stamp that the normal check would notice.
     val fileBasedIndex = FileBasedIndex.getInstance()
-    if (fileBasedIndex is FileBasedIndexImpl) {
-      fileBasedIndex.requestReindex(file, false)
+    if (fileBasedIndex is FileBasedIndexEx) {
+      val fileId = FileBasedIndex.getFileId(file)
+      if (fileId > 0 && fileBasedIndex.getAppliedIndexes(fileId).isNotEmpty()) {
+        fileBasedIndex.requestReindex(file, false)
+      }
     }
     for (project in ProjectManager.getInstance().openProjects) {
       reloadPsi(file, project)
@@ -414,9 +426,7 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
           session.visitFile(fileOrDir)
         }
         catch (e: Exception) {
-          if (Logger.shouldRethrow(e)) {
-            throw e
-          }
+          rethrowControlFlowException(e)
           LOG.error("Failed to visit file", e, Attachment("filePath.txt", fileOrDir.path))
         }
       }
@@ -469,29 +479,28 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
 
     private fun generateScanTasks(project: Project,
                                   iteratorProducer: Function<in Module, out ContentIteratorEx>): List<Runnable> {
-      val modulesSequence = runReadActionBlocking {
-        WorkspaceModel.getInstance(project).currentSnapshot.entities(
-          ModuleEntity::class.java)
-      }
-      val moduleEntities = modulesSequence.toList()
       val indexableFilesDeduplicateFilter = IndexableFilesDeduplicateFilter.create()
+      return ReadAction.nonBlocking(Callable {
+        val runnables = ArrayList<Runnable>()
+        val processedRoots = HashSet<VirtualFile>()
+        WorkspaceFileIndexEx.getInstance(project).visitFileSets { fileSet, _ ->
+          fileSet as WorkspaceFileSetWithCustomData<*>
+          val customData = fileSet.data
 
-      return moduleEntities.flatMap { moduleEntity: ModuleEntity ->
-        ReadAction.computeBlocking<List<Runnable>, RuntimeException> {
-          val storage: EntityStorage = WorkspaceModel.getInstance(project).currentSnapshot
-          val module: Module? = moduleEntity.findModule(storage)
-          if (module == null) {
-            return@computeBlocking emptyList()
-          }
-          ProgressManager.checkCanceled()
-          createIterators(moduleEntity, storage, project).map { it: IndexableFilesIterator ->
-            val iterator: ContentIteratorEx = iteratorProducer.apply(module)
-            Runnable {
-              it.iterateFiles(project, iterator, indexableFilesDeduplicateFilter)
+          if (customData is ModuleRelatedRootData) {
+            if (processedRoots.add(fileSet.root)) {
+              val iterator = processModuleRoot(fileSet, project, false)
+              if (iterator != null) {
+                val contentIterator: ContentIteratorEx = iteratorProducer.apply(customData.module)
+                runnables.add(Runnable {
+                  iterator.iterateFiles(project, contentIterator, indexableFilesDeduplicateFilter)
+                })
+              }
             }
           }
         }
-      }
+        runnables
+      }).executeSynchronously()
     }
 
     @JvmStatic
@@ -514,7 +523,7 @@ class PushedFilePropertiesUpdaterImpl(private val myProject: Project) : PushedFi
       }
 
       val tasksQueue = ConcurrentLinkedQueue(tasks)
-      runOnAllThreads {
+      UnindexedFilesUpdater.runOnAllThreads {
         var runnable: Runnable? = tasksQueue.poll()
         while (runnable != null) {
           runnable.run()

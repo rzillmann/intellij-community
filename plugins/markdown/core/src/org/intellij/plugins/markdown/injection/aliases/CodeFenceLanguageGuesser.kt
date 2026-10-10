@@ -5,7 +5,6 @@ import com.intellij.lang.Language
 import com.intellij.lang.LanguageUtil
 import com.intellij.openapi.extensions.ExtensionPointName
 import org.intellij.plugins.markdown.injection.CodeFenceLanguageProvider
-import org.intellij.plugins.markdown.injection.aliases.CodeFenceLanguageGuesser.guessLanguageForInjection
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
@@ -15,6 +14,17 @@ object CodeFenceLanguageGuesser {
 
   private const val suggestersPointName = "org.intellij.markdown.additionalFenceLanguageSuggester"
   private val suggestersExtensionPoint = ExtensionPointName.create<AdditionalFenceLanguageSuggester>(suggestersPointName)
+
+  fun guessLanguageForExecution(value: String): Language? {
+    val trimmedValue = value.trim()
+    for (provider in customProviders) {
+      val language = provider.getLanguageByInfoString(trimmedValue)
+      if (language != null) {
+        return language
+      }
+    }
+    return null
+  }
 
   /**
    * Guess IntelliJ Language from Markdown info-string.
@@ -26,7 +36,18 @@ object CodeFenceLanguageGuesser {
    */
   @JvmStatic
   fun guessLanguageForInjection(value: String): Language? {
-    return guessLanguage(value)?.takeIf { LanguageUtil.isInjectableLanguage(it) }
+    return guessLanguageWithExtensionForInjection(value)?.first
+  }
+
+  @JvmStatic
+  fun guessLanguageWithExtensionForInjection(value: String): Pair<Language, String?>? {
+    for (provider in customProviders) {
+      val language = provider.getLanguageByInfoString(value)
+      if (language != null && LanguageUtil.isInjectableLanguage(language)) {
+        return Pair(language, provider.getExtensionByInfoString(value))
+      }
+    }
+    return null
   }
 
   private fun findLanguage(value: String, registeredLanguages: Collection<Language>): Language? {
@@ -39,43 +60,21 @@ object CodeFenceLanguageGuesser {
     return additionalSuggesters.map { it.suggestLanguage(entry) }.firstOrNull()
   }
 
-  private fun findLanguage(value: String): Language? {
+  @JvmStatic
+  @ApiStatus.Internal
+  fun findLanguage(value: String): Language? {
     val registeredLanguages = Language.getRegisteredLanguages()
-    val exactMatch = findLanguage(value, registeredLanguages)
-    if (exactMatch != null) {
-      return exactMatch
-    }
-    var index = value.lastIndexOf(' ')
-    while (index != -1) {
-      val nameWithoutCustomizations = value.substring(0, index)
-      val language = findLanguage(nameWithoutCustomizations, registeredLanguages)
+    var name = value.trim()
+    while (true) {
+      val language = findLanguage(name, registeredLanguages)
       if (language != null) {
         return language
       }
-      index = value.lastIndexOf(' ', startIndex = (index - 1).coerceAtLeast(0))
-    }
-    return null
-  }
-
-  /**
-   * Guess IntelliJ Language from Markdown info-string.
-   * It may either be lower-cased id or some of the aliases.
-   *
-   * Note, that returned language can be non-injectable.
-   * Consider using [guessLanguageForInjection]
-   *
-   * @return IntelliJ Language if it was found
-   */
-  @JvmStatic
-  private fun guessLanguage(value: String): Language? {
-    // Custom providers should handle customizations by themselves
-    for (provider in customProviders) {
-      val lang = provider.getLanguageByInfoString(value)
-      if (lang != null) {
-        return lang
+      val index = name.indexOfLast { it.isWhitespace() }
+      if (index == -1) {
+        return null
       }
+      name = name.substring(0, index).trimEnd()
     }
-    val name = value.lowercase()
-    return findLanguage(name)
   }
 }

@@ -172,6 +172,11 @@ public class TabbedWelcomeScreen extends AbstractWelcomeScreen {
     if (myProjectsTab != null) myLeftSidebar.selectTab(myProjectsTab);
   }
 
+  @ApiStatus.Internal
+  public WelcomeScreenLeftPanel getLeftSidebar() {
+    return myLeftSidebar;
+  }
+
   @ApiStatus.Experimental
   public void selectTab(@NotNull WelcomeScreenTab tab) {
     myLeftSidebar.selectTab(tab);
@@ -268,7 +273,8 @@ public class TabbedWelcomeScreen extends AbstractWelcomeScreen {
       this(tabName, icon, WelcomeScreenEventCollector.TabType.TabNavOther);
     }
 
-    DefaultWelcomeScreenTab(@NotNull @Nls String tabName, @NotNull WelcomeScreenEventCollector.TabType tabType) {
+    @ApiStatus.Internal
+    public DefaultWelcomeScreenTab(@NotNull @Nls String tabName, @NotNull WelcomeScreenEventCollector.TabType tabType) {
       this(tabName, null, tabType);
     }
 

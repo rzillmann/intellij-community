@@ -28,7 +28,7 @@ import com.intellij.openapi.roots.OrderEntry;
 import com.intellij.openapi.roots.libraries.Library;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.JavaRecursiveElementVisitor;
@@ -57,6 +57,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -109,7 +110,7 @@ public class BytecodeAnalysisIntegrationTest extends LightJavaCodeInsightFixture
 
   private static VirtualFile getAnnotationsRoot() {
     String annotationsPath = PathManagerEx.getTestDataPath() + "/codeInspection/bytecodeAnalysis/annotations";
-    VirtualFile annotationsDir = LocalFileSystem.getInstance().refreshAndFindFileByPath(annotationsPath);
+    VirtualFile annotationsDir = StandardFileSystems.local().refreshAndFindFileByPath(annotationsPath);
     assertNotNull(annotationsDir);
     return annotationsDir;
   }
@@ -139,7 +140,7 @@ public class BytecodeAnalysisIntegrationTest extends LightJavaCodeInsightFixture
     checkHasGutter("java.lang.String",
                    """
                      <html><p>External annotations available. Full signature:
-                     <pre><code><span style="color:#000000;">String</span><span style="">(</span><b><span style="color:#808000;">@</span><a href="psi_element://org.jetbrains.annotations.NotNull"><span style="color:#808000;">NotNull</span></a></b> <span style="color:#000080;font-weight:bold;">char</span><span style="">[]</span><span style="">,</span>
+                     <pre><code><span style="color:#000000;">String</span><span style="">(</span><span style="color:#000080;font-weight:bold;">char</span> <span style="color:#808000;">@</span><span style="color:#808000;">NotNull</span> <span style="">[]</span><span style="">,</span>
                      <span style="color:#000080;font-weight:bold;">int</span><span style="">,</span>
                      <span style="color:#000080;font-weight:bold;">int</span><span style="">)</span></code></pre></html>""");
   }
@@ -154,7 +155,7 @@ public class BytecodeAnalysisIntegrationTest extends LightJavaCodeInsightFixture
       .map(GutterMark::getTooltipText)
       .filter(Objects::nonNull)
       .map(s -> s.replaceAll(" +", " ").replace("&nbsp;", " ").replace("&quot;", "'").replace("&gt;", ">"))
-      .collect(Collectors.toSet());
+      .collect(Collectors.toCollection(LinkedHashSet::new));
     assertThat(gutters).contains(expectedText);
   }
 
@@ -339,7 +340,12 @@ public class BytecodeAnalysisIntegrationTest extends LightJavaCodeInsightFixture
 
   @Nullable
   private PsiAnnotation findExternalAnnotation(PsiModifierListOwner owner, String fqn) {
-    return ExternalAnnotationsManager.getInstance(getProject()).findExternalAnnotation(owner, fqn);
+    ExternalAnnotationsManager manager = ExternalAnnotationsManager.getInstance(getProject());
+    PsiAnnotation annotation = manager.findExternalAnnotation(owner, fqn);
+    if (annotation == null) {
+      annotation = manager.findExternalTypeAnnotation(owner, "", fqn);
+    }
+    return annotation;
   }
 
   private abstract static class PackageVisitor extends JavaRecursiveElementVisitor {

@@ -5,6 +5,7 @@ import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.fileLogger
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -34,7 +35,6 @@ import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 import com.intellij.util.ui.EDT
 import com.jediterm.terminal.TtyConnector
-import com.pty4j.PtyProcess
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
@@ -44,28 +44,16 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 @RequiresReadLockAbsence
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 internal fun hasRunningCommandsBlocking(shellEelProcess: ShellEelProcess): Boolean {
   if (EDT.isCurrentThreadEdt()) {
     val project = guessContextProject()
     return runWithModalProgressBlocking(project, "") {
-      try {
-        hasRunningCommands(shellEelProcess)
-      }
-      catch (e: IllegalStateException) {
-        LOG.warn("Cannot determine running commands, assuming none ($shellEelProcess)", e)
-        false
-      }
+      hasRunningCommandsCatching(shellEelProcess)
     }
   }
   return runBlockingMaybeCancellable {
-    try {
-      hasRunningCommands(shellEelProcess)
-    }
-    catch (e: IllegalStateException) {
-      LOG.warn("Cannot determine running commands, assuming none ($shellEelProcess)", e)
-      false
-    }
+    hasRunningCommandsCatching(shellEelProcess)
   }
 }
 
@@ -81,6 +69,17 @@ private fun guessContextProject(): Project {
   return openProjects.singleOrNull() ?: run {
     LOG.warn("No project detected (open projects: ${openProjects.size}), using the default project to show the progress")
     ProjectManager.getInstance().defaultProject
+  }
+}
+
+private suspend fun hasRunningCommandsCatching(shellEelProcess: ShellEelProcess): Boolean {
+  return try {
+    hasRunningCommands(shellEelProcess)
+  }
+  catch (e: IllegalStateException) {
+    rethrowControlFlowException(e)
+    LOG.warn("Cannot determine running commands, assuming none ($shellEelProcess)", e)
+    false
   }
 }
 
@@ -196,10 +195,10 @@ private suspend fun EelPath.isFile(eelApi: EelApi): Boolean {
 }
 
 @ApiStatus.Internal
-class ShellEelProcess(val eelProcess: EelProcess, val eelApi: EelApi, val process: PtyProcess) {
+class ShellEelProcess(val eelProcess: EelProcess, val eelApi: EelApi, val ptyProcess: Process) {
   override fun toString(): String {
     val root = eelApi.descriptor.asSafely<EelPathBoundDescriptor>()?.rootPath?.let { "(root=$it)" }.orEmpty()
-    return "descriptor=${eelApi.descriptor}$root, platform=${eelApi.platform}, process=${process::class.java.name})"
+    return "descriptor=${eelApi.descriptor}$root, platform=${eelApi.platform}, process=${ptyProcess::class.java.name})"
   }
 }
 

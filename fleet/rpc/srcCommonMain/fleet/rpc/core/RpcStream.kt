@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.KSerializer
+import org.jetbrains.annotations.ApiStatus
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.fetchAndUpdate
 import kotlin.concurrent.atomics.updateAndFetch
@@ -23,6 +24,7 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlin.math.min
 
+@ApiStatus.Internal
 data class RpcToken(val token: UID) : CoroutineContext.Element {
   companion object : CoroutineContext.Key<RpcToken>
 
@@ -32,14 +34,16 @@ data class RpcToken(val token: UID) : CoroutineContext.Element {
 
 
 private object RpcStream {
-  val logger = logger<RpcStream>()
+  val logger by lazy { logger<RpcStream>() }
 }
 
+@ApiStatus.Internal
 sealed class StreamDirection {
   class ToRemote(val channel: ReceiveChannel<Any?>) : StreamDirection()
   class FromRemote(val channel: SendChannel<Any?>) : StreamDirection()
 }
 
+@ApiStatus.Internal
 class StreamDescriptor(
   val displayName: String,
   val uid: UID,
@@ -49,10 +53,11 @@ class StreamDescriptor(
 ) {
 
   override fun toString(): String {
-    return "StreamDescriptor: ${displayName}"
+    return "StreamDescriptor: $displayName"
   }
 }
 
+@ApiStatus.Internal
 class Budget(initial: Int) {
   private val state = AtomicReference(State(null, initial, null))
 
@@ -108,10 +113,12 @@ class Budget(initial: Int) {
   }
 }
 
+@ApiStatus.Internal
 sealed class InternalStreamMessage {
   data class Payload(val payload: Any?) : InternalStreamMessage()
 }
 
+@ApiStatus.Internal
 sealed class InternalStreamDescriptor {
   abstract val route: UID
   abstract val token: RpcToken?
@@ -141,28 +148,45 @@ sealed class InternalStreamDescriptor {
     val channel: SendChannel<Any?>,
     val prefetchStrategy: PrefetchStrategy,
     val bufferedChannel: Channel<InternalStreamMessage>,
+    /**
+     * Budget the remote producer was pre-seeded with (see [RpcMessage.CallRequest.streamBudget]).
+     * The producer may emit this many items before it sees the first [RpcMessage.StreamNext],
+     * so the consumer subtracts it from its initial request to avoid over-granting.
+     */
+    val producerInitialBudget: Int,
   ) : InternalStreamDescriptor()
 
   companion object {
-    fun fromDescriptor(desc: StreamDescriptor, route: UID, prefetchStrategy: PrefetchStrategy, scope: CoroutineScope): InternalStreamDescriptor {
+    fun fromDescriptor(
+      desc: StreamDescriptor,
+      route: UID,
+      prefetchStrategy: PrefetchStrategy,
+      scope: CoroutineScope,
+      initialBudget: Int,
+    ): InternalStreamDescriptor {
       return when (desc.direction) {
-        is StreamDirection.FromRemote -> FromRemote(route = route,
-                                                    displayName = desc.displayName,
-                                                    uid = desc.uid,
-                                                    elementSerializer = desc.elementSerializer,
-                                                    channel = desc.direction.channel,
-                                                    bufferedChannel = Channel(Channel.UNLIMITED),
-                                                    token = desc.token,
-                                                    prefetchStrategy = prefetchStrategy,
-                                                    serviceScope = scope)
-        is StreamDirection.ToRemote -> ToRemote(route = route,
-                                                displayName = desc.displayName,
-                                                uid = desc.uid,
-                                                elementSerializer = desc.elementSerializer,
-                                                token = desc.token,
-                                                channel = desc.direction.channel,
-                                                budget = Budget(0),
-                                                serviceScope = scope)
+        is StreamDirection.FromRemote -> FromRemote(
+          route = route,
+          displayName = desc.displayName,
+          uid = desc.uid,
+          elementSerializer = desc.elementSerializer,
+          channel = desc.direction.channel,
+          bufferedChannel = Channel(Channel.UNLIMITED),
+          token = desc.token,
+          prefetchStrategy = prefetchStrategy,
+          producerInitialBudget = initialBudget,
+          serviceScope = scope,
+        )
+        is StreamDirection.ToRemote -> ToRemote(
+          route = route,
+          displayName = desc.displayName,
+          uid = desc.uid,
+          elementSerializer = desc.elementSerializer,
+          token = desc.token,
+          channel = desc.direction.channel,
+          budget = Budget(initialBudget),
+          serviceScope = scope,
+        )
       }
     }
   }
@@ -186,13 +210,14 @@ sealed class InternalStreamDescriptor {
   }
 }
 
+@ApiStatus.Internal
 interface PrefetchStrategy {
   fun streamStarted(): Int
   fun messageReceived(requested: Int, remaining: Int): Int?
 
   companion object {
 
-    private val logger = logger<PrefetchStrategy>()
+    private val logger by lazy { logger<PrefetchStrategy>() }
 
     //@fleet.kernel.plugins.InternalInPluginModules(where = ["fleet.app.fleet.tests"])
     const val STREAM_BURST_SIZE: Int = 100
@@ -215,6 +240,7 @@ interface PrefetchStrategy {
   }
 }
 
+@ApiStatus.Internal
 fun serveStream(
   origin: UID,
   coroutineScope: CoroutineScope,
@@ -326,9 +352,20 @@ fun serveStream(
           }
           try {
             var requested = prefetchStrategy.streamStarted()
-            var remaining = requested
             require(requested > 0)
-            sendMessage(RpcMessage.StreamNext(descriptor.uid, requested))
+            // the producer may have been pre-seeded with some budget by the consumer via CallRequest.streamBudget,
+            // which lets it emit data before seeing the first StreamNext and saves a roundtrip.
+            // account for that budget here so we don't over-grant: only request what is missing.
+            var remaining = descriptor.producerInitialBudget
+            // announce the consumer symmetrically to the producer's StreamInit:
+            // if the producer has already abandoned this stream, it will respond with StreamClosed
+            // and we won't linger waiting for data that will never arrive (StreamNext alone is ignored for unregistered streams)
+            sendMessage(RpcMessage.StreamInit(streamId = descriptor.uid))
+            val toRequest = requested - remaining
+            if (toRequest > 0) {
+              sendMessage(RpcMessage.StreamNext(descriptor.uid, toRequest))
+              remaining += toRequest
+            }
             descriptor.bufferedChannel.consumeEach { each ->
               RpcStream.logger.trace { "Channel ${descriptor.uid} ${descriptor.displayName} processes message $each" }
               when (each) {

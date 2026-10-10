@@ -1,18 +1,18 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.VFUWithTwoPropertiesEntity
@@ -22,35 +22,24 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 @GeneratedCodeApiVersion(3)
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
-internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwoPropertiesEntityData) : VFUWithTwoPropertiesEntity, WorkspaceEntityBase(
-  dataSource) {
-
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
+internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwoPropertiesEntityData) : VFUWithTwoPropertiesEntity,
+                                                                                                        WorkspaceEntityBase(dataSource) {
 
   override val data: String
     get() {
       readField("data")
       return dataSource.data
     }
-
   override val fileProperty: VirtualFileUrl
     get() {
       readField("fileProperty")
       return dataSource.fileProperty
     }
-
   override val secondFileProperty: VirtualFileUrl
     get() {
       readField("secondFileProperty")
       return dataSource.secondFileProperty
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -58,40 +47,14 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: VFUWithTwoPropertiesEntityData?) : ModifiableWorkspaceEntityBase<VFUWithTwoPropertiesEntity, VFUWithTwoPropertiesEntityData>(
-    result), VFUWithTwoPropertiesEntityBuilder {
+  internal class Builder(result: VFUWithTwoPropertiesEntityData?) :
+    ModifiableWorkspaceEntityBase<VFUWithTwoPropertiesEntity, VFUWithTwoPropertiesEntityData>(result), VFUWithTwoPropertiesEntityBuilder {
     internal constructor() : this(VFUWithTwoPropertiesEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity VFUWithTwoPropertiesEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      index(this, "fileProperty", this.fileProperty)
-      index(this, "secondFileProperty", this.secondFileProperty)
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -108,7 +71,7 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     // Relabeling code, move information from dataSource to this builder
@@ -121,6 +84,10 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
       updateChildToParentReferences(parents)
     }
 
+    override fun index() {
+      index(this, "fileProperty", this.fileProperty)
+      index(this, "secondFileProperty", this.secondFileProperty)
+    }
 
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
@@ -128,9 +95,7 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var data: String
       get() = getEntityData().data
       set(value) {
@@ -138,7 +103,6 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
         getEntityData(true).data = value
         changedProperty.add("data")
       }
-
     override var fileProperty: VirtualFileUrl
       get() = getEntityData().fileProperty
       set(value) {
@@ -146,9 +110,10 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
         getEntityData(true).fileProperty = value
         changedProperty.add("fileProperty")
         val _diff = diff
-        if (_diff != null) index(this, "fileProperty", value)
+        if (_diff != null) {
+          index(this, "fileProperty", value)
+        }
       }
-
     override var secondFileProperty: VirtualFileUrl
       get() = getEntityData().secondFileProperty
       set(value) {
@@ -156,7 +121,9 @@ internal class VFUWithTwoPropertiesEntityImpl(private val dataSource: VFUWithTwo
         getEntityData(true).secondFileProperty = value
         changedProperty.add("secondFileProperty")
         val _diff = diff
-        if (_diff != null) index(this, "secondFileProperty", value)
+        if (_diff != null) {
+          index(this, "secondFileProperty", value)
+        }
       }
 
     override fun getEntityClass(): Class<VFUWithTwoPropertiesEntity> = VFUWithTwoPropertiesEntity::class.java
@@ -168,32 +135,15 @@ internal class VFUWithTwoPropertiesEntityData : WorkspaceEntityData<VFUWithTwoPr
   lateinit var data: String
   lateinit var fileProperty: VirtualFileUrl
   lateinit var secondFileProperty: VirtualFileUrl
-
   internal fun isDataInitialized(): Boolean = ::data.isInitialized
   internal fun isFilePropertyInitialized(): Boolean = ::fileProperty.isInitialized
   internal fun isSecondFilePropertyInitialized(): Boolean = ::secondFileProperty.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<VFUWithTwoPropertiesEntity> {
-    val modifiable = VFUWithTwoPropertiesEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): VFUWithTwoPropertiesEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = VFUWithTwoPropertiesEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
+  override fun newInstance(): VFUWithTwoPropertiesEntity = VFUWithTwoPropertiesEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<VFUWithTwoPropertiesEntity, *> =
+    VFUWithTwoPropertiesEntityImpl.Builder(null)
 
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.VFUWithTwoPropertiesEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.VFUWithTwoPropertiesEntity") as EntityMetadata
   }
 
   override fun getEntityInterface(): Class<out WorkspaceEntity> {
@@ -201,8 +151,7 @@ internal class VFUWithTwoPropertiesEntityData : WorkspaceEntityData<VFUWithTwoPr
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return VFUWithTwoPropertiesEntity(data, fileProperty, secondFileProperty, entitySource) {
-    }
+    return VFUWithTwoPropertiesEntity(data, fileProperty, secondFileProperty, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -213,9 +162,7 @@ internal class VFUWithTwoPropertiesEntityData : WorkspaceEntityData<VFUWithTwoPr
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as VFUWithTwoPropertiesEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.data != other.data) return false
     if (this.fileProperty != other.fileProperty) return false
@@ -226,9 +173,7 @@ internal class VFUWithTwoPropertiesEntityData : WorkspaceEntityData<VFUWithTwoPr
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as VFUWithTwoPropertiesEntityData
-
     if (this.data != other.data) return false
     if (this.fileProperty != other.fileProperty) return false
     if (this.secondFileProperty != other.secondFileProperty) return false

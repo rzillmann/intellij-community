@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.k2.refactoring.introduce.introduceVariable
 
 import com.intellij.codeInsight.lookup.LookupElementBuilder
@@ -10,6 +10,7 @@ import com.intellij.codeInsight.template.TemplateEditingAdapter
 import com.intellij.codeInsight.template.TemplateManager
 import com.intellij.codeInsight.template.TextResult
 import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.command.impl.FinishMarkAction
 import com.intellij.openapi.command.impl.StartMarkAction
 import com.intellij.openapi.editor.Editor
@@ -20,6 +21,8 @@ import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
+import com.intellij.psi.SmartPointerManager
+import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.endOffset
 import com.intellij.psi.util.isAncestor
@@ -27,35 +30,47 @@ import com.intellij.psi.util.startOffset
 import com.intellij.refactoring.introduce.inplace.OccurrencesChooser
 import com.intellij.util.application
 import com.intellij.util.containers.addIfNotNull
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
-import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
-import org.jetbrains.kotlin.analysis.api.components.builtinTypes
-import org.jetbrains.kotlin.analysis.api.components.isDenotable
-import org.jetbrains.kotlin.analysis.api.components.isUnitType
+import org.jetbrains.kotlin.analysis.api.components.returnType
+import org.jetbrains.kotlin.analysis.api.diagnostics.diagnostics
+import org.jetbrains.kotlin.analysis.api.expressions.expectedType
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.isUsedAsExpression
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
-import org.jetbrains.kotlin.analysis.api.resolution.KaCallableMemberCall
-import org.jetbrains.kotlin.analysis.api.resolution.singleCallOrNull
+import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
+import org.jetbrains.kotlin.analysis.api.resolution.simple
+import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.builtinTypes
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.isDenotable
+import org.jetbrains.kotlin.analysis.api.types.lowerBoundIfFlexible
+import org.jetbrains.kotlin.analysis.api.types.type
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.analyzeInModalWindow
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.getImplicitReceivers
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.shortenReferences
 import org.jetbrains.kotlin.idea.base.codeInsight.KotlinDeclarationNameValidator
 import org.jetbrains.kotlin.idea.base.codeInsight.KotlinNameSuggestionProvider
 import org.jetbrains.kotlin.idea.base.psi.isAssignmentLHS
+import org.jetbrains.kotlin.idea.base.psi.setCallableTypeReference
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.codeinsight.utils.ConvertToBlockBodyUtils
+import org.jetbrains.kotlin.idea.codeinsight.utils.NameBasedDestructuringForm
 import org.jetbrains.kotlin.idea.codeinsight.utils.NamedArgumentUtils
 import org.jetbrains.kotlin.idea.codeinsight.utils.addTypeArguments
+import org.jetbrains.kotlin.idea.codeinsight.utils.applyNameBasedDestructuringForm
+import org.jetbrains.kotlin.idea.codeinsight.utils.extractDataClassParameters
 import org.jetbrains.kotlin.idea.codeinsight.utils.getFunctionLiteralByImplicitLambdaParameterSymbol
 import org.jetbrains.kotlin.idea.codeinsight.utils.getRenderedTypeArguments
 import org.jetbrains.kotlin.idea.k2.refactoring.introduce.K2ExtractableSubstringInfo
@@ -67,26 +82,31 @@ import org.jetbrains.kotlin.idea.refactoring.introduce.KotlinIntroduceVariableHe
 import org.jetbrains.kotlin.idea.refactoring.introduce.calculateAnchorForExpressions
 import org.jetbrains.kotlin.idea.refactoring.introduce.extractableSubstringInfo
 import org.jetbrains.kotlin.idea.refactoring.introduce.substringContextOrThis
-import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.idea.util.application.executeCommand
 import org.jetbrains.kotlin.idea.util.application.executeWriteCommand
 import org.jetbrains.kotlin.idea.util.application.isUnitTestMode
+import org.jetbrains.kotlin.idea.util.resolveSuccessfulExpressionCall
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaArgument
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtScriptInitializer
 import org.jetbrains.kotlin.psi.KtStringTemplateEntryWithExpression
+import org.jetbrains.kotlin.psi.psiUtil.allChildren
 import org.jetbrains.kotlin.psi.psiUtil.getElementTextWithContext
 import org.jetbrains.kotlin.psi.psiUtil.getPossiblyQualifiedCallExpression
 import org.jetbrains.kotlin.psi.psiUtil.isInsideOf
@@ -113,7 +133,7 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
             assert(declaration.typeReference == null)
             analyzeIfExplicitTypeOrArgumentsAreNeeded(declaration)
             if (KotlinCommonRefactoringSettings.getInstance().INTRODUCE_SPECIFY_TYPE_EXPLICITLY || mustSpecifyTypeExplicitly) {
-                declaration.typeReference = psiFactory.createType(expressionRenderedType)
+                declaration.setCallableTypeReference(psiFactory.createType(expressionRenderedType))
                 declaration.typeReference?.let { shortenReferences(it) }
             }
         }
@@ -179,7 +199,6 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
          * val v : List<List<Int>> = mutableListOf(elements))
          * ```
          */
-        @OptIn(KaExperimentalApi::class)
         private fun analyzeIfExplicitTypeOrArgumentsAreNeeded(property: KtProperty) {
             val initializer = property.initializer ?: return
 
@@ -189,7 +208,7 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                 allowAnalysisFromWriteAction {
                     analyze(property) {
                         if (initializer is KtObjectLiteralExpression &&
-                            property.diagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS).any {
+                            property.diagnostics().directOnly(true).any {
                                 it is KaFirDiagnostic.AmbiguousAnonymousTypeInferred
                             }
                         ) {
@@ -236,11 +255,9 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
 
     private fun KtExpression.chooseDestructuringNames(
         editor: Editor?,
-        haveOccurrencesToReplace: Boolean,
         nameValidator: KotlinDeclarationNameValidator,
         callback: (SuggestedNames) -> Unit,
     ) {
-        if (haveOccurrencesToReplace) return callback(emptyList())
         return chooseDestructuringNames(
             editor = editor,
             expression = this,
@@ -254,11 +271,13 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
         editor: Editor,
         declaration: KtDestructuringDeclaration,
         suggestedNames: SuggestedNames,
+        postProcess: (KtDeclaration, Editor?) -> Unit,
     ) {
         StartMarkAction.canStart(editor)?.let { return }
 
         val builder = TemplateBuilderImpl(declaration)
-        for ((entry, names) in declaration.entries.zip(suggestedNames)) {
+        for ((index, entry) in declaration.entries.withIndex()) {
+            val names = suggestedNames[index]
             val templateExpression = object : Expression() {
 
                 private val lookupItems: Array<LookupElementBuilder> = names
@@ -271,7 +290,12 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                 override fun calculateLookupItems(context: ExpressionContext): Array<LookupElementBuilder> =
                     lookupItems
             }
-            builder.replaceElement(entry, templateExpression)
+            val nameIdentifier = entry.nameIdentifier
+            if (nameIdentifier != null) {
+                builder.replaceElement(nameIdentifier, "DESTRUCTURING_NAME_$index", templateExpression, true)
+            } else {
+                builder.replaceElement(entry, templateExpression)
+            }
         }
 
         val startMarkAction = StartMarkAction.start(editor, project, INTRODUCE_VARIABLE)
@@ -284,10 +308,100 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                 object : TemplateEditingAdapter() {
                     private fun finishMarkAction() = FinishMarkAction.finish(project, editor, startMarkAction)
 
-                    override fun templateFinished(template: Template, brokenOff: Boolean) = finishMarkAction()
+                    override fun templateFinished(template: Template, brokenOff: Boolean) {
+                        if (!brokenOff) postProcess(declaration, editor)
+                        finishMarkAction()
+                    }
 
                     override fun templateCancelled(template: Template?) = finishMarkAction()
                 })
+        }
+    }
+
+    private fun convertToFullFormNameBasedDestructuring(
+        declaration: KtDestructuringDeclaration,
+        nameBasedDestructuringForm: NameBasedDestructuringForm,
+        entryNames: List<String>? = null
+    ): KtDestructuringDeclaration {
+        return declaration.applyNameBasedDestructuringForm(nameBasedDestructuringForm, entryNames) ?: declaration
+    }
+
+    private fun insertDestructuringDeclarationAfterProperty(
+        property: KtProperty,
+        suggestedNames: SuggestedNames,
+        nameBasedDestructuringForm: NameBasedDestructuringForm?,
+        entryNames: List<String>?,
+    ): KtDestructuringDeclaration? {
+        val propertyName = property.name ?: return null
+        val keyword = if (property.isVar) "var" else "val"
+        val declarationText = buildString {
+            suggestedNames.joinTo(this, prefix = "$keyword (", postfix = ")") { it.first() }
+            append(" = ")
+            append(propertyName)
+        }
+
+        val parent = property.parent ?: return null
+        val psiFactory = KtPsiFactory(property.project)
+        val declaration = parent.addAfter(psiFactory.createDestructuringDeclaration(declarationText), property) as KtDestructuringDeclaration
+        parent.addAfter(psiFactory.createNewLine(), property)
+
+        return if (nameBasedDestructuringForm != null) {
+            convertToFullFormNameBasedDestructuring(
+                declaration,
+                nameBasedDestructuringForm,
+                entryNames = entryNames,
+            )
+        } else {
+            declaration
+        }
+    }
+
+    private fun replaceDestructuredPropertyReferences(
+        references: MutableList<SmartPsiElementPointer<KtExpression>>,
+        propertyNames: List<String>,
+        entryNames: List<String>,
+    ) {
+        val entryNameByPropertyName = propertyNames.zip(entryNames).toMap()
+        if (entryNameByPropertyName.isEmpty()) return
+
+        val newReferences = references.mapNotNull { pointer ->
+            val reference = pointer.element ?: return@mapNotNull null
+            val qualifiedExpression = reference.getDotQualifiedExpressionForReceiverIgnoringParentheses()
+                ?: return@mapNotNull pointer
+            val selectorName = (qualifiedExpression.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+                ?: return@mapNotNull pointer
+            val entryName = entryNameByPropertyName[selectorName]
+                ?: return@mapNotNull pointer
+
+            val replacement = KtPsiFactory(reference.project).createExpression(entryName)
+            qualifiedExpression.replace(replacement)
+            null
+        }
+
+        references.clear()
+        references.addAll(newReferences)
+    }
+
+    private fun KtExpression.getDotQualifiedExpressionForReceiverIgnoringParentheses(): KtDotQualifiedExpression? {
+        var receiver: KtExpression = this
+        while (receiver.parent is KtParenthesizedExpression) {
+            receiver = receiver.parent as KtParenthesizedExpression
+        }
+        val qualifiedExpression = receiver.parent as? KtDotQualifiedExpression ?: return null
+        return qualifiedExpression.takeIf { it.receiverExpression == receiver }
+    }
+
+    private fun suggestDestructuredPropertyNames(
+        expression: KtExpression,
+        entriesCount: Int,
+    ): List<String>? {
+        return analyzeInModalWindow(expression, KotlinBundle.message("find.usages.prepare.dialog.progress")) {
+            val expressionType = expression.expressionType?.lowerBoundIfFlexible() as? KaClassType
+                ?: return@analyzeInModalWindow null
+            extractDataClassParameters(expressionType)
+                ?.takeIf { entriesCount <= it.size }
+                ?.take(entriesCount)
+                ?.map { it.name.asString() }
         }
     }
 
@@ -299,14 +413,13 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
             this is KaIntersectionType -> this.conjuncts.firstOrNull { it.isDenotable }
             else -> null
         }
-        return if (type?.isUnitType == true) {
+        return if (type?.classId == KaStandardTypeClassIds.UNIT) {
             null
         } else {
             (type ?: builtinTypes.any)
         }
     }
 
-    @OptIn(KaExperimentalApi::class)
     override fun doRefactoringWithSelectedTargetContainer(
         project: Project,
         editor: Editor?,
@@ -314,7 +427,8 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
         containers: Containers,
         isVar: Boolean,
         occurrencesToReplace: List<KtExpression>?,
-        onNonInteractiveFinish: ((KtDeclaration) -> Unit)?
+        showVarOption: Boolean,
+        onNonInteractiveFinish: ((KtDeclaration) -> Unit)?,
     ) {
         if (!isRefactoringApplicableByPsi(project, editor, expression)) return
 
@@ -365,17 +479,27 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
 
             expression.chooseDestructuringNames(
                 editor = editor,
-                haveOccurrencesToReplace = replaceFirstOccurrence || allReplaces.size > 1,
                 nameValidator = nameValidator,
             ) { destructuringNames ->
-                val suggestedNames = destructuringNames.takeIf { it.isNotEmpty() } ?: suggestSingleVariableNames(expression, nameValidator)
+                val haveOccurrencesToReplace = replaceFirstOccurrence || allReplaces.size > 1
+                val introduceDestructuringWithReplacement = destructuringNames.isNotEmpty() && haveOccurrencesToReplace
+                val suggestedNames = when {
+                    introduceDestructuringWithReplacement -> suggestSingleVariableNames(expression, nameValidator)
+                    destructuringNames.isNotEmpty() -> destructuringNames
+                    else -> suggestSingleVariableNames(expression, nameValidator)
+                }
+                val selectedDestructuringEntryNames = destructuringNames.takeIf { it.isNotEmpty() }?.map { it.first() }
+                val destructuringPropertyNames =
+                    destructuringNames.takeIf { it.isNotEmpty() }?.let { suggestDestructuredPropertyNames(expression, it.size) }
+                val nameBasedDestructuringPropertyNames =
+                    destructuringNames.takeIf { it.isNotEmpty() }?.let { suggestNameBasedDestructuringPropertyNames(expression, it.size) }
 
                 val introduceVariableContext = IntroduceVariableContext(
                     project,
                     isVar,
                     suggestedNames,
                     replaceFirstOccurrence,
-                    destructuringNames.isNotEmpty(),
+                    destructuringNames.isNotEmpty() && !introduceDestructuringWithReplacement,
                     expressionRenderedType,
                     renderedTypeArguments,
                 )
@@ -398,21 +522,62 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                         }
                     }
 
-                    val property = introduceVariableContext.introducedVariablePointer?.element ?: return@executeCommand
-
-                    if (editor == null) {
-                        onNonInteractiveFinish?.invoke(property)
-                        return@executeCommand
+                    var property = introduceVariableContext.introducedVariablePointer?.element ?: return@executeCommand
+                    val backingProperty = property as? KtProperty
+                    val destructuringDeclarationForReplacement =
+                        if (introduceDestructuringWithReplacement && backingProperty != null) {
+                            runWriteAction {
+                                insertDestructuringDeclarationAfterProperty(
+                                    backingProperty,
+                                    destructuringNames,
+                                    nameBasedDestructuringPropertyNames,
+                                    selectedDestructuringEntryNames,
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                    destructuringDeclarationForReplacement?.initializer?.let { initializer ->
+                        introduceVariableContext.references.add(SmartPointerManager.createPointer(initializer))
+                    }
+                    if (destructuringDeclarationForReplacement != null && destructuringPropertyNames != null && selectedDestructuringEntryNames != null) {
+                        runWriteAction {
+                            replaceDestructuredPropertyReferences(
+                                introduceVariableContext.references,
+                                destructuringPropertyNames,
+                                selectedDestructuringEntryNames,
+                            )
+                        }
                     }
 
-                    editor.caretModel.moveToOffset(property.textOffset)
-                    editor.selectionModel.removeSelection()
+                    val destructuringDeclaration = property as? KtDestructuringDeclaration
+                    if (destructuringDeclaration != null && nameBasedDestructuringPropertyNames != null) {
+                        property = runWriteAction {
+                            convertToFullFormNameBasedDestructuring(
+                                destructuringDeclaration,
+                                nameBasedDestructuringPropertyNames,
+                                entryNames = selectedDestructuringEntryNames
+                            )
+                        }
+                    }
 
                     fun postProcess(declaration: KtDeclaration, editor: Editor?) {
+                        val processedDeclaration = if (declaration is KtDestructuringDeclaration && nameBasedDestructuringPropertyNames != null) {
+                            runWriteAction {
+                                convertToFullFormNameBasedDestructuring(
+                                    declaration,
+                                    nameBasedDestructuringPropertyNames,
+                                    entryNames = selectedDestructuringEntryNames,
+                                )
+                            }
+                        } else {
+                            declaration
+                        }
+
                         if (renderedTypeArguments != null) {
-                            val initializer = when (declaration) {
-                                is KtProperty -> declaration.initializer
-                                is KtDestructuringDeclaration -> declaration.initializer
+                            val initializer = when (processedDeclaration) {
+                                is KtProperty -> processedDeclaration.initializer
+                                is KtDestructuringDeclaration -> processedDeclaration.initializer
                                 else -> null
                             } ?: return
                             if (introduceVariableContext.renderedTypeArgumentsIfMightBeNeeded != null &&
@@ -425,10 +590,19 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                         }
 
                         if (editor != null && !replaceFirstOccurrence) {
-                            val endOffset = declaration.children.last { it !is PsiComment && it !is PsiWhiteSpace }.endOffset
+                            val endOffset = processedDeclaration.allChildren.last { it !is PsiComment && it !is PsiWhiteSpace }.endOffset
                             editor.caretModel.moveToOffset(endOffset)
                         }
                     }
+
+                    if (editor == null) {
+                        postProcess(property, null)
+                        onNonInteractiveFinish?.invoke(property)
+                        return@executeCommand
+                    }
+
+                    editor.caretModel.moveToOffset(property.textOffset)
+                    editor.selectionModel.removeSelection()
 
                     if (!isInplaceAvailable) {
                         postProcess(property, editor)
@@ -450,12 +624,17 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                                 project,
                                 editor,
                                 ::postProcess,
+                                showVarOption,
                             )
                             variableInplaceIntroducer.startInplaceIntroduceTemplate()
                         }
 
                         is KtDestructuringDeclaration -> {
-                            executeMultiDeclarationTemplate(project, editor, property, suggestedNames)
+                            if (nameBasedDestructuringPropertyNames != null) {
+                                postProcess(property, editor)
+                            } else {
+                                executeMultiDeclarationTemplate(project, editor, property, suggestedNames, ::postProcess)
+                            }
                         }
 
                         else -> throw AssertionError("Unexpected declaration: ${property.getElementTextWithContext()}")
@@ -491,15 +670,15 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
                 }
         }.ifEmpty { listOf(this) }
 
-    @OptIn(KaExperimentalApi::class)
     private fun areTypeArgumentsNeededForCorrectTypeInference(expression: KtExpression): Boolean {
         val call = expression.getPossiblyQualifiedCallExpression() ?: return false
         if (call.typeArgumentList != null) return false
         val callee = call.calleeExpression ?: return false
-        val diagnostics = analyzeInModalWindow(callee, KotlinBundle.message("find.usages.prepare.dialog.progress")) {
-            callee.diagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+        return analyzeInModalWindow(callee, KotlinBundle.message("find.usages.prepare.dialog.progress")) {
+            callee.diagnostics().directOnly(true).any { diagnostic ->
+                diagnostic is KaFirDiagnostic.CannotInferParameterType
+            }
         }
-        return (diagnostics.any { diagnostic -> diagnostic is KaFirDiagnostic.CannotInferParameterType })
     }
 
     override fun filterContainersWithContainedLambdasByAnalyze(
@@ -510,9 +689,8 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
         return analyzeInModalWindow(physicalExpression, KotlinBundle.message("find.usages.prepare.dialog.progress")) {
             val psiToCheck = referencesFromExpressionToExtract.flatMap { reference ->
                 // in case of an unresolved reference consider all containers applicable
-                val symbol = reference.mainReference.resolveToSymbol() ?: return@flatMap emptyList()
-                val implicitReceivers = reference.resolveToCall()
-                    ?.singleCallOrNull<KaCallableMemberCall<*, *>>()
+                val symbol = reference.resolveSuccessfulSymbol() ?: return@flatMap emptyList()
+                val implicitReceivers = reference.resolveSuccessfulExpressionCall()?.simple
                     ?.getImplicitReceivers()
 
                 buildList {
@@ -535,15 +713,16 @@ object K2IntroduceVariableHandler : KotlinIntroduceVariableHandler() {
     }
 }
 
-private fun KaSession.calculateExpectedType(expression: KtExpression): KaType? {
+context(session: KaSession)
+private fun calculateExpectedType(expression: KtExpression): KaType? {
     if (expression is KtObjectLiteralExpression) {
         // Special handling for KtObjectLiteralExpression is required because an instance of
         // KaFirUsualClassType returned from the KaExpressionTypeProvider.getExpressionType
         // extension function is rendered as <anonymous>.
         // However, we can attempt to infer a denotable type for an anonymous object from the context
         // using the KaExpressionTypeProvider.getExpectedType extension function.
-        val expectedType = expression.expectedType
-        if (expectedType != null) return expectedType
+        expression.expectedType?.let { return it }
+
         val parent = expression.parent
         when {
             // In certain cases, the KaExpressionTypeProvider.getExpectedType extension function

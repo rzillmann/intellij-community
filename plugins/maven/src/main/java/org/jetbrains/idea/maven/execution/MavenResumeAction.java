@@ -6,7 +6,7 @@ import com.intellij.execution.configurations.JavaParameters;
 import com.intellij.execution.process.ProcessAdapter;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
-import com.intellij.execution.process.ProcessOutputTypes;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.execution.runners.ProgramRunner;
 import com.intellij.icons.AllIcons;
@@ -66,16 +66,19 @@ public class MavenResumeAction extends AnAction {
 
   private String myMavenVersion;
 
+  private final MavenRunConfiguration myConfiguration;
+
   public MavenResumeAction(ProcessHandler processHandler,
                            ProgramRunner runner,
                            ExecutionEnvironment environment,
-                           MavenParsingContext context) {
+                           MavenParsingContext context,
+                           @NotNull MavenRunConfiguration runConfiguration) {
     super(RunnerBundle.message("maven.resume.from.title"), null, AllIcons.RunConfigurations.RerunFailedTests);
     myRunner = runner;
     myEnvironment = environment;
     myContext = context;
+    myConfiguration = runConfiguration;
 
-    final MavenRunConfiguration runConfiguration = (MavenRunConfiguration)environment.getRunProfile();
     myMavenVersion = getMavenVersion(runConfiguration);
 
     if (VersionComparatorUtil.compare(myMavenVersion, "3.5.3") < 0 || context == null) {
@@ -228,7 +231,7 @@ public class MavenResumeAction extends AnAction {
   @Override
   public void actionPerformed(@NotNull AnActionEvent e) {
     Project project = myEnvironment.getProject();
-    MavenRunConfiguration runConfiguration = ((MavenRunConfiguration)myEnvironment.getRunProfile()).clone();
+    MavenRunConfiguration runConfiguration = myConfiguration.clone();
 
     List<String> goals = new ArrayList<>(runConfiguration.getRunnerParameters().getGoals());
 
@@ -284,7 +287,7 @@ public class MavenResumeAction extends AnAction {
 
     @Override
     public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
-      if (outputType != ProcessOutputTypes.STDOUT) return;
+      if (!ProcessOutputType.isStdout(outputType)) return;
 
       String text = event.getText().trim();
       if (text.isEmpty()) return;

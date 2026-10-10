@@ -3,16 +3,13 @@
 
 package com.intellij.platform.workspace.storage.testEntities.entities
 
-import com.intellij.openapi.util.NlsSafe
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.MutableEntityStorage
-import com.intellij.platform.workspace.storage.SymbolicEntityId
 import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.WorkspaceEntityWithSymbolicId
-import com.intellij.platform.workspace.storage.annotations.Parent
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.GrandParentWithIdImpl
 
 @GeneratedCodeApiVersion(3)
 interface GrandParentWithIdBuilder : WorkspaceEntityBuilder<GrandParentWithId> {
@@ -21,7 +18,8 @@ interface GrandParentWithIdBuilder : WorkspaceEntityBuilder<GrandParentWithId> {
 }
 
 internal object GrandParentWithIdType : EntityType<GrandParentWithId, GrandParentWithIdBuilder>() {
-  override val entityClass: Class<GrandParentWithId> get() = GrandParentWithId::class.java
+  override val entityImplClass: Class<*> get() = GrandParentWithIdImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = GrandParentWithIdImpl.Builder::class.java
   operator fun invoke(
     myId: String,
     entitySource: EntitySource,
@@ -42,7 +40,6 @@ fun MutableEntityStorage.modifyGrandParentWithId(
 
 var GrandParentWithIdBuilder.children: List<ParentWithIdBuilder>
   by WorkspaceEntity.extensionBuilder(ParentWithId::class.java)
-
 
 @JvmOverloads
 @JvmName("createGrandParentWithId")

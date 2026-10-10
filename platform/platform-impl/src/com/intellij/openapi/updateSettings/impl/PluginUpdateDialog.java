@@ -18,7 +18,6 @@ import com.intellij.ide.plugins.newui.PluginDetailsPageComponent;
 import com.intellij.ide.plugins.newui.PluginModelFacade;
 import com.intellij.ide.plugins.newui.PluginUiModel;
 import com.intellij.ide.plugins.newui.PluginUiModelAdapter;
-import com.intellij.ide.plugins.newui.PluginUpdatesService;
 import com.intellij.ide.plugins.newui.PluginsGroup;
 import com.intellij.ide.plugins.newui.PluginsGroupComponent;
 import com.intellij.ide.plugins.newui.UiPluginManager;
@@ -49,10 +48,10 @@ import com.intellij.ui.components.labels.LinkListener;
 import com.intellij.ui.components.panels.NonOpaquePanel;
 import com.intellij.ui.components.panels.OpaquePanel;
 import com.intellij.ui.components.panels.Wrapper;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.JBDimension;
 import com.intellij.util.ui.JBUI;
-import kotlinx.coroutines.CoroutineScope;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
@@ -79,8 +78,8 @@ import java.util.stream.Collectors;
 
 @ApiStatus.Internal
 public class PluginUpdateDialog extends DialogWrapper {
-  private final MyPluginModel myPluginModel;
-  private final PluginsGroupComponent myPluginsPanel;
+  private final @NotNull MyPluginModel myPluginModel;
+  protected final PluginsGroupComponent myPluginsPanel;
   private final PluginsGroup myGroup = new PluginsGroup("", PluginsGroupType.UPDATE);
   private final PluginDetailsPageComponent myDetailsPage;
   private final JLabel myTotalLabel = new JLabel();
@@ -89,6 +88,7 @@ public class PluginUpdateDialog extends DialogWrapper {
 
   private @Nullable Runnable myFinishCallback;
 
+  @RequiresEdt
   public PluginUpdateDialog(@Nullable Project project,
                             @NotNull Collection<PluginUiModel> updates,
                             @Nullable Collection<PluginUiModel> customRepositoryPlugins,
@@ -115,10 +115,6 @@ public class PluginUpdateDialog extends DialogWrapper {
     };
 
     myPluginModel.setTopController(Configurable.TopComponentController.EMPTY);
-    myPluginModel.setPluginUpdatesService(new PluginUpdatesService() {
-      @Override
-      public void finishUpdate() { }
-    });
 
     //noinspection unchecked
     myDetailsPage = new PluginDetailsPageComponent(new PluginModelFacade(myPluginModel),
@@ -146,17 +142,11 @@ public class PluginUpdateDialog extends DialogWrapper {
           node.setDependencies(dependencies);
           model = new PluginUiModelAdapter(node);
         }
-        CoroutineScope scope = ApplicationManager.getApplication().getService(CoreUiCoroutineScopeHolder.class).coroutineScope;
-        @SuppressWarnings("unchecked") ListPluginComponent component =
-          new ListPluginComponent(new PluginModelFacade(myPluginModel), model, group, listPluginModel, LinkListener.NULL, scope, true);
-        PluginUiModel plugin = installedPlugins.get(model.getPluginId());
-        component.setOnlyUpdateMode(plugin);
-        component.getChooseUpdateButton().addActionListener(e -> updateButtons());
-        return component;
+        return createListPluginComponent(model, group, listPluginModel, installedPlugins.get(model.getPluginId()));
       }
     };
     PluginManagerConfigurablePanel.registerCopyProvider(myPluginsPanel);
-    myPluginsPanel.setSelectionListener(__ -> myDetailsPage.showPlugins(myPluginsPanel.getSelection()));
+    myPluginsPanel.setSelectionListener(_ -> myDetailsPage.showPlugins(myPluginsPanel.getSelection()));
 
     for (PluginUiModel descriptor : updates) {
       myGroup.addModel(descriptor);
@@ -175,33 +165,34 @@ public class PluginUpdateDialog extends DialogWrapper {
     setTitle(IdeBundle.message("dialog.title.plugin.updates"));
   }
 
-  public static boolean showDialogAndUpdate(@NotNull Collection<PluginDownloader> downloaders, @NotNull PluginUpdateDialog dialog) {
+  protected @NotNull ListPluginComponent createListPluginComponent(
+    @NotNull PluginUiModel model, @NotNull PluginsGroup group,
+    @NotNull ListPluginModel listPluginModel, @Nullable PluginUiModel installedPlugin) {
+    var scope = ApplicationManager.getApplication().getService(CoreUiCoroutineScopeHolder.class).coroutineScope;
+    @SuppressWarnings("unchecked")
+    ListPluginComponent component =
+      new ListPluginComponent(new PluginModelFacade(myPluginModel), model, group, listPluginModel, LinkListener.NULL, scope, true);
+    component.setOnlyUpdateMode(installedPlugin);
+    component.getChooseUpdateButton().addActionListener(e -> updateButtons());
+    return component;
+  }
+
+  public static boolean showDialogAndUpdateDownloaders(@NotNull Collection<PluginDownloader> downloaders, @NotNull PluginUpdateDialog dialog) {
     if (dialog.showAndGet()) {
-      List<PluginUiModel> selectedPlugins = dialog.getSelectedPluginModels();
-      List<PluginDownloader> selectedDownloaders = findDownloadersForPlugins(downloaders, selectedPlugins);
+      Set<PluginId> selectedPlugins = ContainerUtil.map2Set(dialog.getSelectedPluginModels(), PluginUiModel::getPluginId);
+      List<PluginDownloader> selectedDownloaders = ContainerUtil.filter(downloaders, downloader -> selectedPlugins.contains(downloader.getId()));
       runUpdateAll(selectedDownloaders, dialog.getContentPanel(), dialog.myFinishCallback, null);
       return true;
     }
     return false;
   }
 
-  public static List<PluginDownloader> getSelectedDownloaders(@NotNull Collection<PluginDownloader> downloaders,
-                                                              @NotNull PluginUpdateDialog dialog) {
-    return findDownloadersForPlugins(downloaders, dialog.getSelectedPluginModels());
-  }
-
-  private static @NotNull List<PluginDownloader> findDownloadersForPlugins(@NotNull Collection<PluginDownloader> downloaders,
-                                                                           @NotNull List<PluginUiModel> selectedPlugins) {
-    List<PluginDownloader> selectedDownloaders = new ArrayList<>();
-    Set<PluginId> selectedPluginIds = ContainerUtil.map2Set(selectedPlugins, PluginUiModel::getPluginId);
-
-    for (PluginDownloader downloader : downloaders) {
-      if (selectedPluginIds.contains(downloader.getDescriptor().getPluginId())) {
-        selectedDownloaders.add(downloader);
-      }
+  public static boolean showDialogAndUpdate(@NotNull PluginUpdateDialog dialog) {
+    if (dialog.showAndGet()) {
+      PluginUpdateHandler.installUpdatesInBackground(dialog.getSelectedPluginModels(), dialog.getContentPanel(), dialog.myFinishCallback, null);
+      return true;
     }
-
-    return selectedDownloaders;
+    return false;
   }
 
   protected void doIgnoreUpdateAction(ActionEvent e) {
@@ -266,11 +257,19 @@ public class PluginUpdateDialog extends DialogWrapper {
                                   @Nullable JComponent ownerComponent,
                                   @Nullable Runnable finishCallback,
                                   @Nullable Consumer<Boolean> customRestarter) {
+    runUpdateAll(toDownload, ownerComponent, finishCallback, customRestarter, PluginUpdateProgressSink.NONE);
+  }
+
+  public static void runUpdateAll(@NotNull Collection<PluginDownloader> toDownload,
+                                  @Nullable JComponent ownerComponent,
+                                  @Nullable Runnable finishCallback,
+                                  @Nullable Consumer<Boolean> customRestarter,
+                                  @NotNull PluginUpdateProgressSink progressSink) {
     String message = IdeBundle.message("updates.notification.title", ApplicationNamesInfo.getInstance().getFullProductName());
     new Task.Backgroundable(null, message, true, PerformInBackgroundOption.DEAF) {
       @Override
       public void run(@NotNull ProgressIndicator indicator) {
-        List<PluginDownloader> downloaders = downloadPluginUpdates(toDownload, indicator);
+        List<PluginDownloader> downloaders = downloadPluginUpdates(toDownload, indicator, progressSink);
         if (downloaders.isEmpty()) {
           return;
         }
@@ -285,28 +284,9 @@ public class PluginUpdateDialog extends DialogWrapper {
           }
           if (PluginManagementPolicy.getInstance().isPluginAutoUpdateAllowed() &&
               !UpdateSettings.getInstance().getState().isPluginsAutoUpdateEnabled()) {
-            Notification notification =
-              UpdateCheckerFacade.getInstance().getNotificationGroupForPluginUpdateResults()
-                .createNotification(IdeBundle.message("updates.plugins.notification.title"),
-                                    IdeBundle.message("updates.plugins.autoupdate.notification.message"), NotificationType.INFORMATION)
-                .addAction(new NotificationAction(IdeBundle.message("updates.auto.update.title")) {
-                  @Override
-                  public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification notification) {
-                    UiPluginManager.getInstance().setPluginsAutoUpdateEnabled(true);
-                    notification.expire();
-                  }
-                })
-                .addAction(new NotificationAction(IdeBundle.message("label.dont.show")) {
-                  @Override
-                  public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification notification) {
-                    notification.setDoNotAskFor(null);
-                    notification.expire();
-                  }
-                });
-            notification.configureDoNotAskOption("updates.plugins.autoupdate.notification",
-                                                 IdeBundle.message("updates.plugins.autoupdate.notification.do.not.ask.display"));
-            notification.notify(myProject);
+            notifyAboutAutoUpdatePossibility(myProject);
           }
+          PluginAutoUpdateEnabler.INSTANCE.notifyAboutEnabledAutoUpdateIfNeeded(myProject);
           if (!restartRequired) {
             UpdateCheckerFacade.getInstance().getNotificationGroupForPluginUpdateResults()
               .createNotification(getUpdateNotificationMessage(installedDescriptors),
@@ -361,12 +341,13 @@ public class PluginUpdateDialog extends DialogWrapper {
   }
 
   private static @NotNull List<PluginDownloader> downloadPluginUpdates(@NotNull Collection<PluginDownloader> toDownload,
-                                                                       @NotNull ProgressIndicator indicator) {
+                                                                       @NotNull ProgressIndicator indicator,
+                                                                       @NotNull PluginUpdateProgressSink progressSink) {
     LinkedHashSet<@Nls String> errors = new LinkedHashSet<>();
     try {
       List<PluginDownloader> downloaders = ContainerUtil.map(toDownload,
                                                              downloader -> downloader.withErrorsConsumer(errors::add));
-      return UpdateInstaller.downloadPluginUpdates(downloaders, indicator);
+      return UpdateInstaller.downloadPluginUpdates(downloaders, indicator, progressSink);
     }
     finally {
       if (!errors.isEmpty()) {
@@ -374,6 +355,30 @@ public class PluginUpdateDialog extends DialogWrapper {
         PluginDownloader.showErrorDialog(text);
       }
     }
+  }
+
+  private static void notifyAboutAutoUpdatePossibility(Project project) {
+    Notification notification =
+      UpdateCheckerFacade.getInstance().getNotificationGroupForPluginUpdateResults()
+        .createNotification(IdeBundle.message("updates.plugins.notification.title"),
+                            IdeBundle.message("updates.plugins.autoupdate.notification.message"), NotificationType.INFORMATION)
+        .addAction(new NotificationAction(IdeBundle.message("updates.auto.update.title")) {
+          @Override
+          public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification notification) {
+            UiPluginManager.getInstance().setPluginsAutoUpdateEnabled(true);
+            notification.expire();
+          }
+        })
+        .addAction(new NotificationAction(IdeBundle.message("label.dont.show")) {
+          @Override
+          public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification notification) {
+            notification.setDoNotAskFor(null);
+            notification.expire();
+          }
+        });
+    notification.configureDoNotAskOption("updates.plugins.autoupdate.notification",
+                                         IdeBundle.message("updates.plugins.autoupdate.notification.do.not.ask.display"));
+    notification.notify(project);
   }
 
   @Override
@@ -429,8 +434,20 @@ public class PluginUpdateDialog extends DialogWrapper {
     myGroup.ui.panel.getParent().remove(myGroup.ui.panel);
     myGroup.ui.panel.setPreferredSize(new Dimension());
 
+    splitter.setFirstComponent(createLeftPanel());
+    splitter.setSecondComponent(myDetailsPage);
+
+    return splitter;
+  }
+
+  protected @NotNull JComponent createLeftPanel() {
     JPanel leftPanel = new JPanel(new BorderLayout());
     leftPanel.add(PluginManagerConfigurablePanel.createScrollPane(myPluginsPanel, true));
+
+    var banner = PluginAutoUpdateEnabler.INSTANCE.createBannerIfNeeded();
+    if (banner != null) {
+      leftPanel.add(banner, BorderLayout.NORTH);
+    }
 
     OpaquePanel titlePanel = new OpaquePanel(new BorderLayout(), PluginManagerConfigurable.MAIN_BG_COLOR);
     titlePanel.setBorder(JBUI.Borders.empty(13, 12));
@@ -439,9 +456,6 @@ public class PluginUpdateDialog extends DialogWrapper {
     myTotalLabel.setForeground(PluginsGroupComponent.SECTION_HEADER_FOREGROUND);
     titlePanel.add(myTotalLabel);
 
-    splitter.setFirstComponent(leftPanel);
-    splitter.setSecondComponent(myDetailsPage);
-
-    return splitter;
+    return leftPanel;
   }
 }

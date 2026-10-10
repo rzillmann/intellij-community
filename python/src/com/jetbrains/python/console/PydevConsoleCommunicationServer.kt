@@ -25,7 +25,7 @@ import java.util.concurrent.locks.Lock
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-class PydevConsoleCommunicationServer(project: Project,
+internal class PydevConsoleCommunicationServer(project: Project,
                                       host: String,
                                       port: Int) : PydevConsoleCommunication(project) {
   private val serverTransport: TNettyServerTransport

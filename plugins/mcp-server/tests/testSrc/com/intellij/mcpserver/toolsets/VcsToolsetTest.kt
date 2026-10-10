@@ -3,10 +3,10 @@
 package com.intellij.mcpserver.toolsets
 
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.mcpserver.McpToolsetTestBase
+import com.intellij.mcpserver.GeneralMcpToolsetTestBase
 import com.intellij.mcpserver.toolsets.vcs.VcsToolset
 import com.intellij.mcpserver.util.projectDirectory
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFileManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -22,7 +22,7 @@ import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
 
-class VcsToolsetTest : McpToolsetTestBase() {
+class VcsToolsetTest : GeneralMcpToolsetTestBase() {
   @Test
   fun git_status_returns_empty_when_no_git_roots() = runBlocking(Dispatchers.Default) {
     cleanupExistingGitRepository(project.projectDirectory)
@@ -155,7 +155,7 @@ class VcsToolsetTest : McpToolsetTestBase() {
     runGit(repositoryPath, "init")
     runGit(repositoryPath, "config", "user.email", "mcp-test@example.com")
     runGit(repositoryPath, "config", "user.name", "Mcp Test")
-    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(repositoryPath.resolve(".git"))
+    VirtualFileManager.getInstance().refreshAndFindFileByNioPath(repositoryPath.resolve(".git"))
   }
 
   private fun cleanupExistingGitRepository(repositoryPath: Path) {

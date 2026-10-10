@@ -41,8 +41,7 @@ import com.intellij.openapi.wm.IdeGlassPane;
 import com.intellij.openapi.wm.WeakFocusStackManager;
 import com.intellij.ui.awt.RelativePoint;
 import com.intellij.ui.components.panels.Wrapper;
-import com.intellij.ui.jcef.HwFacadeJPanel;
-import com.intellij.ui.jcef.HwFacadeNonOpaquePanel;
+import com.intellij.ui.paint.PaintUtil;
 import com.intellij.ui.scale.JBUIScale;
 import com.intellij.util.Alarm;
 import com.intellij.util.Consumer;
@@ -123,14 +122,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
-import static com.intellij.util.ui.UIUtil.useSafely;
-
 public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaConsumer {
   private static final Logger LOG = Logger.getInstance(BalloonImpl.class);
 
   /**
    * This key is supposed to be used as client property of content component (with value Boolean.TRUE) to suppress shadow painting
-   *  when a builder is being created indirectly and a client cannot call its methods
+   * when a builder is being created indirectly and a client cannot call its methods
    */
   public static final Key<Boolean> FORCED_NO_SHADOW = Key.create("BALLOON_FORCED_NO_SHADOW");
 
@@ -822,7 +819,7 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
 
   private void createComponent() {
     component = new MyComponent(myContent, this, myShadowBorderProvider != null ? null :
-                                              myShowPointer ? myPosition.createBorder(this) : getPointlessBorder());
+                                                 myShowPointer ? myPosition.createBorder(this) : getPointlessBorder());
 
     if (myActionProvider == null) {
       final Consumer<MouseEvent> listener = event -> {
@@ -941,10 +938,12 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
     }
   }
 
+  @ApiStatus.Internal
   public @Nullable ShadowBorderProvider getShadowBorderProvider() {
     return myShadowBorderProvider;
   }
 
+  @ApiStatus.Internal
   public void setShadowBorderProvider(@NotNull ShadowBorderProvider provider) {
     myShadowBorderProvider = provider;
   }
@@ -964,6 +963,7 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
     return myShadowBorderProvider != null || myShadow && Registry.is("ide.balloon.shadowEnabled");
   }
 
+  @ApiStatus.Internal
   public interface ShadowBorderProvider {
     @NotNull
     Insets getInsets();
@@ -1979,7 +1979,7 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
       // Paint to an image without alpha to preserve fonts subpixel antialiasing
       BufferedImage image = ImageUtil.createImage(g, getWidth(), getHeight(),
                                                   BufferedImage.TYPE_INT_RGB);//new BufferedImage(getWidth(), getHeight(), BufferedImage.TYPE_INT_RGB);
-      useSafely(image.createGraphics(), imageGraphics -> {
+      PaintUtil.use(image.createGraphics(), imageGraphics -> {
         //noinspection UseJBColor
         imageGraphics.setPaint(new Color(myFillColor.getRGB())); // create a copy to remove alpha
         imageGraphics.fillRect(0, 0, getWidth(), getHeight());
@@ -1987,17 +1987,13 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
         super.paintChildren(imageGraphics);
       });
 
-      Graphics2D g2d = (Graphics2D)g.create();
-      try {
+      PaintUtil.useCopy(g, g2d -> {
         if (JreHiDpiUtil.isJreHiDPI(g2d)) {
           float s = 1 / JBUIScale.sysScale(g2d);
           g2d.scale(s, s);
         }
         StartupUiUtil.drawImage(g2d, makeColorTransparent(image, myFillColor), 0, 0, null);
-      }
-      finally {
-        g2d.dispose();
-      }
+      });
     }
 
     private static Image makeColorTransparent(Image image, Color color) {
@@ -2100,7 +2096,7 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
       if (myImage != null) return;
 
       myImage = UIUtil.createImage(component, getWidth(), getHeight(), BufferedImage.TYPE_INT_ARGB);
-      useSafely(myImage.getGraphics(), imageGraphics -> {
+      PaintUtil.use(myImage.createGraphics(), imageGraphics -> {
         myBalloon.myPosition.paintComponent(myBalloon, shapeBounds, imageGraphics, pointTarget);
         paintChildrenImpl(imageGraphics);
       });
@@ -2372,6 +2368,7 @@ public final class BalloonImpl implements Balloon, IdeTooltip.Ui, ScreenAreaCons
     }
   }
 
+  @ApiStatus.Internal
   public interface HideListenerWithMouse extends Runnable {
     void run(MouseEvent event);
   }

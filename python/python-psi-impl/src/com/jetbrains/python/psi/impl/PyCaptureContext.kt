@@ -1,9 +1,11 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl
 
 import com.intellij.psi.util.findParentOfType
 import com.jetbrains.python.psi.PyElement
 import com.jetbrains.python.psi.PyPattern
 import com.jetbrains.python.psi.PyUtil
+import com.jetbrains.python.psi.types.PyAnyType
 import com.jetbrains.python.psi.types.PyType
 import com.jetbrains.python.psi.types.TypeEvalContext
 
@@ -39,7 +41,7 @@ interface PyCaptureContext : PyElement {
     fun getCaptureType(pattern: PyPattern, context: TypeEvalContext): PyType? {
       return PyUtil.getNullableParameterizedCachedValue(pattern, context) {
         pattern.findParentOfType<PyCaptureContext>()?.getCaptureTypeForChild(pattern, context)
-      }
+      } ?: PyAnyType.unknown
     }
   }
 }

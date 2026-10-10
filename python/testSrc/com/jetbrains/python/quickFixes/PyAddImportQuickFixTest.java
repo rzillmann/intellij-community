@@ -15,6 +15,7 @@
  */
 package com.jetbrains.python.quickFixes;
 
+import com.intellij.idea.TestFor;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiDirectory;
@@ -25,6 +26,8 @@ import com.intellij.util.ObjectUtils;
 import com.intellij.util.Processor;
 import com.intellij.util.containers.ContainerUtil;
 import com.jetbrains.python.PyQuickFixTestCase;
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
 import com.jetbrains.python.codeInsight.PyCodeInsightSettings;
 import com.jetbrains.python.codeInsight.imports.AutoImportQuickFix;
 import com.jetbrains.python.codeInsight.imports.ImportCandidateHolder;
@@ -45,6 +48,8 @@ import static com.jetbrains.python.psi.PyUtil.as;
 /**
  * @author Mikhail Golubev
  */
+@Subsystems.QuickFixes
+@Layers.Functional
 public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
   @NotNull
   private PyCodeStyleSettings getPythonCodeStyleSettings() {
@@ -171,7 +176,7 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
     runWithAdditionalFileInLibDir(
       "re.py",
       "",
-      (__) ->
+      (_) ->
         runWithAdditionalFileInSkeletonDir(
           "sys.py",
           """
@@ -180,7 +185,7 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
             # from (built-in)
             # by generator 1.138
             path = 10""",
-          (___) -> doMultiFileAutoImportTest("Import 'sys'")
+          (_) -> doMultiFileAutoImportTest("Import 'sys'")
         )
     );
   }
@@ -245,11 +250,11 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
     runWithAdditionalFileInLibDir(
       "os/__init__.py",
       "",
-      (__) ->
+      (_) ->
         runWithAdditionalFileInLibDir(
           "os/path.py",
           "",
-          (___) -> doTestProposedImportsOrdering(
+          (_) -> doTestProposedImportsOrdering(
             "path from sys", "first.path", "first.second.path", "os.path", "first._third.path")
         )
     );
@@ -260,7 +265,7 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
     runWithAdditionalFileInLibDir(
       "sys.py",
       "path = 10",
-      (__) -> doTestProposedImportsOrdering("pkg.path", "sys.path")
+      (_) -> doTestProposedImportsOrdering("pkg.path", "sys.path")
     );
   }
 
@@ -269,7 +274,7 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
     runWithAdditionalFileInLibDir(
       "sys.py",
       "path = 10",
-      (__) -> doTestProposedImportsOrdering("first.second.path", "sys.path", "_private.path")
+      (_) -> doTestProposedImportsOrdering("first.second.path", "sys.path", "_private.path")
     );
   }
 
@@ -293,11 +298,11 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
     runWithAdditionalFileInLibDir(
       "os/__init__.py",
       "",
-      (__) ->
+      (_) ->
         runWithAdditionalFileInLibDir(
           "os/path.py",
           "",
-          (___) -> doTestProposedImportsOrdering("path from sys", "src.path", "os.path")
+          (_) -> doTestProposedImportsOrdering("path from sys", "src.path", "os.path")
         )
     );
   }
@@ -447,6 +452,51 @@ public class PyAddImportQuickFixTest extends PyQuickFixTestCase {
   // PY-88009
   public void testQualifyNestedClassWithRegularImport() {
     doMultiFileAutoImportTest("Import 'pkg.src.Outer.Inner'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testPublicSiblingModuleReexportsPrivateModuleName() {
+    doMultiFileAutoImportTest("Import 'mod.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testPublicSiblingPackageReexportsPrivatePackageName() {
+    doMultiFileAutoImportTest("Import 'impl.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testPublicSiblingModuleWithDunderAllReexportsPrivateModuleName() {
+    doMultiFileAutoImportTest("Import 'mod.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testPlainImportInPublicSiblingModuleIsNotReexport() {
+    doMultiFileAutoImportTest("Import '_mod.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testStarImportInPublicSiblingModuleIsNotReexport() {
+    doMultiFileAutoImportTest("Import '_mod.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testStarImportInPublicSiblingStubIsReexport() {
+    doMultiFileAutoImportTest("Import 'sock.Sock'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testPublicSiblingStubReexportsPrivateStubName() {
+    doMultiFileAutoImportTest("Import 'sock.Sock'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testNonNamesakeSiblingIsNotConsidered() {
+    doMultiFileAutoImportTest("Import '_mod.Something'");
+  }
+
+  @TestFor(issues = "PY-91528")
+  public void testParentPackageReexportPreferredOverSibling() {
+    doMultiFileAutoImportTest("Import 'pkg.Something'");
   }
 
   private void doTestProposedImportsOrdering(String @NotNull ... expected) {

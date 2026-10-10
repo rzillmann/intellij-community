@@ -3,6 +3,7 @@
 package com.intellij.ide.impl.dataRules;
 
 import com.intellij.ide.projectView.impl.AbstractProjectViewPane;
+import com.intellij.ide.projectView.impl.nodes.NamedLibraryElement;
 import com.intellij.openapi.actionSystem.DataMap;
 import com.intellij.openapi.actionSystem.LangDataKeys;
 import com.intellij.openapi.diagnostic.Logger;
@@ -10,7 +11,9 @@ import com.intellij.openapi.fileChooser.FileSystemTree;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ModuleRootManager;
+import com.intellij.openapi.roots.OrderRootType;
 import com.intellij.openapi.roots.ProjectRootManager;
+import com.intellij.openapi.roots.SyntheticLibrary;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiDirectory;
@@ -105,9 +108,20 @@ final class VirtualFileArrayRule {
       Object[] objects = dataProvider.get(SELECTED_ITEMS);
       if (objects != null && objects.length != 0) {
         Object[] unwrapped = ContainerUtil.map2Array(objects, o -> AbstractProjectViewPane.extractValueFromNode(o));
+        VirtualFile[] virtualFiles = null;
         if (ContainerUtil.all(unwrapped, o -> o instanceof VirtualFile)) {
-          return Arrays.copyOf(unwrapped, unwrapped.length, VirtualFile[].class);
+          virtualFiles = Arrays.copyOf(unwrapped, unwrapped.length, VirtualFile[].class);
         }
+        else if (ContainerUtil.all(unwrapped, o -> o instanceof SyntheticLibrary)) {
+          virtualFiles = Arrays.stream(unwrapped).flatMap(f -> ((SyntheticLibrary)f).getSourceRoots().stream())
+            .toArray(VirtualFile[]::new);
+        }
+        else if (ContainerUtil.all(unwrapped, o -> o instanceof NamedLibraryElement)) {
+          virtualFiles = Arrays.stream(unwrapped)
+            .flatMap(f -> Arrays.stream(((NamedLibraryElement)f).getOrderEntry().getRootFiles(OrderRootType.SOURCES)))
+            .toArray(VirtualFile[]::new);
+        }
+        return virtualFiles != null && virtualFiles.length != 0 ? virtualFiles : null;
       }
       return null;
     }

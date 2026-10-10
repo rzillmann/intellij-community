@@ -33,11 +33,6 @@ abstract class ProductLoadingStrategy {
   }
 
   /**
-   * Returns ID of current [ProductMode][com.intellij.platform.runtime.product.ProductMode].
-   */
-  abstract val currentModeId: String
-
-  /**
    * Adds roots of all modules from the main module group and their dependencies to the classpath of [bootstrapClassLoader].
    */
   abstract fun addMainModuleGroupToClassPath(bootstrapClassLoader: ClassLoader)
@@ -53,8 +48,6 @@ abstract class ProductLoadingStrategy {
     zipPool: ZipEntryResolverPool,
     mainClassLoader: ClassLoader,
   ): Deferred<List<DiscoveredPluginsList>>
-  
-  abstract fun isOptionalProductModule(moduleId: String): Boolean
 
   /**
    * Returns the path to a JAR or directory containing classes from [moduleId] registered as a content module in the product, or `null`

@@ -22,6 +22,7 @@ import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetWithCustomData
 import com.intellij.workspaceModel.core.fileIndex.impl.WorkspaceFileIndexEx
 import com.intellij.workspaceModel.core.fileIndex.impl.WorkspaceFileInternalInfo.NonWorkspace
 import org.jetbrains.annotations.ApiStatus
+import java.util.concurrent.ConcurrentHashMap
 
 
 /**
@@ -33,9 +34,9 @@ import org.jetbrains.annotations.ApiStatus
  * @see WorkspaceFileIndexEx.isIndexable
  */
 @ApiStatus.Internal
-@RequiresBackgroundThread
-@RequiresReadLock
-fun WorkspaceFileIndexEx.nonIndexableRoots(fileSetFilter: (WorkspaceFileSet) -> Boolean = { true }): Set<VirtualFile> {
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+@RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+fun WorkspaceFileIndexEx.nonIndexableRootsAsCacheAvoiding(fileSetFilter: (WorkspaceFileSet) -> Boolean = { true }): Set<VirtualFile> {
   val roots = mutableSetOf<VirtualFile>()
   visitFileSets { fileSet, _ ->
     val root = fileSet.root
@@ -51,25 +52,25 @@ fun WorkspaceFileIndexEx.nonIndexableRoots(fileSetFilter: (WorkspaceFileSet) -> 
 internal fun iterateNonIndexableFilesImpl(project: Project, inputFilter: VirtualFileFilter?, processor: ContentIterator): Boolean {
   val workspaceFileIndex = WorkspaceFileIndexEx.getInstance(project)
   val roots: Set<VirtualFile> =
-    ReadAction.nonBlocking<Set<VirtualFile>> { workspaceFileIndex.nonIndexableRoots() }.executeSynchronously()
-  return workspaceFileIndex.iterateNonIndexableFilesImpl(roots, inputFilter ?: VirtualFileFilter.ALL, processor)
+    ReadAction.nonBlocking<Set<VirtualFile>> { workspaceFileIndex.nonIndexableRootsAsCacheAvoiding() }.executeSynchronously()
+  return workspaceFileIndex.iterateNonIndexableFilesImpl(roots, inputFilter, processor)
 }
 
 private data class AllFileSets(val recursive: List<WorkspaceFileSet>, val nonRecursive: List<WorkspaceFileSet>)
 
 private fun WorkspaceFileIndex.allIndexableFileSets(root: VirtualFile): AllFileSets {
-  val indexableFileSets = runReadActionBlocking {
+  val indexableFileSets =
     findFileSets(root, true, true, false, true, true, false, true)
-  }
+
   return indexableFileSets
     .partition { fileSet -> fileSet !is WorkspaceFileSetWithCustomData<*> || fileSet.recursive }
     .let { (recursive, nonRecursive) -> AllFileSets(recursive, nonRecursive) }
 }
 
 private fun WorkspaceFileIndexEx.isExcludedOrInvalid(file: VirtualFile): Boolean {
-  val info = runReadActionBlocking {
+  val info =
     getFileInfo(file, true, true, true, true, true, true, true)
-  }
+
   return when (info) {
     NonWorkspace.EXCLUDED -> true
     NonWorkspace.IGNORED -> true
@@ -79,24 +80,56 @@ private fun WorkspaceFileIndexEx.isExcludedOrInvalid(file: VirtualFile): Boolean
   }
 }
 
-@RequiresBackgroundThread
+@ApiStatus.Internal
+enum class SubtreeProcessingMode(val shouldProcessRoot: Boolean, val shouldProcessChildren: Boolean) {
+  NONE(false, false),
+  ROOT_ONLY(true, false),
+  CHILDREN_ONLY(false, true),
+  ROOT_AND_CHILDREN(true, true);
+
+  companion object {
+    fun fromFlags(shouldProcessRoot: Boolean, shouldProcessChildren: Boolean): SubtreeProcessingMode = when {
+      shouldProcessRoot && shouldProcessChildren -> ROOT_AND_CHILDREN
+      shouldProcessRoot -> ROOT_ONLY
+      shouldProcessChildren -> CHILDREN_ONLY
+      else -> NONE
+    }
+  }
+}
+
+private fun getSubtreeProcessingModeAt(
+  file: VirtualFile,
+  workspaceFileIndex: WorkspaceFileIndexEx,
+  filter: VirtualFileFilter?,
+): SubtreeProcessingMode {
+  if (workspaceFileIndex.isExcludedOrInvalid(file)) return SubtreeProcessingMode.NONE
+
+  val indexableFileSetsFromFile = workspaceFileIndex.allIndexableFileSets(file)
+  if (indexableFileSetsFromFile.recursive.isNotEmpty()) return SubtreeProcessingMode.NONE
+
+  val shouldProcessChildren = file.isValid && !file.isRecursiveOrCircularSymlink
+  val shouldProcessRoot = indexableFileSetsFromFile.nonRecursive.isEmpty() &&
+                          (filter == null || runReadActionBlocking { filter.accept(file) })
+
+  return SubtreeProcessingMode.fromFlags(shouldProcessRoot, shouldProcessChildren)
+}
+
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 private fun WorkspaceFileIndexEx.iterateNonIndexableFilesImpl(
   roots: Set<VirtualFile>,
-  filter: VirtualFileFilter,
+  filter: VirtualFileFilter?,
   processor: ContentIterator,
 ): Boolean {
   for (root in roots) {
     val res = VfsUtilCore.visitChildrenRecursively(root, object : VirtualFileVisitor<Any?>() {
       override fun visitFileEx(file: VirtualFile): Result {
         ProgressManager.checkCanceled()
-        if (isExcludedOrInvalid(file)) return SKIP_CHILDREN
-        val currentIndexableFileSets = allIndexableFileSets(root = file)
-        return when {
-          currentIndexableFileSets.recursive.isNotEmpty() -> SKIP_CHILDREN
-          currentIndexableFileSets.nonRecursive.isNotEmpty() -> CONTINUE // skip only the current file, children can be non-indexable
-          !runReadActionBlocking { filter.accept(file) } -> CONTINUE // skip only the current file, children can pass the filter
-          !processor.processFile(file) -> skipTo(root) // terminate processing
-          else -> CONTINUE
+        val subtreeProcessingMode = getSubtreeProcessingModeAt(file, this@iterateNonIndexableFilesImpl, filter)
+        return when (subtreeProcessingMode) {
+          SubtreeProcessingMode.NONE -> SKIP_CHILDREN
+          SubtreeProcessingMode.CHILDREN_ONLY -> CONTINUE
+          SubtreeProcessingMode.ROOT_ONLY -> if (processor.processFile(file)) SKIP_CHILDREN else skipTo(root)
+          SubtreeProcessingMode.ROOT_AND_CHILDREN -> if (processor.processFile(file)) CONTINUE else skipTo(root)
         }
       }
     })
@@ -105,6 +138,62 @@ private fun WorkspaceFileIndexEx.iterateNonIndexableFilesImpl(
   return true
 }
 
+/**
+ * A file traversal that supports concurrent item expansion.
+ *
+ * The caller owns the item queue. Add [roots] to the queue before the traversal starts.
+ */
+@ApiStatus.Internal
+interface ConcurrentFileTraversal {
+  /**
+   * Do not use the same item from multiple threads at the same time.
+   * Different items from one traversal support concurrent use.
+   */
+  interface TraversalItem {
+    val file: VirtualFile
+
+    /**
+     * Returns the processing mode for [file]. The method computes the mode once and returns the same value for each call.
+     */
+    fun getSubtreeProcessingMode(): SubtreeProcessingMode
+
+    /**
+     * Adds the child items to [consumer].
+     *
+     * @return `true` when the caller must process [file].
+     */
+    fun expand(consumer: (List<TraversalItem>) -> Unit): Boolean
+  }
+
+  val roots: Collection<TraversalItem>
+
+  companion object {
+
+    /**
+     * Use [FileBasedIndex.iterateNonIndexableFiles] instead.
+     *
+     * This method is only for rare specific use-cases,
+     * where we need to process non-indexable files in a non-blocking read action, such as find-in-files
+     */
+    @ApiStatus.Internal
+    @JvmStatic
+    @JvmOverloads
+    @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+    fun nonIndexableTraversal(
+      project: Project,
+      searchInLibraries: Boolean = true,
+      filter: VirtualFileFilter? = null,
+    ): ConcurrentFileTraversal {
+      val workspaceFileIndex = WorkspaceFileIndexEx.getInstance(project)
+      val roots = when {
+        searchInLibraries -> workspaceFileIndex.nonIndexableRootsAsCacheAvoiding()
+        else -> workspaceFileIndex.nonIndexableRootsAsCacheAvoiding { fileSet -> fileSet.kind.isContent }
+      }
+      return ConcurrentNonIndexableFileTraversal(project, roots, filter)
+    }
+  }
+}
 
 @ApiStatus.Internal
 interface FilesDeque {
@@ -121,52 +210,68 @@ interface FilesDeque {
     @ApiStatus.Internal
     @JvmStatic
     @JvmOverloads
-    @RequiresReadLock
-    @RequiresBackgroundThread
+    @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+    @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
     fun nonIndexableDequeue(
       project: Project,
       searchInLibraries: Boolean = true,
-      filter: VirtualFileFilter = VirtualFileFilter.ALL,
+      filter: VirtualFileFilter? = null,
     ): FilesDeque {
-      val workspaceFileIndex = WorkspaceFileIndexEx.getInstance(project)
-      val roots = when {
-          searchInLibraries -> workspaceFileIndex.nonIndexableRoots()
-          else -> workspaceFileIndex.nonIndexableRoots { fileSet -> fileSet.kind.isContent }
-      }
-      return NonIndexableFilesDequeImpl(project, roots, filter)
+      val traversal = ConcurrentFileTraversal.nonIndexableTraversal(project, searchInLibraries, filter)
+      return FilesDequeImpl(traversal)
     }
   }
 }
 
-private class NonIndexableFilesDequeImpl(
-  private val project: Project,
-  private val roots: Set<VirtualFile>,
-  private val filter: VirtualFileFilter,
+private class FilesDequeImpl(
+  traversal: ConcurrentFileTraversal,
 ) : FilesDeque {
-  private val bfsQueue: ArrayDeque<VirtualFile> = ArrayDeque(roots)
-  private val visitedRoots: MutableSet<VirtualFile> = mutableSetOf()
+  private val bfsQueue = ArrayDeque(traversal.roots)
 
   override fun computeNext(): VirtualFile? {
     while (bfsQueue.isNotEmpty()) {
-      val file = bfsQueue.removeFirst()
+      val item = bfsQueue.removeFirst()
 
-      if (file in visitedRoots) continue
-      if (file in roots) visitedRoots.add(file)
+      ProgressManager.checkCanceled()
+      val shouldProcessRoot = item.expand(bfsQueue::addAll)
+      if (!shouldProcessRoot) continue // skip only the current file, children can pass the filter
 
-      val workspaceFileIndex = WorkspaceFileIndexEx.getInstance(project)
-      if (workspaceFileIndex.isExcludedOrInvalid(file)) continue
-      val indexableFileSets = WorkspaceFileIndexEx.getInstance(project).allIndexableFileSets(file)
-
-      if (indexableFileSets.recursive.isNotEmpty()) continue // skip the current file and their children
-      if (file.isValid && !file.isRecursiveOrCircularSymlink) {
-        val children = file.children
-        if (children != null) bfsQueue.addAll(children)
-      }
-      if (indexableFileSets.nonRecursive.isNotEmpty()) continue // skip only the current file, children can be non-indexable
-      if (!runReadActionBlocking { filter.accept(file) }) continue // skip only the current file, children can pass the filter
-
-      return file
+      return item.file
     }
     return null
+  }
+}
+
+private class ConcurrentNonIndexableFileTraversal(
+  private val project: Project,
+  private val rootFiles: Set<VirtualFile>,
+  private val filter: VirtualFileFilter?,
+) : ConcurrentFileTraversal {
+
+  override val roots: Collection<ConcurrentFileTraversal.TraversalItem> = rootFiles.map(::TraversalItemImpl)
+  private val visitedRoots: MutableSet<VirtualFile> = ConcurrentHashMap.newKeySet()
+
+  private inner class TraversalItemImpl(override val file: VirtualFile) : ConcurrentFileTraversal.TraversalItem {
+    private var cachedSubtreeProcessingMode: SubtreeProcessingMode? = null
+
+    override fun getSubtreeProcessingMode(): SubtreeProcessingMode {
+      return cachedSubtreeProcessingMode ?: computeSubtreeProcessingMode().also { cachedSubtreeProcessingMode = it }
+    }
+
+    private fun computeSubtreeProcessingMode(): SubtreeProcessingMode {
+      if (file in visitedRoots) return SubtreeProcessingMode.NONE
+      if (file in rootFiles && !visitedRoots.add(file)) return SubtreeProcessingMode.NONE
+      return getSubtreeProcessingModeAt(file, WorkspaceFileIndexEx.getInstance(project), filter)
+    }
+
+    override fun expand(consumer: (List<ConcurrentFileTraversal.TraversalItem>) -> Unit): Boolean {
+      val subtreeProcessingMode = getSubtreeProcessingMode()
+
+      if (subtreeProcessingMode.shouldProcessChildren) {
+        consumer(file.children.map(::TraversalItemImpl))
+      }
+
+      return subtreeProcessingMode.shouldProcessRoot
+    }
   }
 }

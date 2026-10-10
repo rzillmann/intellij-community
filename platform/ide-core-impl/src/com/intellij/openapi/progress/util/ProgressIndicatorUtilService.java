@@ -4,12 +4,15 @@ package com.intellij.openapi.progress.util;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationListener;
+import com.intellij.openapi.application.WriteIntentReadActionListener;
 import com.intellij.openapi.application.WriteLockReacquisitionListener;
 import com.intellij.openapi.application.ex.ApplicationEx;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.containers.UtilKt;
+import kotlin.Unit;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
@@ -36,10 +39,27 @@ final class ProgressIndicatorUtilService implements Disposable {
         cancelActionsToBeCancelledBeforeWrite();
       }
     }, this);
-    myApplication.addSuspendingWriteActionListener(new WriteLockReacquisitionListener() {
+    myApplication.addWriteIntentReadActionListener(new WriteIntentReadActionListener() {
       @Override
-      public void beforeWriteLockReacquired() {
+      public void beforeWriteLockParallelizationEnds(boolean isWriteActionPending) {
+        if (isWriteActionPending) {
+          cancelActionsToBeCancelledBeforeWrite();
+        }
+      }
+    }, this);
+    myApplication.addSuspendingWriteActionListener(new WriteLockReacquisitionListener<Void>() {
+      @Override
+      public void beforeWriteLockReacquired(Void v) {
         cancelActionsToBeCancelledBeforeWrite();
+      }
+
+      @Override
+      public void afterWriteLockReacquired(Void v) {
+      }
+
+      @Override
+      public Void beforeWriteLockTemporarilyReleased() {
+        return null;
       }
     }, this);
   }
@@ -52,9 +72,10 @@ final class ProgressIndicatorUtilService implements Disposable {
   }
 
   private void cancelActionsToBeCancelledBeforeWrite() {
-    for (Runnable cancellation : myWriteActionCancellations) {
+    UtilKt.forEachGuaranteed(myWriteActionCancellations, (Runnable cancellation) -> {
       cancellation.run();
-    }
+      return Unit.INSTANCE;
+    });
   }
 
   boolean runActionAndCancelBeforeWrite(@NotNull Runnable cancellation, @NotNull Runnable action) {

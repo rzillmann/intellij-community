@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
 import com.intellij.codeInspection.LocalInspectionToolSession;
@@ -88,8 +88,8 @@ public final class PyNestedDecoratorsInspection extends PyInspection {
           if (maybeAffected) {
             registerProblem(
               decoOuter,
-              PyPsiBundle.message("INSP.decorator.receives.unexpected.builtin", decoInnerName),
-              ProblemHighlightType.GENERIC_ERROR_OR_WARNING, null, new RemoveDecoratorQuickFix()
+              PyPsiBundle.problemMessage("INSP.decorator.receives.unexpected.builtin", decoInnerName),
+              ProblemHighlightType.GENERIC_ERROR_OR_WARNING, new RemoveDecoratorQuickFix()
             );
             return;
           }

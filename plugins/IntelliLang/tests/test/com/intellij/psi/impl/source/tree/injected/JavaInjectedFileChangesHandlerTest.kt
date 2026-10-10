@@ -26,9 +26,11 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiLanguageInjectionHost
 import com.intellij.psi.PsiVariable
 import com.intellij.psi.codeStyle.CodeStyleManager
+import com.intellij.psi.impl.ResolveScopeManager
 import com.intellij.psi.injection.Injectable
 import com.intellij.psi.util.parentOfType
 import com.intellij.testFramework.UsefulTestCase
+import com.intellij.testFramework.assertNothingLogged
 import com.intellij.testFramework.fixtures.DefaultLightProjectDescriptor
 import com.intellij.testFramework.fixtures.InjectionTestFixture
 import com.intellij.testFramework.fixtures.JavaCodeInsightFixtureTestCase
@@ -372,28 +374,32 @@ class JavaInjectedFileChangesHandlerTest : JavaCodeInsightFixtureTestCase() {
                   "\"field2\": 1,\n" +
                   "  " +
                       "  \"field3\": \"brokenInnerMap\"\n" +
-                      "    : {\n" +
-                      "  \"broken1\": 1,\n" +
-                      "  \"broken2\": 2,\n" +
-                      "  \"broken3\": 3\n" +
-                      "}\n" +
-                      "}\n" +
-                      "}";
+                      "    :\n" +
+                      "    {\n" +
+                      "      \"broken1\": 1,\n" +
+                      "      \"broken2\": 2,\n" +
+                      "      \"broken3\": 3\n" +
+                      "    }\n" +
+                  "  " +
+                  "}\n" +
+                  "}";
             }
           }
       """.trimIndent(), true)
+
       TestCase.assertEquals("""
           {
             "field1": 1,
             "innerMap1": {
               "field2": 1,
               "field3": "brokenInnerMap"
-              : {
-            "broken1": 1,
-            "broken2": 2,
-            "broken3": 3
-          }
-          }
+              :
+              {
+                "broken1": 1,
+                "broken2": 2,
+                "broken3": 3
+              }
+            }
           }
       """.trimIndent(), fragmentFile.text)
 
@@ -608,6 +614,29 @@ class JavaInjectedFileChangesHandlerTest : JavaCodeInsightFixtureTestCase() {
         |          ""${'"'};
         |}
       """.trimMargin())
+    }
+  }
+
+  fun `test resolve scope of fragment-editor file copy`() {
+    with(myFixture) {
+      configureByText("classA.java", """
+          import org.intellij.lang.annotations.Language;
+
+          class A {
+            @Language("JSON")
+            String a = "{\"field\"<caret>: 1}";
+          }
+      """.trimIndent())
+
+      val quickEditHandler = QuickEditAction().invokeImpl(project, injectionTestFixture.topLevelEditor, injectionTestFixture.topLevelFile)
+      // completion works on a copy of the fragment file, which has no context and whose virtual and PSI originals diverge
+      val fragmentFileCopy = quickEditHandler.newFile.copy() as PsiFile
+      val leaf = fragmentFileCopy.findElementAt(fragmentFileCopy.text.indexOf("field"))!!
+
+      assertNothingLogged {
+        val scope = ResolveScopeManager.getElementResolveScope(leaf)
+        assertTrue(scope.contains(fragmentFileCopy.viewProvider.virtualFile))
+      }
     }
   }
 
@@ -990,6 +1019,32 @@ class JavaInjectedFileChangesHandlerTest : JavaCodeInsightFixtureTestCase() {
       """.trimIndent())
     }
 
+  }
+
+  fun `test copy of physical single-root injection is nonphysical`() {
+    with(myFixture) {
+      configureByText("classA.java", """
+          import org.intellij.lang.annotations.Language;
+
+          class A {
+            void foo() {
+              @Language("JSON") String a = "{\"answer\": <caret>42}";
+            }
+          }
+      """.trimIndent())
+
+      val injectedFile = injectionTestFixture.getAllInjections().single().second
+      val injectedViewProvider = injectedFile.viewProvider
+      assertEquals("SingleRootInjectedFileViewProvider", injectedViewProvider.javaClass.simpleName)
+      assertTrue(injectedViewProvider.correspondsToRealFile())
+
+      val copy = injectedFile.copy() as PsiFile
+      val copyViewProvider = copy.viewProvider
+
+      assertEquals("SingleRootInjectedFileViewProvider", copyViewProvider.javaClass.simpleName)
+      assertEquals(injectedFile.text, copy.text)
+      assertFalse(copyViewProvider.correspondsToRealFile())
+    }
   }
 
   private fun injectAndOpenInFragmentEditor(language: String): PsiFile {

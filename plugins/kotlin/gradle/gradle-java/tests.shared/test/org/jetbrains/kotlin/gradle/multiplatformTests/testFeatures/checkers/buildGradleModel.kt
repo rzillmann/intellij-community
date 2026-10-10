@@ -14,15 +14,32 @@ import kotlin.reflect.KClass
 
 fun <T : Any> KotlinSyncTestsContext.buildGradleModel(
     clazz: KClass<T>,
+    builderClass: Class<*>? = null,
     debuggerOptions: BuildGradleModelDebuggerOptions? = null
 ): BuiltGradleModel<T> {
     require(this is KotlinMppTestsContext) { "buildGradleModel works only with KotlinMppTestsContext"}
     return org.jetbrains.kotlin.idea.codeInsight.gradle.buildGradleModel(
-        this.testProjectRoot, testProperties.gradleVersion.version, gradleJdkPath.absolutePath, clazz, debuggerOptions
+        this.testProjectRoot, testProperties.gradleVersion.version, gradleJdkPath.absolutePath, clazz, builderClass, debuggerOptions
     )
 }
 
 fun KotlinSyncTestsContext.buildKotlinMPPGradleModel(
     debuggerOptions: BuildGradleModelDebuggerOptions? = null
-): BuiltGradleModel<KotlinMPPGradleModel> = buildGradleModel(KotlinMPPGradleModelBinary::class, debuggerOptions)
-    .map { model -> ObjectInputStream(ByteArrayInputStream(model.data)).readObject() as KotlinMPPGradleModel }
+): BuiltGradleModel<KotlinMPPGradleModel> = buildGradleModel(KotlinMPPGradleModelBinary::class, null, debuggerOptions)
+    .map { model -> model.deserialize() }
+
+/**
+ * Builds the [KotlinMPPGradleModel] for each project and returns the model of the root project.
+ */
+fun KotlinSyncTestsContext.buildRootKotlinMPPGradleModel(
+    debuggerOptions: BuildGradleModelDebuggerOptions? = null
+): KotlinMPPGradleModel {
+    require(this is KotlinMppTestsContext) { "buildRootKotlinMPPGradleModel works only with KotlinMppTestsContext" }
+    return org.jetbrains.kotlin.idea.codeInsight.gradle.buildRootGradleModel(
+        testProjectRoot, testProperties.gradleVersion.version, gradleJdkPath.absolutePath, KotlinMPPGradleModelBinary::class,
+        debuggerOptions = debuggerOptions
+    ).deserialize()
+}
+
+private fun KotlinMPPGradleModelBinary.deserialize(): KotlinMPPGradleModel =
+    ObjectInputStream(ByteArrayInputStream(data)).readObject() as KotlinMPPGradleModel

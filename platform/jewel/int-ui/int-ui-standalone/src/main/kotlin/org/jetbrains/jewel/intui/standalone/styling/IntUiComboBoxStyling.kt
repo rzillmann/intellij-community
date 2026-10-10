@@ -16,44 +16,55 @@ import org.jetbrains.jewel.ui.component.styling.ComboBoxStyle
 import org.jetbrains.jewel.ui.icon.IconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
+/** Provides access to [IntUiDefaultComboBoxStyleFactory] for creating default-style [ComboBoxStyle] instances. */
 public val ComboBoxStyle.Companion.Default: IntUiDefaultComboBoxStyleFactory
     get() = IntUiDefaultComboBoxStyleFactory
 
+/** Factory object for creating Int UI default [ComboBoxStyle] instances. */
 public object IntUiDefaultComboBoxStyleFactory {
+    /** Creates an Int UI light default [ComboBoxStyle] with the provided parameters. */
     public fun light(
         colors: ComboBoxColors = ComboBoxColors.Default.light(),
-        metrics: ComboBoxMetrics = ComboBoxMetrics.default(),
+        metrics: ComboBoxMetrics = ComboBoxMetrics.defaultWithRowCount(maxPopupRowCount = 10),
         icons: ComboBoxIcons = ComboBoxIcons.defaults(),
     ): ComboBoxStyle = ComboBoxStyle(colors, metrics, icons)
 
+    /** Creates an Int UI dark default [ComboBoxStyle] with the provided parameters. */
     public fun dark(
         colors: ComboBoxColors = ComboBoxColors.Default.dark(),
-        metrics: ComboBoxMetrics = ComboBoxMetrics.default(),
+        metrics: ComboBoxMetrics = ComboBoxMetrics.defaultWithRowCount(maxPopupRowCount = 10),
         icons: ComboBoxIcons = ComboBoxIcons.defaults(),
     ): ComboBoxStyle = ComboBoxStyle(colors, metrics, icons)
 }
 
+/** Provides access to [IntUiUndecoratedComboBoxStyleFactory] for creating undecorated [ComboBoxStyle] instances. */
 public val ComboBoxStyle.Companion.Undecorated: IntUiUndecoratedComboBoxStyleFactory
     get() = IntUiUndecoratedComboBoxStyleFactory
 
+/** Factory object for creating Int UI undecorated [ComboBoxStyle] instances. */
 public object IntUiUndecoratedComboBoxStyleFactory {
+    /** Creates an Int UI light undecorated [ComboBoxStyle] with the provided parameters. */
     public fun light(
         colors: ComboBoxColors = ComboBoxColors.Undecorated.light(),
-        metrics: ComboBoxMetrics = ComboBoxMetrics.undecorated(),
+        metrics: ComboBoxMetrics = ComboBoxMetrics.undecoratedWithRowCount(maxPopupRowCount = 10),
         icons: ComboBoxIcons = ComboBoxIcons.defaults(),
     ): ComboBoxStyle = ComboBoxStyle(colors, metrics, icons)
 
+    /** Creates an Int UI dark undecorated [ComboBoxStyle] with the provided parameters. */
     public fun dark(
         colors: ComboBoxColors = ComboBoxColors.Undecorated.dark(),
-        metrics: ComboBoxMetrics = ComboBoxMetrics.undecorated(),
+        metrics: ComboBoxMetrics = ComboBoxMetrics.undecoratedWithRowCount(maxPopupRowCount = 10),
         icons: ComboBoxIcons = ComboBoxIcons.defaults(),
     ): ComboBoxStyle = ComboBoxStyle(colors, metrics, icons)
 }
 
+/** Provides access to [IntUiDefaultComboBoxColorsFactory] for creating default-style [ComboBoxColors] instances. */
 public val ComboBoxColors.Companion.Default: IntUiDefaultComboBoxColorsFactory
     get() = IntUiDefaultComboBoxColorsFactory
 
+/** Factory object for creating Int UI default [ComboBoxColors] instances. */
 public object IntUiDefaultComboBoxColorsFactory {
+    /** Creates an Int UI light default [ComboBoxColors] with the provided parameters. */
     public fun light(
         background: Color = IntUiLightTheme.colors.gray(14),
         backgroundDisabled: Color = IntUiLightTheme.colors.gray(13),
@@ -91,6 +102,7 @@ public object IntUiDefaultComboBoxColorsFactory {
             borderHovered = borderHovered,
         )
 
+    /** Creates an Int UI dark default [ComboBoxColors] with the provided parameters. */
     public fun dark(
         background: Color = IntUiDarkTheme.colors.gray(2),
         backgroundDisabled: Color = background,
@@ -129,10 +141,13 @@ public object IntUiDefaultComboBoxColorsFactory {
         )
 }
 
+/** Provides access to [IntUiUndecoratedComboBoxColorsFactory] for creating undecorated [ComboBoxColors] instances. */
 public val ComboBoxColors.Companion.Undecorated: IntUiUndecoratedComboBoxColorsFactory
     get() = IntUiUndecoratedComboBoxColorsFactory
 
+/** Factory object for creating Int UI undecorated [ComboBoxColors] instances. */
 public object IntUiUndecoratedComboBoxColorsFactory {
+    /** Creates an Int UI light undecorated [ComboBoxColors] with the provided parameters. */
     public fun light(
         background: Color = Color.Transparent,
         backgroundDisabled: Color = background,
@@ -165,6 +180,7 @@ public object IntUiUndecoratedComboBoxColorsFactory {
             borderHovered = Color.Transparent,
         )
 
+    /** Creates an Int UI dark undecorated [ComboBoxColors] with the provided parameters. */
     public fun dark(
         background: Color = Color.Transparent,
         backgroundDisabled: Color = background,
@@ -198,6 +214,28 @@ public object IntUiUndecoratedComboBoxColorsFactory {
         )
 }
 
+/** Creates an Int UI default [ComboBoxMetrics] constrained by a maximum popup row count. */
+public fun ComboBoxMetrics.Companion.defaultWithRowCount(
+    arrowAreaSize: DpSize = DpSize(28.dp, 28.dp),
+    minSize: DpSize = DpSize(77.dp, 28.dp),
+    cornerSize: CornerSize = CornerSize(4.dp),
+    contentPadding: PaddingValues = PaddingValues(9.dp, 1.dp, 6.dp, 1.dp),
+    popupContentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
+    borderWidth: Dp = 1.dp,
+    maxPopupRowCount: Int = 10,
+): ComboBoxMetrics =
+    ComboBoxMetrics(
+        arrowAreaSize,
+        minSize,
+        cornerSize,
+        contentPadding,
+        popupContentPadding,
+        borderWidth,
+        Dp.Unspecified,
+        maxPopupRowCount,
+    )
+
+/** Creates an Int UI default [ComboBoxMetrics] constrained by a maximum popup height. */
 public fun ComboBoxMetrics.Companion.default(
     arrowAreaSize: DpSize = DpSize(28.dp, 28.dp),
     minSize: DpSize = DpSize(77.dp, 28.dp),
@@ -205,7 +243,7 @@ public fun ComboBoxMetrics.Companion.default(
     contentPadding: PaddingValues = PaddingValues(9.dp, 1.dp, 6.dp, 1.dp),
     popupContentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     borderWidth: Dp = 1.dp,
-    maxPopupHeight: Dp = 200.dp,
+    maxPopupHeight: Dp = Dp.Unspecified,
 ): ComboBoxMetrics =
     ComboBoxMetrics(
         arrowAreaSize,
@@ -215,8 +253,31 @@ public fun ComboBoxMetrics.Companion.default(
         popupContentPadding,
         borderWidth,
         maxPopupHeight,
+        8, // For backwards compatibility
     )
 
+/** Creates an Int UI undecorated [ComboBoxMetrics] constrained by a maximum popup row count. */
+public fun ComboBoxMetrics.Companion.undecoratedWithRowCount(
+    arrowAreaSize: DpSize = DpSize(28.dp, 28.dp),
+    minSize: DpSize = DpSize(77.dp, 28.dp),
+    cornerSize: CornerSize = CornerSize(4.dp),
+    contentPadding: PaddingValues = PaddingValues(9.dp, 1.dp, 6.dp, 1.dp),
+    popupContentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
+    borderWidth: Dp = 0.dp,
+    maxPopupRowCount: Int = 10,
+): ComboBoxMetrics =
+    ComboBoxMetrics(
+        arrowAreaSize,
+        minSize,
+        cornerSize,
+        contentPadding,
+        popupContentPadding,
+        borderWidth,
+        Dp.Unspecified,
+        maxPopupRowCount,
+    )
+
+/** Creates an Int UI undecorated [ComboBoxMetrics] constrained by a maximum popup height. */
 public fun ComboBoxMetrics.Companion.undecorated(
     arrowAreaSize: DpSize = DpSize(28.dp, 28.dp),
     minSize: DpSize = DpSize(77.dp, 28.dp),
@@ -224,7 +285,7 @@ public fun ComboBoxMetrics.Companion.undecorated(
     contentPadding: PaddingValues = PaddingValues(9.dp, 1.dp, 6.dp, 1.dp),
     popupContentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     borderWidth: Dp = 0.dp,
-    maxPopupHeight: Dp = 200.dp,
+    maxPopupHeight: Dp = Dp.Unspecified,
 ): ComboBoxMetrics =
     ComboBoxMetrics(
         arrowAreaSize,
@@ -234,7 +295,9 @@ public fun ComboBoxMetrics.Companion.undecorated(
         popupContentPadding,
         borderWidth,
         maxPopupHeight,
+        8,
     )
 
+/** Creates a default [ComboBoxIcons] with the provided parameters. */
 public fun ComboBoxIcons.Companion.defaults(chevronDown: IconKey = AllIconsKeys.General.ChevronDown): ComboBoxIcons =
     ComboBoxIcons(chevronDown)

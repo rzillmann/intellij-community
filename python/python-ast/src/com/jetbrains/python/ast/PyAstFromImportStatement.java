@@ -70,7 +70,9 @@ public interface PyAstFromImportStatement extends PyAstImportStatementBase,
   default int getRelativeLevel() {
     int result = 0;
     ASTNode seeker = getNode().getFirstChildNode();
-    while (seeker != null && (seeker.getElementType() == PyTokenTypes.FROM_KEYWORD || seeker.getElementType() == TokenType.WHITE_SPACE)) {
+    while (seeker != null && (seeker.getElementType() == PyTokenTypes.LAZY_KEYWORD ||
+                              seeker.getElementType() == PyTokenTypes.FROM_KEYWORD ||
+                              seeker.getElementType() == TokenType.WHITE_SPACE)) {
       seeker = seeker.getTreeNext();
     }
     while (seeker != null && seeker.getElementType() == PyTokenTypes.DOT) {
@@ -86,6 +88,13 @@ public interface PyAstFromImportStatement extends PyAstImportStatementBase,
   default boolean isFromFuture() {
     final QualifiedName qName = getImportSourceQName();
     return qName != null && qName.matches(PyNames.FUTURE_MODULE);
+  }
+
+  /**
+   * @return {@code true} iff this is a {@code lazy from ... import ...} statement (PEP 810, Python 3.15+).
+   */
+  default boolean isLazy() {
+    return getNode().findChildByType(PyTokenTypes.LAZY_KEYWORD) != null;
   }
 
   /**

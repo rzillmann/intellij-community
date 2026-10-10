@@ -14,7 +14,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.ui.getPresentablePath
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.backend.observation.trackActivity
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +55,10 @@ abstract class AbstractOpenProjectProvider {
 
   protected abstract suspend fun linkProject(projectFile: VirtualFile, project: Project)
 
-  suspend fun openProject(projectFile: VirtualFile, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project? {
+  suspend fun openProject(
+    projectFile: VirtualFile,
+    openProjectTask: OpenProjectTask,
+  ): Project? {
     LOG.debug("Open ${systemId.readableName} project from $projectFile")
 
     val projectDirectory = getProjectDirectory(projectFile)
@@ -65,30 +68,32 @@ abstract class AbstractOpenProjectProvider {
     val nioPath = projectDirectory.toNioPath()
     val isValidIdeaProject = ProjectUtil.isValidProjectPath(nioPath)
 
-    val options = OpenProjectTask {
-      isNewProject = !isValidIdeaProject
-      this.forceOpenInNewFrame = forceOpenInNewFrame
-      this.projectToClose = projectToClose
-      runConfigurators = false
-      projectRootDir = nioPath
-      beforeOpen = { project ->
-        if (isValidIdeaProject) {
-          UnlinkedProjectNotificationAware.enableNotifications(project, systemId)
-        }
-        else {
-          project.putUserData(ExternalSystemDataKeys.NEWLY_CREATED_PROJECT, true)
-          project.putUserData(ExternalSystemDataKeys.NEWLY_IMPORTED_PROJECT, true)
-          project.trackActivity(ExternalSystemActivityKey) {
-            linkToExistingProjectAsync(projectFile, project)
+    val options = openProjectTask.copy(
+      isNewProject = !isValidIdeaProject,
+      runConfigurators = false,
+      projectRootDir = nioPath,
+      beforeOpenTasks = buildList {
+        add { project ->
+          if (isValidIdeaProject) {
+            UnlinkedProjectNotificationAware.enableNotifications(project, systemId)
           }
-          ProjectUtil.updateLastProjectLocation(nioPath)
+          else {
+            project.putUserData(ExternalSystemDataKeys.NEWLY_CREATED_PROJECT, true)
+            project.putUserData(ExternalSystemDataKeys.NEWLY_IMPORTED_PROJECT, true)
+            project.trackActivity(ExternalSystemActivityKey) {
+              linkToExistingProjectAsync(projectFile, project)
+            }
+            ProjectUtil.updateLastProjectLocation(nioPath)
+          }
+          true
         }
-        true
+        addAll(openProjectTask.beforeOpenTasks)
       }
-    }
+    )
     return ProjectManagerEx.getInstanceEx().openProjectAsync(nioPath, options)
   }
 
+  @ApiStatus.ScheduledForRemoval
   @Deprecated("use async method instead", ReplaceWith("linkToExistingProjectAsync"), level = DeprecationLevel.ERROR)
   fun linkToExistingProject(projectFilePath: String, project: Project) {
     throw NotImplementedError("Do not use")
@@ -99,7 +104,7 @@ abstract class AbstractOpenProjectProvider {
   }
 
   protected fun getProjectFile(projectFilePath: String): VirtualFile {
-    val localFileSystem = LocalFileSystem.getInstance()
+    val localFileSystem = StandardFileSystems.local()
     val projectFile = localFileSystem.refreshAndFindFileByPath(projectFilePath)
     if (projectFile == null) {
       val shortPath = getPresentablePath(projectFilePath)

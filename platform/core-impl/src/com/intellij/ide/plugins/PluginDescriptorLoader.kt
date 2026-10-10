@@ -13,9 +13,9 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.util.BuildNumber
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.pluginSystem.parser.impl.PluginDescriptorBuilder
-import com.intellij.platform.pluginSystem.parser.impl.PluginDescriptorFromXmlStreamConsumer
 import com.intellij.platform.pluginSystem.parser.impl.XIncludeLoader
-import com.intellij.platform.pluginSystem.parser.impl.consume
+import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleVisibilityValue
+import com.intellij.platform.pluginSystem.parser.impl.parsePluginXml
 import com.intellij.platform.pluginSystem.parser.impl.readBasicDescriptorData
 import com.intellij.platform.util.putMoreLikelyPluginJarsFirst
 import com.intellij.util.PlatformUtils
@@ -48,6 +48,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Path
@@ -123,7 +124,7 @@ fun loadDescriptorFromDir(
       pool = pool,
       id = id,
     )
-    descriptor.jarFiles = Collections.singletonList(dir)
+    descriptor.ownClassPath = Collections.singletonList(dir)
     return descriptor
   }
   catch (_: NoSuchFileException) {
@@ -167,7 +168,7 @@ fun loadDescriptorFromJar(
       pool = pool,
       id = id,
     )
-    descriptor.jarFiles = Collections.singletonList(descriptor.pluginPath)
+    descriptor.ownClassPath = Collections.singletonList(descriptor.pluginPath)
     return descriptor
   }
   catch (e: Throwable) {
@@ -194,13 +195,12 @@ private fun loadDescriptorFromStream(
   pool: ZipEntryResolverPool,
   id: PluginId? = null,
 ): PluginMainDescriptor {
-  val raw = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, createXIncludeLoader(pathResolver, dataLoader)).let {
-    it.consume(input, fileOrDir.toString())
-    loadingContext.patchPlugin(it.getBuilder())
+  val raw = parsePluginXml(input, fileOrDir.toString(), loadingContext.readContext, createXIncludeLoader(pathResolver, dataLoader)).let { builder ->
+    loadingContext.patchPlugin(builder)
     if (id != null) {
-      it.getBuilder().id = id.idString
+      builder.id = id.idString
     }
-    it.build()
+    builder.build()
   }
   val descriptor = PluginMainDescriptor(
     raw = raw,
@@ -234,9 +234,11 @@ fun loadPluginSubDescriptors(
     if (module.descriptorContent == null) {
       val jarFile = moduleDir?.resolve("${module.moduleId.name}.jar")
       if (jarFile != null && Files.exists(jarFile)) {
-        val subRaw = loadModuleFromSeparateJar(pool = pool, jarFile = jarFile, subDescriptorFile = subDescriptorFile, loadingContext = loadingContext)
+        val subRaw = loadModuleFromSeparateJar(pool = pool, jarFile = jarFile, subDescriptorFile = subDescriptorFile,pathResolver = pathResolver,
+                                               loadingContext = loadingContext,
+                                               dataLoader = dataLoader)
         val subDescriptor = descriptor.createContentModule(subRaw, subDescriptorFile, module)
-        subDescriptor.jarFiles = Collections.singletonList(jarFile)
+        subDescriptor.ownClassPath = Collections.singletonList(jarFile)
         module.assignDescriptor(subDescriptor)
       }
       else {
@@ -245,23 +247,20 @@ fun loadPluginSubDescriptors(
         module.assignDescriptor(subDescriptor)
         val customRoots = pathResolver.resolveCustomModuleClassesRoots(module.moduleId)
         if (customRoots.isNotEmpty()) {
-          subDescriptor.jarFiles = customRoots
+          subDescriptor.ownClassPath = customRoots
         }
       }
     }
     else {
-      val subRaw = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, null).let {
-        it.consume(createXmlStreamReader(module.descriptorContent))
-        it.getBuilder()
-      }
+      val subRaw = parsePluginXml(createXmlStreamReader(module.descriptorContent), loadingContext.readContext, null)
       val subDescriptor = descriptor.createContentModule(subRaw, subDescriptorFile, module)
       if (subRaw.`package` == null || subRaw.isSeparateJar) {
         val customRoots = pathResolver.resolveCustomModuleClassesRoots(module.moduleId)
         if (customRoots.isNotEmpty()) {
-          subDescriptor.jarFiles = customRoots
+          subDescriptor.ownClassPath = customRoots
         }
         else {
-          subDescriptor.jarFiles = Collections.singletonList(pluginDir.resolve("lib/modules/${module.moduleId.name}.jar"))
+          subDescriptor.ownClassPath = Collections.singletonList(pluginDir.resolve("lib/modules/${module.moduleId.name}.jar"))
         }
       }
       module.assignDescriptor(subDescriptor)
@@ -356,7 +355,7 @@ private fun loadFromPluginDir(
         useCoreClassLoader = useCoreClassLoader,
         pluginDir = dir,
       )?.let {
-        it.jarFiles = pluginJarFiles
+        it.ownClassPath = pluginJarFiles
         return it
       }
     }
@@ -379,13 +378,13 @@ private fun loadFromPluginDir(
         )
       }?.let {
         if (pluginJarFiles.isNullOrEmpty()) {
-          it.jarFiles = Collections.singletonList(classDir)
+          it.ownClassPath = Collections.singletonList(classDir)
         }
         else {
           val classPath = ArrayList<Path>(pluginJarFiles.size + 1)
           classPath.add(classDir)
           classPath.addAll(pluginJarFiles)
-          it.jarFiles = classPath
+          it.ownClassPath = classPath
         }
         return it
       }
@@ -452,7 +451,7 @@ private fun CoroutineScope.loadThirdPartyBundledPluginDescriptors(loadingContext
 suspend fun loadDescriptors(
   zipPoolDeferred: Deferred<ZipEntryResolverPool>,
   mainClassLoaderDeferred: Deferred<ClassLoader>?,
-): Pair<PluginDescriptorLoadingContext, PluginsDiscoveryResult> {
+): PluginsDiscoveryResult {
   val isUnitTestMode = PluginManagerCore.isUnitTestMode
   val isRunningFromSources = PluginManagerCore.isRunningFromSources()
   val isInDevServerMode = AppMode.isRunningFromDevBuild()
@@ -461,7 +460,7 @@ suspend fun loadDescriptors(
     isMissingSubDescriptorIgnored = true,
     checkOptionalConfigFileUniqueness = isUnitTestMode || isRunningFromSources,
   )
-  val discoveredPlugins = loadingContext.use {
+  return loadingContext.use {
     loadDescriptors(
       loadingContext = loadingContext,
       isUnitTestMode = isUnitTestMode,
@@ -471,7 +470,6 @@ suspend fun loadDescriptors(
       mainClassLoaderDeferred = mainClassLoaderDeferred,
     )
   }
-  return loadingContext to discoveredPlugins
 }
 
 internal fun CoroutineScope.scheduleLoading(
@@ -479,89 +477,35 @@ internal fun CoroutineScope.scheduleLoading(
   mainClassLoaderDeferred: Deferred<ClassLoader>?,
   logDeferred: Deferred<Logger>?,
 ): Deferred<PluginSet> {
-  val initContext = ProductPluginInitContext()
+  val initContext = PluginInitContextFactory.getInstance().createActualContext()
   val resultDeferred = async(CoroutineName("plugin descriptor loading")) {
     loadDescriptors(zipPoolDeferred, mainClassLoaderDeferred)
   }
   val pluginSetDeferred = async {
-    val (loadingContext, discoveredPlugins) = resultDeferred.await()
-    val pluginsState = PluginManagerCore.initializeAndSetPlugins(
-      descriptorLoadingErrors = loadingContext.copyDescriptorLoadingErrors(),
+    val discoveredPlugins = resultDeferred.await()
+    val reportingPolicy = PluginLoadingErrorReportingPolicy.forCurrentProduct()
+    val pluginSet = PluginManagerCore.initializeAndSetPlugins(
       initContext = initContext,
       discoveredPlugins = discoveredPlugins,
     )
-    val pluginSet = pluginsState.pluginSet
     this@scheduleLoading.launch {
       // logging is not as a part of a plugin set job for performance reasons
-      logPlugins(plugins = pluginSet.allPlugins, initContext = initContext, incompletePlugins = pluginsState.incompletePluginsForLogging, log = {
-        // make sure that logger is ready to use (not a console logger)
-        (logDeferred?.await() ?: LOG).info(it)
-      })
+      val logger = logDeferred?.await() ?: LOG
+      PluginInitializationDiagnosticUtils.logExclusionTree(logger, pluginSet)
+      PluginInitializationDiagnosticUtils.logPluginLists(
+        logger = logger,
+        initContext = initContext,
+        plugins = pluginSet.allPlugins,
+      )
+      PluginInitializationDiagnosticUtils.logMajorPluginLoadingProblems(
+        logger = logger,
+        pluginSet = pluginSet,
+        reportingPolicy = reportingPolicy,
+      )
     }
     pluginSet
   }
   return pluginSetDeferred
-}
-
-private suspend fun logPlugins(
-  plugins: Collection<IdeaPluginDescriptorImpl>,
-  initContext: PluginInitializationContext,
-  incompletePlugins: List<PluginMainDescriptor>,
-  log: suspend (String) -> Unit,
-) {
-  if (AppMode.isDisableNonBundledPlugins()) {
-    log("Running with disableThirdPartyPlugins argument, third-party plugins will be disabled")
-  }
-
-  val bundled = StringBuilder()
-  val disabled = StringBuilder()
-  val custom = StringBuilder()
-  val disabledPlugins = HashSet<PluginId>()
-  for (descriptor in plugins) {
-    val pluginId = descriptor.pluginId
-    val target = if (!PluginManagerCore.isLoaded(descriptor)) {
-      if (!initContext.isPluginDisabled(pluginId)) {
-        // the plugin will be logged as part of "Problems found loading plugins"
-        continue
-      }
-      disabledPlugins.add(pluginId)
-      disabled
-    }
-    else if (descriptor.isBundled || PluginManagerCore.SPECIAL_IDEA_PLUGIN_ID == pluginId) {
-      bundled
-    }
-    else {
-      custom
-    }
-    appendPlugin(descriptor, target)
-  }
-
-  for (descriptor in incompletePlugins) {
-    val pluginId = descriptor.pluginId
-    // log only explicitly disabled plugins
-    if (initContext.isPluginDisabled(pluginId) && !disabledPlugins.contains(pluginId)) {
-      appendPlugin(descriptor, disabled)
-    }
-  }
-
-  log("Loaded bundled plugins: $bundled")
-  if (custom.isNotEmpty()) {
-    log("Loaded custom plugins: $custom")
-  }
-  if (disabled.isNotEmpty()) {
-    log("Disabled plugins: $disabled")
-  }
-}
-
-private fun appendPlugin(descriptor: IdeaPluginDescriptor, target: StringBuilder) {
-  if (target.isNotEmpty()) {
-    target.append(", ")
-  }
-  target.append(descriptor.name)
-  val version = descriptor.version
-  if (version != null) {
-    target.append(" (").append(version).append(')')
-  }
 }
 
 private suspend fun loadDescriptors(
@@ -590,7 +534,10 @@ private suspend fun loadDescriptors(
     val pluginsFromPropertyDeferred = loadDescriptorsFromProperty(loadingContext, zipPool)
     pluginsDeferred.await() + listOfNotNull(thirdPartyBundledPluginsDeferred.await(), pluginsFromPropertyDeferred.await())
   }
-  return PluginsDiscoveryResult.build(discoveredPlugins)
+  return PluginsDiscoveryResult.build(
+    discoveredPluginLists = discoveredPlugins,
+    descriptorLoadingErrors = loadingContext.copyDescriptorLoadingErrors(),
+  )
 }
 
 internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
@@ -604,7 +551,7 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
   bundledPluginDir: Path?,
 ): Deferred<List<DiscoveredPluginsList>> {
   val platformPrefix = PlatformUtils.getPlatformPrefix()
-  val jarFileForModule: (PluginModuleId, Path) -> Path? = { moduleId, moduleDir -> moduleDir.resolve("$moduleId.jar") }
+  val jarFileForModule = createPathBasedProductModuleJarResolver(mainClassLoader)
 
   if (isUnitTestMode && !isInDevServerMode) {
     return loadPluginDescriptorsInDeprecatedUnitTestMode(
@@ -622,7 +569,7 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
   val effectiveBundledPluginDir = bundledPluginDir ?: PathManager.getBundledPluginsDir()
   val bundledPluginClasspathBytes = try {
     // use only if the format is supported (first byte it is a version)
-    Files.readAllBytes(effectiveBundledPluginDir.resolve("plugin-classpath.txt")).takeIf { it[0] == 2.toByte() }
+    Files.readAllBytes(effectiveBundledPluginDir.resolve("plugin-classpath.txt")).takeIf { it[0] == 3.toByte() }
   }
   catch (_: NoSuchFileException) {
     null
@@ -641,7 +588,7 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
     )
   }
   else {
-    val byteInput = ByteArrayInputStream(bundledPluginClasspathBytes, 2, bundledPluginClasspathBytes.size)
+    val byteInput = ByteArrayInputStream(bundledPluginClasspathBytes, 1, bundledPluginClasspathBytes.size)
     val input = DataInputStream(byteInput)
     val descriptorSize = input.readInt()
     val descriptorStart = bundledPluginClasspathBytes.size - byteInput.available()
@@ -650,7 +597,7 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
       val isGateway = PlatformUtils.isGateway()
       loadCoreProductPlugin(
         loadingContext = loadingContext,
-        pathResolver = ClassPathXmlPathResolver(classLoader = mainClassLoader, isRunningFromSourcesWithoutDevBuild = false, isOptionalProductModule = { false }),
+        pathResolver = ClassPathXmlPathResolver(classLoader = mainClassLoader, isRunningFromSourcesWithoutDevBuild = false),
         useCoreClassLoader = platformPrefix.startsWith("CodeServer") || forceUseCoreClassloader(),
         // GatewayStarter.kt adds JARs from the main IDE to the classpath and runs it with platformPrefix=Gateway.
         // So, there are two plugin.xml files in the product classpath (IDEA's one and Gateway's one - our cache contains product's ones).
@@ -670,7 +617,6 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
     val custom = loadDescriptorsFromDir(dir = customPluginDir, loadingContext = loadingContext, isBundled = false, pool = zipPool)
     val fromClasspath = loadFromPluginClasspathDescriptor(
       input = input,
-      jarOnly = bundledPluginClasspathBytes[1] == 1.toByte(),
       loadingContext = loadingContext,
       zipPool = zipPool,
       bundledPluginDir = effectiveBundledPluginDir,
@@ -685,9 +631,50 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
   }
 }
 
+private fun createPathBasedProductModuleJarResolver(mainClassLoader: ClassLoader): (PluginModuleId, Path) -> Path? {
+  if (PlatformUtils.isGateway()) {
+    val gatewayModuleJars = collectGatewayProductContentModuleJars()
+    return { moduleId, moduleDir ->
+      gatewayModuleJars[moduleId.name]
+      ?: moduleDir.resolve("${moduleId.name}.jar")
+    }
+  }
+  else {
+    return { moduleId, moduleDir -> moduleDir.resolve("${moduleId.name}.jar") }
+  }
+}
+
+/**
+ * 'isDeprecatedLoader' does not handle the case when the 'Core' plugin references a module that is located outside the 'lib' directory.
+ * These modules are located in the 'plugins/gateway-plugin/lib' directory and need to be specified explicitly.
+ *
+ * If not used, the default of 'Core' plugin will be used, that may cause the same class being loaded twice.
+ */
+private fun collectGatewayProductContentModuleJars(): Map<String, Path> {
+  val path = System.getProperty("standalone.gateway.modules.classpath") ?: return emptyMap()
+  try {
+    val modulesFolder = Paths.get(path)
+    val modules = Files.newDirectoryStream(modulesFolder).use { stream ->
+      stream.filterTo(ArrayList()) {
+        it.fileName.toString().endsWith(".jar", ignoreCase = true)
+      }
+    }
+    return modules.associateBy {
+      val fileName = it.fileName.toString()
+      fileName.substring(0, fileName.length - ".jar".length)
+    }
+  }
+  catch (e: IOException) {
+    LOG.warn("Cannot load ${path}", e)
+  }
+  catch (e: InvalidPathException) {
+    LOG.warn("Cannot load ${path}", e)
+  }
+  return emptyMap()
+}
+
 private fun CoroutineScope.loadFromPluginClasspathDescriptor(
   input: DataInputStream,
-  jarOnly: Boolean,
   loadingContext: PluginDescriptorLoadingContext,
   zipPool: ZipEntryResolverPool,
   bundledPluginDir: Path,
@@ -701,11 +688,7 @@ private fun CoroutineScope.loadFromPluginClasspathDescriptor(
     val pluginDescriptorData = ByteArray(descriptorSize).also { input.read(it) }
     val fileItems = Array(fileCount) {
       val path = input.readUTF()
-      var file = pluginDir.resolve(path)
-      if (!jarOnly) {
-        file = file.normalize()
-      }
-      FileItem(file = file, path = path)
+      FileItem(file = pluginDir.resolve(path), path = path)
     }
 
     result.add(async {
@@ -713,7 +696,6 @@ private fun CoroutineScope.loadFromPluginClasspathDescriptor(
         loadPluginDescriptor(
           fileItems = fileItems,
           zipPool = zipPool,
-          jarOnly = jarOnly,
           pluginDescriptorData = pluginDescriptorData,
           loadingContext = loadingContext,
           pluginDir = pluginDir,
@@ -736,12 +718,12 @@ private data class FileItem(@JvmField val file: Path, @JvmField val path: String
 private fun loadPluginDescriptor(
   fileItems: Array<FileItem>,
   zipPool: ZipEntryResolverPool,
-  jarOnly: Boolean,
   pluginDescriptorData: ByteArray,
   loadingContext: PluginDescriptorLoadingContext,
   pluginDir: Path,
 ): PluginMainDescriptor {
-  val dataLoader = MixedDirAndJarDataLoader(fileItems, zipPool, jarOnly)
+  // every entry of `plugin-classpath.txt` is a jar
+  val dataLoader = MixedDirAndJarDataLoader(files = fileItems, pool = zipPool, jarOnly = true)
   dataLoader.use {
     return loadPluginDescriptor(
       fileItems = fileItems,
@@ -765,9 +747,8 @@ private fun loadPluginDescriptor(
   val item = fileItems.first()
   val pluginPathResolver = PluginXmlPathResolver.DEFAULT_PATH_RESOLVER
   val descriptorInput = createNonCoalescingXmlStreamReader(input = pluginDescriptorData, locationSource = item.path)
-  val raw = PluginDescriptorFromXmlStreamConsumer(readContext = loadingContext.readContext, xIncludeLoader = createXIncludeLoader(pluginPathResolver, dataLoader)).let {
-    it.consume(descriptorInput)
-    loadingContext.patchPlugin(it.getBuilder())
+  val raw = parsePluginXml(descriptorInput, readContext = loadingContext.readContext, xIncludeLoader = createXIncludeLoader(pluginPathResolver, dataLoader)).let {
+    loadingContext.patchPlugin(it)
     it.build()
   }
   val descriptor = PluginMainDescriptor(raw = raw, pluginPath = pluginDir, isBundled = true)
@@ -780,24 +761,20 @@ private fun loadPluginDescriptor(
       if (input == null) {
         val jarFile = pluginDir.resolve("lib/${if (module.defaultLoadingRule == ModuleLoadingRule.EMBEDDED) "" else "modules/"}${module.moduleId.name}.jar")
         classPath = Collections.singletonList(jarFile)
-        subRaw = loadModuleFromSeparateJar(pool = zipPool, jarFile = jarFile, subDescriptorFile = subDescriptorFile, loadingContext = loadingContext)
+        subRaw = loadModuleFromSeparateJar(pool = zipPool, jarFile = jarFile, subDescriptorFile = subDescriptorFile,pathResolver = pluginPathResolver,
+                                           loadingContext = loadingContext,
+                                           dataLoader = dataLoader)
       }
       else {
-        subRaw = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, createXIncludeLoader(pluginPathResolver, dataLoader)).let {
-          it.consume(input, null)
-          it.getBuilder()
-        }
+        subRaw = parsePluginXml(input, null, loadingContext.readContext, createXIncludeLoader(pluginPathResolver, dataLoader))
       }
     }
     else {
-      subRaw = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, createXIncludeLoader(pluginPathResolver, dataLoader)).let {
-        try{
-          it.consume(createXmlStreamReader(module.descriptorContent))
-        }
-        catch (e: XMLStreamException) {
-          throw IllegalArgumentException("Cannot parse module descriptor for $module in $descriptor.", e)
-        }
-        it.getBuilder()
+      subRaw = try {
+        parsePluginXml(createXmlStreamReader(module.descriptorContent), loadingContext.readContext, createXIncludeLoader(pluginPathResolver, dataLoader))
+      }
+      catch (e: XMLStreamException) {
+        throw IllegalArgumentException("Cannot parse module descriptor for $module in $descriptor.", e)
       }
       if (subRaw.`package` == null || subRaw.isSeparateJar) {
         classPath = Collections.singletonList(pluginDir.resolve("lib/modules/${module.moduleId.name}.jar"))
@@ -806,13 +783,13 @@ private fun loadPluginDescriptor(
 
     val subDescriptor = descriptor.createContentModule(subBuilder = subRaw, descriptorPath = subDescriptorFile, module = module)
     if (classPath != null) {
-      subDescriptor.jarFiles = classPath
+      subDescriptor.ownClassPath = classPath
     }
     module.assignDescriptor(subDescriptor)
   }
 
   loadPluginDependencyDescriptors(descriptor = descriptor, loadingContext = loadingContext, pathResolver = pluginPathResolver, dataLoader = dataLoader)
-  descriptor.jarFiles = fileItems.map { it.file }
+  descriptor.ownClassPath = fileItems.map { it.file }
   return descriptor
 }
 
@@ -870,16 +847,14 @@ private fun loadModuleFromSeparateJar(
   pool: ZipEntryResolverPool,
   jarFile: Path,
   subDescriptorFile: String,
+  pathResolver: PathResolver,
   loadingContext: PluginDescriptorLoadingContext,
+  dataLoader: DataLoader,
 ): PluginDescriptorBuilder {
   val resolver = pool.load(jarFile)
   try {
     val input = resolver.loadZipEntry(subDescriptorFile) ?: throw IllegalStateException("Module descriptor $subDescriptorFile not found in $jarFile")
-    // product module is always fully resolved and do not contain `xi:include`
-    return PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, null).let {
-      it.consume(input, jarFile.toString())
-      it.getBuilder()
-    }
+    return parsePluginXml(input, jarFile.toString(), loadingContext.readContext, createXIncludeLoader(pathResolver, dataLoader))
   }
   finally {
     (resolver as? Closeable)?.close()
@@ -891,9 +866,8 @@ fun isProductWithTheOnlyDescriptor(platformPrefix: String): Boolean {
   return platformPrefix == PlatformUtils.IDEA_PREFIX ||
          platformPrefix == PlatformUtils.WEB_PREFIX ||
          platformPrefix == PlatformUtils.DBE_PREFIX ||
-         platformPrefix == PlatformUtils.DATASPELL_PREFIX ||
          platformPrefix == PlatformUtils.GATEWAY_PREFIX ||
-         platformPrefix == "LanguageServer" ||
+         platformPrefix == "IntelliJServer" ||
          platformPrefix == "CodeServer"
 }
 
@@ -906,7 +880,9 @@ internal fun getResourceReader(path: String, classLoader: ClassLoader): XMLStrea
   }
 }
 
-internal fun loadCoreProductPlugin(
+@Internal
+@VisibleForTesting
+fun loadCoreProductPlugin(
   loadingContext: PluginDescriptorLoadingContext,
   pathResolver: PathResolver,
   useCoreClassLoader: Boolean,
@@ -925,10 +901,9 @@ internal fun loadCoreProductPlugin(
     override fun toString() = "product classpath (platformPrefix=${PlatformUtils.getPlatformPrefix()})"
   }
   val xIncludeLoader = pathResolver as? XIncludeLoader ?: createXIncludeLoader(pathResolver, dataLoader)
-  val consumer = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, xIncludeLoader)
-  consumer.consume(reader)
-  loadingContext.patchPlugin(consumer.getBuilder())
-  val raw = consumer.build()
+  val builder = parsePluginXml(reader, loadingContext.readContext, xIncludeLoader)
+  loadingContext.patchPlugin(builder)
+  val raw = builder.build()
   val libDir = PathManager.getLibDir()
   val descriptor = PluginMainDescriptor(raw = raw, pluginPath = libDir, isBundled = true, useCoreClassLoader = useCoreClassLoader)
   loadContentModuleDescriptors(
@@ -993,10 +968,6 @@ private fun loadContentModuleDescriptors(
 
     if (isDeprecatedLoader && jarFileForModule != null && Files.exists(jarFileForModule)) {
       val raw = MixedDirAndJarDataLoader(files = arrayOf(FileItem(jarFileForModule, subDescriptorFile)), pool = pool, jarOnly = !isRunningFromSourcesWithoutDevBuild).use { dataLoader ->
-        val consumer = PluginDescriptorFromXmlStreamConsumer(
-          readContext = loadingContext.readContext,
-          xIncludeLoader = createXIncludeLoader(pathResolver = PluginXmlPathResolver.DEFAULT_PATH_RESOLVER, dataLoader = dataLoader),
-        )
         //this is needed to be able to start the frontend process from sources without 'dev build'
         val data =
           if (isRunningFromSourcesWithoutDevBuild && jarFileForModule.isDirectory()) {
@@ -1007,12 +978,16 @@ private fun loadContentModuleDescriptors(
               it.loadZipEntry(subDescriptorFile)
             } ?: error("Failed to load entry '$subDescriptorFile' from jar file '$jarFileForModule'")
           }
-        consumer.consume(data, dataLoader.toString())
-        consumer.getBuilder()
+        parsePluginXml(
+          input = data,
+          locationSource = dataLoader.toString(),
+          readContext = loadingContext.readContext,
+          xIncludeLoader = createXIncludeLoader(pathResolver = PluginXmlPathResolver.DEFAULT_PATH_RESOLVER, dataLoader = dataLoader)
+        )
       }
 
       val subDescriptor = descriptor.createContentModule(subBuilder = raw, descriptorPath = subDescriptorFile, module = module)
-      subDescriptor.jarFiles = listOf(jarFileForModule)
+      subDescriptor.ownClassPath = listOf(jarFileForModule)
       module.assignDescriptor(subDescriptor)
     }
     else {
@@ -1020,7 +995,7 @@ private fun loadContentModuleDescriptors(
       val subDescriptor = descriptor.createContentModule(subBuilder = raw, descriptorPath = subDescriptorFile, module = module)
       val customModuleClassesRoots = pathResolver.resolveCustomModuleClassesRoots(moduleId)
       if (customModuleClassesRoots.isNotEmpty()) {
-        subDescriptor.jarFiles = customModuleClassesRoots
+        subDescriptor.ownClassPath = customModuleClassesRoots
       }
       module.assignDescriptor(subDescriptor)
     }
@@ -1035,25 +1010,30 @@ private fun loadProductModule(
   xIncludeLoader: XIncludeLoader,
   containerDescriptor: PluginMainDescriptor,
 ): Boolean {
-  val moduleId = module.moduleId
   val moduleRaw: PluginDescriptorBuilder = if (jarFile == null) {
     // do not log - the severity of the error is determined by the loadingStrategy, the default strategy does not return null at all
     PluginDescriptorBuilder.builder().apply {
-      `package` = "unresolved.${moduleId.name}"
+      visibility = ModuleVisibilityValue.PUBLIC
+      // A stub keeps the dependencies of its embedded body, so the product mode exclusion propagates through it.
+      val descriptorContent = module.descriptorContent
+      if (descriptorContent != null) {
+        val reader = createXmlStreamReader(descriptorContent)
+        val body = parsePluginXml(input = reader, readContext = loadingContext.readContext, xIncludeLoader = xIncludeLoader)
+        for (dependency in body.dependencies) {
+          addDependency(dependency)
+        }
+      }
     }
   }
   else {
     val reader = createXmlStreamReader(requireNotNull(module.descriptorContent) {
-      "Product module ${module.moduleId} descriptor content is not embedded - corrupted distribution " +
+      "Product module ${module.moduleId.displayName} descriptor content is not embedded - corrupted distribution " +
       "(jarFile=$jarFile, containerDescriptor=$containerDescriptor, siblings=${containerDescriptor.content.modules.joinToString()})"
     })
-    PluginDescriptorFromXmlStreamConsumer(readContext = loadingContext.readContext, xIncludeLoader = xIncludeLoader).let {
-      it.consume(reader)
-      it.getBuilder()
-    }
+    parsePluginXml(input = reader, readContext = loadingContext.readContext, xIncludeLoader = xIncludeLoader)
   }
   val subDescriptor = containerDescriptor.createContentModule(moduleRaw, subDescriptorFile, module)
-  subDescriptor.jarFiles = jarFile?.let { Java11Shim.INSTANCE.listOf(it) } ?: Java11Shim.INSTANCE.listOf()
+  subDescriptor.ownClassPath = jarFile?.let { Java11Shim.INSTANCE.listOf(it) } ?: Java11Shim.INSTANCE.listOf()
   module.assignDescriptor(subDescriptor)
   return true
 }
@@ -1074,7 +1054,7 @@ internal fun collectPluginFilesInClassPath(loader: ClassLoader): Map<URL, String
 }
 
 @Throws(IOException::class)
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 fun loadDescriptorFromArtifact(file: Path, buildNumber: BuildNumber?): PluginMainDescriptor? {
   val loadingContext = PluginDescriptorLoadingContext(
     getBuildNumberForDefaultDescriptorVersion = { buildNumber ?: PluginManagerCore.buildNumber },
@@ -1165,7 +1145,10 @@ fun loadDescriptorsFromOtherIde(
     loadingContext.close()
     pool.close()
   }
-  return PluginsDiscoveryResult.build(discoveredPlugins)
+  return PluginsDiscoveryResult.build(
+    discoveredPluginLists = discoveredPlugins,
+    descriptorLoadingErrors = loadingContext.copyDescriptorLoadingErrors(),
+  )
 }
 
 suspend fun loadDescriptorsFromCustomPluginDir(customPluginDir: Path, ignoreCompatibility: Boolean = false): DiscoveredPluginsList {
@@ -1202,7 +1185,7 @@ fun loadDescriptorsFromClassPathInTest(
               resource = url,
               filename = filename,
               loadingContext = loadingContext,
-              pathResolver = ClassPathXmlPathResolver(classLoader = loader, isRunningFromSourcesWithoutDevBuild = false, isOptionalProductModule = { false }),
+              pathResolver = ClassPathXmlPathResolver(classLoader = loader, isRunningFromSourcesWithoutDevBuild = false),
               useCoreClassLoader = true,
               pool = zipPool,
               libDir = null,
@@ -1287,7 +1270,7 @@ internal fun testOrDeprecatedLoadDescriptorFromResource(
           }
         }
         else {
-          // support for unpacked plugins in classpath, e.g. .../community/build/dependencies/build/kotlin/Kotlin/lib/kotlin-plugin.jar
+          // a third-party plugin distribution directory on the classpath, e.g. .../community/build/dependencies/build/kotlin/Kotlin/lib/kotlin-plugin.jar
           basePath = file.parent?.takeIf { it.endsWith("lib") }?.parent ?: file
           dataLoader = loader
         }
@@ -1297,9 +1280,8 @@ internal fun testOrDeprecatedLoadDescriptorFromResource(
       else -> return null
     }
 
-    val raw = PluginDescriptorFromXmlStreamConsumer(loadingContext.readContext, createXIncludeLoader(pathResolver, dataLoader)).let {
-      it.consume(input, file.toString())
-      loadingContext.patchPlugin(it.getBuilder())
+    val raw = parsePluginXml(input, file.toString(), loadingContext.readContext, createXIncludeLoader(pathResolver, dataLoader)).let {
+      loadingContext.patchPlugin(it)
       it.build()
     }
     // it is very important to not set `useCoreClassLoader = true` blindly
@@ -1314,7 +1296,7 @@ internal fun testOrDeprecatedLoadDescriptorFromResource(
         val subDescriptor = descriptor.createContentModule(subRaw, subDescriptorFile, module)
         if (runFromSources && subDescriptor.packagePrefix == null) {
           // no package in run from sources - load module from the main classpath
-          subDescriptor.jarFiles = Collections.emptyList()
+          subDescriptor.ownClassPath = Collections.emptyList()
         }
         module.assignDescriptor(subDescriptor)
       }
@@ -1361,15 +1343,16 @@ private fun loadPluginDependencyDescriptors(
 ) {
   for (dependency in descriptor.pluginDependencies) {
     // because of https://youtrack.jetbrains.com/issue/IDEA-206274, configFile maybe not only for optional dependencies
-    val configFile = dependency.configFile ?: continue
-    if (pathResolver.isFlat && context.checkOptionalConfigShortName(configFile, descriptor)) {
+
+    if (dependency.isOptional && dependency.configFile == null) {
+      // generate an empty "depends" descriptor; this is needed so that new plugin set resolver can associate the dependency with the sub-descriptor
+      val subDescriptor = descriptor.createDependsSubDescriptor(PluginDescriptorBuilder.builder(), "", dependsTargetId = dependency.pluginId)
+      dependency.setSubDescriptor(subDescriptor)
       continue
     }
 
-    if (isKotlinPlugin(dependency.pluginId) && isIncompatibleWithKotlinPlugin(descriptor)) {
-      LOG.warn("Plugin ${descriptor} depends on Kotlin plugin via `${configFile}` " +
-               "but the plugin is not compatible with the Kotlin plugin in the  ${if (isKotlinPluginK1Mode()) "K1" else "K2"} mode. " +
-               "So, the `${configFile}` was not loaded")
+    val configFile = dependency.configFile ?: continue
+    if (pathResolver.isFlat && context.checkOptionalConfigShortName(configFile, descriptor)) {
       continue
     }
 
@@ -1383,7 +1366,7 @@ private fun loadPluginDependencyDescriptors(
     }
 
     if (raw == null) {
-      val message = "Plugin $descriptor misses optional descriptor $configFile"
+      val message = "Plugin '${descriptor.name}' (${descriptor.pluginId}) misses optional descriptor '$configFile' ($descriptor)"
       if (context.isMissingSubDescriptorIgnored) {
         LOG.info(message)
         if (resolveError != null) {
@@ -1399,12 +1382,12 @@ private fun loadPluginDependencyDescriptors(
     checkCycle(descriptor, configFile, visitedFiles)
     visitedFiles.add(configFile)
     try {
-      val subDescriptor = descriptor.createDependsSubDescriptor(raw, configFile)
+      val subDescriptor = descriptor.createDependsSubDescriptor(raw, configFile, dependsTargetId = dependency.pluginId)
       loadPluginDependencyDescriptors(descriptor = subDescriptor, context = context, pathResolver = pathResolver, dataLoader = dataLoader, visitedFiles = visitedFiles)
       dependency.setSubDescriptor(subDescriptor)
     }
     finally {
-      visitedFiles.removeLast()
+      visitedFiles.removeAt(visitedFiles.lastIndex)
     }
   }
 }
@@ -1425,7 +1408,7 @@ internal fun forceUseCoreClassloader() = java.lang.Boolean.getBoolean("idea.forc
 
 /** Unlike [readBasicDescriptorDataFromArtifact], this method loads only basic data (plugin ID, name, etc.) */
 @Throws(IOException::class)
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 fun readBasicDescriptorDataFromArtifact(file: Path): PluginMainDescriptor? {
   val fileName = file.fileName.toString()
   if (fileName.endsWith(".jar", ignoreCase = true)) {

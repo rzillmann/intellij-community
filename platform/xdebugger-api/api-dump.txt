@@ -119,8 +119,17 @@ com.intellij.xdebugger.XDebugSession
 - a:stepOut():V
 - a:stepOver(Z):V
 - a:stop():V
+- updateBreakpointPresentation(com.intellij.xdebugger.breakpoints.XBreakpoint,javax.swing.Icon,java.lang.String):V
 - a:updateBreakpointPresentation(com.intellij.xdebugger.breakpoints.XLineBreakpoint,javax.swing.Icon,java.lang.String):V
 - a:updateExecutionPosition():V
+com.intellij.xdebugger.XDebugSessionBuilder
+- a:contentToReuse(com.intellij.execution.ui.RunContentDescriptor):com.intellij.xdebugger.XDebugSessionBuilder
+- a:environment(com.intellij.execution.runners.ExecutionEnvironment):com.intellij.xdebugger.XDebugSessionBuilder
+- a:icon(javax.swing.Icon):com.intellij.xdebugger.XDebugSessionBuilder
+- a:sessionName(java.lang.String):com.intellij.xdebugger.XDebugSessionBuilder
+- a:showTab(Z):com.intellij.xdebugger.XDebugSessionBuilder
+- a:showToolWindowOnSuspendOnly(Z):com.intellij.xdebugger.XDebugSessionBuilder
+- a:startSession():com.intellij.xdebugger.XSessionStartedResult
 com.intellij.xdebugger.XDebugSessionListener
 - java.util.EventListener
 - beforeSessionResume():V
@@ -189,6 +198,9 @@ com.intellij.xdebugger.XExpression
 com.intellij.xdebugger.XNamedTreeNode
 - javax.swing.tree.TreeNode
 - a:getName():java.lang.String
+com.intellij.xdebugger.XSessionStartedResult
+- a:getRunContentDescriptor():com.intellij.execution.ui.RunContentDescriptor
+- a:getSession():com.intellij.xdebugger.XDebugSession
 com.intellij.xdebugger.XSourcePosition
 - a:createNavigatable(com.intellij.openapi.project.Project):com.intellij.pom.Navigatable
 - a:getFile():com.intellij.openapi.vfs.VirtualFile
@@ -253,6 +265,7 @@ com.intellij.xdebugger.breakpoints.XBreakpointManager
 - a:addBreakpointListener(com.intellij.xdebugger.breakpoints.XBreakpointType,com.intellij.xdebugger.breakpoints.XBreakpointListener):V
 - a:addBreakpointListener(com.intellij.xdebugger.breakpoints.XBreakpointType,com.intellij.xdebugger.breakpoints.XBreakpointListener,com.intellij.openapi.Disposable):V
 - a:addLineBreakpoint(com.intellij.xdebugger.breakpoints.XLineBreakpointType,java.lang.String,I,com.intellij.xdebugger.breakpoints.XBreakpointProperties):com.intellij.xdebugger.breakpoints.XLineBreakpoint
+- a:addLineBreakpoint(com.intellij.xdebugger.breakpoints.XLineBreakpointType,java.lang.String,I,com.intellij.xdebugger.breakpoints.XBreakpointProperties,com.intellij.xdebugger.breakpoints.XLineBreakpointAdditionalInfo):com.intellij.xdebugger.breakpoints.XLineBreakpoint
 - a:addLineBreakpoint(com.intellij.xdebugger.breakpoints.XLineBreakpointType,java.lang.String,I,com.intellij.xdebugger.breakpoints.XBreakpointProperties,Z):com.intellij.xdebugger.breakpoints.XLineBreakpoint
 - a:findBreakpointAtLine(com.intellij.xdebugger.breakpoints.XLineBreakpointType,com.intellij.openapi.vfs.VirtualFile,I):com.intellij.xdebugger.breakpoints.XLineBreakpoint
 - a:findBreakpointsAtLine(com.intellij.xdebugger.breakpoints.XLineBreakpointType,com.intellij.openapi.vfs.VirtualFile,I):java.util.Collection
@@ -297,11 +310,14 @@ a:com.intellij.xdebugger.breakpoints.XBreakpointType
 - getPropertyXMLDescriptions(com.intellij.xdebugger.breakpoints.XBreakpoint):java.util.List
 - getShortText(com.intellij.xdebugger.breakpoints.XBreakpoint):java.lang.String
 - getSourcePosition(com.intellij.xdebugger.breakpoints.XBreakpoint):com.intellij.xdebugger.XSourcePosition
+- getSuspendNoneDisabledIcon():javax.swing.Icon
 - getSuspendNoneIcon():javax.swing.Icon
 - getTitle():java.lang.String
 - getVisibleStandardPanels():java.util.EnumSet
+- hasCustomCondition(com.intellij.xdebugger.breakpoints.XBreakpoint):Z
 - isAddBreakpointButtonVisible():Z
 - isSuspendThreadSupported():Z
+- isTemporaryBreakpointSupported():Z
 - shouldShowInBreakpointsDialog(com.intellij.openapi.project.Project):Z
 e:com.intellij.xdebugger.breakpoints.XBreakpointType$StandardPanels
 - java.lang.Enum
@@ -340,6 +356,8 @@ a:com.intellij.xdebugger.breakpoints.XLineBreakpointType
 - getShortText(com.intellij.xdebugger.breakpoints.XLineBreakpoint):java.lang.String
 - getSourcePosition(com.intellij.xdebugger.breakpoints.XBreakpoint):com.intellij.xdebugger.XSourcePosition
 - getTemporaryIcon():javax.swing.Icon
+- highlightRangeMoved(com.intellij.xdebugger.breakpoints.XLineBreakpoint,com.intellij.openapi.util.TextRange):V
+- isTemporaryBreakpointSupported():Z
 - variantAndBreakpointMatch(com.intellij.xdebugger.breakpoints.XLineBreakpoint,com.intellij.xdebugger.breakpoints.XLineBreakpointType$XLineBreakpointVariant):Z
 c:com.intellij.xdebugger.breakpoints.XLineBreakpointType$XLineBreakpointAllVariant
 - com.intellij.xdebugger.breakpoints.XLineBreakpointType$XLineBreakpointVariant
@@ -546,7 +564,7 @@ com.intellij.xdebugger.frame.XFullValueEvaluator$XFullValueEvaluationCallback
 - com.intellij.xdebugger.Obsolescent
 - com.intellij.xdebugger.frame.XValueCallback
 - evaluated(java.lang.String):V
-- a:evaluated(java.lang.String,java.awt.Font):V
+- evaluated(java.lang.String,java.awt.Font):V
 a:com.intellij.xdebugger.frame.XInlineDebuggerDataCallback
 - <init>():V
 - a:computed(com.intellij.xdebugger.XSourcePosition):V
@@ -639,8 +657,7 @@ a:com.intellij.xdebugger.frame.XValueModifier
 - <init>():V
 - calculateInitialValueEditorText(com.intellij.xdebugger.frame.XValueModifier$XInitialValueCallback):V
 - getInitialValueEditorText():java.lang.String
-- setValue(com.intellij.xdebugger.XExpression,com.intellij.xdebugger.frame.XValueModifier$XModificationCallback):V
-- setValue(java.lang.String,com.intellij.xdebugger.frame.XValueModifier$XModificationCallback):V
+- a:setValue(com.intellij.xdebugger.XExpression,com.intellij.xdebugger.frame.XValueModifier$XModificationCallback):V
 com.intellij.xdebugger.frame.XValueModifier$XInitialValueCallback
 - a:setValue(java.lang.String):V
 com.intellij.xdebugger.frame.XValueModifier$XModificationCallback
@@ -705,6 +722,7 @@ com.intellij.xdebugger.frame.presentation.XValuePresentation$XValueTextRenderer
 com.intellij.xdebugger.hotswap.HotSwapProvider
 - a:createChangesCollector(com.intellij.xdebugger.hotswap.HotSwapSession,kotlinx.coroutines.CoroutineScope,com.intellij.xdebugger.hotswap.SourceFileChangesListener):com.intellij.xdebugger.hotswap.SourceFileChangesCollector
 - a:performHotSwap(com.intellij.xdebugger.hotswap.HotSwapSession):V
+- restart():V
 com.intellij.xdebugger.hotswap.HotSwapResultListener
 - a:onCanceled():V
 - a:onFailure():V
@@ -717,7 +735,6 @@ com.intellij.xdebugger.hotswap.HotSwapSession
 - bs:startHotSwapListening$default(com.intellij.xdebugger.hotswap.HotSwapSession,Z,I,java.lang.Object):com.intellij.xdebugger.hotswap.HotSwapResultListener
 com.intellij.xdebugger.hotswap.HotSwapSessionManager
 - a:createSession(com.intellij.xdebugger.hotswap.HotSwapProvider,com.intellij.openapi.Disposable):com.intellij.xdebugger.hotswap.HotSwapSession
-- s:getInstance(com.intellij.openapi.project.Project):com.intellij.xdebugger.hotswap.HotSwapSessionManager
 - a:onSessionSelected(com.intellij.xdebugger.hotswap.HotSwapSession):V
 com.intellij.xdebugger.hotswap.SourceFileChangesCollector
 - com.intellij.openapi.Disposable
@@ -725,6 +742,7 @@ com.intellij.xdebugger.hotswap.SourceFileChangesCollector
 - a:resetChanges():V
 com.intellij.xdebugger.hotswap.SourceFileChangesListener
 - a:onChangesCanceled():V
+- a:onIncompatibleChanges(java.lang.String):V
 - a:onNewChanges():V
 a:com.intellij.xdebugger.settings.DebuggerConfigurableProvider
 - sf:EXTENSION_POINT:com.intellij.openapi.extensions.ExtensionPointName

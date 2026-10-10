@@ -1,15 +1,20 @@
 package com.jetbrains.lsp.protocol
 
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.CompositeDecoder
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.encoding.decodeStructure
 import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.jvm.JvmInline
 
@@ -52,8 +57,8 @@ data class ConfigurationParams(
 
 @Serializable
 data class ConfigurationItem(
-    val scopeUri: URI?,
-    val section: String?,
+    val scopeUri: URI? = null,
+    val section: String? = null,
 )
 
 @Serializable
@@ -65,6 +70,44 @@ data class RenameFilesParams(
 data class FileRename(
     val oldUri: URI,
     val newUri: URI,
+)
+
+@Serializable
+data class CreateFilesParams(
+    /**
+     * An array of all files/folders created in this operation.
+     */
+    val files: List<FileCreate>,
+)
+
+/**
+ * Represents information on a file/folder create.
+ */
+@Serializable
+data class FileCreate(
+    /**
+     * A file:// URI for the location of the file/folder being created.
+     */
+    val uri: URI,
+)
+
+@Serializable
+data class DeleteFilesParams(
+    /**
+     * An array of all files/folders deleted in this operation.
+     */
+    val files: List<FileDelete>,
+)
+
+/**
+ * Represents information on a file/folder delete.
+ */
+@Serializable
+data class FileDelete(
+    /**
+     * A file:// URI for the location of the file/folder being deleted.
+     */
+    val uri: URI,
 )
 
 @Serializable
@@ -95,7 +138,7 @@ data class FileSystemWatcher(
      * to WatchKind.Create | WatchKind.Change | WatchKind.Delete
      * which is 7.
      */
-    val kind: WatchKind?,
+    val kind: WatchKind? = null,
 )
 
 /**
@@ -196,7 +239,8 @@ enum class FileChangeType(val value: Int) {
 class FileChangeTypeSerializer : EnumAsIntSerializer<FileChangeType>(
     serialName = "FileChangeType",
     serialize = FileChangeType::value,
-    deserialize = { FileChangeType.entries[it - 1] },
+    deserialize = { FileChangeType.entries.getOrNull(it - 1) },
+    fallback = FileChangeType.Changed,
 )
 
 /**
@@ -222,14 +266,15 @@ data class SymbolInformation(
      *
      * @since 3.16.0
      */
-    val tags: List<SymbolTag>?,
+    @Serializable(with = SymbolTagListSerializer::class)
+    val tags: List<SymbolTag>? = null,
 
     /**
      * Indicates if this symbol is deprecated.
      *
      * @deprecated Use tags instead
      */
-    val deprecated: Boolean?,
+    val deprecated: Boolean? = null,
 
     /**
      * The location of this symbol. The location's range is used by a tool
@@ -250,7 +295,7 @@ data class SymbolInformation(
      * if necessary). It can't be used to re-infer a hierarchy for the document
      * symbols.
      */
-    val containerName: String?,
+    val containerName: String? = null,
 )
 
 @Serializable(with = WorkspaceSymbolResult.Serializer::class)
@@ -263,33 +308,182 @@ sealed interface WorkspaceSymbolResult {
     @JvmInline
     value class WorkspaceSymbols(val value: List<WorkspaceSymbol>) : WorkspaceSymbolResult
 
-    class Serializer : JsonContentPolymorphicSerializer<WorkspaceSymbolResult>(WorkspaceSymbolResult::class) {
-        // NOTE: any SymbolInformation can successfully deserialise in a WorkspaceSymbol with the exception of its
-        //       `deprecated' field. If such field is present we'll try to deserialise the JSON as SymbolInformation,
-        //        if not, even if the sender meant to send SymbolInformatino (the `deprecated' field is optional), we
-        //        still will deserialise it as a WorkspaceSymbol and it should just work. Note also, that SymbolInformation
-        //        is itself deprecated and should not be used.
-        private fun isSymbolInformation(element: JsonElement) = element is JsonObject && element.containsKey("deprecated")
+    // NOTE: any SymbolInformation can successfully deserialise in a WorkspaceSymbol with the exception of its
+    //       `deprecated' field. If such field is present we'll try to deserialise the JSON as SymbolInformation,
+    //        if not, even if the sender meant to send SymbolInformatino (the `deprecated' field is optional), we
+    //        still will deserialise it as a WorkspaceSymbol and it should just work. Note also, that SymbolInformation
+    //        is itself deprecated and should not be used.
+    /**
+     * Streams the list with no tree: each element is read with the members of both variants
+     * ([WorkspaceSymbolOrInformation]), then the first element picks the variant for all, as the tree way did: a
+     * `deprecated` member (also `null`) makes symbol informations, anything else (also an empty list) workspace symbols.
+     * Encode writes the variant with its own serializer.
+     */
+    class Serializer : KSerializer<WorkspaceSymbolResult> {
+        override val descriptor: SerialDescriptor = unionDescriptor("WorkspaceSymbolResult")
 
-        override fun selectDeserializer(element: JsonElement): DeserializationStrategy<WorkspaceSymbolResult> {
-            return when {
-                element is JsonArray -> {
-                    if (element.isNotEmpty() && isSymbolInformation(element[0])) {
-                        SymbolInformations.serializer()
-                    }
-                    else {
-                        WorkspaceSymbols.serializer()
-                    }
-                }
-                else -> throw SerializationException("Expected an array of either WorkspaceSymbol or SymbolInformation.")
+        override fun serialize(encoder: Encoder, value: WorkspaceSymbolResult) {
+            when (value) {
+                is SymbolInformations -> encoder.encodeSerializableValue(SymbolInformations.serializer(), value)
+                is WorkspaceSymbols -> encoder.encodeSerializableValue(WorkspaceSymbols.serializer(), value)
+            }
+        }
+
+        override fun deserialize(decoder: Decoder): WorkspaceSymbolResult {
+            val elements = decoder.decodeSerializableValue(DecodeOnlyList(WorkspaceSymbolOrInformation.Reader))
+            return when (elements.firstOrNull()?.hasDeprecated) {
+                true -> SymbolInformations(elements.map { it.symbolInformation() })
+                else -> WorkspaceSymbols(elements.map { it.workspaceSymbol() })
             }
         }
     }
 }
 
+/**
+ * One element of a [WorkspaceSymbolResult]: the members of [WorkspaceSymbol] and [SymbolInformation]. `location` is
+ * read as the [WorkspaceSymbol.SymbolLocation] of a workspace symbol; a symbol information takes only its full form.
+ */
+private class WorkspaceSymbolOrInformation(
+    val name: String?,
+    val kind: SymbolKind?,
+    val tags: List<SymbolTag>?,
+    /** The object has a `deprecated` member, also `null`. */
+    val hasDeprecated: Boolean,
+    val deprecated: Boolean?,
+    val location: WorkspaceSymbol.SymbolLocation?,
+    val containerName: String?,
+    val data: JsonElement?,
+) {
+    fun workspaceSymbol(): WorkspaceSymbol {
+        if (name == null || kind == null || location == null) {
+            throw missingFields(WorkspaceSymbol.serializer().descriptor, "name" to name, "kind" to kind, "location" to location)
+        }
+        return WorkspaceSymbol(name = name, kind = kind, tags = tags, containerName = containerName, location = location, data = data)
+    }
+
+    fun symbolInformation(): SymbolInformation {
+        if (name == null || kind == null || location == null) {
+            throw missingFields(SymbolInformation.serializer().descriptor, "name" to name, "kind" to kind, "location" to location)
+        }
+        val full = location as? WorkspaceSymbol.SymbolLocation.Full
+                   ?: throw missingFields(Location.serializer().descriptor, "range" to null)
+        return SymbolInformation(name = name, kind = kind, tags = tags, deprecated = deprecated, location = full.value,
+                                 containerName = containerName)
+    }
+
+    /** Every member optional and nullable: a member of one variant is absent from the other, and `null` is not skipped. */
+    object Reader : DeserializationStrategy<WorkspaceSymbolOrInformation> {
+        private const val NAME = 0
+        private const val KIND = 1
+        private const val TAGS = 2
+        private const val DEPRECATED = 3
+        private const val LOCATION = 4
+        private const val CONTAINER_NAME = 5
+        private const val DATA = 6
+
+        private val tagsSerializer = SymbolTagListSerializer().nullable
+
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("com.jetbrains.lsp.protocol.WorkspaceSymbolOrInformation") {
+            annotations = ignoreUnknownKeys
+            element("name", String.serializer().nullable.descriptor, isOptional = true)
+            element("kind", SymbolKind.serializer().nullable.descriptor, isOptional = true)
+            element("tags", tagsSerializer.descriptor, isOptional = true)
+            element("deprecated", Boolean.serializer().nullable.descriptor, isOptional = true)
+            element("location", WorkspaceSymbol.SymbolLocation.serializer().nullable.descriptor, isOptional = true)
+            element("containerName", String.serializer().nullable.descriptor, isOptional = true)
+            element("data", JsonElement.serializer().nullable.descriptor, isOptional = true)
+        }
+
+        override fun deserialize(decoder: Decoder): WorkspaceSymbolOrInformation {
+            var name: String? = null
+            var kind: SymbolKind? = null
+            var tags: List<SymbolTag>? = null
+            var hasDeprecated = false
+            var deprecated: Boolean? = null
+            var location: WorkspaceSymbol.SymbolLocation? = null
+            var containerName: String? = null
+            var data: JsonElement? = null
+            decoder.decodeStructure(descriptor) {
+                while (true) {
+                    when (val index = decodeElementIndex(descriptor)) {
+                        NAME -> name = decodeNullableSerializableElement(descriptor, index, String.serializer())
+                        KIND -> kind = decodeNullableSerializableElement(descriptor, index, SymbolKind.serializer())
+                        TAGS -> tags = decodeSerializableElement(descriptor, index, tagsSerializer)
+                        DEPRECATED -> {
+                            hasDeprecated = true
+                            deprecated = decodeNullableSerializableElement(descriptor, index, Boolean.serializer())
+                        }
+                        LOCATION -> location = decodeNullableSerializableElement(descriptor, index, WorkspaceSymbol.SymbolLocation.serializer())
+                        CONTAINER_NAME -> containerName = decodeNullableSerializableElement(descriptor, index, String.serializer())
+                        DATA -> data = decodeNullableSerializableElement(descriptor, index, JsonElement.serializer())
+                        CompositeDecoder.DECODE_DONE -> break
+                        else -> throw SerializationException("Unexpected index $index")
+                    }
+                }
+            }
+            return WorkspaceSymbolOrInformation(name, kind, tags, hasDeprecated, deprecated, location, containerName, data)
+        }
+    }
+}
+
+/**
+ * Parameters for the `workspace/textDocumentContent` request.
+ *
+ * @since 3.18.0
+ */
+@Serializable
+data class TextDocumentContentParams(
+    /**
+     * The uri of the text document.
+     */
+    val uri: DocumentUri,
+)
+
+/**
+ * Result of the `workspace/textDocumentContent` request.
+ *
+ * @since 3.18.0
+ */
+@Serializable
+data class TextDocumentContentResult(
+    /**
+     * The text content of the text document. Please note, that the content of
+     * any subsequent open notifications for the text document might differ
+     * from the returned content due to whitespace and line ending
+     * normalizations done on the client.
+     */
+    val text: String,
+)
+
+/**
+ * Parameters for the `workspace/textDocumentContent/refresh` request.
+ *
+ * @since 3.18.0
+ */
+@Serializable
+data class TextDocumentContentRefreshParams(
+    /**
+     * The uri of the text document to refresh.
+     */
+    val uri: DocumentUri,
+)
+
+/**
+ * Text document content provider options.
+ *
+ * @since 3.18.0
+ */
+@Serializable
+data class TextDocumentContentOptions(
+    /**
+     * The schemes for which the server provides content.
+     */
+    val schemes: List<String>,
+)
+
 object Workspace {
-    val WorkspaceFolders: RequestType<Unit, List<WorkspaceFolder>, Unit> =
-        RequestType("workspace/folders", Unit.serializer(), ListSerializer(WorkspaceFolder.serializer()), Unit.serializer())
+    val WorkspaceFolders: RequestType<Nothing?, List<WorkspaceFolder>, Unit> =
+        RequestType("workspace/workspaceFolders", NoValueSerializer, ListSerializer(WorkspaceFolder.serializer()), Unit.serializer())
     val DidChangeWorkspaceFolders: NotificationType<DidChangeWorkspaceFoldersParams> =
         NotificationType("workspace/didChangeWorkspaceFolders", DidChangeWorkspaceFoldersParams.serializer())
     val DidChangeConfiguration: NotificationType<DidChangeConfigurationParams> =
@@ -300,19 +494,56 @@ object Workspace {
     val WillRenameFiles: RequestType<RenameFilesParams, WorkspaceEdit?, Unit> =
         RequestType("workspace/willRenameFiles", RenameFilesParams.serializer(), WorkspaceEdit.serializer().nullable, Unit.serializer())
 
-    val RefreshCodeLenses: RequestType<Unit, Unit, Unit> =
-        RequestType("workspace/codeLens/refresh", Unit.serializer(), Unit.serializer(), Unit.serializer())
+    val DidRenameFiles: NotificationType<RenameFilesParams> =
+        NotificationType("workspace/didRenameFiles", RenameFilesParams.serializer())
 
-    val RefreshInlayHints: RequestType<Unit, Unit, Unit> =
-        RequestType("workspace/inlayHint/refresh", Unit.serializer(), Unit.serializer(), Unit.serializer())
+    val WillCreateFiles: RequestType<CreateFilesParams, WorkspaceEdit?, Unit> =
+        RequestType("workspace/willCreateFiles", CreateFilesParams.serializer(), WorkspaceEdit.serializer().nullable, Unit.serializer())
 
-    val RefreshSemanticTokens: RequestType<Unit, Unit, Unit> =
-        RequestType("workspace/semanticTokens/refresh", Unit.serializer(), Unit.serializer(), Unit.serializer())
+    val DidCreateFiles: NotificationType<CreateFilesParams> =
+        NotificationType("workspace/didCreateFiles", CreateFilesParams.serializer())
+
+    val WillDeleteFiles: RequestType<DeleteFilesParams, WorkspaceEdit?, Unit> =
+        RequestType("workspace/willDeleteFiles", DeleteFilesParams.serializer(), WorkspaceEdit.serializer().nullable, Unit.serializer())
+
+    val DidDeleteFiles: NotificationType<DeleteFilesParams> =
+        NotificationType("workspace/didDeleteFiles", DeleteFilesParams.serializer())
+
+    val RefreshCodeLenses: RequestType<Nothing?, Nothing?, Nothing?> =
+        RequestType("workspace/codeLens/refresh", NoValueSerializer, NoValueSerializer, NoValueSerializer)
+
+    val RefreshInlayHints: RequestType<Nothing?, Nothing?, Nothing?> =
+        RequestType("workspace/inlayHint/refresh", NoValueSerializer, NoValueSerializer, NoValueSerializer)
+
+    val RefreshSemanticTokens: RequestType<Nothing?, Nothing?, Nothing?> =
+        RequestType("workspace/semanticTokens/refresh", NoValueSerializer, NoValueSerializer, NoValueSerializer)
+
+    val RefreshFoldingRanges: RequestType<Nothing?, Nothing?, Nothing?> =
+        RequestType("workspace/foldingRange/refresh", NoValueSerializer, NoValueSerializer, NoValueSerializer)
 
     val DidChangeWatchedFiles: NotificationType<DidChangeWatchedFilesParams> =
         NotificationType("workspace/didChangeWatchedFiles", DidChangeWatchedFilesParams.serializer())
     // val ExecuteCommand: RequestType<ExecuteCommandParams, ExecuteCommandResponse?, ExecuteCommandError> =
     //     RequestType("workspace/executeCommand", ExecuteCommandParams.serializer(), ExecuteCommandResponse.serializer().nullable, ExecuteCommandError.serializer())
+
+    /**
+     * The `workspace/textDocumentContent` request is sent from the client to the server
+     * to request the content of a text document the server provides, for a URI scheme
+     * declared in [TextDocumentContentOptions.schemes].
+     *
+     * @since 3.18.0
+     */
+    val TextDocumentContent: RequestType<TextDocumentContentParams, TextDocumentContentResult, Unit> =
+        RequestType("workspace/textDocumentContent", TextDocumentContentParams.serializer(), TextDocumentContentResult.serializer(), Unit.serializer())
+
+    /**
+     * The `workspace/textDocumentContent/refresh` request is sent from the server to the client
+     * to refresh the content of a specific text document.
+     *
+     * @since 3.18.0
+     */
+    val RefreshTextDocumentContent: RequestType<TextDocumentContentRefreshParams, Nothing?, Nothing?> =
+        RequestType("workspace/textDocumentContent/refresh", TextDocumentContentRefreshParams.serializer(), NoValueSerializer, NoValueSerializer)
 
     val Symbol: RequestType<WorkspaceSymbolParams, WorkspaceSymbolResult?, Unit> =
         RequestType("workspace/symbol", WorkspaceSymbolParams.serializer(), WorkspaceSymbolResult.serializer().nullable, Unit.serializer())

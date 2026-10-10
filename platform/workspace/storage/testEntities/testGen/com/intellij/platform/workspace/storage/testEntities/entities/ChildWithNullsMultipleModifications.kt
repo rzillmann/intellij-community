@@ -6,10 +6,11 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.annotations.Parent
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.ChildWithNullsMultipleImpl
 
 @GeneratedCodeApiVersion(3)
 interface ChildWithNullsMultipleBuilder : WorkspaceEntityBuilder<ChildWithNullsMultiple> {
@@ -18,7 +19,8 @@ interface ChildWithNullsMultipleBuilder : WorkspaceEntityBuilder<ChildWithNullsM
 }
 
 internal object ChildWithNullsMultipleType : EntityType<ChildWithNullsMultiple, ChildWithNullsMultipleBuilder>() {
-  override val entityClass: Class<ChildWithNullsMultiple> get() = ChildWithNullsMultiple::class.java
+  override val entityImplClass: Class<*> get() = ChildWithNullsMultipleImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = ChildWithNullsMultipleImpl.Builder::class.java
   operator fun invoke(
     childData: String,
     entitySource: EntitySource,
@@ -40,7 +42,6 @@ fun MutableEntityStorage.modifyChildWithNullsMultiple(
 @Parent
 var ChildWithNullsMultipleBuilder.parent: ParentWithNullsMultipleBuilder?
   by WorkspaceEntity.extensionBuilder(ParentWithNullsMultiple::class.java)
-
 
 @JvmOverloads
 @JvmName("createChildWithNullsMultiple")

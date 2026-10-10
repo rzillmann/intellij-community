@@ -19,6 +19,8 @@ import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.util.SlowOperations
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.annotations.ApiStatus
 import java.awt.event.MouseEvent
 import kotlin.math.abs
@@ -54,6 +56,11 @@ sealed interface EditorTextDecorationApplier {
    * Returns the currently hovered hyperlink, if any.
    */
   fun getHoveredHyperlink(): HyperlinkDecoration?
+
+  /**
+   * The document offset under the mouse pointer, or `null` when the pointer is not over text.
+   */
+  val mouseHoveredTextOffset: StateFlow<Int?>
 }
 
 /**
@@ -62,8 +69,41 @@ sealed interface EditorTextDecorationApplier {
  * A parent disposable ensures that the applier unsubscribes from the editor listeners.
  */
 @ApiStatus.Experimental
-fun createEditorTextDecorationApplier(editor: EditorEx, parentDisposable: Disposable): EditorTextDecorationApplier =
-  EditorTextDecorationApplierImpl(editor, parentDisposable)
+fun createEditorTextDecorationApplier(
+  editor: EditorEx,
+  parentDisposable: Disposable,
+  builder: (EditorTextDecorationApplierBuilder.() -> Unit)? = null,
+): EditorTextDecorationApplier = EditorTextDecorationApplierBuilderImpl(editor, parentDisposable).run {
+  builder?.invoke(this)
+  build()
+}
+
+/**
+ * A builder to set optional attributes of an [EditorTextDecorationApplier] being created.
+ *
+ * An instance of a builder is passed to the function passed to [createEditorTextDecorationApplier] as the last parameter.
+ */
+@ApiStatus.Experimental
+sealed interface EditorTextDecorationApplierBuilder {
+  /**
+   * If `true`, a hyperlink click only consumes the mouse
+   * event when the modifier key (Cmd on macOS, Ctrl elsewhere) is pressed.
+   * Plain click on a visible link won't consume the mouse event and it will reach other listeners.
+   * Defaults to `false` - consume the mouse event if it was somehow handled (either open the link or show the hint).
+   */
+  var consumeOnlyOnCtrlClick: Boolean
+}
+
+private class EditorTextDecorationApplierBuilderImpl(
+  private val editor: EditorEx,
+  private val parentDisposable: Disposable,
+) : EditorTextDecorationApplierBuilder {
+  override var consumeOnlyOnCtrlClick: Boolean = false
+
+  fun build(): EditorTextDecorationApplier {
+    return EditorTextDecorationApplierImpl(editor, parentDisposable, consumeOnlyOnCtrlClick)
+  }
+}
 
 /** The base interface for editor decorations. */
 @ApiStatus.Experimental
@@ -315,11 +355,16 @@ private data class InlayDecorationImpl(
   val inlayProvider: InlayProvider,
 ) : InlayDecoration
 
-private class EditorTextDecorationApplierImpl(private val editor: EditorEx, parentDisposable: Disposable) : EditorTextDecorationApplier {
+private class EditorTextDecorationApplierImpl(
+  private val editor: EditorEx,
+  parentDisposable: Disposable,
+  private val consumeOnlyOnCtrlClick: Boolean,
+) : EditorTextDecorationApplier {
   private val highlightersById = hashMapOf<EditorTextDecorationId, RangeHighlighterEx>()
   private val inlaysById = hashMapOf<EditorTextDecorationId, com.intellij.openapi.editor.Inlay<*>>()
-  private val hyperlinkInteraction = EditorHyperlinkInteraction(editor, MyEffectSupplier())
+  private val hyperlinkInteraction = EditorHyperlinkInteraction(editor, MyEffectSupplier(), parentDisposable)
   private var hoveredHyperlink: HyperlinkDecoration? = null
+  private var lastMouseMovedEvent: EditorMouseEvent? = null
 
   init {
     editor.addEditorMouseListener(MyMouseListener(), parentDisposable)
@@ -343,15 +388,40 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
       }
     }
     addInlays(inlays)
+    refreshHoveredHyperlink()
   }
 
   override fun removeDecorations(decorationIds: Collection<EditorTextDecorationId>) {
     for (id in decorationIds) {
       removeDecoration(id)
     }
+    if (hoveredHyperlink != null) {
+      refreshHoveredHyperlink()
+    }
   }
 
   override fun getHoveredHyperlink(): HyperlinkDecoration? = hoveredHyperlink
+
+  override val mouseHoveredTextOffset: StateFlow<Int?>
+    field = MutableStateFlow<Int?>(null)
+
+  /** Re-evaluates the hovered hyperlink after a decoration change, as if the pointer moved in place. */
+  private fun refreshHoveredHyperlink() {
+    val event = lastMouseMovedEvent ?: return
+    updateHoveredHyperlink(event)
+  }
+
+  private fun updateHoveredHyperlink(e: EditorMouseEvent) {
+    val highlightedLink = findDecoration(e)
+    if (highlightedLink?.link?.action == null) {
+      hyperlinkInteraction.linkHovered(null, e)
+      hoveredHyperlink = null
+    }
+    else {
+      hyperlinkInteraction.linkHovered(highlightedLink.highlighter, e)
+      hoveredHyperlink = highlightedLink.link
+    }
+  }
 
   private fun addHyperlinkOrHighlighting(decoration: HyperlinkOrHighlightingImpl) {
     editor.markupModel.addRangeHighlighterAndChangeAttributes(
@@ -398,8 +468,8 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
   }
 
   private fun findDecoration(event: EditorMouseEvent): HighlightedTextDecoration? {
-    if (event.area != EditorMouseEventArea.EDITING_AREA || !event.isOverText) return null
-    return findDecoration(event.offset)
+    val offset = event.hoveredOffsetOrNull() ?: return null
+    return findDecoration(offset)
   }
 
   private fun findDecoration(offset: Int): HighlightedTextDecoration? {
@@ -415,7 +485,7 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
         offset in highlighter.startOffset until highlighter.endOffset // process...() treats the end as inclusive, that's why
       ) {
         result = HighlightedTextDecoration(hyperlink, highlighter)
-        false
+        hyperlink.isInvisibleLink // prefer visible link
       }
       else {
         true
@@ -424,16 +494,27 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
     return result
   }
 
+  private fun consumeIfCtrlClickGuaranteesFollow(event: EditorMouseEvent) {
+    if (consumeOnlyOnCtrlClick && event.isCtrlPressed && hoveredHyperlink != null) {
+      event.consume()
+    }
+  }
+
   private inner class MyMouseListener : EditorMouseListener {
     private var mousePressedEvent: EditorMouseEvent? = null
 
     override fun mousePressed(event: EditorMouseEvent) {
       mousePressedEvent = event
+      consumeIfCtrlClickGuaranteesFollow(event)
     }
 
     override fun mouseReleased(event: EditorMouseEvent) {
       val mousePressedEvent = this.mousePressedEvent?.mouseEvent
       this.mousePressedEvent = null
+      // Covers the case where mouseReleased ends up too far from the press to be treated as a
+      // click below (e.g., a drag started on the link): followLink is never called then.
+      consumeIfCtrlClickGuaranteesFollow(event)
+
       val mouseReleasedEvent = event.mouseEvent
       val sensitivity = EditorImpl.dragSensitivity()
       if (
@@ -447,7 +528,11 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
         val hyperlink = findDecoration(event)
         val action = hyperlink?.link?.action
         if (action != null) {
-          hyperlinkInteraction.followLink(hyperlink.highlighter, event) { 
+          hyperlinkInteraction.followLink(
+            hyperlink.highlighter,
+            event,
+            consumeOnlyOnCtrlClick,
+          ) {
             runCatching {
               SlowOperations.startSection(SlowOperations.ACTION_PERFORM).use {
                 action(event)
@@ -456,12 +541,13 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
               LOG.error("The hyperlink handler threw an exception, hyperlink = $hyperlink", e)
             }
           }
-          event.consume()
         }
       }
     }
 
     override fun mouseExited(event: EditorMouseEvent) {
+      lastMouseMovedEvent = null
+      mouseHoveredTextOffset.value = null
       hyperlinkInteraction.linkHovered(null, event)
       hoveredHyperlink = null
     }
@@ -469,16 +555,13 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
 
   private inner class MyMouseMotionListener : EditorMouseMotionListener {
     override fun mouseMoved(e: EditorMouseEvent) {
-      val highlightedLink = findDecoration(e)
-      if (highlightedLink?.link?.action == null) {
-        editor.setCustomCursor(EditorTextDecorationApplierImpl::class.java, null)
-        hyperlinkInteraction.linkHovered(null, e)
-        hoveredHyperlink = null
-      }
-      else {
-        hyperlinkInteraction.linkHovered(highlightedLink.highlighter, e)
-        hoveredHyperlink = highlightedLink.link
-      }
+      lastMouseMovedEvent = e
+      mouseHoveredTextOffset.value = e.hoveredOffsetOrNull()
+      updateHoveredHyperlink(e)
+    }
+
+    override fun mouseDragged(e: EditorMouseEvent) {
+      consumeIfCtrlClickGuaranteesFollow(e)
     }
   }
 
@@ -498,6 +581,10 @@ private class EditorTextDecorationApplierImpl(private val editor: EditorEx, pare
 }
 
 private data class HighlightedTextDecoration(val link: HyperlinkOrHighlightingImpl, val highlighter: RangeHighlighterEx)
+
+/** Returns the document offset under the pointer, or `null` when the pointer is not over text. */
+private fun EditorMouseEvent.hoveredOffsetOrNull(): Int? =
+  if (area == EditorMouseEventArea.EDITING_AREA && isOverText) offset else null
 
 private fun RangeHighlighterEx.getHyperlink(): HyperlinkOrHighlightingImpl = checkNotNull(getHyperlinkOrNull()) {
   "Highlighter provided to EditorHyperlinkEffectSupport doesn't have a hyperlink, highlighter = $this"

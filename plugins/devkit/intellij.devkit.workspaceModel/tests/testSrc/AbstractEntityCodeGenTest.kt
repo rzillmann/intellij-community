@@ -5,9 +5,9 @@ import com.intellij.devkit.workspaceModel.codegen.writer.CodeWriter
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.java.workspace.entities.JavaSourceRootPropertiesEntity
 import com.intellij.java.workspace.entities.javaSourceRoots
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.application.ex.PathManagerEx
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.writeAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.modules
 import com.intellij.openapi.projectRoots.ProjectJdkTable
@@ -24,6 +24,7 @@ import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.pom.PomManager
 import com.intellij.testFramework.IdeaTestUtil
 import com.intellij.testFramework.IndexingTestUtil
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.junit5.fixture.disposableFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
@@ -43,7 +44,8 @@ import java.nio.file.Path
 
 abstract class AbstractEntityCodeGenTest {
   private val tempPath = tempPathFixture(prefix = this.javaClass.simpleName)
-  private val project = projectFixture(pathFixture = tempPath, openProjectTask = OpenProjectTask { createModule = false }, openAfterCreation = true)
+  private val project =
+    projectFixture(pathFixture = tempPath, openProjectTask = OpenProjectTask { createModule = false }, openAfterCreation = true)
   private val testName = testNameFixture()
   private val disposable = disposableFixture()
 
@@ -60,24 +62,33 @@ abstract class AbstractEntityCodeGenTest {
   fun setUp(): Unit = runBlocking {
     enableKotlinOfficialCodeStyle(project.get())
     val jdk = IdeaTestUtil.getMockJdk21()
-    writeAction {
+    edtWriteAction {
       ProjectJdkTable.getInstance().addJdk(jdk, disposable.get())
     }
     val projectRoot = VfsUtil.findFile(tempPath.get(), true)!!
 
     val testPath = VfsUtil.findFile(testDataDirectory.resolve("before"), true)!!
-    writeAction {
+    edtWriteAction {
       VfsUtil.copyDirectory(this, testPath, actualSrcRoot, null)
     }
 
     val wsm = project.get().workspaceModel
     wsm.update("Setup project roots") {
-      val module = ModuleEntity("${this@AbstractEntityCodeGenTest.javaClass.simpleName}_${testName}_module", listOf(ModuleSourceDependency), NonPersistentEntitySource)
-      val contentRoot = ContentRootEntity(projectRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()), emptyList(), NonPersistentEntitySource)
+      val module = ModuleEntity("${this@AbstractEntityCodeGenTest.javaClass.simpleName}_${testName}_module",
+                                listOf(ModuleSourceDependency),
+                                NonPersistentEntitySource)
+      val contentRoot =
+        ContentRootEntity(projectRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()), emptyList(), NonPersistentEntitySource)
       module.contentRoots += contentRoot
-      contentRoot.sourceRoots += SourceRootEntity(actualSrcRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()), JAVA_SOURCE_ROOT_ENTITY_TYPE_ID, NonPersistentEntitySource)
-      val genSourceRoot = SourceRootEntity(actualGenRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()), JAVA_SOURCE_ROOT_ENTITY_TYPE_ID, NonPersistentEntitySource)
-      genSourceRoot.javaSourceRoots += JavaSourceRootPropertiesEntity(generated = true, packagePrefix = "", entitySource = NonPersistentEntitySource)
+      contentRoot.sourceRoots += SourceRootEntity(actualSrcRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()),
+                                                  JAVA_SOURCE_ROOT_ENTITY_TYPE_ID,
+                                                  NonPersistentEntitySource)
+      val genSourceRoot = SourceRootEntity(actualGenRoot.toVirtualFileUrl(wsm.getVirtualFileUrlManager()),
+                                           JAVA_SOURCE_ROOT_ENTITY_TYPE_ID,
+                                           NonPersistentEntitySource)
+      genSourceRoot.javaSourceRoots += JavaSourceRootPropertiesEntity(generated = true,
+                                                                      packagePrefix = "",
+                                                                      entitySource = NonPersistentEntitySource)
       contentRoot.sourceRoots += genSourceRoot
 
       it.addEntity(module)
@@ -88,7 +99,7 @@ abstract class AbstractEntityCodeGenTest {
     LibrariesRequiredForWorkspace.workspaceStorage.add(model)
     LibrariesRequiredForWorkspace.workspaceJpsEntities.add(model)
 
-    writeAction {
+    edtWriteAction {
       model.sdk = jdk
       model.commit()
     }
@@ -205,7 +216,7 @@ abstract class AbstractEntityCodeGenTest {
 
   @Test
   fun testBothLinksAreParents() {
-    doTestAndCheckErrorMessage("Both fields MainEntity#secondaryEntity and SecondaryEntity#mainEntity are marked as parent. Probably both properties are annotated with @Parent, while only one should be.")
+    doTestAndCheckErrorMessage("Failed to generate code for secondaryEntity (MainEntity): Both fields MainEntity#secondaryEntity and SecondaryEntity#mainEntity are marked as parent. Probably both properties are annotated with @Parent, while only one should be.")
   }
 
   @Test
@@ -248,6 +259,31 @@ abstract class AbstractEntityCodeGenTest {
     doTest()
   }
 
+  @Test
+  fun testChildIdUsesParentId() {
+    doTest()
+  }
+
+  @Test
+  fun testKeyField() {
+    doTest()
+  }
+
+  @Test
+  fun testComputableReference() {
+    doTest()
+  }
+
+  @Test
+  fun testSuperInterfaces() {
+    doTest()
+  }
+
+  @Test
+  fun testCustomToString() {
+    doTest()
+  }
+
   private fun doTestAndCheckErrorMessage(expectedMessage: String) {
     val exception = Assertions.assertThrows(IllegalStateException::class.java) {
       doTest()
@@ -271,6 +307,8 @@ abstract class AbstractEntityCodeGenTest {
     }
 
     FileDocumentManager.getInstance().saveAllDocuments()
+    //Flush pending VFS tasks before comparing files using Path API:
+    PlatformTestUtil.flushAllPendingVFSUpdates()
 
     Path.of(actualGenRoot.path).assertMatches(directoryContentOf(testDataDirectory.resolve("after/gen")))
   }

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.statistics
 
 import com.intellij.notification.impl.NotificationIdsHolder
@@ -79,31 +79,15 @@ internal class PackageRequirementsIdsHolder : NotificationIdsHolder {
   }
 }
 
-internal class BlackFormatterIntegrationIdsHolder : NotificationIdsHolder {
-  override fun getNotificationIds(): List<String> = listOf(
-    BLACK_FORMATTER_SUPPORT,
-    BLACK_FORMATTER_TIMEOUT,
-    BLACK_FORMATTER_SDK_NOT_CONFIGURED,
-    BLACK_FORMATTER_FAILED,
-    BLACK_FORMATTER_EXCEPTION,
-  )
-
-  companion object {
-    const val BLACK_FORMATTER_SUPPORT = "black.formatter.support"
-    const val BLACK_FORMATTER_TIMEOUT = "black.formatter.timeout"
-    const val BLACK_FORMATTER_SDK_NOT_CONFIGURED = "black.formatter.sdk.not.configured"
-    const val BLACK_FORMATTER_FAILED = "black.formatter.failed"
-    const val BLACK_FORMATTER_EXCEPTION = "black.formatter.exception"
-  }
-}
-
 internal class PythonSDKUpdaterIdsHolder : NotificationIdsHolder {
   override fun getNotificationIds(): List<String> = listOf(
+    REFRESH_SKELETONS_FAILED,
     REFRESH_SKELETONS_FOR_REMOTE_INTERPRETER_FAILED,
     REMOTE_INTERPRETER_SUPPORT_IS_NOT_AVAILABLE,
   )
 
   companion object {
+    const val REFRESH_SKELETONS_FAILED = "refresh.skeletons.failed"
     const val REFRESH_SKELETONS_FOR_REMOTE_INTERPRETER_FAILED = "refresh.skeletons.for.remote.interpreter.failed"
     const val REMOTE_INTERPRETER_SUPPORT_IS_NOT_AVAILABLE = "remote.interpreter.support.is.not.available"
   }

@@ -9,13 +9,13 @@
     <orderEntry type="sourceFolder" forTests="false" />
     <orderEntry type="module-library" exported="">
       <library name="opencsv" type="repository">
-        <properties maven-id="com.opencsv:opencsv:5.10">
+        <properties maven-id="com.opencsv:opencsv:5.12.0">
           <verification>
-            <artifact url="file://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.10/opencsv-5.10.jar">
-              <sha256sum>e7927eb9a6d4f8a348a520907dbb08da6283a4448abb9bd9ef2f950d7bb950b0</sha256sum>
+            <artifact url="file://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.12.0/opencsv-5.12.0.jar">
+              <sha256sum>f1c55d80a92c8ecfe3f15fb71785d5b156f3674cb5b9ad55dcfd378ffeed2960</sha256sum>
             </artifact>
-            <artifact url="file://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.10.0/commons-beanutils-1.10.0.jar">
-              <sha256sum>b6e8dbf5d4a7fd66edbc7106886909c097dc7e0768ca78cc1055955d6ff877a1</sha256sum>
+            <artifact url="file://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.11.0/commons-beanutils-1.11.0.jar">
+              <sha256sum>9e44ba68ec9a3f21286fa2a8bbb003b735c0f69101bb43144b79f4f8aaa74709</sha256sum>
             </artifact>
           </verification>
           <exclude>
@@ -27,13 +27,13 @@
           </exclude>
         </properties>
         <CLASSES>
-          <root url="jar://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.10/opencsv-5.10.jar!/" />
-          <root url="jar://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.10.0/commons-beanutils-1.10.0.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.12.0/opencsv-5.12.0.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.11.0/commons-beanutils-1.11.0.jar!/" />
         </CLASSES>
         <JAVADOC />
         <SOURCES>
-          <root url="jar://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.10/opencsv-5.10-sources.jar!/" />
-          <root url="jar://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.10.0/commons-beanutils-1.10.0-sources.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/com/opencsv/opencsv/5.12.0/opencsv-5.12.0-sources.jar!/" />
+          <root url="jar://$MAVEN_REPOSITORY$/commons-beanutils/commons-beanutils/1.11.0/commons-beanutils-1.11.0-sources.jar!/" />
         </SOURCES>
       </library>
     </orderEntry>

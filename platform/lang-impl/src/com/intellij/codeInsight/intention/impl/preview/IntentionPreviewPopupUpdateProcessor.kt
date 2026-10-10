@@ -17,6 +17,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.elf.Elf
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.SoftWrapChangeListener
 import com.intellij.openapi.editor.impl.EditorImpl
@@ -115,6 +116,8 @@ class IntentionPreviewPopupUpdateProcessor internal constructor(
 
     component.startLoading()
 
+    component.background = null
+
     val modality = ModalityState.defaultModalityState().asContextElement()
     job = project.service<IntentionPreviewPopupUpdateProcessorCoroutineScopeHolder>().coroutineScope.launch {
       oldJob?.join()
@@ -166,6 +169,9 @@ class IntentionPreviewPopupUpdateProcessor internal constructor(
 
   private fun renderPreview(result: IntentionPreviewInfo): JComponent {
     return when (result) {
+      is IntentionPreviewInfo.ModernDiff -> {
+        renderModernDiffPreview(result)
+      }
       is IntentionPreviewDiffResult -> {
         val location = popup.locationOnScreen
         val screen = ScreenUtil.getScreenRectangle(location)
@@ -217,6 +223,14 @@ class IntentionPreviewPopupUpdateProcessor internal constructor(
     }
   }
 
+  private fun renderModernDiffPreview(modernDiff: IntentionPreviewInfo.ModernDiff): JComponent {
+    val diffs = modernDiff.diffs
+    if (diffs.isEmpty()) {
+      return IntentionPreviewComponent.createNoPreviewPanel()
+    }
+    return ModernDiffPreviewPanel(project, modernDiff, popup)
+  }
+
   fun setup(popup: IntentionPreviewComponentHolder, parentIndex: Int) {
     index = parentIndex
     originalPopup = popup
@@ -240,7 +254,7 @@ class IntentionPreviewPopupUpdateProcessor internal constructor(
     if (editorsToRelease.isNotEmpty()) {
       val editorFactory = EditorFactory.getInstance()
       for (editor in editorsToRelease) {
-        editorFactory.releaseEditor(editor)
+        Elf.getElf().runReadAction { editorFactory.releaseEditor(editor) }
       }
       editorsToRelease.clear()
     }

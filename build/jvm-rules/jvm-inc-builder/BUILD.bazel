@@ -1,13 +1,12 @@
-load("//:jvm-args.bzl", "get_jvm_flags")
 load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
 load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
 load("@rules_jvm//:jvm.bzl", "jvm_import")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
+load("//:jvm-args.bzl", "get_jvm_flags")
 
 pkg_files(
     name = "files_to_zip",
-    prefix = "jvm-inc-builder",
     srcs = glob(
         ["**"],
         exclude = [
@@ -15,6 +14,7 @@ pkg_files(
             "*.iml",
         ],
     ),
+    prefix = "jvm-inc-builder",
     strip_prefix = strip_prefix.from_pkg(),
     visibility = ["//visibility:public"],
 )
@@ -56,11 +56,9 @@ kt_jvm_library(
         "//:annotations_import",
         "//:asm-all_import",
         "//:caffeine_import",
-        "//:forms_import",  # forms compilation support
         "//:h2-mvstore_import",
         "//:hash4j_import",
         "//:intellij-deps-fastutil_import",
-        "//:jaxen_import",  # forms compilation support
         "//:jps-javac-extension_import",
         "//:jvm-abi-gen-embeddable_import",
         "//:kotlin-compose-compiler-plugin-embeddable_import",

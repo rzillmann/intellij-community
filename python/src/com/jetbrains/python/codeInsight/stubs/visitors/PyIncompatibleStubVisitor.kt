@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.stubs.visitors
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -15,15 +15,16 @@ internal class PyIncompatibleStubVisitor(
   holder: ProblemsHolder,
   val session: LocalInspectionToolSession,
 ) : PyStubVisitor(holder, session) {
+
   override fun checkImports(file: PyFile, importedPackages: Set<String>, packageManager: PythonPackageManager) {
     val checker = PyStubsIncompatibilityChecker.getInstance(project = packageManager.project)
-    val cached = checker.getCached(packageManager.sdk)
+    val cached = checker.getCached(packageManager.interpreter)
     val stubs = cached.filter { it.stubRequirement.presentableText !in ignoredStubPackages && it.packageName.name in importedPackages }
     for (stub in stubs) {
       val message = PyPsiBundle.message("INSP.stub.packages.compatibility.incompatible.packages.message", stub.stubRequirement.name)
       registerProblem(file,
                       message,
-                      InstallStubQuickFix(stub.stubRequirement, packageManager.sdk),
+                      InstallStubQuickFix(stub.stubRequirement, packageManager),
                       IgnoreStubCompatibilityQuickFix(stub.stubRequirement, ignoredStubPackages))
     }
   }

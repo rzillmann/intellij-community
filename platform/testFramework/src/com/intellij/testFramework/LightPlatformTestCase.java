@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.testFramework;
 
 import com.intellij.application.options.CodeStyle;
@@ -61,7 +61,7 @@ import com.intellij.psi.PsiManager;
 import com.intellij.psi.codeStyle.CodeStyleSettings;
 import com.intellij.psi.codeStyle.CommonCodeStyleSettings;
 import com.intellij.psi.codeStyle.CustomCodeStyleSettings;
-import com.intellij.psi.impl.PsiDocumentManagerImpl;
+import com.intellij.psi.impl.PsiDocumentManagerEx;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageManagerImpl;
 import com.intellij.testFramework.common.TestApplicationKt;
 import com.intellij.util.IncorrectOperationException;
@@ -95,8 +95,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static com.intellij.testFramework.common.WorkspaceModelLeakUtilsKt.testWorkspaceModelLeak;
+
 /**
  * @deprecated Do not use in a new code. Use Junit 5.
+ *
+ * @see com.intellij.testFramework.junit5.TestApplication
+ * @see com.intellij.testFramework.junit5.showcase.JUnit5PsiFileFixtureTest
  */
 @Deprecated
 public abstract class LightPlatformTestCase extends UsefulTestCase implements DataProvider {
@@ -111,7 +116,7 @@ public abstract class LightPlatformTestCase extends UsefulTestCase implements Da
   private ThreadTracker myThreadTracker;
 
   static {
-    PlatformTestUtil.registerProjectCleanup(LightPlatformTestCase::closeAndDeleteProject);
+    LeakHunter.registerProjectCleanup(LightPlatformTestCase::closeAndDeleteProject);
   }
 
   private VirtualFilePointerTracker myVirtualFilePointerTracker;
@@ -392,6 +397,7 @@ public abstract class LightPlatformTestCase extends UsefulTestCase implements Da
     // don't use method references here to make stack trace reading easier
     //noinspection Convert2MethodRef
     RunAll.runAll(
+      () -> testWorkspaceModelLeak(project),
       () -> {
         if (ApplicationManager.getApplication() != null) {
           CodeStyle.dropTemporarySettings(project);
@@ -484,7 +490,7 @@ public abstract class LightPlatformTestCase extends UsefulTestCase implements Da
   }
 
   public static void clearUncommittedDocuments(@NotNull Project project) {
-    PsiDocumentManagerImpl documentManager = (PsiDocumentManagerImpl)PsiDocumentManager.getInstance(project);
+    PsiDocumentManagerEx documentManager = (PsiDocumentManagerEx)PsiDocumentManager.getInstance(project);
     documentManager.clearUncommittedDocuments();
 
     ProjectManagerEx projectManager = ProjectManagerEx.getInstanceEx();
@@ -492,7 +498,7 @@ public abstract class LightPlatformTestCase extends UsefulTestCase implements Da
       try {
         Project defaultProject = projectManager.getDefaultProject();
         PsiDocumentManager psiDocumentManager = defaultProject.getServiceIfCreated(PsiDocumentManager.class);
-        if (psiDocumentManager instanceof PsiDocumentManagerImpl impl) {
+        if (psiDocumentManager instanceof PsiDocumentManagerEx impl) {
           impl.clearUncommittedDocuments();
         }
       }

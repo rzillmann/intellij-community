@@ -8,9 +8,12 @@ import com.intellij.psi.tree.OuterLanguageElementType;
 import org.intellij.markdown.flavours.gfm.GFMElementTypes;
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes;
 import org.intellij.plugins.markdown.lang.parser.MarkdownParserDefinition;
+import org.intellij.plugins.markdown.lang.parser.at.MarkdownAtPathElementTypes;
+import org.intellij.plugins.markdown.lang.parser.blocks.AdmonitionMarkerProvider;
 import org.intellij.plugins.markdown.lang.parser.blocks.CommentElementTypesKt;
 import org.intellij.plugins.markdown.lang.parser.blocks.DefinitionListMarkerProvider;
 import org.intellij.plugins.markdown.lang.parser.blocks.frontmatter.FrontMatterHeaderMarkerProvider;
+import org.intellij.plugins.markdown.lang.parser.testlink.TestLinkElementTypes;
 import org.jetbrains.annotations.ApiStatus;
 
 import static org.intellij.plugins.markdown.lang.MarkdownElementType.platformType;
@@ -47,6 +50,8 @@ public interface MarkdownElementTypes {
 
   IElementType STRIKETHROUGH = platformType(GFMElementTypes.STRIKETHROUGH);
 
+  IElementType HIGHLIGHT = platformType(GFMElementTypes.HIGHLIGHT);
+
   IElementType LINK_DEFINITION = platformType(org.intellij.markdown.MarkdownElementTypes.LINK_DEFINITION);
   IElementType LINK_LABEL = platformType(org.intellij.markdown.MarkdownElementTypes.LINK_LABEL);
   IElementType LINK_DESTINATION = platformType(org.intellij.markdown.MarkdownElementTypes.LINK_DESTINATION);
@@ -56,6 +61,10 @@ public interface MarkdownElementTypes {
   IElementType FULL_REFERENCE_LINK = platformType(org.intellij.markdown.MarkdownElementTypes.FULL_REFERENCE_LINK);
   IElementType SHORT_REFERENCE_LINK = platformType(org.intellij.markdown.MarkdownElementTypes.SHORT_REFERENCE_LINK);
   IElementType IMAGE = platformType(org.intellij.markdown.MarkdownElementTypes.IMAGE);
+
+  IElementType TEST_LINK = platformType(TestLinkElementTypes.LINK);
+
+  IElementType AT_PATH = platformType(MarkdownAtPathElementTypes.PATH);
 
   IElementType HTML_BLOCK = platformType(org.intellij.markdown.MarkdownElementTypes.HTML_BLOCK);
 
@@ -120,4 +129,10 @@ public interface MarkdownElementTypes {
 
   @ApiStatus.Experimental
   IElementType FRONT_MATTER_HEADER_DELIMITER = platformType(FrontMatterHeaderMarkerProvider.FRONT_MATTER_HEADER_DELIMITER);
+
+  @ApiStatus.Experimental
+  IElementType ALERT = platformType(GFMElementTypes.ALERT);
+
+  @ApiStatus.Experimental
+  IElementType ADMONITION = platformType(AdmonitionMarkerProvider.ADMONITION);
 }

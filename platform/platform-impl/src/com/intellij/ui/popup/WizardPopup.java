@@ -12,6 +12,7 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.popup.JBPopup;
 import com.intellij.openapi.ui.popup.ListPopupStep;
+import com.intellij.openapi.ui.popup.PopupShowOptions;
 import com.intellij.openapi.ui.popup.PopupShowOptionsBuilder;
 import com.intellij.openapi.ui.popup.PopupShowOptionsImpl;
 import com.intellij.openapi.ui.popup.PopupStep;
@@ -32,8 +33,8 @@ import com.intellij.ui.speedSearch.ElementFilter;
 import com.intellij.ui.speedSearch.SpeedSearch;
 import com.intellij.ui.wayland.WaylandUtilKt;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.TimerUtil;
 import com.intellij.util.ui.JdkConstants;
+import com.intellij.util.ui.TimerUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -238,27 +239,64 @@ public abstract class WizardPopup extends AbstractPopup implements ActionListene
 
       Dimension size = getContent().getPreferredSize();
       Dimension minimumSize = getMinimumSize();
+
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("START Showing a WizardPopup requested at screen(" + aScreenX + "," + aScreenY + "), " +
+                  "pref size " + size + ", min size " + minimumSize);
+      }
+
       size.width = Math.max(size.width, minimumSize.width);
       size.height = Math.max(size.height, minimumSize.height);
       Rectangle targetBounds = new Rectangle(new Point(aScreenX, aScreenY), size);
 
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("The initial target bounds are " + targetBounds);
+      }
+
       if (getParent() != null && alignByParentBounds) {
         final Rectangle parentBounds = getParent().getBounds();
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("Trying to align to parent bounds " + parentBounds);
+        }
         parentBounds.x += STEP_X_PADDING;
         parentBounds.width -= STEP_X_PADDING * 2;
-        ScreenUtil.moveToFit(targetBounds, ScreenUtil.getScreenRectangle(
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("The parent bounds corrected for padding: " + parentBounds);
+        }
+        var screenRectangle = ScreenUtil.getScreenRectangle(
           parentBounds.x + parentBounds.width / 2,
-          parentBounds.y + parentBounds.height / 2), null);
+          parentBounds.y + parentBounds.height / 2
+        );
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("The parent screen rectangle: " + screenRectangle);
+        }
+        ScreenUtil.moveToFit(targetBounds, screenRectangle, null);
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("The target bounds fit to screen: " + targetBounds);
+        }
         if (parentBounds.intersects(targetBounds)) {
           targetBounds.x = getParent().getBounds().x - targetBounds.width - STEP_X_PADDING;
+          if (LOG.isDebugEnabled()) {
+            LOG.debug("The target bounds aligned to the parent's X: " + targetBounds);
+          }
+          if (targetBounds.x < screenRectangle.x) { // prevent the child popup from appearing on another monitor
+            targetBounds.x = screenRectangle.x;
+            if (LOG.isDebugEnabled()) {
+              LOG.debug("The target bounds fit to screen again: " + targetBounds);
+            }
+          }
         }
-      } else {
+        else {
+          LOG.debug("No intersection with the parent bounds, no alignment needed");
+        }
+      }
+      else {
         ScreenUtil.moveToFit(targetBounds, ScreenUtil.getScreenRectangle(aScreenX + 1, aScreenY + 1), null);
       }
-      newOptions = new PopupShowOptionsBuilder()
-        .withOwner(owner)
-        .withScreenXY(targetBounds.x, targetBounds.y)
-        .withForcedXY(true);
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("END the WizardPopup part, delegating to super(), the target bounds: " + targetBounds);
+      }
+      newOptions = (PopupShowOptionsBuilder)PopupShowOptions.atScreenLocation(owner, targetBounds.x, targetBounds.y, true);
     }
     else {
       // The superclass does positioning for the new anchors, so do nothing here.

@@ -9,10 +9,6 @@ import fleet.fastutil.ints.IntOpenHashSet
 import fleet.fastutil.ints.IntSet
 import fleet.fastutil.ints.isNotEmpty
 import fleet.fastutil.ints.map
-import fleet.util.reducible.Reducible
-import fleet.util.reducible.emptyReducible
-import fleet.util.reducible.reducible
-import fleet.util.reducible.reducibleOf
 
 fun DbContext<Q>.displayAttribute(attribute: Attribute<*>): String = impl.displayAttribute(attribute)
 fun Q.displayAttribute(attribute: Attribute<*>): String = 
@@ -287,7 +283,7 @@ fun <T : Any> DbContext<Mut>.add(eid: EID, attribute: Attribute<T>, value: T) {
   mutate(Add(eid, attribute, value, generateSeed()))
 }
 
-internal fun <T : Any> DbContext<Mut>.remove(eid: EID, attribute: Attribute<T>, value: T) {
+fun <T : Any> DbContext<Mut>.remove(eid: EID, attribute: Attribute<T>, value: T) {
   mutate(Remove(eid, attribute, value, generateSeed()))
 }
 

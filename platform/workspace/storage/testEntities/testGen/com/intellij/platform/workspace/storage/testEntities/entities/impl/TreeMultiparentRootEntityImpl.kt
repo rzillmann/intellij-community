@@ -1,16 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
-import com.intellij.platform.workspace.storage.*
-import com.intellij.platform.workspace.storage.impl.EntityLink
+import com.intellij.platform.workspace.storage.ConnectionId
+import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
+import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
+import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.impl.extractOneToManyChildren
-import com.intellij.platform.workspace.storage.impl.updateOneToManyChildrenOfParent
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
-import com.intellij.platform.workspace.storage.instrumentation.MutableEntityStorageInstrumentation
+import com.intellij.platform.workspace.storage.instrumentation.instrumentation
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.TreeMultiparentLeafEntity
 import com.intellij.platform.workspace.storage.testEntities.entities.TreeMultiparentLeafEntityBuilder
@@ -21,18 +25,14 @@ import com.intellij.platform.workspace.storage.testEntities.entities.TreeMultipa
 @GeneratedCodeApiVersion(3)
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
-internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultiparentRootEntityData) : TreeMultiparentRootEntity, WorkspaceEntityBase(
-  dataSource) {
-
+internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultiparentRootEntityData) : TreeMultiparentRootEntity,
+                                                                                                      WorkspaceEntityBase(dataSource) {
   private companion object {
     internal val CHILDREN_CONNECTION_ID: ConnectionId = ConnectionId.create(TreeMultiparentRootEntity::class.java,
                                                                             TreeMultiparentLeafEntity::class.java,
-                                                                            ConnectionId.ConnectionType.ONE_TO_MANY, true)
-
-    private val connections = listOf<ConnectionId>(
-      CHILDREN_CONNECTION_ID,
-    )
-
+                                                                            ConnectionId.ConnectionType.ONE_TO_MANY,
+                                                                            true)
+    private val connections = listOf<ConnectionId>(CHILDREN_CONNECTION_ID)
   }
 
   override val symbolicId: TreeMultiparentSymbolicId = super.symbolicId
@@ -42,10 +42,10 @@ internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultipa
       readField("data")
       return dataSource.data
     }
-
   override val children: List<TreeMultiparentLeafEntity>
-    get() = snapshot.extractOneToManyChildren<TreeMultiparentLeafEntity>(CHILDREN_CONNECTION_ID, this)!!.toList()
-
+    @Suppress("UNCHECKED_CAST")
+    get() = (snapshot.instrumentation.getManyChildren(CHILDREN_CONNECTION_ID, this) as? Sequence<TreeMultiparentLeafEntity>)?.toList()
+            ?: error("Children list children not found for TreeMultiparentRootEntity")
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -56,52 +56,17 @@ internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultipa
     return connections
   }
 
-
-  internal class Builder(result: TreeMultiparentRootEntityData?) : ModifiableWorkspaceEntityBase<TreeMultiparentRootEntity, TreeMultiparentRootEntityData>(
-    result), TreeMultiparentRootEntityBuilder {
+  internal class Builder(result: TreeMultiparentRootEntityData?) :
+    ModifiableWorkspaceEntityBase<TreeMultiparentRootEntity, TreeMultiparentRootEntityData>(result), TreeMultiparentRootEntityBuilder {
     internal constructor() : this(TreeMultiparentRootEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity TreeMultiparentRootEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
       }
       if (!getEntityData().isDataInitialized()) {
         error("Field TreeMultiparentRootEntity#data should be initialized")
-      }
-      // Check initialization for list with ref type
-      if (_diff != null) {
-        if (_diff.extractOneToManyChildren<WorkspaceEntityBase>(CHILDREN_CONNECTION_ID, this) == null) {
-          error("Field TreeMultiparentRootEntity#children should be initialized")
-        }
-      }
-      else {
-        if (this.entityLinks[EntityLink(true, CHILDREN_CONNECTION_ID)] == null) {
-          error("Field TreeMultiparentRootEntity#children should be initialized")
-        }
       }
     }
 
@@ -117,16 +82,13 @@ internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultipa
       updateChildToParentReferences(parents)
     }
 
-
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
       set(value) {
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var data: String
       get() = getEntityData().data
       set(value) {
@@ -134,51 +96,11 @@ internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultipa
         getEntityData(true).data = value
         changedProperty.add("data")
       }
-
-    // List of non-abstract referenced types
-    var _children: List<TreeMultiparentLeafEntity>? = emptyList()
     override var children: List<TreeMultiparentLeafEntityBuilder>
-      get() {
-        // Getter of the list of non-abstract referenced types
-        val _diff = diff
-        return if (_diff != null) {
-          @OptIn(EntityStorageInstrumentationApi::class)
-          ((_diff as MutableEntityStorageInstrumentation).getManyChildrenBuilders(CHILDREN_CONNECTION_ID,
-                                                                                  this)!!.toList() as List<TreeMultiparentLeafEntityBuilder>) +
-          (this.entityLinks[EntityLink(true, CHILDREN_CONNECTION_ID)] as? List<TreeMultiparentLeafEntityBuilder> ?: emptyList())
-        }
-        else {
-          this.entityLinks[EntityLink(true, CHILDREN_CONNECTION_ID)] as? List<TreeMultiparentLeafEntityBuilder> ?: emptyList()
-        }
-      }
+      @Suppress("UNCHECKED_CAST")
+      get() = getChildren(CHILDREN_CONNECTION_ID) as List<TreeMultiparentLeafEntityBuilder>
       set(value) {
-        // Setter of the list of non-abstract referenced types
-        checkModificationAllowed()
-        val _diff = diff
-        if (_diff != null) {
-          for (item_value in value) {
-            if (item_value is ModifiableWorkspaceEntityBase<*, *> && (item_value as? ModifiableWorkspaceEntityBase<*, *>)?.diff == null) {
-              // Backref setup before adding to store
-              if (item_value is ModifiableWorkspaceEntityBase<*, *>) {
-                item_value.entityLinks[EntityLink(false, CHILDREN_CONNECTION_ID)] = this
-              }
-              // else you're attaching a new entity to an existing entity that is not modifiable
-
-              _diff.addEntity(item_value as ModifiableWorkspaceEntityBase<WorkspaceEntity, *>)
-            }
-          }
-          _diff.updateOneToManyChildrenOfParent(CHILDREN_CONNECTION_ID, this, value)
-        }
-        else {
-          for (item_value in value) {
-            if (item_value is ModifiableWorkspaceEntityBase<*, *>) {
-              item_value.entityLinks[EntityLink(false, CHILDREN_CONNECTION_ID)] = this
-            }
-            // else you're attaching a new entity to an existing entity that is not modifiable
-          }
-
-          this.entityLinks[EntityLink(true, CHILDREN_CONNECTION_ID)] = value
-        }
+        changeChildren(value, CHILDREN_CONNECTION_ID)
         changedProperty.add("children")
       }
 
@@ -189,30 +111,13 @@ internal class TreeMultiparentRootEntityImpl(private val dataSource: TreeMultipa
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class TreeMultiparentRootEntityData : WorkspaceEntityData<TreeMultiparentRootEntity>() {
   lateinit var data: String
-
   internal fun isDataInitialized(): Boolean = ::data.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<TreeMultiparentRootEntity> {
-    val modifiable = TreeMultiparentRootEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): TreeMultiparentRootEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = TreeMultiparentRootEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
+  override fun newInstance(): TreeMultiparentRootEntity = TreeMultiparentRootEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<TreeMultiparentRootEntity, *> =
+    TreeMultiparentRootEntityImpl.Builder(null)
 
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.TreeMultiparentRootEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.TreeMultiparentRootEntity") as EntityMetadata
   }
 
   override fun getEntityInterface(): Class<out WorkspaceEntity> {
@@ -220,8 +125,7 @@ internal class TreeMultiparentRootEntityData : WorkspaceEntityData<TreeMultipare
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return TreeMultiparentRootEntity(data, entitySource) {
-    }
+    return TreeMultiparentRootEntity(data, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -232,9 +136,7 @@ internal class TreeMultiparentRootEntityData : WorkspaceEntityData<TreeMultipare
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as TreeMultiparentRootEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.data != other.data) return false
     return true
@@ -243,9 +145,7 @@ internal class TreeMultiparentRootEntityData : WorkspaceEntityData<TreeMultipare
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as TreeMultiparentRootEntityData
-
     if (this.data != other.data) return false
     return true
   }

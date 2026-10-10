@@ -12,6 +12,7 @@ import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.WriteAction;
+import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.command.WriteCommandAction;
@@ -40,9 +41,10 @@ import com.intellij.openapi.util.EmptyRunnable;
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.io.FileUtilRt;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.impl.VirtualFilePointerTracker;
 import com.intellij.openapi.vfs.impl.jar.JarFileSystemImpl;
 import com.intellij.openapi.vfs.newvfs.impl.VirtualDirectoryImpl;
@@ -85,6 +87,8 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+
+import static com.intellij.testFramework.common.WorkspaceModelLeakUtilsKt.testWorkspaceModelLeak;
 
 /**
  * Base class for heavy tests.
@@ -172,7 +176,7 @@ public abstract class HeavyPlatformTestCase extends UsefulTestCase implements Da
   }
 
   public static VirtualFile synchronizeTempDirVfs(@NotNull Path tempDir) {
-    VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByPath(FileUtil.toSystemIndependentName(tempDir.toString()));
+    VirtualFile virtualFile = StandardFileSystems.local().refreshAndFindFileByPath(FileUtil.toSystemIndependentName(tempDir.toString()));
     // null is ok, because Path can be only generated, but not created
     if (virtualFile != null) {
       synchronizeTempDirVfs(virtualFile);
@@ -468,6 +472,7 @@ public abstract class HeavyPlatformTestCase extends UsefulTestCase implements Da
     //noinspection Convert2MethodRef
     EdtTestUtil.runInEdtAndWait(() -> {
       RunAll.runAll(
+        () -> testWorkspaceModelLeak(myProject),
         () -> disposeRootDisposable(),
         () -> {
           if (project != null) {
@@ -583,20 +588,24 @@ public abstract class HeavyPlatformTestCase extends UsefulTestCase implements Da
 
   @Override
   protected void runBare(@NotNull ThrowableRunnable<Throwable> testRunnable) throws Throwable {
-    UITestUtil.replaceIdeEventQueueSafely();
-    try {
-      wrapTestRunnable(() -> runBareImpl(testRunnable)).run();
-    }
-    finally {
+    // This override does not delegate to UsefulTestCase#runBare, so it must toggle the stress-test flag itself; otherwise
+    // performance/stress tests executed via JUnit4 (which never calls run(TestResult)) would run with isInStressTest=false.
+    ApplicationManagerEx.runInStressTest(isStressTest(), () -> {
+      UITestUtil.replaceIdeEventQueueSafely();
       try {
-        EdtTestUtil.runInEdtAndWait(() -> {
-          cleanupApplicationCaches(getProject());
-          resetAllFields();
-        });
+        wrapTestRunnable(() -> runBareImpl(testRunnable)).run();
       }
-      catch (Throwable ignored) {
+      finally {
+        try {
+          EdtTestUtil.runInEdtAndWait(() -> {
+            cleanupApplicationCaches(getProject());
+            resetAllFields();
+          });
+        }
+        catch (Throwable ignored) {
+        }
       }
-    }
+    });
   }
 
   private void runBareImpl(@NotNull ThrowableRunnable<Throwable> testRunnable) throws Throwable {
@@ -703,7 +712,7 @@ public abstract class HeavyPlatformTestCase extends UsefulTestCase implements Da
   }
 
   protected static @NotNull VirtualFile getVirtualFile(@NotNull File file) {
-    return Objects.requireNonNull(LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file));
+    return Objects.requireNonNull(StandardFileSystems.local().refreshAndFindFileByPath(file.getAbsolutePath()));
   }
 
   protected final @NotNull File createTempDirectory() throws IOException {
@@ -858,6 +867,6 @@ public abstract class HeavyPlatformTestCase extends UsefulTestCase implements Da
   protected static @NotNull VirtualFile getOrCreateModuleDir(@NotNull Module module) throws IOException {
     Path moduleDir = module.getModuleNioFile().getParent();
     Files.createDirectories(moduleDir);
-    return Objects.requireNonNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleDir));
+    return Objects.requireNonNull(VirtualFileManager.getInstance().refreshAndFindFileByNioPath(moduleDir));
   }
 }

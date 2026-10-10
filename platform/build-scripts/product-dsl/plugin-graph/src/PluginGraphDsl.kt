@@ -192,10 +192,22 @@ value class GraphScope @PublishedApi internal constructor(
   /** Returns true if the specified plugin ID resolves to a synthetic alias plugin node. */
   fun hasAliasPlugin(pluginId: PluginId): Boolean = store.hasAliasPlugin(pluginId)
 
-  /** Get module node by name */
+  /**
+   * Get module node by name.
+   * The plugin system takes into account not only name, but also namespace of a content module, so code that relies on this method should migrate to use
+   * [contentModuleWithNamespace] intead.
+   */
   fun contentModule(name: ContentModuleName): ContentModuleNode? {
     val id = store.nodeId(name.value, NODE_CONTENT_MODULE)
     return if (id >= 0) ContentModuleNode(id) else null
+  }
+
+  /** Get module node by ID */
+  fun contentModuleWithNamespace(moduleId: PluginModuleId): ContentModuleWithNamespaceNode? {
+    val stringId = if (moduleId.namespace != null) "${moduleId.namespace}:${moduleId.name}" else moduleId.name
+    // the builder indexes this node under NODE_CONTENT_MODULE_WITH_NAMESPACE, so read that index
+    val id = store.nodeId(stringId, NODE_CONTENT_MODULE_WITH_NAMESPACE)
+    return if (id >= 0) ContentModuleWithNamespaceNode(id) else null
   }
 
   /** Get module set node by name */
@@ -235,6 +247,10 @@ value class GraphScope @PublishedApi internal constructor(
   val ProductNode.allowsMissing: EdgeInvoker<ContentModuleNode>
     get() = EdgeInvoker.Companion.create(EDGE_ALLOWS_MISSING, id)
 
+  /** Product → Target (a product implementation module, loaded by the core classloader) */
+  val ProductNode.implementationTargets: EdgeInvoker<TargetNode>
+    get() = EdgeInvoker.Companion.create(EDGE_PRODUCT_IMPLEMENTATION_TARGET, id)
+
   // endregion
 
   // region Forward Edge Properties (PluginNode)
@@ -243,9 +259,17 @@ value class GraphScope @PublishedApi internal constructor(
   val PluginNode.containsContent: ContentEdgeInvoker
     get() = ContentEdgeInvoker.create(EDGE_CONTAINS_CONTENT, id)
 
+  /** Plugin → Module with namespace (production content, with loading mode) */
+  val PluginNode.containsContentWithNamespace: ContentWithNamespaceEdgeInvoker
+    get() = ContentWithNamespaceEdgeInvoker.create(EDGE_CONTAINS_CONTENT_WITH_NAMESPACE, id)
+
   /** Plugin → Module (test content, with loading mode) */
   val PluginNode.containsContentTest: ContentEdgeInvoker
     get() = ContentEdgeInvoker.create(EDGE_CONTAINS_CONTENT_TEST, id)
+
+  /** Plugin → Module with namespace (test content, with loading mode) */
+  val PluginNode.containsContentWithNamespaceTest: ContentWithNamespaceEdgeInvoker
+    get() = ContentWithNamespaceEdgeInvoker.create(EDGE_CONTAINS_CONTENT_TEST_WITH_NAMESPACE, id)
 
   /** Plugin → Target (main module) */
   val PluginNode.mainTarget: EdgeInvoker<TargetNode>
@@ -258,6 +282,16 @@ value class GraphScope @PublishedApi internal constructor(
   /** Plugin → Content Module (plugin.xml <module> deps) */
   val PluginNode.dependsOnContentModule: EdgeInvoker<ContentModuleNode>
     get() = EdgeInvoker.Companion.create(EDGE_PLUGIN_XML_DEPENDS_ON_CONTENT_MODULE, id)
+
+  /**
+   * Plugin → Plugin (the nodes that carry an alias of this plugin).
+   *
+   * A plugin declares an alias with `<module value="..."/>`. A dependency on that alias points at
+   * an alias node or at a placeholder node, not at this plugin. Take this edge to add the hop.
+   * [dependsOnPlugin] never folds the hop in, so a caller must ask for it.
+   */
+  val PluginNode.declaresAlias: EdgeInvoker<PluginNode>
+    get() = EdgeInvoker.Companion.create(EDGE_PLUGIN_DECLARES_ALIAS, id)
 
   // endregion
 
@@ -471,6 +505,14 @@ value class GraphScope @PublishedApi internal constructor(
   val PluginNode.requiredByPlugin: ReverseEdgeInvoker<PluginNode>
     get() = ReverseEdgeInvoker.Companion.create(EDGE_PLUGIN_XML_DEPENDS_ON_PLUGIN, id)
 
+  /**
+   * Plugin ← Plugin (plugins that declare this node as an alias).
+   *
+   * This node holds an alias ID. The result is the plugins that own the alias.
+   */
+  val PluginNode.aliasDeclaredByPlugin: ReverseEdgeInvoker<PluginNode>
+    get() = ReverseEdgeInvoker.Companion.create(EDGE_PLUGIN_DECLARES_ALIAS, id)
+
   /** Plugin ← Product: Iterate all products bundling this plugin (production + test) */
   inline fun PluginNode.bundledByProducts(action: (ProductNode) -> Unit) {
     bundledByProduct { product -> action(product) }
@@ -508,14 +550,11 @@ value class GraphScope @PublishedApi internal constructor(
   /** Plugin: is this DSL-defined (auto-computed dependencies)? */
   val PluginNode.isDslDefined: Boolean get() = store.isDslDefined(id)
 
-  /** Plugin: is this node a generated wrapper for a pluginized module set? */
+  /** Plugin: is this a build-declared module-set wrapper? */
   val PluginNode.isModuleSetWrapper: Boolean get() = store.isModuleSetWrapper(id)
 
   /** Plugin: does this node have a main target backing it? */
   val PluginNode.hasMainTarget: Boolean get() = store.successorCount(EDGE_MAIN_TARGET, id) > 0
-
-  /** Whether this module is a test descriptor (._test suffix) */
-  val ContentModuleNode.isTestDescriptor: Boolean get() = store.isTestDescriptor(id)
 
   /** Whether this module has a descriptor on disk */
   val ContentModuleNode.hasDescriptor: Boolean get() = store.hasDescriptor(id)
@@ -525,6 +564,15 @@ value class GraphScope @PublishedApi internal constructor(
 
   /** Module name as typed content module name */
   fun ContentModuleNode.contentName(): ContentModuleName = ContentModuleName(store.name(id))
+
+  /** Module ID as typed content module name */
+  fun ContentModuleWithNamespaceNode.moduleId(): PluginModuleId {
+    val idString = store.name(id)
+    if (idString.contains(":")) {
+      return PluginModuleId(name = idString.substringAfter(":"), namespace = idString.substringBefore(":"))
+    }
+    return PluginModuleId(name = idString, namespace = null)
+  }
 
   /** ModuleSet name */
   fun ModuleSetNode.name(): String = store.name(id)
@@ -547,6 +595,17 @@ value class GraphScope @PublishedApi internal constructor(
       val moduleId = unpackNodeId(packedEntry)
       val loadingMode = packedToLoadingRule(unpackLoadingMode(packedEntry))
       action(ContentModuleNode(moduleId), loadingMode)
+    }
+  }
+
+  /**
+   * Invoke operator for ContentWithNamespaceEdgeInvoker - passes target module + loading mode.
+   */
+  inline operator fun ContentWithNamespaceEdgeInvoker.invoke(action: (ContentModuleWithNamespaceNode, ModuleLoadingRuleValue) -> Unit) {
+    store.forEachSuccessor(edgeId, sourceId) { packedEntry ->
+      val moduleId = unpackNodeId(packedEntry)
+      val loadingMode = packedToLoadingRule(unpackLoadingMode(packedEntry))
+      action(ContentModuleWithNamespaceNode(moduleId), loadingMode)
     }
   }
 
@@ -947,7 +1006,7 @@ value class GraphScope @PublishedApi internal constructor(
     val pluginId = store.nodeId(targetName, NODE_PLUGIN)
     if (pluginId >= 0) {
       val resolvedPluginId = store.pluginIdOrNull(pluginId)
-      if (resolvedPluginId != null) {
+      if (resolvedPluginId != null && resolvedPluginId != PluginId.CORE) {
         return DependencyClassification.PluginDep(resolvedPluginId)
       }
       return DependencyClassification.Skip

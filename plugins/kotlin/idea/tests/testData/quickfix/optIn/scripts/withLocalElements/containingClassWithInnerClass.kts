@@ -1,5 +1,6 @@
 // "Opt in for 'Library' on statement" "true"
 // PRIORITY: HIGH
+// ACTION: Introduce import alias
 // ACTION: Introduce local variable
 // ACTION: Opt in for 'Library' in containing file 'containingClassWithInnerClass.kts'
 // ACTION: Opt in for 'Library' in module 'light_idea_test_case'
@@ -8,6 +9,7 @@
 // ACTION: Opt in for 'Library' on containing class 'T5'
 // ACTION: Opt in for 'Library' on statement
 // RUNTIME_WITH_SCRIPT_RUNTIME
+// K2_ERROR: OPT_IN_USAGE_ERROR
 @RequiresOptIn
 annotation class Library()
 

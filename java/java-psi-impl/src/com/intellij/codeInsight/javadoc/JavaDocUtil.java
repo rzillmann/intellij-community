@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.javadoc;
 
 import com.intellij.openapi.diagnostic.Logger;
@@ -175,12 +175,19 @@ public final class JavaDocUtil {
     return null;
   }
 
+  /// Find a field or method referenced by `refClass`
+  ///
+  /// @param poundIndex the index where `#` is in `refTextCorrected`.
   private static @Nullable PsiElement findReference(@NotNull PsiClass refClass,
                                                     PsiElement context,
                                                     boolean useNavigationElement,
                                                     String refTextCorrected,
                                                     int poundIndex) {
     PsiElement member = findReferencedMember(refClass, refTextCorrected.substring(poundIndex + 1), context);
+    if (poundIndex >= 0 && member instanceof PsiClass && member != refClass) {
+      // Psi subclasses class cannot be referred through `#` but the same class implicit constructor can
+      return null;
+    }
     return useNavigationElement && member != null ? member.getNavigationElement() : member;
   }
 
@@ -192,7 +199,8 @@ public final class JavaDocUtil {
     String fragmentName = refTextCorrected.substring(fragmentIndex + 2);
     for (JavaDocFragmentData fragmentData : JavaDocFragmentAnchorCacheKt.getJavaDocFragmentsForClass(manager.getProject(), aClass)) {
       if (fragmentName.equals(fragmentData.getName())) {
-        PsiElement ref = PsiUtilCore.getElementAtOffset(aClass.getContainingFile(), fragmentData.getOffset());
+        PsiElement ref = PsiUtilCore.getElementAtOffset(JavaDocFragmentAnchorCacheKt.getMaybeSourceClass(aClass).getContainingFile(),
+                                                        fragmentData.getOffset());
         PsiDocComment docComment = PsiTreeUtil.getParentOfType(ref, PsiDocComment.class, false);
         if (docComment == null) return null;
         PsiElement owner = docComment.getOwner();
@@ -239,6 +247,9 @@ public final class JavaDocUtil {
       for (PsiMethod method : methods) {
         if (method.getName().equals(name)) return method;
       }
+      // Implicit constructor is not part of the methods
+      if (memberRefText.equals(aClass.getName())) return aClass;
+
       return null;
     }
     else {
@@ -282,7 +293,13 @@ public final class JavaDocUtil {
 
       PsiMethod[] methods = PsiDocMethodOrFieldRef.findMethods(methodSignature, aClass, name, allMethods);
 
-      if (methods.length == 0) return null;
+      if (methods.length == 0) {
+        // Check for implicit constructor
+        if (types.length == 0 && name.equals(aClass.getName())) {
+          return aClass;
+        }
+        return null;
+      }
 
       PsiMethod found = methods[0];
 
@@ -510,7 +527,7 @@ public final class JavaDocUtil {
   }
 
   public static boolean isInsidePackageInfo(@Nullable PsiDocComment containingComment) {
-    return containingComment != null && "package-info.java".equals(containingComment.getContainingFile().getName());
+    return containingComment != null && PsiPackage.PACKAGE_INFO_FILE.equals(containingComment.getContainingFile().getName());
   }
 
   public static boolean isDanglingDocComment(@NotNull PsiDocComment comment, boolean ignoreCopyright) {

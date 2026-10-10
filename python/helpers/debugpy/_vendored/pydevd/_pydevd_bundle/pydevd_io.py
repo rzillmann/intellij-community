@@ -1,7 +1,20 @@
-from _pydevd_bundle.pydevd_constants import ForkSafeLock, get_global_debugger
+from _pydevd_bundle.pydevd_constants import DAP_MAX_BODY_SIZE, ForkSafeLock, get_global_debugger
 import os
 import sys
 from contextlib import contextmanager
+
+# JetBrains extension (PY-92448): a single write above what the DAP message reader accepts as one body
+# arrives at the adapter as one output event and is refused there, and the write is lost. Writes are split
+# before they are sent, so no single one of them reaches that size.
+#
+# The chunk is deliberately a quarter of the cap rather than equal to it: a message near the cap costs about
+# four times its size while it is in flight, and output has no reason to be carried that way. It counts
+# characters while the cap counts bytes, so it is derived from the worst case of the encoder rather than
+# guessed: with ensure_ascii, json writes a non-BMP character as a surrogate pair, twelve bytes for one
+# character, and a BMP one as six. The subtracted kilobyte covers the envelope of the event, which
+# measures 130 bytes.
+_MAX_JSON_BYTES_PER_CHAR = 12
+MAX_IO_MSG_CHARS = (DAP_MAX_BODY_SIZE // 4 - 1024) // _MAX_JSON_BYTES_PER_CHAR
 
 
 class IORedirector:
@@ -107,9 +120,10 @@ class RedirectToPyDBIoMessages(object):
             if py_db is not None:
                 # Note that the actual message contents will be a xml with utf-8, although
                 # the entry is str on py3 and bytes on py2.
-                cmd = py_db.cmd_factory.make_io_message(s, self._out_ctx)
                 if py_db.writer is not None:
-                    py_db.writer.add_command(cmd)
+                    for start in range(0, len(s), MAX_IO_MSG_CHARS):
+                        cmd = py_db.cmd_factory.make_io_message(s[start : start + MAX_IO_MSG_CHARS], self._out_ctx)
+                        py_db.writer.add_command(cmd)
 
 
 class IOBuf:
@@ -201,10 +215,14 @@ def end_redirect(std="stdout"):
             setattr(sys, std, redirect_info.original)
 
 
-def redirect_stream_to_pydb_io_messages(std):
+def redirect_stream_to_pydb_io_messages(std, keep_original_redirection=True):
     """
     :param std:
         'stdout' or 'stderr'
+    :param keep_original_redirection:
+        If True (default), wraps sys.stdout/stderr with IORedirector that fans out to both the
+        original stream and RedirectToPyDBIoMessages. If False, replaces sys.stdout/stderr entirely
+        with RedirectToPyDBIoMessages (output goes only through JSON-RPC).
     """
     with _RedirectionsHolder._lock:
         redirect_to_name = "_pydevd_%s_redirect_" % (std,)
@@ -213,7 +231,7 @@ def redirect_stream_to_pydb_io_messages(std):
             original = getattr(sys, std)
 
             redirect_to = RedirectToPyDBIoMessages(1 if std == "stdout" else 2, original, wrap_buffer)
-            start_redirect(keep_original_redirection=True, std=std, redirect_to=redirect_to)
+            start_redirect(keep_original_redirection=keep_original_redirection, std=std, redirect_to=redirect_to)
 
             stack = getattr(_RedirectionsHolder, "_stack_%s" % std)
             setattr(_RedirectionsHolder, redirect_to_name, stack[-1])
@@ -246,7 +264,7 @@ def redirect_stream_to_pydb_io_messages_context():
     with _RedirectionsHolder._lock:
         redirecting = []
         for std in ("stdout", "stderr"):
-            if redirect_stream_to_pydb_io_messages(std):
+            if redirect_stream_to_pydb_io_messages(std, keep_original_redirection=False):
                 redirecting.append(std)
 
         try:

@@ -1,8 +1,6 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:Suppress("SSBasedInspection")
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import org.jetbrains.intellij.build.BuildLifetime
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.BuildPaths.Companion.COMMUNITY_ROOT
 import org.jetbrains.intellij.build.impl.buildDistributions
@@ -10,11 +8,11 @@ import org.jetbrains.intellij.build.impl.createBuildContext
 import org.jetbrains.intellij.build.pycharm.PyCharmBuildUtils
 import org.jetbrains.intellij.build.pycharm.PyCharmCommunityProperties
 
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 object PyCharmCommunityInstallersBuildTarget {
   @JvmStatic
   fun main(args: Array<String>) {
-    runBlocking(Dispatchers.Default) {
+    BuildLifetime().use { lifetime ->
+
       val options = BuildOptions().apply {
         // do not bother external users about clean/incremental
         // just remove out/ directory for clean build
@@ -31,9 +29,10 @@ object PyCharmCommunityInstallersBuildTarget {
       val context = createBuildContext(
         projectHome = COMMUNITY_ROOT.communityRoot,
         productProperties = PyCharmCommunityProperties(COMMUNITY_ROOT.communityRoot),
-        options = options,
+        options = options, lifetime = lifetime,
       )
       buildDistributions(context)
+
     }
   }
 }

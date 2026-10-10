@@ -6,26 +6,33 @@
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.gson"/>
     <module name="intellij.libraries.guava"/>
-    <module name="intellij.libraries.jackson"/>
-    <module name="intellij.libraries.jackson.jr.objects"/>
     <module name="intellij.libraries.jackson3"/>
+    <module name="intellij.libraries.jackson3.jr.objects"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
     <module name="intellij.libraries.netty.buffer"/>
     <module name="intellij.libraries.netty.codec.compression"/>
     <module name="intellij.libraries.netty.codec.http"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.builtInServer"/>
+    <module name="intellij.platform.codeStyle"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.consoleView"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
     <module name="intellij.platform.diff"/>
-    <module name="intellij.platform.execution"/>
+    <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.core.plugins"/>
     <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.progress"/>
+    <module name="intellij.platform.ide.util.io.impl"/>
+    <module name="intellij.platform.ide.util.netty"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.projectModel.impl"/>
     <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.progress"/>
     <module name="intellij.platform.util.ui"/>
   </dependencies>
   <!-- endregion -->
@@ -43,21 +50,11 @@
     </extensionPoint>
 
     <extensionPoint qualifiedName="com.intellij.toolboxServiceHandler" interface="org.jetbrains.ide.ToolboxServiceHandler" dynamic="true" />
-
-    <extensionPoint name="builtInServerInfoContributor"
-                    interface="org.jetbrains.ide.BuiltInServerInfoContributor"
-                    dynamic="true"/>
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
     <applicationService serviceInterface="org.jetbrains.ide.BuiltInServerManager" serviceImplementation="org.jetbrains.ide.BuiltInServerManagerImpl"/>
     <applicationActivity implementation="org.jetbrains.ide.BuiltInServerManagerLauncher"/>
-
-    <applicationActivity implementation="org.jetbrains.ide.BuiltInServerDiscoveryServiceLauncher"/>
-
-    <builtInServerInfoContributor implementation="org.jetbrains.ide.OpenedProjectRootsContributor"/>
-
-    <postStartupActivity implementation="org.jetbrains.ide.OpenedProjectRootsContributor"/>
 
     <applicationService serviceImplementation="org.jetbrains.builtInWebServer.BuiltInServerOptions"/>
     <browsersConfigurableProvider instance="org.jetbrains.builtInWebServer.BuiltInServerConfigurable"/>
@@ -79,8 +76,11 @@
     <httpRequestHandler implementation="org.jetbrains.builtInWebServer.liveReload.WebServerPageConnectionService$WebServerPageRequestHandler"/>
 
     <jbProtocolCommand implementation="org.jetbrains.ide.OpenSettingsJbProtocolService"/>
+    <jbProtocolCommand implementation="org.jetbrains.ide.InstallPluginJbProtocolCommand"/>
+    <jbProtocolCommand implementation="org.jetbrains.ide.OpenProjectByGitUrlJbProtocolCommand"/>
 
     <httpRequestHandler implementation="org.jetbrains.builtInWebServer.BuiltInWebServer" order="last"/>
+    <applicationSettings service="org.jetbrains.builtInWebServer.BuiltInServerOptions"/>
   </extensions>
   <extensions defaultExtensionNs="org.jetbrains">
     <customPortServerManager implementation="org.jetbrains.builtInWebServer.BuiltInServerOptions$MyCustomPortServerManager"/>
@@ -92,8 +92,11 @@
 
     <binaryRequestHandler implementation="org.jetbrains.io.jsonRpc.socket.RpcBinaryRequestHandler"/>
   </extensions>
-  <applicationListeners>
-    <listener class="org.jetbrains.ide.ProjectRootsProjectCloseListener"
-              topic="com.intellij.openapi.project.ProjectCloseListener"/>
-  </applicationListeners>
+  <actions resource-bundle="messages.IdeBundle">
+    <action id="TestJbProtocolCommand"
+            internal="true"
+            class="org.jetbrains.ide.TestJbProtocolCommandAction">
+      <add-to-group group-id="Internal" anchor="last"/>
+    </action>
+  </actions>
 </idea-plugin>

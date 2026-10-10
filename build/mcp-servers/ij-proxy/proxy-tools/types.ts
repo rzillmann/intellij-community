@@ -4,8 +4,6 @@ export type ToolArgs = Record<string, unknown>
 
 export type UpstreamToolCaller = (toolName: string, args: ToolArgs) => Promise<unknown>
 
-export type WorkaroundChecker = (key: import('../workarounds').WorkaroundKey) => boolean
-
 export interface ToolContentItem {
   text?: string
   [key: string]: unknown
@@ -28,24 +26,21 @@ export interface SearchEntry {
 
 export interface SearchItem {
   filePath: string
-  lineNumber?: number
-  lineText?: string
+  startLine?: number
+  startColumn?: number
+  endLine?: number
+  endColumn?: number
+  [key: string]: unknown
 }
 
-export interface SearchCapabilities {
-  hasSearchText: boolean
-  hasSearchRegex: boolean
-  hasSearchFile: boolean
-  hasSearchSymbol: boolean
-  supportsSymbol: boolean
-  supportsText: boolean
-  supportsRegex: boolean
-  supportsFile: boolean
-}
-
-export interface ReadCapabilities {
-  hasReadFile: boolean
-  hasApplyPatch?: boolean
+/**
+ * Which batch tools the connected IDE exposes with the modern `files: string[]` shape.
+ * ij-proxy supports IntelliJ platform 262+ only, where both are the sole shape — these
+ * flags just guard against an IDE that filtered the toolset out entirely (CLion, Rider).
+ */
+export interface UpstreamToolSupport {
+  hasLintFiles: boolean
+  hasReformatFile: boolean
 }
 
 export interface ToolInputSchema {
@@ -55,9 +50,20 @@ export interface ToolInputSchema {
   additionalProperties?: boolean
 }
 
+export interface ToolAnnotationsLike {
+  title?: string
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
 export interface ToolSpecLike {
   name?: string
   description?: string
   inputSchema?: ToolInputSchema
+  annotations?: ToolAnnotationsLike
   [key: string]: unknown
 }
+
+export type {ContainerSessionConfig} from '../container-session'

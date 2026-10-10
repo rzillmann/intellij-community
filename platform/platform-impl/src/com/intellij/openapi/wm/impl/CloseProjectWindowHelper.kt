@@ -1,29 +1,34 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.wm.impl
 
-import com.intellij.configurationStore.runInAutoSaveDisabledMode
 import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.GeneralSettings
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.lightEdit.LightEditService
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.WriteIntentReadAction
+import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.ex.findProjectClosingTransitionHandler
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
+import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.ui.mac.MacMenuSettings
 import com.intellij.ui.mac.MergeAllWindowsAction
 import com.intellij.ui.mac.WindowTabsComponent
 import com.intellij.util.PlatformUtils
 import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 open class CloseProjectWindowHelper {
+  @ApiStatus.Internal
   companion object {
     /** This key may be used to for a specific behaviour when project is closing for particular projects */
     val SHOW_WELCOME_FRAME_FOR_PROJECT: Key<Boolean> = Key.create("Show.Welcome.Frame.For.Project")
@@ -60,7 +65,7 @@ open class CloseProjectWindowHelper {
     return frame.rootPane.getClientProperty(WindowTabsComponent.CLOSE_TAB_KEY) == true
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   open fun windowClosing(project: Project?) {
     WriteIntentReadAction.run {
 
@@ -86,9 +91,20 @@ open class CloseProjectWindowHelper {
 
   protected open fun getNumberOfOpenedProjects(): Int = ProjectManager.getInstance().openProjects.size
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   protected open fun closeProjectAndShowWelcomeFrameIfNoProjectOpened(project: Project?) {
-    runInAutoSaveDisabledMode {
+    if (project != null && project.isOpen && getNumberOfOpenedProjects() == 1) {
+      val transitionHandler = findProjectClosingTransitionHandler(project)
+      if (transitionHandler != null) {
+        // The handler closes [project] as part of opening the welcome project so the frame is reused.
+        service<CoreUiCoroutineScopeHolder>().coroutineScope.launch {
+          transitionHandler()
+        }
+        return
+      }
+    }
+
+    SaveAndSyncHandler.getInstance().withDisabledAutoSaveBlocking {
       if (project != null && project.isOpen) {
         ProjectManager.getInstance().closeAndDispose(project)
       }
@@ -105,7 +121,7 @@ open class CloseProjectWindowHelper {
 
   private fun couldReturnToWelcomeScreen(project: Project?): Boolean {
     return project?.let { SHOW_WELCOME_FRAME_FOR_PROJECT.get(project) }
-           ?: (isShowWelcomeScreen && !PlatformUtils.isDataSpell() && !PlatformUtils.isDataGrip())
+           ?: (isShowWelcomeScreen && !PlatformUtils.isDataGrip())
   }
 
 }

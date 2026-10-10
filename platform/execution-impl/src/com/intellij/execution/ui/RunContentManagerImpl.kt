@@ -9,13 +9,10 @@ import com.intellij.execution.KillableProcess
 import com.intellij.execution.RunContentDescriptorId
 import com.intellij.execution.RunnerAndConfigurationSettings
 import com.intellij.execution.configurations.RunConfiguration
-import com.intellij.execution.dashboard.RunDashboardManagerProxy
-import com.intellij.execution.dashboard.RunDashboardUiManager
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
-import com.intellij.execution.rpc.emitLiveIconUpdate
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.execution.ui.layout.impl.DockableGridContainerFactory
@@ -27,6 +24,7 @@ import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
 import com.intellij.openapi.application.AppUIExecutor
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.options.advanced.AdvancedSettings
@@ -49,6 +47,7 @@ import com.intellij.ui.content.ContentManagerListener
 import com.intellij.ui.docking.DockManager
 import com.intellij.util.SmartList
 import com.intellij.util.ui.EmptyIcon
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.future.await
@@ -73,6 +72,7 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
 
   private val toolWindowIdToBaseIcon: MutableMap<String, Icon> = HashMap()
   private val toolWindowIdZBuffer = ConcurrentLinkedDeque<String>()
+  private val initializedToolWindowIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   init {
     val containerFactory = DockableGridContainerFactory()
@@ -177,7 +177,9 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
     val toolWindowId = executor.toolWindowId
     var toolWindow = toolWindowManager.getToolWindow(toolWindowId)
     if (toolWindow != null) {
-      return toolWindow.contentManager
+      val contentManager = toolWindow.contentManager
+      initToolWindow(executor, toolWindowId, executor.toolWindowIcon, contentManager)
+      return contentManager
     }
 
     toolWindow = toolWindowManager.registerToolWindow(RegisterToolWindowTask(
@@ -198,6 +200,9 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
   }
 
   private fun initToolWindow(executor: Executor?, toolWindowId: String, toolWindowIcon: Icon, contentManager: ContentManager) {
+    if (!initializedToolWindowIds.add(toolWindowId)) {
+      return
+    }
     toolWindowIdToBaseIcon.put(toolWindowId, toolWindowIcon)
     contentManager.addContentManagerListener(object : ContentManagerListener {
       override fun selectionChanged(event: ContentManagerEvent) {
@@ -218,6 +223,7 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
       contentManager.removeAllContents(true)
       toolWindowIdZBuffer.remove(toolWindowId)
       toolWindowIdToBaseIcon.remove(toolWindowId)
+      initializedToolWindowIds.remove(toolWindowId)
     })
     toolWindowIdZBuffer.addLast(toolWindowId)
   }
@@ -287,7 +293,6 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
 
     val contentManager = getContentManagerForRunner(executor, descriptor)
     val toolWindowId = getToolWindowIdForRunner(executor, descriptor)
-    updateToolWindowDecoration(toolWindowId, executor)
     val oldDescriptor = chooseReuseContentForDescriptor(contentManager, descriptor, null, executionId, descriptor.displayName, getReuseCondition(toolWindowId))
     val content: Content?
     if (oldDescriptor == null) {
@@ -353,7 +358,7 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
             logger<RunContentManagerImpl>().info("startNotified had already been called")
             return
           }
-          emitLiveIconUpdate(project, toolWindowId, alive = true)
+          serviceOrNull<RunContentLiveIconPublisher>()?.publish(project, toolWindowId, alive = true)
 
           startNotifiedJob = descriptor.coroutineScope.launch {
             withContext(Dispatchers.EDT) {
@@ -399,13 +404,9 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
           }
         }
       }
-      processHandler.addProcessListener(processAdapter)
+      processHandler.addProcessListener(processAdapter, descriptor)
       if (processHandler.isStartNotified && !processAdapter.processStarted.get()) {
         processAdapter.startNotified(ProcessEvent(processHandler))
-      }
-      val disposer = content.disposer
-      if (disposer != null) {
-        Disposer.register(disposer, Disposable { processHandler.removeProcessListener(processAdapter) })
       }
     }
     else {
@@ -422,8 +423,11 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
       contentManager.addContent(content)
       content.putUserData(CLOSE_LISTENER_KEY, CloseListener(content, executor))
     }
-    else if (RunDashboardUiManager.getInstance(project).toolWindowId == toolWindowId) {
-      RunDashboardUiManager.getInstance(project).contentReused(content, oldDescriptor)
+    else {
+      val extension = RunContentManagerExtension.getInstance(project)
+      if (extension?.getToolWindowIdIfCreated(project) == toolWindowId) {
+        extension.contentReused(project, content, oldDescriptor)
+      }
     }
     if (descriptor.isSelectContentWhenAdded /* also update selection when reused content is already selected  */
         || oldDescriptor != null && content.manager!!.isSelected(content)) {
@@ -452,15 +456,15 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
         focus = true
       }
       getToolWindowManager().getToolWindow(toolWindowId)!!.activate(descriptor.activationCallback, focus, focus)
-      descriptor.id?.let { RunDashboardUiManager.getInstance(project).navigateToServiceOnRun(it, focus) } // Reveal running service in dashboard in split mode
+      descriptor.id?.let { RunContentManagerExtension.getInstance(project)?.navigateToRunContent(project, it, focus) }
     }, project.disposed)
   }
 
   private fun getContentManagerByToolWindowId(toolWindowId: String): ContentManager? {
-    val manager = RunDashboardUiManager.getInstanceIfCreated(project)
-    manager?.let {
-      if (it.toolWindowId == toolWindowId) {
-        return if (toolWindowIdToBaseIcon.contains(toolWindowId)) it.dashboardContentManager else null
+    val extension = RunContentManagerExtension.getInstance(project)
+    extension?.let {
+      if (it.getToolWindowIdIfCreated(project) == toolWindowId) {
+        return if (toolWindowIdToBaseIcon.contains(toolWindowId)) it.getContentManagerIfCreated(project) else null
       }
     }
     return getToolWindowManager().getToolWindow(toolWindowId)?.contentManagerIfCreated
@@ -492,8 +496,8 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
   }
 
   private fun getReuseCondition(toolWindowId: String): BiPredicate<in Content, RunConfiguration?>? {
-    val runDashboardManager = RunDashboardUiManager.getInstance(project)
-    return if (runDashboardManager.toolWindowId == toolWindowId) runDashboardManager.getReuseCondition() else null
+    val extension = RunContentManagerExtension.getInstance(project)
+    return if (extension?.getToolWindowIdIfCreated(project) == toolWindowId) extension.getReuseCondition(project) else null
   }
 
   override fun findContentDescriptor(requestor: Executor, handler: ProcessHandler): RunContentDescriptor? {
@@ -506,26 +510,34 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
   }
 
   private fun getContentManagerForRunner(executor: Executor, descriptor: RunContentDescriptor?): ContentManager {
-    // When contentToolWindowId is explicitly set, it takes priority over the attachedContent.manager shortcut.
-    // The attached content may come from a different toolwindow via contentToReuse (e.g., a terminated Run tab
-    // reused for a Profiler run), so blindly returning its manager would route content to the wrong toolwindow.
-    if (descriptor?.contentToolWindowId != null) {
-      return getOrCreateContentManagerForToolWindow(descriptor.contentToolWindowId!!, executor)
-    }
     return descriptor?.attachedContent?.manager
            ?: getOrCreateContentManagerForToolWindow(getToolWindowIdForRunner(executor, descriptor), executor)
   }
 
   private fun getOrCreateContentManagerForToolWindow(id: String, executor: Executor): ContentManager {
-    val dashboardManager = RunDashboardUiManager.getInstance(project) // initialize RunDashboardContentManager before getting content manger
-    val contentManager = getContentManagerByToolWindowId(id)
-    if (contentManager != null) {
-      return contentManager
+    val extension = RunContentManagerExtension.getInstance(project)
+    val extensionToolWindowId = extension?.getToolWindowId(project)
+
+    if (extension != null && extensionToolWindowId == id) {
+      val contentManager = getContentManagerByToolWindowId(id)
+      if (contentManager != null) {
+        updateToolWindowDecoration(id, executor)
+        return contentManager
+      }
+
+      val extensionContentManager = extension.getContentManager(project) ?: return registerToolWindow(executor)
+      val extensionIcon = extension.getToolWindowIcon(project) ?: executor.toolWindowIcon
+      initToolWindow(null, id, extensionIcon, extensionContentManager)
+      return extensionContentManager
     }
 
-    if (dashboardManager.toolWindowId == id) {
-      initToolWindow(null, dashboardManager.toolWindowId, dashboardManager.toolWindowIcon, dashboardManager.dashboardContentManager)
-      return dashboardManager.dashboardContentManager
+    if (id == executor.toolWindowId || toolWindowIdToBaseIcon.containsKey(id)) {
+      val contentManager = getContentManagerByToolWindowId(id)
+      if (contentManager != null) {
+        initToolWindow(executor, id, executor.toolWindowIcon, contentManager)
+        updateToolWindowDecoration(id, executor)
+        return contentManager
+      }
     }
 
     // Handle external toolwindows: if a toolwindow with this ID exists but wasn't registered
@@ -552,7 +564,7 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
   }
 
   private fun updateToolWindowDecoration(id: String, executor: Executor) {
-    if (RunDashboardUiManager.getInstanceIfCreated(project)?.toolWindowId == id) {
+    if (RunContentManagerExtension.getInstance(project)?.getToolWindowIdIfCreated(project) == id) {
       return
     }
 
@@ -580,11 +592,13 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
       }
     }
 
-    RunDashboardUiManager.getInstanceIfCreated(project)?.let {
-      val toolWindowId = it.toolWindowId
+    RunContentManagerExtension.getInstance(project)?.let {
+      val toolWindowId = it.getToolWindowIdIfCreated(project) ?: return@let
       processedToolWindowIds.add(toolWindowId)
       if (toolWindowIdToBaseIcon.contains(toolWindowId)) {
-        processor(toolWindowManager.getToolWindow(toolWindowId) ?: return, it.dashboardContentManager)
+        val toolWindow = toolWindowManager.getToolWindow(toolWindowId) ?: return@let
+        val contentManager = it.getContentManagerIfCreated(project) ?: return@let
+        processor(toolWindow, contentManager)
       }
     }
 
@@ -622,11 +636,28 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
 
   override fun getContentDescriptorToolWindowId(configuration: RunConfiguration?): String? {
     if (configuration != null) {
-      val runDashboardContentManager = RunDashboardManagerProxy.getInstance(project)
-      if (runDashboardContentManager.isShowInDashboard(configuration)) {
-        // see ServiceViewManagerImpl#eventHandled()
-        return RunDashboardUiManager.getInstance(project).toolWindowId
-      }
+      return RunContentManagerExtension.getInstance(project)?.getToolWindowId(project, configuration)
+    }
+    return null
+  }
+
+  override fun getContentDescriptorToolWindowId(executionEnvironment: ExecutionEnvironment): String? {
+    val runnerToolWindowId = executionEnvironment.runner.getContentToolWindowId(executionEnvironment)
+    if (runnerToolWindowId != null) {
+      return runnerToolWindowId
+    }
+
+    val extension = RunContentManagerExtension.getInstance(project) ?: return null
+    if (!extension.isSupported(project, executionEnvironment.executor)) return null
+
+    val runProfile = executionEnvironment.runProfile
+    if (runProfile is RunConfiguration) {
+      return extension.getToolWindowId(project, runProfile)
+    }
+
+    val settings = executionEnvironment.runnerAndConfigurationSettings
+    if (settings != null) {
+      return extension.getToolWindowId(project, settings.configuration)
     }
     return null
   }
@@ -656,8 +687,10 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
     find(getContentManagerForRunner(runnerInfo, null))?.let {
       return it
     }
-    find(getContentManagerByToolWindowId(RunDashboardUiManager.getInstanceIfCreated(project)?.toolWindowId ?: return null) ?: return null)?.let {
-      return it
+    RunContentManagerExtension.getInstance(project)?.getToolWindowIdIfCreated(project)?.let { toolWindowId ->
+      find(getContentManagerByToolWindowId(toolWindowId))?.let {
+        return it
+      }
     }
     // Search external toolwindows that received content via contentToolWindowId (e.g., Profiler).
     val toolWindowManager = getToolWindowManager()
@@ -702,7 +735,7 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
   }
 
   private fun setToolWindowIcon(alive: Boolean, toolWindow: ToolWindow) {
-    emitLiveIconUpdate(project, toolWindow.id, alive)
+    serviceOrNull<RunContentLiveIconPublisher>()?.publish(project, toolWindow.id, alive)
   }
 
   private inner class CloseListener(content: Content, private val myExecutor: Executor) : BaseContentCloseListener(content, project) {
@@ -732,8 +765,13 @@ class RunContentManagerImpl(private val project: Project) : RunContentManager {
       val killable = processHandler is KillableProcess && (processHandler as KillableProcess).canKillProcess()
       val task = object : WaitForProcessTask(processHandler, sessionName, projectClosing, project) {
         override fun onCancel() {
-          if (killable && !processHandler.isProcessTerminated) {
-            (processHandler as KillableProcess).killProcess()
+          if (!killable) return
+          // killProcess can block, and this callback runs on the EDT
+          // the atomic start keeps the kill job alive when the tab removal cancels the scope
+          descriptor.coroutineScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            if (!processHandler.isProcessTerminated) {
+              (processHandler as KillableProcess).killProcess()
+            }
           }
         }
       }

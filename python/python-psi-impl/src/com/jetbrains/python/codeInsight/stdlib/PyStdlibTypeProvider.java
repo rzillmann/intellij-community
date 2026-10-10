@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.stdlib;
 
 import com.google.common.collect.Streams;
@@ -8,12 +8,14 @@ import com.intellij.psi.PsiElement;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.containers.ContainerUtil;
+import com.jetbrains.python.ProtectionLevel;
 import com.jetbrains.python.PyNames;
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil;
 import com.jetbrains.python.psi.AccessDirection;
 import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyBinaryExpression;
 import com.jetbrains.python.psi.PyCallExpression;
+import com.jetbrains.python.psi.PyCallExpression.PyArgumentsMapping;
 import com.jetbrains.python.psi.PyCallSiteExpression;
 import com.jetbrains.python.psi.PyCallable;
 import com.jetbrains.python.psi.PyClass;
@@ -30,6 +32,8 @@ import com.jetbrains.python.psi.PyTargetExpression;
 import com.jetbrains.python.psi.PyTypedElement;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.PyBuiltinCache;
+import com.jetbrains.python.psi.impl.PyCallExpressionHelper;
+import com.jetbrains.python.psi.impl.PyTargetExpressionImpl;
 import com.jetbrains.python.psi.impl.PyTypeProvider;
 import com.jetbrains.python.psi.impl.stubs.PyEnumAttributeStubType;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
@@ -37,29 +41,37 @@ import com.jetbrains.python.psi.resolve.PyResolveUtil;
 import com.jetbrains.python.psi.stubs.PyEnumAttributeStub;
 import com.jetbrains.python.psi.stubs.PyLiteralKind;
 import com.jetbrains.python.psi.stubs.PyTargetExpressionStub;
+import com.jetbrains.python.psi.types.PyAnyType;
+import com.jetbrains.python.psi.types.PyCallableParameter;
+import com.jetbrains.python.psi.types.PyCallableType;
 import com.jetbrains.python.psi.types.PyCallableTypeImpl;
 import com.jetbrains.python.psi.types.PyClassLikeType;
 import com.jetbrains.python.psi.types.PyClassType;
-import com.jetbrains.python.psi.types.PyCollectionType;
+import com.jetbrains.python.psi.types.PyCollectionTypeImpl;
+import com.jetbrains.python.psi.types.PyEnumMemberDeclarationProvider;
 import com.jetbrains.python.psi.types.PyLiteralType;
 import com.jetbrains.python.psi.types.PyTupleType;
 import com.jetbrains.python.psi.types.PyType;
-import com.jetbrains.python.psi.types.PyTypeParser;
 import com.jetbrains.python.psi.types.PyTypeProviderBase;
+import com.jetbrains.python.psi.types.PyUnionType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static com.jetbrains.python.PyNames.TYPE_ENUM_FLAG;
+import static com.jetbrains.python.PyNames.isDunder;
+import static com.jetbrains.python.PyNames.isSunder;
 import static com.jetbrains.python.psi.PyUtil.as;
-import static com.jetbrains.python.psi.types.PyTypeUtilKt.widenTupleLiterals;
 
 
 public final class PyStdlibTypeProvider extends PyTypeProviderBase {
@@ -131,34 +143,37 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
     }
     if (referenceTarget instanceof PyQualifiedNameOwner qualifiedNameOwner) {
       final String name = qualifiedNameOwner.getQualifiedName();
-      if ((PyNames.TYPE_ENUM + ".name").equals(name) || (TYPE_ENUM_FLAG + ".name").equals(name)) {
+      if ((PyNames.TYPE_ENUM + ".name").equals(name)) {
+        var nameType = getEnumNameType(referenceTarget, context, anchor);
+        return Ref.create(nameType != null ? nameType : PyBuiltinCache.getInstance(referenceTarget).getStrType());
+      }
+      else if ((PyNames.TYPE_ENUM_FLAG + ".name").equals(name)) {
         return Ref.create(PyBuiltinCache.getInstance(referenceTarget).getStrType());
       }
       else if ("enum.IntEnum.value".equals(name) && anchor instanceof PyReferenceExpression) {
-        return Ref.create(PyBuiltinCache.getInstance(referenceTarget).getIntType());
+        PyType memberValueType = getEnumValueTypeFromQualifier(anchor, context);
+        return Ref.create(memberValueType != null ? memberValueType : PyBuiltinCache.getInstance(referenceTarget).getIntType());
       }
       else if ("enum.StrEnum.value".equals(name) && anchor instanceof PyReferenceExpression) {
-        return Ref.create(PyBuiltinCache.getInstance(referenceTarget).getStrType());
+        PyType memberValueType = getEnumValueTypeFromQualifier(anchor, context);
+        return Ref.create(memberValueType != null ? memberValueType : PyBuiltinCache.getInstance(referenceTarget).getStrType());
       }
       else if ((PyNames.TYPE_ENUM_FLAG + ".value").equals(name) && anchor instanceof PyReferenceExpression) {
-        return Ref.create(PyBuiltinCache.getInstance(referenceTarget).getIntType());
+        PyType memberValueType = getEnumValueTypeFromQualifier(anchor, context);
+        return Ref.create(memberValueType != null ? memberValueType : PyBuiltinCache.getInstance(referenceTarget).getIntType());
       }
-      else if ((PyNames.TYPE_ENUM + ".value").equals(name) &&
-               anchor instanceof PyReferenceExpression anchorExpr && context.maySwitchToAST(anchor)) {
-        final PyExpression qualifier = anchorExpr.getQualifier();
+      else if ((PyNames.TYPE_ENUM + ".value").equals(name) && anchor instanceof PyReferenceExpression) {
         // An enum value is retrieved programmatically, e.g. MyEnum[name].value, or just type-hinted
-        if (qualifier != null) {
-          PyClassType enumType = as(context.getType(qualifier), PyClassType.class);
-          if (enumType != null) {
-            PyClass enumClass = enumType.getPyClass();
-            if (isCustomEnum(enumClass, context)) {
-              return Ref.create(getEnumValueType(enumClass, context));
-            }
-          }
+        PyType memberValueType = getEnumValueTypeFromQualifier(anchor, context);
+        if (memberValueType != null) {
+          return Ref.create(memberValueType);
         }
       }
       else if ("enum.EnumMeta.__members__".equals(name)) {
-        return Ref.create(PyTypeParser.getTypeByName(referenceTarget, "dict[str, unknown]", context));
+        Ref<PyType> membersType = getEnumMembersMappingType(referenceTarget, anchor, context);
+        if (membersType != null) {
+          return membersType;
+        }
       }
     }
     @Nullable PyType enumAutoType = getEnumAutoConstructorType(referenceTarget, context, anchor);
@@ -166,6 +181,21 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
       return Ref.create(enumAutoType);
     }
     return null;
+  }
+
+  /**
+   * The value type of the enum member (or enum instance) that qualifies a {@code .value} access at {@code anchor}, or
+   * {@code null} when the AST is unavailable or the qualifier is not a custom enum. If the qualifier is a specific
+   * member (e.g. {@code MyEnum.B}), its own value type is used; otherwise the union of all members' value types.
+   */
+  private static @Nullable PyType getEnumValueTypeFromQualifier(@Nullable PsiElement anchor, @NotNull TypeEvalContext context) {
+    if (!(anchor instanceof PyReferenceExpression anchorExpr) || !context.maySwitchToAST(anchor)) return null;
+    final PyExpression qualifier = anchorExpr.getQualifier();
+    if (qualifier == null) return null;
+    PyClassType enumType = as(context.getType(qualifier), PyClassType.class);
+    if (enumType == null || !isCustomEnum(enumType.getPyClass(), context)) return null;
+    String memberName = enumType instanceof PyLiteralType literalType ? literalType.getEnumMemberName() : null;
+    return getEnumMemberValueType(enumType.getPyClass(), memberName, context);
   }
 
   // Returns the type of enum attribute value transformed by 'EnumType' metaclass or null, if the attribute value is not transformed
@@ -212,6 +242,16 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
            metaClassType.getPyClass().isSubclass(PyNames.TYPE_ENUM_META, context);
   }
 
+  /**
+   * Returns true if and only if {@code cls} is an enum class with one member or more.
+   * Such a class accepts no subclass.
+   */
+  @ApiStatus.Internal
+  public static boolean isFinalEnum(@NotNull PyClass cls, @NotNull TypeEvalContext context) {
+    // The stream can hold a null for a member without a name, so do not use findAny()
+    return isCustomEnum(cls, context) && getEnumMembers(cls, context).iterator().hasNext();
+  }
+
   @ApiStatus.Internal
   public static Stream<PyLiteralType> getEnumMembers(@NotNull PyClass enumClass, @NotNull TypeEvalContext context) {
     assert isCustomEnum(enumClass, context);
@@ -237,15 +277,25 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
                                                                  @NotNull TypeEvalContext context) {
     assert isCustomEnum(enumClass, context);
 
-    String name = targetExpression.getName();
-    if (name == null || PyUtil.isClassPrivateName(name) || "_ignore_".equals(name)) return null;
+    var name = targetExpression.getName();
+    var protection = targetExpression.getProtectionLevel();
+    if (protection == ProtectionLevel.PRIVATE || name == null || isSunder(name) || isDunder(name)) return null;
 
     if (context.maySwitchToAST(targetExpression)) {
       PyExpression value = targetExpression.findAssignedValue();
       if (value == null) return null;
 
-      // until heterogeneous enums are supported, we must widen tuple types
-      PyType type = widenTupleLiterals(context.getType(value));
+      // Framework enums (e.g. Django Choices) transform the declaration before constructing the member: their
+      // metaclass/constructor consumes extra tuple elements such as a trailing label. Let a provider model that so
+      // the resulting member value type is consistent across the inspection, the `value` attribute, and completion.
+      for (var provider : PyEnumMemberDeclarationProvider.EP_NAME.getExtensionList()) {
+        Ref<PyType> transformed = provider.getMemberValueType(enumClass, value, context);
+        if (transformed != null) {
+          return getEnumAttributeInfo(enumClass, transformed.get(), context);
+        }
+      }
+
+      var type = context.getType(value);
       return getEnumAttributeInfo(enumClass, type, context);
     }
     else {
@@ -258,7 +308,7 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
                                           : new PyEnumAttributeStubType().createStub(targetExpression);
       if (attributeStub != null) {
         PyLiteralKind literalKind = attributeStub.getLiteralKind();
-        PyType type = literalKind != null ? PyUtil.convertToType(literalKind, PyBuiltinCache.getInstance(targetExpression)) : null;
+        PyType type = literalKind != null ? PyUtil.convertToType(literalKind, PyBuiltinCache.getInstance(targetExpression)) : PyAnyType.getUnknown();
         return new EnumAttributeInfo(type, attributeStub.isMember() ? EnumAttributeKind.MEMBER : EnumAttributeKind.NONMEMBER);
       }
 
@@ -277,14 +327,28 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
       QualifiedName assignedQName = targetExpression.getAssignedQName();
       if (assignedQName != null) {
         PsiElement resolved = ContainerUtil.getFirstItem(PyResolveUtil.resolveQualifiedNameInScope(assignedQName, enumClass, context));
-        PyType type = resolved instanceof PyTypedElement ? context.getType((PyTypedElement)resolved) : null;
+        PyType type = resolved instanceof PyTypedElement ? context.getType((PyTypedElement)resolved) : PyAnyType.getUnknown();
         return getEnumAttributeInfo(enumClass, type, context);
       }
 
       PyLiteralKind literalKind = stub != null
                                   ? stub.getAssignedLiteralKind()
                                   : PyLiteralKind.fromExpression(targetExpression.findAssignedValue());
-      PyType type = literalKind != null ? PyUtil.convertToType(literalKind, PyBuiltinCache.getInstance(targetExpression)) : null;
+      if (literalKind == null) {
+        return new EnumAttributeInfo(PyAnyType.getUnknown(), EnumAttributeKind.MEMBER);
+      }
+      PyType type = null;
+      if (PyLiteralType.inferLiteralTypeForLiteralExpressions()) {
+        String literalValue = stub != null
+                              ? stub.getAssignedLiteralValue()
+                              : PyTargetExpressionImpl.getAssignedLiteralValueText(targetExpression.findAssignedValue());
+        if (literalValue != null) {
+          type = PyLiteralType.fromLiteralKind(targetExpression, literalKind, literalValue);
+        }
+      }
+      if (type == null) {
+        type = PyUtil.convertToType(literalKind, PyBuiltinCache.getInstance(targetExpression));
+      }
       return new EnumAttributeInfo(type, EnumAttributeKind.MEMBER);
     }
   }
@@ -293,13 +357,13 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
                                                                  @Nullable PyType type,
                                                                  @NotNull TypeEvalContext context) {
     Boolean isMember = null;
-    if (type instanceof PyCollectionType genericType) {
+    if (type instanceof PyClassType genericType && genericType.isParameterized()) {
       if (PyNames.TYPE_ENUM_MEMBER.equals(genericType.getClassQName())) {
-        type = ContainerUtil.getOnlyItem(genericType.getElementTypes());
+        type = ContainerUtil.getOnlyItem(genericType.getTypeArguments());
         isMember = true;
       }
       if (PyNames.TYPE_ENUM_NONMEMBER.equals(genericType.getClassQName())) {
-        type = ContainerUtil.getOnlyItem(genericType.getElementTypes());
+        type = ContainerUtil.getOnlyItem(genericType.getTypeArguments());
         isMember = false;
       }
     }
@@ -344,7 +408,8 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
         return context.getReturnType(generateNextValueMethod);
       }
     }
-    return PyBuiltinCache.getInstance(enumClass).getIntType();
+    final PyType intType = PyBuiltinCache.getInstance(enumClass).getIntType();
+    return intType != null ? intType : PyAnyType.getUnknown();
   }
 
   @ApiStatus.Internal
@@ -376,9 +441,35 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
     return null;
   }
 
-  // Handle IntEnum/IntFlag, StrEnum, and fall back to assigned type or unknown
+  /**
+   * Returns the <em>nominal</em> value type of an enum, derived from its base classes: {@code int} for
+   * {@code IntEnum}/{@code IntFlag}/{@code Flag} (and plain {@code int} mixins), {@code str} for {@code StrEnum}
+   * (and plain {@code str} mixins), {@code bytes}/{@code float} for the respective mixins, and otherwise the union
+   * of the members' assigned value types. This is the type members are checked against (an {@code IntEnum} member
+   * must be an {@code int}), and the fallback for {@code .value} access on enums that declare no members.
+   */
   @ApiStatus.Internal
   public static @Nullable PyType getEnumValueType(@NotNull PyClass enumClass, @NotNull TypeEvalContext context) {
+    PyType mixinValueType = getEnumMixinValueType(enumClass, context);
+    if (mixinValueType != null) {
+      return mixinValueType;
+    }
+    List<PyType> memberValueTypes = getEnumMemberValueTypes(enumClass, context);
+    if (memberValueTypes.isEmpty()) {
+      return PyBuiltinCache.getInstance(enumClass).getObjectType();
+    }
+    // The union collapses to the common type for homogeneous enums (e.g. 'int') and widens to e.g. 'int | str' for
+    // heterogeneous ones, instead of incorrectly reporting just the first member's type.
+    return PyUnionType.unionOrUnknown(memberValueTypes);
+  }
+
+  /**
+   * The primitive value type contributed by an enum's data-type mixin (e.g. {@code int} for {@code IntEnum}/{@code IntFlag},
+   * {@code str} for {@code StrEnum} or a {@code str}-mixed enum), or {@code null} if the enum has no such mixin. Such a
+   * mixin constructs the member via {@code DataType(*value)}, so a (possibly transformed) tuple value collapses to a scalar.
+   */
+  @ApiStatus.Internal
+  public static @Nullable PyType getEnumMixinValueType(@NotNull PyClass enumClass, @NotNull TypeEvalContext context) {
     PyBuiltinCache cache = PyBuiltinCache.getInstance(enumClass);
 
     if (enumClass.isSubclass("enum.IntEnum", context) ||
@@ -389,40 +480,183 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
     if (enumClass.isSubclass("enum.StrEnum", context)) {
       return cache.getStrType();
     }
-
-    // If it's a mixin with basic scalar types - check str first for the failing test
-    if (enumClass.isSubclass("builtins.str", context) || enumClass.isSubclass("str", context)) {
+    if (enumClass.isSubclass(PyNames.FQN.STR, context)) {
       return cache.getStrType();
     }
-    if (enumClass.isSubclass("builtins.int", context) || enumClass.isSubclass("int", context)) {
+    if (enumClass.isSubclass(PyNames.FQN.INT, context)) {
       return cache.getIntType();
     }
-    if (enumClass.isSubclass("builtins.bytes", context) || enumClass.isSubclass("bytes", context)) {
+    if (enumClass.isSubclass(PyNames.FQN.BYTES, context)) {
       return cache.getBytesType(LanguageLevel.forElement(enumClass));
     }
-    if (enumClass.isSubclass("builtins.float", context) || enumClass.isSubclass("float", context)) {
+    if (enumClass.isSubclass(PyNames.FQN.FLOAT, context)) {
       return cache.getFloatType();
     }
-    if (enumClass.isSubclass("builtins.bool", context) || enumClass.isSubclass("bool", context)) {
-      return cache.getBoolType();
-    }
+    return null;
+  }
 
-    // Fallback: Infer from first MEMBER's assigned value (not non-members like helpers/descriptors)
-    for (PyTargetExpression targetExpr : enumClass.getClassAttributes()) {
-      EnumAttributeInfo attributeInfo = getEnumAttributeInfo(enumClass, targetExpr, context);
+  /**
+   * Returns the type of the {@code value} attribute accessed on an enum member. A member that resolves to a specific
+   * declaration keeps its precise {@link PyLiteralType literal} value, e.g. {@code I.a.value} is {@code Literal[1]}.
+   * Without such a member, the "specific" enum types ({@code IntEnum}, {@code StrEnum}) and plain {@code Enum}s keep
+   * the union of all members' literals, e.g. {@code i.value} for a general {@code i: I} is {@code Literal[1, 2]}.
+   * {@code Flag}/{@code IntFlag} (whose values combine bitwise), enums pinned by a plain builtin mixin (e.g.
+   * {@code class C(str, Enum)}), and enums without members keep the nominal value type.
+   */
+  private static @Nullable PyType getEnumMemberValueType(@NotNull PyClass enumClass,
+                                                         @Nullable String memberName,
+                                                         @NotNull TypeEvalContext context) {
+    // For a specific member, prefer its own (possibly transformed) value type so literals are preserved,
+    // e.g. `MyIntChoices.OK.value` is `Literal[1]`, not the widened `int` from the data-type mixin.
+    PyTargetExpression memberExpr = memberName != null ? enumClass.findClassAttribute(memberName, false, context) : null;
+    if (memberExpr != null) {
+      EnumAttributeInfo attributeInfo = getEnumAttributeInfo(enumClass, memberExpr, context);
       if (attributeInfo != null && attributeInfo.attributeKind == EnumAttributeKind.MEMBER) {
         return attributeInfo.assignedValueType;
       }
     }
+    if (hasNominalValueType(enumClass, context)) {
+      return getEnumValueType(enumClass, context);
+    }
+    List<PyType> memberValueTypes = getEnumMemberValueTypes(enumClass, context);
+    if (memberValueTypes.isEmpty()) {
+      return getEnumValueType(enumClass, context);
+    }
+    // The union collapses to the common type for homogeneous enums (e.g. 'int') and widens to e.g. 'int | str' for
+    // heterogeneous ones, instead of incorrectly reporting just the first member's type.
+    return PyUnionType.unionOrUnknown(memberValueTypes);
+  }
 
+  /**
+   * Whether an enum member's {@code value} keeps its nominal type rather than the union of the members' literals:
+   * {@code Flag}/{@code IntFlag} (values combine bitwise) and enums with a plain builtin mixin base other than
+   * {@code IntEnum}/{@code StrEnum} (e.g. {@code class C(str, Enum)}, {@code bytes}/{@code float} mixins).
+   */
+  private static boolean hasNominalValueType(@NotNull PyClass enumClass, @NotNull TypeEvalContext context) {
+    return enumClass.isSubclass(PyNames.FQN.ENUM_FLAG, context) ||
+           enumClass.isSubclass(PyNames.FQN.BYTES, context) ||
+           enumClass.isSubclass(PyNames.FQN.FLOAT, context) ||
+           enumClass.isSubclass(PyNames.FQN.STR, context) && !enumClass.isSubclass("enum.StrEnum", context) ||
+           enumClass.isSubclass(PyNames.FQN.INT, context) && !enumClass.isSubclass("enum.IntEnum", context);
+  }
+
+  /**
+   * The value types of the enum's declared MEMBERS, in declaration order. Non-members such as helpers and descriptors
+   * are left out. The list is empty when the enum declares no member.
+   */
+  private static @NotNull List<PyType> getEnumMemberValueTypes(@NotNull PyClass enumClass, @NotNull TypeEvalContext context) {
+    List<PyType> memberValueTypes = new ArrayList<>();
+    for (PyTargetExpression targetExpr : enumClass.getClassAttributes()) {
+      EnumAttributeInfo attributeInfo = getEnumAttributeInfo(enumClass, targetExpr, context);
+      if (attributeInfo != null && attributeInfo.attributeKind == EnumAttributeKind.MEMBER) {
+        memberValueTypes.add(attributeInfo.assignedValueType);
+      }
+    }
+    return memberValueTypes;
+  }
+
+  private static @Nullable PyType getEnumNameType(@NotNull PsiElement referenceTarget,
+                                                  @NotNull TypeEvalContext context,
+                                                  @Nullable PsiElement anchor) {
+    if (!(anchor instanceof PyReferenceExpression anchorExpr) || !context.maySwitchToAST(anchor)) {
+      return null;
+    }
+    final PyExpression qualifier = anchorExpr.getQualifier();
+    if (qualifier == null) {
+      return null;
+    }
+    return getEnumNameType(context.getType(qualifier), referenceTarget, context);
+  }
+
+  private static @Nullable PyType getEnumNameType(@Nullable PyType qualifierType,
+                                                  @NotNull PsiElement anchor,
+                                                  @NotNull TypeEvalContext context) {
+    // E.g. Literal[MyEnum.A, MyEnum.B].name -> Literal["A", "B"]
+    if (qualifierType instanceof PyUnionType unionType) {
+      List<PyType> memberNameTypes = new ArrayList<>();
+      for (PyType member : unionType.getMembers()) {
+        PyType memberNameType = getEnumNameType(member, anchor, context);
+        if (memberNameType == null) {
+          return null;
+        }
+        memberNameTypes.add(memberNameType);
+      }
+      return PyUnionType.unionOrUnknown(memberNameTypes);
+    }
+    // A specific enum member (e.g. MyEnum.A) carries its name as a literal value -> Literal["A"]
+    if (qualifierType instanceof PyLiteralType literalType && literalType.getEnumMemberName() != null) {
+      return PyLiteralType.stringLiteral(anchor, literalType.getEnumMemberName());
+    }
+    // A plain enum-typed value (e.g. a parameter of type MyEnum) -> the union of all member names.
+    // Flag enums are excluded because their composite members have a 'None' name.
+    if (qualifierType instanceof PyClassType enumType) {
+      PyClass enumClass = enumType.getPyClass();
+      if (isCustomEnum(enumClass, context) && !enumClass.isSubclass(PyNames.TYPE_ENUM_FLAG, context)) {
+        List<PyType> memberNameTypes = getEnumMembers(enumClass, context)
+          .map(PyLiteralType::getEnumMemberName)
+          .filter(Objects::nonNull)
+          .map(memberName -> (PyType)PyLiteralType.stringLiteral(anchor, memberName))
+          .filter(Objects::nonNull)
+          .collect(Collectors.toList());
+        if (!memberNameTypes.isEmpty()) {
+          return PyUnionType.unionOrUnknown(memberNameTypes);
+        }
+      }
+    }
     return null;
+  }
+
+  /**
+   * Returns the type of {@code Enum.__members__}, a read-only mapping from each member name to the member itself, e.g. for
+   * {@code class Color(Enum): red = 1; green = 2} it is {@code MappingProxyType[Literal["red", "green"], Literal[Color.red, Color.green]]}.
+   */
+  private static @Nullable Ref<PyType> getEnumMembersMappingType(@NotNull PsiElement referenceTarget,
+                                                                 @Nullable PsiElement anchor,
+                                                                 @NotNull TypeEvalContext context) {
+    if (!(anchor instanceof PyReferenceExpression anchorExpr) || !context.maySwitchToAST(anchor)) {
+      return null;
+    }
+    final PyExpression qualifier = anchorExpr.getQualifier();
+    if (qualifier == null) {
+      return null;
+    }
+    final PyClassType enumType = as(context.getType(qualifier), PyClassType.class);
+    if (enumType == null) {
+      return null;
+    }
+    final PyClass enumClass = enumType.getPyClass();
+    if (!isCustomEnum(enumClass, context)) {
+      return null;
+    }
+
+    final List<PyType> memberNameTypes = new ArrayList<>();
+    final List<PyType> memberTypes = new ArrayList<>();
+    getEnumMembers(enumClass, context)
+      .filter(Objects::nonNull)
+      .forEach(member -> {
+        final String memberName = member.getEnumMemberName();
+        final PyLiteralType memberNameType = memberName != null ? PyLiteralType.stringLiteral(referenceTarget, memberName) : null;
+        if (memberNameType != null) {
+          memberNameTypes.add(memberNameType);
+          memberTypes.add(member);
+        }
+      });
+
+    final var builtins = PyBuiltinCache.getInstance(referenceTarget);
+    final PyType keyType = memberTypes.isEmpty() ? builtins.getStrType() : PyUnionType.unionOrUnknown(memberNameTypes);
+    final PyType valueType = memberTypes.isEmpty() ? getEnumValueType(enumClass, context) : PyUnionType.unionOrUnknown(memberTypes);
+
+    final PyCollectionTypeImpl mappingType =
+      PyCollectionTypeImpl.createTypeByQName(
+        referenceTarget, "types.MappingProxyType", false, Arrays.asList(keyType, valueType));
+    return mappingType != null ? Ref.create(mappingType) : null;
   }
 
   @Override
   public @Nullable Ref<PyType> getCallType(@NotNull PyFunction function,
                                            @NotNull PyCallSiteExpression callSite,
                                            @NotNull TypeEvalContext context) {
-    final String qname = function.getQualifiedName();
+    final String qname = PyNames.FQN.unqualifyBuiltinName(function.getQualifiedName());
     if (qname != null) {
       if ("tuple.__new__".equals(qname) && callSite instanceof PyCallExpression) {
         return getTupleInitializationType((PyCallExpression)callSite, context);
@@ -434,9 +668,13 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
         return getTupleMultiplicationResultType((PyBinaryExpression)callSite, context);
       }
       else if ("object.__new__".equals(qname) && callSite instanceof PyCallExpression) {
+        // TODO (PY-89087): remove
         final PyExpression firstArgument = ((PyCallExpression)callSite).getArgument(0, PyExpression.class);
         final PyClassLikeType classLikeType = as(firstArgument != null ? context.getType(firstArgument) : null, PyClassLikeType.class);
         return classLikeType != null ? Ref.create(classLikeType.toInstance()) : null;
+      }
+      else if ("functools.partial.__new__".equals(qname) && callSite instanceof PyCallExpression callExpression) {
+        return getFunctoolsPartialType(callExpression, context);
       }
     }
 
@@ -512,12 +750,56 @@ public final class PyStdlibTypeProvider extends PyTypeProviderBase {
     if (argumentType instanceof PyTupleType) {
       return Ref.create(argumentType);
     }
-    else if (argumentType instanceof PyCollectionType) {
-      final PyType iteratedItemType = ((PyCollectionType)argumentType).getIteratedItemType();
+    else if (argumentType instanceof PyClassType classType && classType.isParameterized()) {
+      final PyType iteratedItemType = classType.getIteratedItemType();
       return Ref.create(PyTupleType.createHomogeneous(call, iteratedItemType));
     }
 
     return null;
+  }
+
+  private static @Nullable Ref<PyType> getFunctoolsPartialType(@NotNull PyCallExpression call,
+                                                               @NotNull TypeEvalContext context) {
+    PyExpression[] callArgs = call.getArguments();
+    if (callArgs.length == 0) return null;
+
+    if (!(context.getType(callArgs[0]) instanceof PyCallableType callableType)) return null;
+
+    List<PyCallableParameter> originalParams = callableType.getParameters(context);
+    if (originalParams == null) return null;
+
+    List<PyExpression> providedArguments = List.of(callArgs).subList(1, callArgs.length);
+    PyArgumentsMapping mapping = PyCallExpressionHelper.mapArguments(call, providedArguments, callableType, context);
+    Set<PyCallableParameter> boundParameters = new HashSet<>(mapping.getMappedParameters().values());
+    List<PyCallableParameter> remaining = new ArrayList<>();
+    for (PyCallableParameter param : originalParams) {
+      if (!(param.isPositionalContainer() || param.isKeywordContainer()) && boundParameters.contains(param)) {
+        continue;
+      }
+      remaining.add(param);
+    }
+
+    return Ref.create(new PyCallableTypeImpl(cleanupSeparators(remaining), callableType.getReturnType(context)));
+  }
+
+  private static @NotNull List<PyCallableParameter> cleanupSeparators(@NotNull List<PyCallableParameter> params) {
+    List<PyCallableParameter> result = new ArrayList<>(params);
+
+    // Remove '/' if it's the first parameter (no positional-only params precede it)
+    if (!result.isEmpty() && result.getFirst().isPositionOnlySeparator()) {
+      result.removeFirst();
+    }
+
+    // Remove '*' if it's the last parameter, or second-to-last when '**kwargs' is last
+    int starIdx = result.size() - 1;
+    if (starIdx >= 0 && result.get(starIdx).isKeywordContainer()) {
+      starIdx--;
+    }
+    if (starIdx >= 0 && result.get(starIdx).isKeywordOnlySeparator()) {
+      result.remove(starIdx);
+    }
+
+    return result;
   }
 
   @Override

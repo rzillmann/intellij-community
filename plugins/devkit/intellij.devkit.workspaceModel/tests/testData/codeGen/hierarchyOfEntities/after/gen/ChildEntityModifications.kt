@@ -1,5 +1,4 @@
 @file:JvmName("ChildEntityModifications")
-
 package com.intellij.workspaceModel.test.api
 
 import com.intellij.platform.workspace.storage.EntitySource
@@ -10,6 +9,7 @@ import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.annotations.Abstract
 import com.intellij.platform.workspace.storage.annotations.Open
+import com.intellij.workspaceModel.test.api.impl.ChildEntityImpl
 
 @GeneratedCodeApiVersion(3)
 interface ChildEntityBuilder: WorkspaceEntityBuilder<ChildEntity>, ParentEntityBuilder<ChildEntity>{
@@ -18,9 +18,9 @@ override var data1: String
 override var data2: String
 var data3: String
 }
-
 internal object ChildEntityType : EntityType<ChildEntity, ChildEntityBuilder>(){
-override val entityClass: Class<ChildEntity> get() = ChildEntity::class.java
+override val entityImplClass: Class<*> get() = ChildEntityImpl::class.java
+override val entityImplBuilderClass: Class<*> get() = ChildEntityImpl.Builder::class.java
 operator fun invoke(
 data1: String,
 data2: String,
@@ -37,12 +37,10 @@ init?.invoke(builder)
 return builder
 }
 }
-
 fun MutableEntityStorage.modifyChildEntity(
 entity: ChildEntity,
 modification: ChildEntityBuilder.() -> Unit,
 ): ChildEntity = modifyEntity(ChildEntityBuilder::class.java, entity, modification)
-
 @JvmOverloads
 @JvmName("createChildEntity")
 fun ChildEntity(

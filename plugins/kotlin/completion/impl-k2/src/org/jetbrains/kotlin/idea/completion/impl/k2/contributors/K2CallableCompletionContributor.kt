@@ -19,39 +19,33 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.KaExtensionApplicabilityResult
 import org.jetbrains.kotlin.analysis.api.components.KaScopeKind
 import org.jetbrains.kotlin.analysis.api.components.KaScopeWithKindImpl
-import org.jetbrains.kotlin.analysis.api.components.asCompositeScope
-import org.jetbrains.kotlin.analysis.api.components.asSignature
-import org.jetbrains.kotlin.analysis.api.components.callableSymbol
-import org.jetbrains.kotlin.analysis.api.components.canBeAnalysed
-import org.jetbrains.kotlin.analysis.api.components.containingSymbol
-import org.jetbrains.kotlin.analysis.api.components.declarationScope
-import org.jetbrains.kotlin.analysis.api.components.defaultType
-import org.jetbrains.kotlin.analysis.api.components.expressionType
-import org.jetbrains.kotlin.analysis.api.components.isDenotable
-import org.jetbrains.kotlin.analysis.api.components.isStringType
-import org.jetbrains.kotlin.analysis.api.components.lowerBoundIfFlexible
-import org.jetbrains.kotlin.analysis.api.components.memberScope
-import org.jetbrains.kotlin.analysis.api.components.packageScope
-import org.jetbrains.kotlin.analysis.api.components.render
 import org.jetbrains.kotlin.analysis.api.components.resolveToSymbols
 import org.jetbrains.kotlin.analysis.api.components.returnType
-import org.jetbrains.kotlin.analysis.api.components.scope
-import org.jetbrains.kotlin.analysis.api.components.semanticallyEquals
-import org.jetbrains.kotlin.analysis.api.components.smartCastInfo
-import org.jetbrains.kotlin.analysis.api.components.staticMemberScope
-import org.jetbrains.kotlin.analysis.api.components.substitute
-import org.jetbrains.kotlin.analysis.api.components.withNullability
+import org.jetbrains.kotlin.analysis.api.dataflow.smartCastInfo
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.javaInterop.callableSymbol
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeOwner
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.scopes.KaScope
+import org.jetbrains.kotlin.analysis.api.scopes.asCompositeScope
+import org.jetbrains.kotlin.analysis.api.scopes.declarationScope
+import org.jetbrains.kotlin.analysis.api.scopes.memberScope
+import org.jetbrains.kotlin.analysis.api.scopes.packageScope
+import org.jetbrains.kotlin.analysis.api.scopes.scope
+import org.jetbrains.kotlin.analysis.api.scopes.staticMemberScope
+import org.jetbrains.kotlin.analysis.api.session.canBeAnalysed
 import org.jetbrains.kotlin.analysis.api.signatures.KaCallableSignature
 import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
 import org.jetbrains.kotlin.analysis.api.signatures.KaVariableSignature
+import org.jetbrains.kotlin.analysis.api.signatures.asSignature
+import org.jetbrains.kotlin.analysis.api.signatures.substitute
 import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassifierSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
@@ -63,10 +57,22 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaPackageSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolLocation
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.containingSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.fakeOverrideOriginal
+import org.jetbrains.kotlin.analysis.api.symbols.receiverType
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.defaultType
+import org.jetbrains.kotlin.analysis.api.types.isDenotable
+import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
+import org.jetbrains.kotlin.analysis.api.types.lowerBoundIfFlexible
+import org.jetbrains.kotlin.analysis.api.types.semanticallyEquals
 import org.jetbrains.kotlin.analysis.api.types.symbol
+import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.collectReceiverTypesForExplicitReceiverExpression
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isIgnoredExpectDeclaration
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isJavaSourceOrLibrary
@@ -79,6 +85,7 @@ import org.jetbrains.kotlin.idea.completion.impl.k2.K2CompletionSectionContext
 import org.jetbrains.kotlin.idea.completion.impl.k2.K2CompletionSetupScope
 import org.jetbrains.kotlin.idea.completion.impl.k2.K2ContributorSectionPriority
 import org.jetbrains.kotlin.idea.completion.impl.k2.K2SimpleCompletionContributor
+import org.jetbrains.kotlin.idea.completion.impl.k2.LazyCompletionSessionProperty
 import org.jetbrains.kotlin.idea.completion.impl.k2.allowsOnlyNamedArguments
 import org.jetbrains.kotlin.idea.completion.impl.k2.checkers.ApplicableExtension
 import org.jetbrains.kotlin.idea.completion.impl.k2.context.getOriginalDeclarationOrSelf
@@ -125,6 +132,7 @@ import org.jetbrains.kotlin.psi.psiUtil.nextSiblingOfSameType
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 import org.jetbrains.kotlin.resolve.ArrayFqNames
 import org.jetbrains.kotlin.types.Variance
+import org.jetbrains.kotlin.utils.addToStdlib.plusIfNotNull
 import kotlin.reflect.KClass
 
 private val NOT_PROPERTIES = NotPropertiesService.DEFAULT.toSet()
@@ -157,8 +165,8 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
             else -> CallableInsertionStrategy.AsIdentifier
         }
 
-    context(_: KaSession)
     @KaExperimentalApi
+    context(_: KaSession)
     protected open fun getInsertionStrategyForFunctionalVariables(
         applicabilityResult: KaExtensionApplicabilityResult.ApplicableAsFunctionalVariableCall,
     ): CallableInsertionStrategy? = CallableInsertionStrategy.AsCall
@@ -241,6 +249,7 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
                         return@map builder
 
                     val explicitReceiverTypeHint = callableWithMetadata.explicitReceiverTypeHint
+                        ?.resolveDenotableConjunct(callableWithMetadata.signature.symbol)
                         ?: return@map builder
 
                     val typeWithStarProjections = explicitReceiverTypeHint.replaceTypeParametersWithStarProjections()
@@ -249,7 +258,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
                     builder.adaptToExplicitReceiver(
                         receiver = receiver,
                         typeText =
-                            @OptIn(KaExperimentalApi::class)
                             typeWithStarProjections.render(position = Variance.INVARIANT),
                     )
                 }
@@ -270,7 +278,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
     }
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
-    @OptIn(KaExperimentalApi::class)
     private fun createAndFilterMetadataForMemberCallables(
         callables: Sequence<KaCallableSymbol>,
     ): Sequence<CallableWithMetadataForCompletion> = callables.filter { filter(it) }
@@ -310,12 +317,11 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
     private fun completeWithoutReceiverFromIndex(): Sequence<CallableWithMetadataForCompletion> = sequence {
-        val prefix = context.prefixMatcher.prefix
         val invocationCount = context.parameters.invocationCount
         val scopeContext = context.weighingContext.scopeContext
 
 
-        if (prefix.isNotEmpty()) {
+        if (shouldShowElementsFromIndex()) {
             val callablesFromIndex = if (invocationCount > 1) {
                 getAllTopLevelCallablesFromIndex()
             } else {
@@ -327,7 +333,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         }
 
         val extensionDescriptors = collectExtensionsFromIndexAndResolveExtensionScope(
-            context = context,
             receiverTypes = scopeContext.implicitReceivers.map { it.type },
             forRuntimeType = false
         )
@@ -383,6 +388,18 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         }
     }
 
+    /**
+     * Collects all the receiver types at the position with the given [explicitReceiver],
+     * see [collectReceiverTypesForExplicitReceiverExpression].
+     * Additionally, if the receiver is a classifier and [receiverClass] is not null, the
+     * type of the [receiverClass] is added too.
+     */
+    context(_: KaSession, context: K2CompletionSectionContext<P>)
+    protected fun collectReceiverTypesIncludingClassQualifier(explicitReceiver: KtExpression): List<KaType> {
+        return collectReceiverTypesForExplicitReceiverExpression(explicitReceiver)
+            .plusIfNotNull(context.receiverClass?.defaultType)
+    }
+
     context(_: KaSession, context: K2CompletionSectionContext<P>)
     protected open fun collectDotCompletionFromIndex(
         explicitReceiver: KtElement,
@@ -396,10 +413,9 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
 
             else -> sequence {
                 if (symbol !is KaNamedClassSymbol || symbol.canBeUsedAsReceiver) {
-                    val types = collectReceiverTypesForExplicitReceiverExpression(explicitReceiver)
+                    val types = collectReceiverTypesIncludingClassQualifier(explicitReceiver)
                     yieldAll(
                         collectDotCompletionForCallableReceiverFromIndex(
-                            context = context,
                             typesOfPossibleReceiver = if (forRuntimeType) listOfNotNull(context.runtimeType) else types,
                             forRuntimeType = forRuntimeType
                         )
@@ -411,10 +427,11 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
 
     protected val KaNamedClassSymbol.hasImportantStaticMemberScope: Boolean
         get() = classKind == KaClassKind.ENUM_CLASS ||
-                origin.isJavaSourceOrLibrary()
+                origin.isJavaSourceOrLibrary() ||
+                (psi as? KtClassOrObject)?.companionBlocks?.isNotEmpty() == true
 
     private val KaNamedClassSymbol.canBeUsedAsReceiver: Boolean
-        get() = classKind.isObject || companionObject != null
+        get() = classKind.isObject || companionObject != null || (psi as? KtClassOrObject)?.companionBlocks?.isNotEmpty() == true
 
     context(_: KaSession)
     private fun collectDotCompletionForPackageReceiver(
@@ -425,7 +442,7 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         .filterNot { it.isExtension }
         .filter { context.visibilityChecker.isVisible(it, context.positionContext) }
         .filter { filter(it) }
-        .map { @OptIn(KaExperimentalApi::class) (it.asSignature()) }
+        .map { (it.asSignature()) }
         .map { signature ->
             CallableWithMetadataForCompletion(
                 _signature = signature,
@@ -438,7 +455,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         }
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
-    @OptIn(KaExperimentalApi::class)
     protected fun collectDotCompletionForCallableReceiver(
         explicitReceiver: KtExpression,
         forRuntimeType: Boolean
@@ -462,7 +478,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
             typesOfPossibleReceiver = listOf(smartCastType),
             forRuntimeType = false
         ) + collectDotCompletionForCallableReceiverFromIndex(
-            context = context,
             typesOfPossibleReceiver = listOf(smartCastType),
             forRuntimeType = false
         )
@@ -506,14 +521,12 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         yieldAll(extensionNonMembers)
     }
 
-    context(_: KaSession)
+    context(_: KaSession, context: K2CompletionSectionContext<P>)
     protected fun collectDotCompletionForCallableReceiverFromIndex(
-        context: K2CompletionSectionContext<P>,
         typesOfPossibleReceiver: List<KaType>,
         forRuntimeType: Boolean,
     ): Sequence<CallableWithMetadataForCompletion> {
         return collectExtensionsFromIndexAndResolveExtensionScope(
-            context = context,
             receiverTypes = typesOfPossibleReceiver,
             forRuntimeType = forRuntimeType
         ).filter { filter(it.signature.symbol) }.asSequence()
@@ -548,9 +561,19 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         }
     }
 
-    context(_: KaSession)
+    /**
+     * If the position has an explicit receiver that is a reference to a class, returns the symbol of that class.
+     * For example: `SomeClass.<caret>` will return the symbol of `SomeClass`.
+     * However, if the call is a value rather than a reference to a classifier, returns null.
+     */
+    private val K2CompletionSectionContext<P>.receiverClass: KaClassifierSymbol? by LazyCompletionSessionProperty {
+        val context = contextOf<K2CompletionSectionContext<P>>()
+        val explicitReceiver = context.positionContext.explicitReceiver
+        explicitReceiver?.reference()?.resolveToExpandedSymbol() as? KaClassifierSymbol
+    }
+
+    context(_: KaSession, context: K2CompletionSectionContext<P>)
     private fun collectExtensionsFromIndexAndResolveExtensionScope(
-        context: K2CompletionSectionContext<P>,
         receiverTypes: List<KaType>,
         forRuntimeType: Boolean
     ): Collection<CallableWithMetadataForCompletion> {
@@ -635,13 +658,18 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
      * When the extensionChecker from the [context] is null, no check is carried and applicability result is null.
      */
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     protected open fun checkApplicabilityAndSubstitute(
         context: K2CompletionSectionContext<P>,
         candidate: KaCallableSymbol,
         forRuntimeType: Boolean
     ): ApplicableExtension? {
         val explicitReceiver = context.positionContext.explicitReceiver
+        if (candidate.isCompanion && context.receiverClass == null) {
+            // Companion extensions can only be called on qualifiers, never on values or calls.
+            // Passing them to the extension checker would cause an exception.
+            return null
+        }
+
         if (explicitReceiver is KtConstantExpression && explicitReceiver.iElementType == KtNodeTypes.NULL) {
             // Technically, we can call extension functions on `null` but the use case for this is basically non-existent.
             // It is much more likely the user wants to complete something else (commands, postfix), so we hide the extension results.
@@ -686,7 +714,6 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
      * @see NotPropertiesService
      */
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     private fun KaCallableSignature<*>.getJavaGetterSignatureIfNotProperty(): KaCallableSignature<*>? {
         if (this !is KaVariableSignature<*>) return null
         val symbol = symbol
@@ -722,6 +749,21 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
             aliasName = aliasName,
             _explicitReceiverTypeHint = explicitReceiverTypeHint,
         )
+    }
+
+    /**
+     * In case type of the receiver is an intersection type (for `object : A(), B, C { ... }` the type is (`A & B & C`)),
+     * we should pick the single conjunct that declares [symbol] and use that to generate a type hint.
+     */
+    context(_: KaSession)
+    private fun KaType.resolveDenotableConjunct(symbol: KaCallableSymbol): KaType? {
+        if (this !is KaIntersectionType) return this
+        val expectedReceiverType = symbol.receiverType
+            ?: (symbol.fakeOverrideOriginal.containingSymbol as? KaClassSymbol)?.defaultType
+        val matching = expectedReceiverType?.let {
+            conjuncts.firstOrNull { conjunct -> conjunct.isDenotable && conjunct.isSubtypeOf(it) }
+        }
+        return matching
     }
 
     private fun isUninitializedCallable(
@@ -819,7 +861,7 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
 
     context(_: KaSession)
     private fun KaJavaFieldSymbol.hasPrimitiveOrStringReturnType(): Boolean =
-        (psi as? PsiField)?.type is PsiPrimitiveType || returnType.isStringType
+        (psi as? PsiField)?.type is PsiPrimitiveType || returnType.classId == KaStandardTypeClassIds.STRING
 
     context(_: KaSession)
     private fun KaCallableSymbol.hasConstEvaluationAnnotation(): Boolean =
@@ -1131,8 +1173,8 @@ internal class K2CallableReferenceCompletionContributor : K2AbstractCallableComp
     override fun getInsertionStrategy(signature: KaCallableSignature<*>): CallableInsertionStrategy =
         CallableInsertionStrategy.AsIdentifier
 
-    context(_: KaSession)
     @KaExperimentalApi
+    context(_: KaSession)
     override fun getInsertionStrategyForFunctionalVariables(
         applicabilityResult: KaExtensionApplicabilityResult.ApplicableAsFunctionalVariableCall,
     ): CallableInsertionStrategy? = null
@@ -1165,7 +1207,7 @@ internal class K2CallableReferenceCompletionContributor : K2AbstractCallableComp
             is KaNamedClassSymbol -> sequence {
                 yieldAll(collectDotCompletionFromStaticScope(context, symbol, showReceiver))
 
-                val types = collectReceiverTypesForExplicitReceiverExpression(explicitReceiver)
+                val types = collectReceiverTypesIncludingClassQualifier(explicitReceiver)
                 yieldAll(
                     collectDotCompletionForCallableReceiver(
                         typesOfPossibleReceiver = types,
@@ -1189,8 +1231,8 @@ internal class K2InfixCallableCompletionContributor : K2AbstractCallableCompleti
     override fun getInsertionStrategy(signature: KaCallableSignature<*>): CallableInsertionStrategy =
         CallableInsertionStrategy.InfixCallableInsertionStrategy
 
-    context(_: KaSession)
     @KaExperimentalApi
+    context(_: KaSession)
     override fun getInsertionStrategyForFunctionalVariables(
         applicabilityResult: KaExtensionApplicabilityResult.ApplicableAsFunctionalVariableCall,
     ): CallableInsertionStrategy? = null
@@ -1212,14 +1254,13 @@ internal class K2KDocCallableCompletionContributor : K2AbstractCallableCompletio
     /**
      * Is not used directly, @see [checkApplicabilityAndSubstitute].
      */
-    context(_: KaSession)
     @KaExperimentalApi
+    context(_: KaSession)
     override fun getInsertionStrategyForFunctionalVariables(
         applicabilityResult: KaExtensionApplicabilityResult.ApplicableAsFunctionalVariableCall,
     ): CallableInsertionStrategy = throw RuntimeException("Should not be used directly")
 
     context(_: KaSession)
-    @OptIn(KaExperimentalApi::class)
     override fun checkApplicabilityAndSubstitute(
         context: K2CompletionSectionContext<KDocLinkNamePositionContext>,
         candidate: KaCallableSymbol,
@@ -1239,7 +1280,6 @@ internal class K2KDocCallableCompletionContributor : K2AbstractCallableCompletio
     ): Sequence<CallableWithMetadataForCompletion> = emptySequence()
 
     context(_: KaSession, context: K2CompletionSectionContext<KDocLinkNamePositionContext>)
-    @OptIn(KaExperimentalApi::class)
     override fun collectDotCompletionFromLocalScope(
         explicitReceiver: KtElement,
         showReceiver: Boolean,

@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.vcs.changes.patch.tool
 
 import com.intellij.diff.DiffContext
@@ -6,7 +6,7 @@ import com.intellij.diff.DiffViewerEx
 import com.intellij.diff.EditorDiffViewer
 import com.intellij.diff.FrameDiffTool
 import com.intellij.diff.actions.impl.FocusOppositePaneAction
-import com.intellij.diff.actions.impl.SetEditorSettingsAction
+import com.intellij.diff.actions.impl.SetEditorSettingsActionGroup
 import com.intellij.diff.comparison.ByWord
 import com.intellij.diff.comparison.ComparisonPolicy
 import com.intellij.diff.comparison.DiffTooBigException
@@ -23,6 +23,7 @@ import com.intellij.diff.tools.util.FocusTrackerSupport.Twoside
 import com.intellij.diff.tools.util.PrevNextDifferenceIterable
 import com.intellij.diff.tools.util.PrevNextDifferenceIterableBase
 import com.intellij.diff.tools.util.SimpleDiffPanel
+import com.intellij.diff.tools.util.SyncScrollSupport
 import com.intellij.diff.tools.util.SyncScrollSupport.TwosideSyncScrollSupport
 import com.intellij.diff.tools.util.base.TextDiffSettingsHolder.TextDiffSettings
 import com.intellij.diff.tools.util.base.TextDiffViewerUtil
@@ -74,7 +75,7 @@ internal class SideBySidePatchDiffViewer(
 
   private val prevNextDifferenceIterable: MyPrevNextDifferenceIterable
   private val focusTrackerSupport: FocusTrackerSupport<Side>
-  private val editorSettingsAction: SetEditorSettingsAction
+  private val editorSettingsAction: SetEditorSettingsActionGroup
   private val syncScrollable: MySyncScrollable
   private val syncScrollSupport: TwosideSyncScrollSupport
   private val alignedDiffModel: AlignedDiffModel
@@ -132,9 +133,11 @@ internal class SideBySidePatchDiffViewer(
     MyFocusOppositePaneAction(true).install(panel)
     MyFocusOppositePaneAction(false).install(panel)
 
-    editorSettingsAction = SetEditorSettingsAction(textSettings, editors)
+    editorSettingsAction = SetEditorSettingsActionGroup(textSettings, editors)
     editorSettingsAction.setSyncScrollSupport(syncScrollSupport)
     editorSettingsAction.applyDefaults()
+    val gutterActionGroup = TextDiffViewerUtil.createEditorGutterActionGroup(editorSettingsAction)
+    TextDiffViewerUtil.installGutterPopup(editors, gutterActionGroup)
 
     listenTypingAttempts(diffContext, editor1)
     listenTypingAttempts(diffContext, editor2)
@@ -164,6 +167,7 @@ internal class SideBySidePatchDiffViewer(
 
     val toolbarComponents = FrameDiffTool.ToolbarComponents()
     toolbarComponents.toolbarActions = createToolbarActions()
+    toolbarComponents.rightToolbarActions = listOf(editorSettingsAction)
     return toolbarComponents
   }
 
@@ -256,14 +260,13 @@ internal class SideBySidePatchDiffViewer(
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun createToolbarActions(): List<AnAction> {
-    val group = mutableListOf<AnAction>()
-    group.add(ToggleAutoScrollAction(textSettings))
-    group.add(editorSettingsAction)
-    group.add(Separator.getInstance())
-    group.add(ActionManager.getInstance().getAction(IdeActions.DIFF_VIEWER_TOOLBAR))
-    return group
+    return buildList {
+      add(ToggleAutoScrollAction(textSettings))
+      add(Separator.getInstance())
+      add(ActionManager.getInstance().getAction(IdeActions.DIFF_VIEWER_TOOLBAR))
+    }
   }
 
   private inner class MyPrevNextDifferenceIterable : PrevNextDifferenceIterableBase<PatchSideChange>() {
@@ -338,6 +341,9 @@ internal class SideBySidePatchDiffViewer(
   }
 
   private inner class PatchAlignedDiffModel : AlignedDiffModelBase(diffRequest, diffContext, component, editor1, editor2, syncScrollable) {
+    override val syncScrollSupport: SyncScrollSupport.Support
+      get() = this@SideBySidePatchDiffViewer.syncScrollSupport
+
     override fun getDiffChanges(): List<AlignableChange> = patchChanges
   }
 

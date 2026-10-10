@@ -8,6 +8,7 @@ import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntityWithSymbolicId
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.NonNls
 
@@ -30,12 +31,14 @@ interface ModuleEntity : WorkspaceEntityWithSymbolicId {
   val dependencies: List<ModuleDependencyItem>
 
   val contentRoots: List<ContentRootEntity>
+  val moduleSettings: List<ModuleSettingsFacetBridgeEntity>
   val facets: List<FacetEntity>
+    get() = moduleSettings.filterIsInstance<FacetEntity>()
 
-  //region generated code
   @Deprecated(message = "Use ModuleEntityBuilder instead")
   interface Builder : ModuleEntityBuilder
   companion object : EntityType<ModuleEntity, Builder>() {
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     @JvmOverloads
     @JvmStatic
@@ -47,11 +50,9 @@ interface ModuleEntity : WorkspaceEntityWithSymbolicId {
       init: (Builder.() -> Unit)? = null,
     ): Builder = ModuleEntityType.compatibilityInvoke(name, dependencies, entitySource, init)
   }
-  //endregion
-
 }
 
-//region generated code
+@ApiStatus.ScheduledForRemoval
 @Deprecated(message = "Use new API instead")
 fun MutableEntityStorage.modifyModuleEntity(
   entity: ModuleEntity,
@@ -96,13 +97,6 @@ var ModuleEntity.Builder.groupPath: ModuleGroupPathEntity.Builder?
     (this as ModuleEntityBuilder).groupPath = value
   }
 
-@Deprecated(message = "Use new API instead")
-var ModuleEntity.Builder.sourceRoots: List<SourceRootEntity.Builder>
-  get() = (this as ModuleEntityBuilder).sourceRoots as List<SourceRootEntity.Builder>
-  set(value) {
-    (this as ModuleEntityBuilder).sourceRoots = value
-  }
-
 @get:Internal
 @set:Internal
 @Deprecated(message = "Use new API instead")
@@ -111,8 +105,6 @@ var ModuleEntity.Builder.testProperties: TestModulePropertiesEntity.Builder?
   set(value) {
     (this as ModuleEntityBuilder).testProperties = value
   }
-//endregion
-
 
 val ModuleEntity.sdkId: SdkId?
   get() = dependencies.sdk?.sdk

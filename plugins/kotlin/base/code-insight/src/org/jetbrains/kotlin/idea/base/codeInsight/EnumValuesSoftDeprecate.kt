@@ -4,7 +4,7 @@ package org.jetbrains.kotlin.idea.base.codeInsight
 import com.intellij.psi.PsiElement
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.staticMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.staticMemberScope
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
@@ -16,8 +16,8 @@ import org.jetbrains.kotlin.idea.base.projectStructure.languageVersionSettings
 import org.jetbrains.kotlin.name.FqName
 
 
-context(_: KaSession)
 @ApiStatus.Internal
+context(_: KaSession)
 fun isEnumValuesFunctionCall(symbol: KaCallableSymbol): Boolean = symbol.callableId?.asSingleFqName() == FqName("kotlin.enumValues")
 
 @ApiStatus.Internal
@@ -31,8 +31,8 @@ fun isSoftDeprecatedEnumValuesMethod(
             valuesMethodSymbol is KaFunctionSymbol && valuesMethodSymbol.valueParameters.isEmpty()
 }
 
-context(_: KaSession)
 @ApiStatus.Internal
+context(_: KaSession)
 fun getEntriesPropertyOfEnumClass(enumClassSymbol: KaClassSymbol): KaCallableSymbol? =
     enumClassSymbol.staticMemberScope.callables(StandardNames.ENUM_ENTRIES).firstOrNull()
 

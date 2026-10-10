@@ -25,6 +25,7 @@ import com.intellij.util.ui.JBInsets
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UI
 import com.intellij.util.ui.UIUtil
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
 import java.awt.Font
 import java.awt.GridBagConstraints
@@ -36,7 +37,6 @@ import java.beans.PropertyChangeEvent
 import java.beans.PropertyChangeListener
 import java.util.function.Consumer
 import java.util.function.Supplier
-import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.Icon
 import javax.swing.JButton
@@ -56,6 +56,7 @@ import javax.swing.plaf.LabelUI
 @Deprecated(
   """Provides incorrect spacing between components and out-dated. The functionality is covered by Kotlin UI DSL,
   which should be used instead. ComponentPanelBuilder will be removed after moving Kotlin UI DSL into platform API package""")
+@ApiStatus.ScheduledForRemoval
 open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagPanelBuilder {
 
   private var myLabelText: @NlsContexts.Label String? = null
@@ -68,7 +69,6 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
   private var myHTDescription: @NlsContexts.Tooltip String? = null
   private var myHTLinkText: @NlsContexts.LinkLabel String? = null
   private var myHTAction: Runnable? = null
-  private var myTopRightComponent: JComponent? = null
   private var myAnchor = UI.Anchor.Center
   private var myResizeY = false
   private var myResizeX = true
@@ -81,6 +81,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * @param resize `true` to enable resize, `false` to disable. Default is `false`
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun resizeY(resize: Boolean): ComponentPanelBuilder {
     myResizeY = resize
     return this
@@ -93,6 +95,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * @param resize `true` to enable resize, `false` to disable. Default is `true`
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun resizeX(resize: Boolean): ComponentPanelBuilder {
     myResizeX = resize
     return this
@@ -102,6 +106,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * @param labelText text for the label.
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withLabel(labelText: @NlsContexts.Label String): ComponentPanelBuilder {
     myLabelText = labelText
     return this
@@ -112,25 +118,29 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * 
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun moveLabelOnTop(): ComponentPanelBuilder {
     myLabelOnTop = true
     valid = StringUtil.isEmpty(myCommentText) || StringUtil.isEmpty(myHTDescription)
     return this
   }
 
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun anchorLabelOn(anchor: UI.Anchor): ComponentPanelBuilder {
     myAnchor = anchor
     return this
   }
 
-  /**
-   * @param comment help context styled text written below the owner component.
-   * @return `this`
-   */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withComment(@NlsContexts.DetailedDescription comment: @NlsContexts.DetailedDescription String): ComponentPanelBuilder {
     return withComment(comment, true)
   }
 
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withComment(
     comment: @NlsContexts.DetailedDescription String,
     allowAutoWrapping: Boolean,
@@ -141,6 +151,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
     return this
   }
 
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withCommentIcon(icon: Icon): ComponentPanelBuilder {
     myCommentIcon = icon
     return this
@@ -154,22 +166,10 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * @param listener new `HyperlinkListener`
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withCommentHyperlinkListener(listener: HyperlinkListener): ComponentPanelBuilder {
     myHyperlinkListener = listener
-    return this
-  }
-
-  /**
-   * Adds a custom (one line) component to the top right location of the main component.
-   * Useful for adding control like [com.intellij.ui.components.labels.LinkLabel] or
-   * [com.intellij.ui.components.DropDownLink]
-   * 
-   * @param topRightComponent the component to be added
-   * @return `this`
-   */
-  open fun withTopRightComponent(topRightComponent: JComponent): ComponentPanelBuilder {
-    myTopRightComponent = topRightComponent
-    valid = StringUtil.isEmpty(myCommentText) || StringUtil.isEmpty(myHTDescription)
     return this
   }
 
@@ -178,6 +178,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * 
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun moveCommentRight(): ComponentPanelBuilder {
     myCommentBelow = false
     return this
@@ -189,6 +191,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * @param description help tooltip description.
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withTooltip(description: @NlsContexts.Tooltip String): ComponentPanelBuilder {
     myHTDescription = description
     valid = StringUtil.isEmpty(myCommentText) || StringUtil.isEmpty(description)
@@ -204,6 +208,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
    * 
    * @return `this`
    */
+  @Deprecated("Use Kotlin UI DSL")
+  @ApiStatus.ScheduledForRemoval
   open fun withTooltipLink(linkText: @NlsContexts.LinkLabel String, action: Runnable): ComponentPanelBuilder {
     myHTLinkText = linkText
     myHTAction = action
@@ -303,33 +309,24 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
       }
     }
 
-    open fun setCommentTextImpl(commentText: String?) {
+    fun setCommentTextImpl(commentText: String?) {
       setCommentText(comment, commentText, myCommentBelow, MAX_COMMENT_WIDTH)
     }
 
-    open fun addToPanel(panel: JPanel, gc: GridBagConstraints) {
+    fun addToPanel(panel: JPanel, gc: GridBagConstraints) {
       gc.gridx = 0
       gc.gridwidth = 1
       gc.weightx = 0.0
       gc.anchor = GridBagConstraints.LINE_START
 
       if (StringUtil.isNotEmpty(myLabelText)) {
-        if (myLabelOnTop || myTopRightComponent != null) {
+        if (myLabelOnTop) {
           gc.insets = JBUI.insetsBottom(4)
           gc.gridx = 1
 
           val topPanel = JPanel()
           topPanel.setLayout(BoxLayout(topPanel, BoxLayout.X_AXIS))
-          if (myLabelOnTop) {
-            topPanel.add(label)
-          }
-
-          if (myTopRightComponent != null) {
-            topPanel.add(Box.Filler(JBUI.size(UIUtil.DEFAULT_HGAP, 0),
-                                    JBUI.size(UIUtil.DEFAULT_HGAP, 0),
-                                    JBUI.size(Int.MAX_VALUE)))
-            topPanel.add(myTopRightComponent)
-          }
+          topPanel.add(label)
 
           panel.add(topPanel, gc)
           gc.gridy++
@@ -378,13 +375,13 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
                                                                                                                    myHTLinkText!!,
                                                                                                                    myHTAction!!)
           else ContextHelpLabel.create(myHTDescription!!)
-          JBUI.Borders.emptyLeft(7).wrap<ContextHelpLabel?>(lbl)
+          JBUI.Borders.emptyLeft(7).wrap(lbl)
           componentPanel.add(lbl)
 
           ComponentValidator.getInstance(myComponent).ifPresent(Consumer { _ ->
             val iconLabel = JLabel()
-            JBUI.Borders.emptyLeft(7).wrap<JLabel?>(iconLabel)
-            iconLabel.setVisible(false)
+            JBUI.Borders.emptyLeft(7).wrap(iconLabel)
+            iconLabel.isVisible = false
             componentPanel.add(iconLabel)
 
             iconLabel.addMouseListener(object : MouseAdapter() {
@@ -399,19 +396,19 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
               }
             })
             myComponent.addPropertyChangeListener("JComponent.outline", PropertyChangeListener { evt: PropertyChangeEvent? ->
-              if (evt!!.getNewValue() == null) {
-                iconLabel.setVisible(false)
-                lbl.setVisible(true)
+              if (evt!!.newValue == null) {
+                iconLabel.isVisible = false
+                lbl.isVisible = true
               }
-              else if ("warning" == evt.getNewValue()) {
+              else if ("warning" == evt.newValue) {
                 iconLabel.setIcon(AllIcons.General.BalloonWarning)
-                iconLabel.setVisible(true)
-                lbl.setVisible(false)
+                iconLabel.isVisible = true
+                lbl.isVisible = false
               }
-              else if ("error" == evt.getNewValue()) {
+              else if ("error" == evt.newValue) {
                 iconLabel.setIcon(AllIcons.General.BalloonError)
-                iconLabel.setVisible(true)
-                lbl.setVisible(false)
+                iconLabel.isVisible = true
+                lbl.isVisible = false
               }
               componentPanel.revalidate()
               componentPanel.repaint()
@@ -481,8 +478,12 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
 
   companion object {
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     const val MAX_COMMENT_WIDTH: Int = 70
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun computeCommentInsets(component: JComponent, commentBelow: Boolean): Insets {
       val isMacDefault = UIUtil.isUnderDefaultMacTheme()
@@ -534,6 +535,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
       }
     }
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun createCommentComponent(
       commentText: @NlsContexts.DetailedDescription String?,
@@ -542,6 +545,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
       return createCommentComponent(commentText, isCommentBelow, MAX_COMMENT_WIDTH, true)
     }
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun createCommentComponent(
       commentText: @NlsContexts.DetailedDescription String?,
@@ -551,6 +556,8 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
       return createCommentComponent(commentText, isCommentBelow, maxLineLength, true)
     }
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun createCommentComponent(
       commentText: @NlsContexts.DetailedDescription String?,
@@ -584,11 +591,15 @@ open class ComponentPanelBuilder(private val myComponent: JComponent) : GridBagP
       return component
     }
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun createNonWrappingCommentComponent(@NlsContexts.DetailedDescription commentText: @NlsContexts.DetailedDescription String): JLabel {
       return CommentLabel(commentText)
     }
 
+    @Deprecated("Use Kotlin UI DSL")
+    @ApiStatus.ScheduledForRemoval
     @JvmStatic
     fun getCommentFont(font: Font?): Font {
       if (isNewUI()) {

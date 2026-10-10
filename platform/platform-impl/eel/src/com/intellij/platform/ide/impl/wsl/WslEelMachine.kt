@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.ide.impl.wsl
 
 import com.intellij.execution.wsl.WSLDistribution
@@ -10,37 +10,41 @@ import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.eel.EelTunnelsApi
 import com.intellij.platform.eel.ThrowsChecked
 import com.intellij.platform.eel.provider.EelMachineResolver
-import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.localEel
+import com.intellij.platform.ijent.IjentMachine
 import com.intellij.platform.ijent.IjentPosixApi
+import com.intellij.platform.ijent.IjentSession
+import com.intellij.platform.ijent.IjentSessionState
 import com.intellij.platform.ijent.IjentTunnelsPosixApi
+import com.intellij.platform.ijent.ParentOfIjentScopes
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.annotations.ApiStatus
-import java.nio.file.Path
+import org.jetbrains.annotations.VisibleForTesting
 
 private suspend fun WSLDistribution.getIjent(descriptor: EelDescriptor): IjentPosixApi {
   return WslIjentManager.instanceAsync().getIjentApi(descriptor, this, null, false)
 }
 
 internal class WslEelMachineResolver : EelMachineResolver {
-  override suspend fun resolveEelMachine(eelDescriptor: EelDescriptor): EelMachine? {
+  override suspend fun resolveEelMachine(eelDescriptor: EelDescriptor): WslEelMachine? {
     return getResolvedEelMachine(eelDescriptor)
   }
 
-  override suspend fun resolveEelMachineByInternalName(internalName: String): EelMachine? {
+  override suspend fun resolveEelMachineByInternalName(internalName: String): WslEelMachine? {
     return if (internalName.startsWith("WSL-"))
       WslEelMachine(WSLDistribution(internalName.substring(4)))
     else
       null
   }
 
-  override fun getResolvedEelMachine(eelDescriptor: EelDescriptor): EelMachine? {
+  override fun getResolvedEelMachine(eelDescriptor: EelDescriptor): WslEelMachine? {
     val wslDescriptor = eelDescriptor as? WslEelDescriptor ?: return null
     return WslEelMachine(wslDescriptor.distribution)
   }
 }
 
 @ApiStatus.Internal
-class WslEelMachine internal constructor(val distribution: WSLDistribution) : EelMachine {
+class WslEelMachine internal constructor(val distribution: WSLDistribution) : EelMachine, IjentMachine {
   override val internalName: String = "WSL-" + distribution.id
 
   override suspend fun toEelApi(descriptor: EelDescriptor): EelApi {
@@ -66,19 +70,33 @@ class WslEelMachine internal constructor(val distribution: WSLDistribution) : Ee
 
     other as WslEelMachine
 
-    if (distribution != other.distribution) return false
-
-    return true
+    return distribution == other.distribution
   }
 
+
+
   override fun hashCode(): Int {
-    var result = distribution.hashCode()
+    val result = distribution.hashCode()
     return result
   }
 
-  override fun ownsPath(path: Path): Boolean {
-    val descriptor = path.getEelDescriptor() as? WslEelDescriptor ?: return false
-    return descriptor.distribution == distribution
+  override fun ownsDescriptor(descriptor: EelDescriptor): Boolean {
+    return descriptor is WslEelDescriptor && descriptor.distribution == distribution
+  }
+
+  override val ijentSessionState: StateFlow<IjentSessionState>
+    get() = WslIjentManager.getInstance().getIjentSessionState(distribution, rootUser = false)
+
+  override suspend fun getIjentSession(sessionScope: ParentOfIjentScopes): IjentSession.Posix {
+    return WslIjentManager.instanceAsync().getIjentSession(distribution, null, rootUser = false, sessionScope)
+  }
+
+  override fun toString(): String = "WslEelMachine(distribution=$distribution)"
+
+  companion object {
+    @VisibleForTesting
+    fun createInTests(distribution: WSLDistribution): WslEelMachine =
+      WslEelMachine(distribution)
   }
 }
 

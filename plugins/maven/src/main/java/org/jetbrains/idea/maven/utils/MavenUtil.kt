@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.idea.maven.utils
 
 import com.intellij.codeInsight.actions.ReformatCodeProcessor
@@ -14,10 +14,17 @@ import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationType
 import com.intellij.notification.Notifications
-import com.intellij.openapi.application.*
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ArchivedCompilationContextUtil
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.PathManager.getSystemDir
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.impl.ApplicationInfoImpl
 import com.intellij.openapi.application.impl.LaterInvocator
+import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.externalSystem.ExternalSystemModulePropertyManager.Companion.getInstance
 import com.intellij.openapi.externalSystem.model.ProjectSystemId
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemJdkException
@@ -37,29 +44,60 @@ import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.DumbService.Companion.isDumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.*
+import com.intellij.openapi.projectRoots.JavaSdk
+import com.intellij.openapi.projectRoots.JavaSdkType
+import com.intellij.openapi.projectRoots.JavaSdkVersion
+import com.intellij.openapi.projectRoots.JavaSdkVersionUtil
+import com.intellij.openapi.projectRoots.JdkUtil
+import com.intellij.openapi.projectRoots.ProjectJdkTable
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.projectRoots.impl.JavaAwareProjectJdkTableImpl
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.startup.StartupManager
-import com.intellij.openapi.util.*
+import com.intellij.openapi.util.Comparing
+import com.intellij.openapi.util.JDOMUtil
+import com.intellij.openapi.util.NlsContexts
+import com.intellij.openapi.util.NlsSafe
+import com.intellij.openapi.util.Pair
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.registry.Registry.Companion.`is`
 import com.intellij.openapi.util.text.StringUtil
-import com.intellij.openapi.vfs.*
+import com.intellij.openapi.vfs.DiskQueryRelay
+import com.intellij.openapi.vfs.JarFileSystem
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.isFile
 import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelPlatform
 import com.intellij.platform.eel.LocalEelApi
 import com.intellij.platform.eel.fs.getPath
-import com.intellij.platform.eel.provider.*
+import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.asNioPath
+import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.platform.eel.provider.localEel
+import com.intellij.platform.eel.provider.toEelApi
+import com.intellij.platform.eel.provider.toEelApiBlocking
 import com.intellij.platform.eel.provider.utils.fetchLoginShellEnvVariablesBlocking
 import com.intellij.psi.PsiManager
 import com.intellij.serviceContainer.AlreadyDisposedException
-import com.intellij.util.*
+import com.intellij.util.ArrayUtil
+import com.intellij.util.DisposeAwareRunnable
+import com.intellij.util.ExceptionUtil
+import com.intellij.util.FileContentUtilCore
+import com.intellij.util.Function
+import com.intellij.util.NullableFunction
+import com.intellij.util.PathUtil
+import com.intellij.util.SmartList
+import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.containers.MultiMap
@@ -79,21 +117,43 @@ import org.jetbrains.idea.maven.dom.MavenDomUtil
 import org.jetbrains.idea.maven.execution.MavenRunnerSettings
 import org.jetbrains.idea.maven.execution.SyncBundle
 import org.jetbrains.idea.maven.model.MavenConstants
-import org.jetbrains.idea.maven.model.MavenConstants.*
+import org.jetbrains.idea.maven.model.MavenConstants.MAVEN_4_XMLNS
+import org.jetbrains.idea.maven.model.MavenConstants.MAVEN_4_XMLNS_HTTPS
+import org.jetbrains.idea.maven.model.MavenConstants.MODEL_VERSION_4_0_0
 import org.jetbrains.idea.maven.model.MavenId
 import org.jetbrains.idea.maven.model.MavenProjectProblem
-import org.jetbrains.idea.maven.project.*
-import org.jetbrains.idea.maven.server.*
+import org.jetbrains.idea.maven.project.BundledMaven3
+import org.jetbrains.idea.maven.project.MavenGeneralSettings
+import org.jetbrains.idea.maven.project.MavenHomeType
+import org.jetbrains.idea.maven.project.MavenInSpecificPath
+import org.jetbrains.idea.maven.project.MavenProject
+import org.jetbrains.idea.maven.project.MavenProjectModelReadHelper
+import org.jetbrains.idea.maven.project.MavenProjectsManager
+import org.jetbrains.idea.maven.project.MavenProjectsTree
+import org.jetbrains.idea.maven.project.MavenWorkspaceSettingsComponent
+import org.jetbrains.idea.maven.project.MavenWrapper
+import org.jetbrains.idea.maven.project.StaticResolvedMavenHomeType
+import org.jetbrains.idea.maven.project.resolveMavenHomeType
+import org.jetbrains.idea.maven.project.staticOrBundled
+import org.jetbrains.idea.maven.server.MavenDistributionsCache
+import org.jetbrains.idea.maven.server.MavenServerConnector
+import org.jetbrains.idea.maven.server.MavenServerEmbedder
+import org.jetbrains.idea.maven.server.MavenServerManager
 import org.jetbrains.idea.maven.server.MavenServerManager.Companion.getInstance
+import org.jetbrains.idea.maven.server.MavenServerUtil
 import org.jetbrains.idea.maven.utils.MavenArtifactUtil.readPluginInfo
 import org.jetbrains.idea.maven.utils.MavenEelUtil.resolveLocalRepositoryBlocking
 import org.jetbrains.idea.maven.utils.MavenEelUtil.resolveM2Dir
 import org.jetbrains.idea.maven.utils.MavenEelUtil.resolveUserSettingsPathBlocking
-import org.jetbrains.idea.maven.utils.MavenUtil.path
 import org.xml.sax.SAXException
 import org.xml.sax.SAXParseException
 import org.xml.sax.helpers.DefaultHandler
-import java.io.*
+import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.Reader
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -101,7 +161,9 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.*
+import java.util.Locale
+import java.util.Optional
+import java.util.Properties
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
@@ -380,20 +442,6 @@ object MavenUtil {
     return baseDir
   }
 
-  @JvmStatic
-  fun findProfilesXmlFile(pomFile: VirtualFile?): VirtualFile? {
-    if (pomFile == null) return null
-    val parent = pomFile.getParent()
-    if (parent == null || !parent.isValid()) return null
-    return parent.findChild(MavenConstants.PROFILES_XML)
-  }
-
-  fun getProfilesXmlNioFile(pomFile: VirtualFile?): Path? {
-    if (pomFile == null) return null
-    val parent = pomFile.getParent()
-    if (parent == null) return null
-    return parent.toNioPath().resolve(MavenConstants.PROFILES_XML)
-  }
 
   @JvmStatic
   fun <T, U> collectFirsts(pairs: List<Pair<T, U>>): List<T> {
@@ -431,12 +479,12 @@ object MavenUtil {
     return (if (collection is MutableSet<*>) collection else HashSet<T?>(collection))
   }
 
-  fun <T, U> mapToList(map: MutableMap<T?, U?>): MutableList<Pair<T?, U?>?> {
-    return ContainerUtil.map<MutableMap.MutableEntry<T?, U?>?, Pair<T?, U?>?>(map.entries,
-                                                                              Function { tuEntry: MutableMap.MutableEntry<T?, U?>? ->
-                                                                                Pair.create<T?, U?>(
-                                                                                  tuEntry!!.key, tuEntry.value)
-                                                                              })
+  fun <T, U> mapToList(map: Map<T?, U?>): List<Pair<T?, U?>?> {
+    return ContainerUtil.map<Map.Entry<T?, U?>?, Pair<T?, U?>?>(map.entries,
+                                                                Function { tuEntry: Map.Entry<T?, U?>? ->
+                                                                  Pair.create<T?, U?>(
+                                                                    tuEntry!!.key, tuEntry.value)
+                                                                })
   }
 
   @JvmStatic
@@ -745,7 +793,7 @@ object MavenUtil {
   }
 
   @JvmStatic
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun getSystemMavenHomeVariants(project: Project): MutableList<MavenHomeType> {
     val result = ArrayList<MavenHomeType>()
 
@@ -967,6 +1015,7 @@ object MavenUtil {
     return emptySet()
   }
 
+  @ApiStatus.ScheduledForRemoval
   @Deprecated("")
   @JvmStatic
   fun getMavenConfFile(mavenHome: File?): File {
@@ -978,6 +1027,7 @@ object MavenUtil {
     return mavenHome.resolve(BIN_DIR).resolve(M2_CONF_FILE)
   }
 
+  @ApiStatus.ScheduledForRemoval
   @Deprecated("")
   @JvmStatic
   fun getMavenHomeFile(mavenHome: StaticResolvedMavenHomeType): File? {
@@ -1103,6 +1153,7 @@ object MavenUtil {
     return resolveLocalRepository(null, overriddenLocalRepository, overriddenMavenHome, overriddenUserSettingsFile).toFile()
   }
 
+  @ApiStatus.ScheduledForRemoval
   @Deprecated(
     """do not use this method, it mixes path to maven home and labels like "Use bundled maven" in overriddenMavenHome variable
   use {@link MavenUtil#resolveLocalRepository(String, StaticResolvedMavenHomeType, String) resolveLocalRepository(String, StaticResolvedMavenHomeType, String)}
@@ -1357,8 +1408,39 @@ object MavenUtil {
   @Throws(IOException::class, JDOMException::class)
   private fun getDomRootElement(file: Path?): Element? {
     if (file == null) return null
-    val reader = InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8)
-    return JDOMUtil.load(reader)
+    return MavenSettingsDomReader.getInstance().read(file)
+  }
+
+  @Service(Service.Level.APP)
+  private class MavenSettingsDomReader {
+    private val relay: DiskQueryRelay<Path, Element?> = DiskQueryRelay { file ->
+      Files.newInputStream(file).use { stream ->
+        JDOMUtil.load(InputStreamReader(stream, StandardCharsets.UTF_8))
+      }
+    }
+
+    @Throws(IOException::class, JDOMException::class)
+    fun read(file: Path): Element? {
+      try {
+        return relay.accessDiskWithCheckCanceled(file)
+      }
+      catch (e: RuntimeException) {
+        // accessDiskWithCheckCanceled propagates Future.get() failures via ExceptionUtil.rethrow,
+        // which wraps the ExecutionException in a RuntimeException. Restore the original cause
+        // so callers can match on IOException/JDOMException.
+        val cause = (e.cause as? ExecutionException)?.cause ?: throw e
+        ExceptionUtil.rethrowUnchecked(cause)
+        when (cause) {
+          is IOException -> throw cause
+          is JDOMException -> throw cause
+          else -> throw e
+        }
+      }
+    }
+
+    companion object {
+      fun getInstance(): MavenSettingsDomReader = service<MavenSettingsDomReader>()
+    }
   }
 
   private fun getElementWithRegardToNamespace(parent: Element?, childName: String?, namespaces: MutableList<String?>): Element? {
@@ -1454,7 +1536,7 @@ object MavenUtil {
   }
 
   private fun tryReadFromLib(library: Path, pathInJar: String): VirtualFile? {
-    val libraryVirtualFile = LocalFileSystem.getInstance().findFileByNioFile(library)
+    val libraryVirtualFile = VirtualFileManager.getInstance().findFileByNioPath(library)
     if (libraryVirtualFile == null) return null
     val root = JarFileSystem.getInstance().getJarRootForLocalFile(libraryVirtualFile)
     if (root == null) return null
@@ -1646,10 +1728,10 @@ object MavenUtil {
   }
 
   fun getModuleJdk(mavenProjectsManager: MavenProjectsManager, mavenProject: MavenProject): Sdk? {
-    val module = mavenProjectsManager.findModule(mavenProject)
-    if (module == null) return null
-
-    return ModuleRootManager.getInstance(module).getSdk()
+    return runReadAction {
+      val module = mavenProjectsManager.findModule(mavenProject) ?: return@runReadAction null
+      ModuleRootManager.getInstance(module).sdk
+    }
   }
 
   @JvmStatic
@@ -1910,10 +1992,6 @@ object MavenUtil {
   }
 
   @JvmStatic
-  val mavenPluginParentFile: Path
-    get() = Paths.get(PathManager.getCommunityHomePath(), "plugins", "maven")
-
-  @JvmStatic
   @ApiStatus.Internal
   fun isMavenUnitTestModeEnabled(): Boolean {
     if (shouldRunTasksAsynchronouslyInTests()) {
@@ -2012,10 +2090,23 @@ object MavenUtil {
     }
   }
 
+  /**
+   * `true` only when the Maven plugin's classes come from JPS module outputs - unit tests, and run configurations
+   * *without* the `dev build` suffix. In that mode there is no assembled plugin layout, so the Maven server classpath
+   * has to be stitched together from module outputs and downloaded libraries.
+   *
+   * A **dev build is not included here**, by design: its plugin layout is the production layout, and its launcher pins
+   * `idea.home.path` to the assembled run directory (`DevMainImpl.buildDevMain`, `IdeFromCodeInstaller.getTestVmOptions`),
+   * so [PluginManagerCore.isRunningFromSources] already answers `false` there. Dev builds therefore take the same
+   * production code path as an installed IDE - do not add dev-build-specific branches or layout probes.
+   *
+   * @see PluginManagerCore.isRunningFromSources
+   * @see com.intellij.idea.AppMode.isRunningFromDevBuild
+   */
   @JvmStatic
   fun isRunningFromSources(): Boolean = PluginManagerCore.isRunningFromSources()
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun isMaven410(xmlns: String?, schemaLocation: String?): Boolean {
     if (xmlns == null || schemaLocation == null) return false
     val xmlns410 = xmlns == MAVEN_4_XMLNS || xmlns == MAVEN_4_XMLNS_HTTPS
@@ -2024,6 +2115,22 @@ object MavenUtil {
       .filter { it.isNotBlank() }
     return schemaLocations.all {
       Maven4SchemaVersionChecker.is410Xsd(it)
+    }
+  }
+
+  /**
+   * MNG-7805: Since Maven 4.0.0-alpha-7, modelVersion is optional and inferred from namespace.
+   * @return inferred modelVersion from xmlns, or null if not inferrable
+   */
+  @JvmStatic
+  fun inferModelVersionFromNamespace(xmlns: String?): String? {
+    if (xmlns == null) return null
+    val prefix = "http://maven.apache.org/POM/"
+    val prefixHttps = "https://maven.apache.org/POM/"
+    return when {
+      xmlns.startsWith(prefix) -> xmlns.removePrefix(prefix)
+      xmlns.startsWith(prefixHttps) -> xmlns.removePrefix(prefixHttps)
+      else -> null
     }
   }
 }

@@ -15,9 +15,10 @@ import com.intellij.ide.ApplicationActivationStateManager;
 import com.intellij.ide.GeneralSettings;
 import com.intellij.ide.IdeBundle;
 import com.intellij.ide.IdeEventQueue;
-import com.intellij.ide.SaveAndSyncHandler;
+import com.intellij.ide.ThreadingSupportHolder;
 import com.intellij.ide.plugins.ContainerDescriptor;
 import com.intellij.ide.plugins.IdeaPluginDescriptorImpl;
+import com.intellij.ide.welcomeScreen.WelcomeUtils;
 import com.intellij.idea.AppExitCodes;
 import com.intellij.idea.AppMode;
 import com.intellij.idea.IdeaLogger;
@@ -26,6 +27,7 @@ import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationBundle;
 import com.intellij.openapi.application.ApplicationListener;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.CoroutinesKt;
 import com.intellij.openapi.application.InstantShutdown;
 import com.intellij.openapi.application.ModalityKt;
 import com.intellij.openapi.application.ModalityState;
@@ -34,7 +36,6 @@ import com.intellij.openapi.application.ThreadingSupport;
 import com.intellij.openapi.application.TransactionGuard;
 import com.intellij.openapi.application.TransactionGuardImpl;
 import com.intellij.openapi.application.WriteActionListener;
-import com.intellij.openapi.application.WriteIntentReadActionListener;
 import com.intellij.openapi.application.WriteLockReacquisitionListener;
 import com.intellij.openapi.application.ex.ApplicationEx;
 import com.intellij.openapi.application.ex.ApplicationUtil;
@@ -55,6 +56,7 @@ import com.intellij.openapi.progress.impl.ProgressRunner;
 import com.intellij.openapi.progress.util.PotemkinProgress;
 import com.intellij.openapi.progress.util.ProgressWindow;
 import com.intellij.openapi.progress.util.SuvorovProgress;
+import com.intellij.openapi.progress.util.UtilKt;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.project.ex.ProjectManagerEx;
@@ -66,15 +68,13 @@ import com.intellij.openapi.util.Condition;
 import com.intellij.openapi.util.Conditions;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.NlsContexts;
-import com.intellij.openapi.util.NlsSafe;
+import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.ShutDownTracker;
 import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.platform.diagnostic.telemetry.PlatformScopesKt;
 import com.intellij.platform.diagnostic.telemetry.Scope;
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager;
-import com.intellij.platform.diagnostic.telemetry.helpers.TraceKt;
-import com.intellij.platform.locking.impl.IntelliJLockingUtil;
 import com.intellij.platform.locking.impl.NestedLocksThreadingSupport;
 import com.intellij.platform.locking.impl.listeners.ErrorHandler;
 import com.intellij.platform.locking.impl.listeners.LegacyProgressIndicatorProvider;
@@ -88,6 +88,7 @@ import com.intellij.util.BitUtil;
 import com.intellij.util.EventDispatcher;
 import com.intellij.util.ExceptionUtil;
 import com.intellij.util.Restarter;
+import com.intellij.util.Suppressions;
 import com.intellij.util.SystemProperties;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.concurrency.AppScheduledExecutorService;
@@ -121,14 +122,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static com.intellij.ide.ShutdownKt.cancelAndJoinBlocking;
 import static com.intellij.openapi.application.ModalityKt.asContextElement;
 import static com.intellij.openapi.application.RuntimeFlagsKt.getReportInvokeLaterWithoutModality;
-import static com.intellij.openapi.application.impl.AppImplKt.rethrowCheckedExceptions;
-import static com.intellij.openapi.application.impl.AppImplKt.runnableUnitFunction;
 import static com.intellij.platform.util.coroutines.CoroutineScopeKt.childScope;
 import static com.intellij.util.concurrency.AppExecutorUtil.propagateContext;
 import static com.intellij.util.concurrency.Propagation.isContextAwareComputation;
@@ -175,7 +175,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     @Override
     public void fastPathAcquisitionFailed() {
       // Impatient reader not in non-cancellable session will not wait
-      if (myImpatientReader.get() && !Cancellation.isInNonCancelableSection()) {
+      if (isInImpatientReader() && !Cancellation.isInNonCancelableSection()) {
         throw ApplicationUtil.CannotRunReadActionException.create();
       }
     }
@@ -192,11 +192,12 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   // contents modified in write action, read in read action
   private final TransactionGuardImpl myTransactionGuard = new TransactionGuardImpl();
 
-  private final NestedLocksThreadingSupport lock = IntelliJLockingUtil.getGlobalNestedLockingThreadingSupport();
+  private final NestedLocksThreadingSupport lock = ThreadingSupportHolder.getThreadingSupport();
 
   private final ReadActionCacheImpl myReadActionCacheImpl = new ReadActionCacheImpl();
 
-  private final ThreadLocal<Boolean> myImpatientReader = ThreadLocal.withInitial(() -> false);
+  // number of nested executeByImpatientReader() calls in this thread
+  private final ThreadLocal<AtomicInteger> myInImpatientReader = new ThreadLocal<>();
 
   private final long myStartTime = System.currentTimeMillis();
   private boolean mySaveAllowed;
@@ -301,30 +302,38 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
       return;
     }
 
-    myImpatientReader.set(true);
+    AtomicInteger requests = myInImpatientReader.get();
+    if (requests == null) {
+      requests = new AtomicInteger();
+      myInImpatientReader.set(requests);
+    }
+    requests.incrementAndGet();
     try {
       runnable.run();
     }
     finally {
-      myImpatientReader.set(false);
+      requests.decrementAndGet();
     }
   }
 
   @Override
   public boolean isInImpatientReader() {
-    return myImpatientReader.get();
+    AtomicInteger requests = myInImpatientReader.get();
+    return requests != null && requests.get() > 0;
   }
 
   @VisibleForTesting
   public void disposeContainer() {
-    // NonCancellable will override context Job
-    var coroutineContext = ThreadContext.currentThreadContext();
+    disposeContainer(ThreadContext.currentThreadContext());
+  }
+
+  private void disposeContainer(CoroutineContext coroutineContext) {
     try (var ignored = Cancellation.withNonCancelableSection()) {
       cancelAndJoinBlocking(this, coroutineContext);
-      runWriteAction(() -> {
-        startDispose();
-        Disposer.dispose(this);
-      });
+      runWriteAction(() -> Suppressions.runSuppressing(
+        this::startDispose,
+        () -> Disposer.dispose(this)
+      ));
       Disposer.assertIsEmpty();
     }
     catch (Throwable t) {
@@ -482,36 +491,36 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
 
   @Override
   public void dispose() {
-    lock.removeErrorHandler();
-    lock.removeLegacyIndicatorProvider(myLegacyIndicatorProvider);
-    lock.removeWriteActionListener(appListenerDispatcherWrapper);
-    lock.removeReadActionListener(customReadActionListener);
-
-    //noinspection deprecation
-    myDispatcher.getMulticaster().applicationExiting();
-
     var componentStore = componentStoreValue.getValueIfInitialized();
-    super.dispose();
-    if (componentStore != null) {
-      try {
-        componentStore.release();
-      }
-      catch (Exception e) {
-        getLogger().error(e);
-      }
-    }
-
-    // FileBasedIndexImpl can schedule some more activities to execute, so, shutdown executor only after service disposing
-    AppExecutorUtil.shutdownApplicationScheduledExecutorService();
-
-    if (myLastDisposable == null) {
-      ApplicationManager.setApplication(null);
-    }
-    else {
-      Disposer.dispose(myLastDisposable);
-    }
-
-    otelMonitor.get().close();
+    Suppressions.runSuppressing(
+      () -> {
+        lock.removeErrorHandler();
+        lock.removeLegacyIndicatorProvider(myLegacyIndicatorProvider);
+        lock.removeWriteActionListener(appListenerDispatcherWrapper);
+        lock.removeReadActionListener(customReadActionListener);
+      },
+      () -> {
+        //noinspection deprecation
+        myDispatcher.getMulticaster().applicationExiting();
+      },
+      () -> super.dispose(),
+      () -> {
+        if (componentStore != null) {
+          componentStore.release();
+        }
+      },
+      // FileBasedIndexImpl can schedule some more activities to execute, so, shutdown executor only after service disposing
+      AppExecutorUtil::shutdownApplicationScheduledExecutorService,
+      () -> {
+        if (myLastDisposable == null) {
+          ApplicationManager.setApplication(null);
+        }
+        else {
+          Disposer.dispose(myLastDisposable);
+        }
+      },
+      () -> otelMonitor.get().close()
+    );
   }
 
   @Override
@@ -569,8 +578,10 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
       .onThread(ProgressRunner.ThreadToUse.POOLED)
       .modal()
       .withProgress(progress);
-    progressRunner = !shouldShowModalWindow && isHeadlessEnvironment() && !CoreProgressManager.shouldKeepTasksAsynchronousInHeadlessMode()
-                     ? progressRunner.fakeModal()
+    boolean isInHeadlessModeThatDoesNotWantToBehaveLikeProduction = isHeadlessEnvironment() && !CoreProgressManager.shouldKeepTasksAsynchronousInHeadlessMode();
+    boolean isInHigherModalityContext = EDT.isCurrentThreadEdt() && LaterInvocator.isInModalContext();
+    progressRunner = !shouldShowModalWindow && isInHeadlessModeThatDoesNotWantToBehaveLikeProduction && !isInHigherModalityContext
+                     ? progressRunner.fakeModal() // fakeModal cancels parallelization of lock. This is relevant for our old tests which behave not like the production does
                      : progressRunner;
 
     var result = progressRunner.submitAndGet();
@@ -604,10 +615,11 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     }
 
     if (isWriteAccessAllowed()) {
-      throw new IllegalStateException("Calling invokeAndWait from write-action leads to deadlock.");
+      throw new IllegalStateException("Calling invokeAndWait from background write-action leads to deadlock.");
     }
 
-    if (holdsReadLock()) {
+    if (holdsReadLock() && !isWriteActionInProgress()) {
+      // write action in progress may happen if we are running inside `runWithModalProgressBlocking` that was invoked in write action
       throw new IllegalStateException("Calling invokeAndWait from read-action leads to possible deadlock.");
     }
 
@@ -616,10 +628,20 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     final var guarded = myTransactionGuard.wrapLaterInvocation(runnable, state);
     // Middle layer: lock and modality
     final var locked = wrapWithRunIntendedWriteActionAndModality(guarded, false, ctxAware ? null : state);
-    // Outer layer context capture & reset
-    final var finalRunnable = AppImplKt.rethrowExceptions(AppScheduledExecutorService::captureContextCancellationForRunnableThatDoesNotOutliveContextScope, locked);
+    // Outer layer context capture & reset.
+    // The captured child job is completed by executing the runnable, so if `LaterInvocator.invokeAndWait` stops waiting and
+    // abandons the runnable, that job has to be cancelled explicitly - otherwise it hangs around forever and prevents completion
+    // of its parent, e.g. of the coroutine of a background task whose progress indicator got cancelled while it was waiting here.
+    final var contextCleanup = new Ref<Runnable>();
+    final var finalRunnable = AppImplKt.rethrowExceptions(r -> {
+      var captured = AppScheduledExecutorService.captureContextCancellationForDiscardableRunnable(r);
+      contextCleanup.set(captured.getSecond());
+      return captured.getFirst();
+    }, locked);
 
-    LaterInvocator.invokeAndWait(state, wrapWithLocks, finalRunnable);
+    UtilKt.waitWithParallelismCompensation(() -> {
+      LaterInvocator.invokeAndWait(state, wrapWithLocks, finalRunnable, Objects.requireNonNull(contextCleanup.get()));
+    });
   }
 
   private @NotNull Runnable wrapWithRunIntendedWriteActionAndModality(@NotNull Runnable runnable,
@@ -773,8 +795,13 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     }
 
     myExitInProgress = true;
-    if (isDispatchThread()) {
-      doExit(flags, restart, beforeRestart, exitCode);
+    if (isDispatchThread() && !holdsReadLock()) {
+      try {
+        runIntendedWriteActionOnCurrentThread(() -> doExit(flags, restart, beforeRestart, exitCode));
+      }
+      finally {
+        myExitInProgress = false;
+      }
     }
     else {
       invokeLater(() -> doExit(flags, restart, beforeRestart, exitCode), ModalityState.nonModal());
@@ -833,98 +860,77 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
         logErrorDuringExit("Failed to invoke lifecycle listeners", t);
       }
 
-      if (BitUtil.isSet(flags, SAVE)) {
+      // captured before the exit helper resets the thread context: `cancelAndJoinBlocking` checks it for a wait on our own job
+      var exitContext = ThreadContext.currentThreadContext();
+      return ApplicationExitKt.saveAndCloseProjectsOnExit(this, tracer, BitUtil.isSet(flags, SAVE), !force, () -> {
         try {
-          TraceKt.use(tracer.spanBuilder("saveSettingsOnExit"),
-                      __ -> SaveAndSyncHandler.getInstance().saveSettingsUnderModalProgress(this));
-        }
-        catch (Throwable e) {
-          logErrorDuringExit("Failed to save settings", e);
-        }
-      }
-
-      try {
-        if (isInstantShutdownPossible()) {
-          for (var frame : Frame.getFrames()) {
-            frame.setVisible(false);
-          }
-        }
-      }
-      catch (Throwable e) {
-        logErrorDuringExit("Failed to instant shutdown the frames", e);
-      }
-
-      try {
-        lifecycleListener.appWillBeClosed(restart);
-      }
-      catch (Throwable t) {
-        logErrorDuringExit("Failed to invoke lifecycle listeners", t);
-      }
-
-      try {
-        LifecycleUsageTriggerCollector.onIdeClose(restart);
-      }
-      catch (Throwable e) {
-        logErrorDuringExit("Failed to notify usage collector", e);
-      }
-
-      var success = true;
-      var manager = ProjectManagerEx.getInstanceExIfCreated();
-      if (manager != null) {
-        try {
-          boolean projectsClosedSuccessfully = TraceKt.use(tracer.spanBuilder("disposeProjects"), __ -> {
-            return manager.closeAndDisposeAllProjects(!force);
-          });
-          if (!projectsClosedSuccessfully) {
-            success = false;
+          if (isInstantShutdownPossible()) {
+            for (var frame : Frame.getFrames()) {
+              frame.setVisible(false);
+            }
           }
         }
         catch (Throwable e) {
-          logErrorDuringExit("Failed to close and dispose all projects", e);
+          logErrorDuringExit("Failed to instant shutdown the frames", e);
         }
-      }
 
-      try {
-        // can't report OT after the container disposal
-        scope.close();
-        exitSpan.end();
-      }
-      catch (Throwable e) {
-        logErrorDuringExit("Failed to report the telemetry", e);
-      }
+        try {
+          lifecycleListener.appWillBeClosed(restart);
+        }
+        catch (Throwable t) {
+          logErrorDuringExit("Failed to invoke lifecycle listeners", t);
+        }
 
-      disposeContainer();
+        try {
+          LifecycleUsageTriggerCollector.onIdeClose(restart);
+        }
+        catch (Throwable e) {
+          logErrorDuringExit("Failed to notify usage collector", e);
+        }
+      }, () -> {
+        var actualExitCode = exitCode;
+        try {
+          // can't report OT after the container disposal
+          scope.close();
+          exitSpan.end();
+        }
+        catch (Throwable e) {
+          logErrorDuringExit("Failed to report the telemetry", e);
+        }
 
-      if (!success || isUnitTestMode()) {
-        return null;
-      }
+        disposeContainer(exitContext);
 
-      IdeEventQueue.applicationClose();
+        if (isUnitTestMode()) {
+          return null;
+        }
 
-      if (Boolean.getBoolean("idea.test.guimode")) {
-        //noinspection TestOnlyProblems
-        ShutDownTracker.getInstance().run();
-        return null;
-      }
+        IdeEventQueue.applicationClose();
 
-      IdeaLogger.dropFrequentExceptionsCaches();
-      if (restart) {
-        if (canRestart) {
-          try {
-            Restarter.scheduleRestart(BitUtil.isSet(flags, ELEVATE), List.of(beforeRestart));
+        if (Boolean.getBoolean("idea.test.guimode")) {
+          //noinspection TestOnlyProblems
+          ShutDownTracker.getInstance().run();
+          return null;
+        }
+
+        IdeaLogger.dropFrequentExceptionsCaches();
+        if (restart) {
+          if (canRestart) {
+            try {
+              Restarter.scheduleRestart(BitUtil.isSet(flags, ELEVATE), List.of(beforeRestart));
+            }
+            catch (Throwable t) {
+              logErrorDuringExit("Failed to restart the application", t);
+            }
           }
-          catch (Throwable t) {
-            logErrorDuringExit("Failed to restart the application", t);
+          else {
+            getLogger().warn("Restart not supported; exiting");
+          }
+          if (actualExitCode == 0) {
+            actualExitCode = AppExitCodes.RESTART_FAILED;
           }
         }
-        else {
-          getLogger().warn("Restart not supported; exiting");
-        }
-        if (exitCode == 0) {
-          exitCode = AppExitCodes.RESTART_FAILED;
-        }
-      }
-      return exitCode;
+        return actualExitCode;
+      });
     }
     finally {
       exitSpan.end();
@@ -932,7 +938,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     }
   }
 
-  private static void logErrorDuringExit(String message, Throwable err) {
+  static void logErrorDuringExit(String message, Throwable err) {
     // A special class to bypass problems with logging ControlFlowException.
     class ApplicationExitException extends RuntimeException {
       ApplicationExitException(Throwable cause) {
@@ -987,6 +993,10 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   private static boolean confirmExitIfNeeded(boolean exitConfirmed) {
     var hasUnsafeBgTasks = ProgressManager.getInstance().hasUnsafeProgressIndicator();
     if (exitConfirmed && !hasUnsafeBgTasks) {
+      return true;
+    }
+
+    if (!hasUnsafeBgTasks && WelcomeUtils.isSingleWelcomeProjectWithoutConfirmation()) {
       return true;
     }
 
@@ -1095,12 +1105,12 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
 
   @Override
   public void runIntendedWriteActionOnCurrentThread(@NotNull Runnable action) {
-    getThreadingSupport().runWriteIntentReadAction(runnableUnitFunction(action));
+    getThreadingSupport().runWriteIntentReadAction(CoroutinesKt.runnableToLambda(action));
   }
 
   @Override
   public void runReadAction(@NotNull Runnable action) {
-    getThreadingSupport().runReadAction(runnableUnitFunction(action));
+    getThreadingSupport().runReadAction(CoroutinesKt.runnableToLambda(action));
   }
 
   @Override
@@ -1110,7 +1120,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
 
   @Override
   public <T, E extends Throwable> T runReadAction(@NotNull ThrowableComputable<T, E> computation) throws E {
-    return getThreadingSupport().runReadAction(rethrowCheckedExceptions(computation));
+    return getThreadingSupport().runReadAction(CoroutinesKt.throwableComputableToLambda(computation));
   }
 
   @Override
@@ -1162,7 +1172,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   public void runWriteAction(@NotNull Runnable action) {
     incrementBackgroundWriteActionCounter();
     try {
-      getThreadingSupport().runWriteActionBlocking(runnableUnitFunction(action));
+      getThreadingSupport().runWriteActionBlocking(CoroutinesKt.runnableToLambda(action));
     }
     finally {
       decrementBackgroundWriteActionCounter();
@@ -1173,7 +1183,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   public <T> T runWriteAction(@NotNull Computable<T> computation) {
     incrementBackgroundWriteActionCounter();
     try {
-      return getThreadingSupport().runWriteActionBlocking(computation::compute);
+      return getThreadingSupport().runWriteActionBlocking(CoroutinesKt.computableToLambda(computation));
     }
     finally {
       decrementBackgroundWriteActionCounter();
@@ -1184,7 +1194,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   public <T, E extends Throwable> T runWriteAction(@NotNull ThrowableComputable<T, E> computation) throws E {
     incrementBackgroundWriteActionCounter();
     try {
-      return getThreadingSupport().runWriteActionBlocking(rethrowCheckedExceptions(computation));
+      return getThreadingSupport().runWriteActionBlocking(CoroutinesKt.throwableComputableToLambda(computation));
     }
     finally {
       decrementBackgroundWriteActionCounter();
@@ -1215,7 +1225,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
 
   @Override
   public <T, E extends Throwable> T runWriteIntentReadAction(@NotNull ThrowableComputable<T, E> computation) {
-    return getThreadingSupport().runWriteIntentReadAction(rethrowCheckedExceptions(computation));
+    return getThreadingSupport().runWriteIntentReadAction(CoroutinesKt.throwableComputableToLambda(computation));
   }
 
   @Override
@@ -1267,7 +1277,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
 
   @Override
   public boolean tryRunReadAction(@NotNull Runnable action) {
-    return getThreadingSupport().tryRunReadAction(runnableUnitFunction(action));
+    return getThreadingSupport().tryRunReadAction(CoroutinesKt.runnableToLambda(action));
   }
 
   @Override
@@ -1320,7 +1330,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     @NotNull Runnable runnable
   ) {
     ThreadingAssertions.assertWriteIntentReadAccess();
-    getThreadingSupport().executeSuspendingWriteAction(runnableUnitFunction(
+    getThreadingSupport().executeSuspendingWriteAction(CoroutinesKt.runnableToLambda(
       () -> ProgressManager.getInstance().run(new Task.Modal(project, title, false) {
         @Override
         public void run(@NotNull ProgressIndicator indicator) {
@@ -1451,6 +1461,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     app.lock.addWriteActionListener(app.appListenerDispatcherWrapper);
     app.lock.setLegacyIndicatorProvider(myLegacyIndicatorProvider);
     app.lock.setErrorHandler(lockingErrorHandler);
+    app.lock.setAllowanceForReadActions(() -> !EDT.isCurrentThreadEdt());
     SwingUtilities.invokeLater(() -> {
       SuvorovProgress.INSTANCE.init(app);
       app.lock.setLockAcquisitionInterceptor((deferred) -> {
@@ -1476,32 +1487,22 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
     IdeEventQueue.getInstance().flushNativeEventQueue();
   }
 
-  @Override
-  public void addWriteActionListener(@NotNull WriteActionListener listener, @NotNull Disposable parentDisposable) {
-    lock.addWriteActionListener(listener);
-    Disposer.register(parentDisposable, () -> lock.removeWriteActionListener(listener));
-  }
-
-  @Override
-  public void addReadActionListener(@NotNull ReadActionListener listener, @NotNull Disposable parentDisposable) {
-    lock.addReadActionListener(listener);
-    Disposer.register(parentDisposable, () -> lock.removeReadActionListener(listener));
-  }
-
-  @Override
-  public void addWriteIntentReadActionListener(@NotNull WriteIntentReadActionListener listener, @NotNull Disposable parentDisposable) {
-    lock.addWriteIntentReadActionListener(listener);
-    Disposer.register(parentDisposable, () -> lock.removeWriteIntentReadActionListener(listener));
-  }
-
   public void addLockAcquisitionListener(@NotNull LockAcquisitionListener<?> listener, @NotNull Disposable parentDisposable) {
     lock.setLockAcquisitionListener(listener);
     Disposer.register(parentDisposable, () -> lock.removeLockAcquisitionListener(listener));
   }
 
   @Override
-  public void prohibitTakingLocksInsideAndRun(@NotNull Runnable runnable, @NlsSafe String advice) {
-    getThreadingSupport().prohibitTakingLocksInsideAndRun(runnableUnitFunction(runnable), advice);
+  public <T> T withLocksProhibited(@NotNull String advice, @NotNull Supplier<T> action) {
+    return getThreadingSupport().withLocksProhibited(advice, () -> action.get());
+  }
+
+  @Override
+  public <T> T withLocksSoftlyProhibited(@NotNull String advice, @NotNull Consumer<@NotNull Throwable> logger, @NotNull Supplier<T> action) {
+    return getThreadingSupport().withLocksSoftlyProhibited(advice, (t) -> {
+      logger.accept(t);
+      return Unit.INSTANCE;
+      }, () -> action.get());
   }
 
   @Override
@@ -1515,7 +1516,7 @@ public final class ApplicationImpl extends ClientAwareComponentManager implement
   }
 
   @Override
-  public void addSuspendingWriteActionListener(@NotNull WriteLockReacquisitionListener listener, @NotNull Disposable parentDisposable) {
+  public void addSuspendingWriteActionListener(@NotNull WriteLockReacquisitionListener<?> listener, @NotNull Disposable parentDisposable) {
     lock.setWriteLockReacquisitionListener(listener);
     Disposer.register(parentDisposable, () -> lock.removeWriteLockReacquisitionListener(listener));
   }

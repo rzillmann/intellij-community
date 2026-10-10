@@ -2,7 +2,7 @@
 package com.intellij.openapi.vfs.newvfs.persistent;
 
 import com.intellij.openapi.util.io.FileUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileWithId;
 import com.intellij.psi.impl.cache.impl.id.IdIndex;
@@ -21,7 +21,6 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
-import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
@@ -70,13 +69,13 @@ public class IndexStampAccessBenchmark {
 
     @NotNull
     private static VirtualFile refreshAndFind(final @NotNull File file) {
-      return Objects.requireNonNull(LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file), file.getPath());
+      return Objects.requireNonNull(StandardFileSystems.local().refreshAndFindFileByPath(file.getAbsolutePath()), file.getPath());
     }
   }
 
   @Benchmark
   public TimestampsImmutable readIndexStamps_ViaRawByteBuffer(final ApplicationContext application,
-                                                     final Context context) {
+                                                              final Context context) {
     return FSRecords.readAttributeRawWithLock(
       context.fileId,
       IndexingStampStorageOverRegularAttributes.PERSISTENCE,
@@ -86,8 +85,9 @@ public class IndexStampAccessBenchmark {
 
   @Benchmark
   public TimestampsImmutable readIndexStamps_ViaInputStream(final ApplicationContext application,
-                                                   final Context context) throws IOException {
-    try (final DataInputStream stream = FSRecords.readAttributeWithLock(context.fileId, IndexingStampStorageOverRegularAttributes.PERSISTENCE)) {
+                                                            final Context context) throws IOException {
+    try (DataInputStream stream = FSRecords.readAttributeWithLock(context.fileId,
+                                                                        IndexingStampStorageOverRegularAttributes.PERSISTENCE)) {
       return TimestampsImmutable.readTimestamps(stream);
     }
   }
@@ -104,10 +104,6 @@ public class IndexStampAccessBenchmark {
                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
                "--add-opens=java.desktop/sun.font=ALL-UNNAMED",
                "--add-opens=java.desktop/java.awt.event=ALL-UNNAMED",
-
-               //to enable 'new' API:
-               "-Dvfs.lock-free-impl.enable=true",
-               "-Dvfs.lock-free-impl.fraction-direct-memory-to-utilize=0.5",
                "-Dvfs.use-streamlined-attributes-storage=true"
       )
       //.mode(Mode.SingleShotTime)
@@ -118,6 +114,6 @@ public class IndexStampAccessBenchmark {
       .threads(1)
       .build();
 
-    new Runner(opt).run();
+    ApplicationContext.createStressModeRunner(opt).run();
   }
 }

@@ -3,7 +3,6 @@
 
 package com.jetbrains.performancePlugin
 
-import com.intellij.diagnostic.AbstractMessage
 import com.intellij.diagnostic.MessagePool
 import com.intellij.diagnostic.ThreadDumper
 import com.intellij.ide.AppLifecycleListener
@@ -12,15 +11,11 @@ import com.intellij.ide.lightEdit.LightEditService
 import com.intellij.ide.lightEdit.LightEditorInfo
 import com.intellij.ide.lightEdit.LightEditorListener
 import com.intellij.idea.AppMode
-import com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService
+import com.intellij.internal.performanceTests.ProjectInitializationDiagnostic
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ApplicationNamesInfo
-import com.intellij.openapi.application.PathManager
-import com.intellij.openapi.application.ex.ApplicationInfoEx
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
-import com.intellij.openapi.diagnostic.Attachment
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.extensions.ExtensionNotApplicableException
 import com.intellij.openapi.progress.impl.CoreProgressManager
@@ -31,8 +26,12 @@ import com.intellij.openapi.startup.InitProjectActivity
 import com.intellij.openapi.util.Pair
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.StatusBarEx
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.diagnostic.startUpPerformanceReporter.StartUpPerformanceReporter.Companion.logStats
+import com.intellij.platform.eel.EelUnavailableException
 import com.intellij.platform.eel.provider.EelInitialization
+import com.intellij.platform.eel.provider.EelNioFsBackend
+import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
@@ -49,16 +48,19 @@ import com.jetbrains.performancePlugin.profilers.Profiler.Companion.getCurrentPr
 import com.jetbrains.performancePlugin.profilers.ProfilersController
 import com.jetbrains.performancePlugin.utils.ReporterCommandAsTelemetrySpan
 import io.opentelemetry.context.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
 import java.io.IOException
 import java.net.ConnectException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.Function
@@ -74,6 +76,70 @@ private fun getTestFile(): Path {
     ApplicationManagerEx.getApplicationEx().exit(true, true, 1)
   }
   return file
+}
+
+/** Outcome of a host-side `readdir` of the project directory. */
+private enum class ProjectDirState {
+  UNREADABLE,
+  MISSING,
+  EMPTY,
+  NON_EMPTY,
+}
+
+private fun probeProjectDir(path: Path): ProjectDirState {
+  val attributes = try {
+    Files.readAttributes(path, BasicFileAttributes::class.java)
+  }
+  // Keep this qualified: unqualified `NoSuchFileException` resolves to `kotlin.io.NoSuchFileException` (`kotlin.io` is
+  // a default import), which `Files` never throws, so a missing directory would be reported as UNREADABLE instead.
+  catch (_: java.nio.file.NoSuchFileException) {
+    return ProjectDirState.MISSING
+  }
+  if (!attributes.isDirectory) return ProjectDirState.MISSING
+  return Files.newDirectoryStream(path).use {
+    if (it.iterator().hasNext()) ProjectDirState.NON_EMPTY else ProjectDirState.EMPTY
+  }
+}
+
+/**
+ * Reads [projectPath] once over the (possibly remote) EEL/IJent filesystem, so that the command-line project-open
+ * detection that runs right after does not race a still-mounting `\\wsl.localhost\...` (WSL) or container (Docker) FS
+ * and fall back to a LightEdit frame.
+ *
+ * A host-side listing is used because that is exactly what the platform reads. Single attempt, no retries and no
+ * timeout: on a correctly provisioned target the mount answers right away, and when it does not, this only logs -
+ * normal open behavior still applies. The logged state is the diagnostic for a run that ends up in LightEdit anyway:
+ * `MISSING` means the project was never provisioned into the target, so waiting would not have helped either.
+ *
+ * IJPL-250122
+ */
+private suspend fun warmUpProjectContents(projectPath: Path) {
+  val start = System.currentTimeMillis()
+  var failure: Throwable? = null
+  val state = withContext(Dispatchers.IO) {
+    try {
+      probeProjectDir(projectPath)
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Throwable) {
+      failure = e
+      ProjectDirState.UNREADABLE
+    }
+  }
+
+  val details = "state=$state, elapsedMs=${System.currentTimeMillis() - start}, path='$projectPath'" +
+                ", routedToEelBackend=${EelNioFsBackend.instance?.resolveDescriptor(projectPath) != null}" +
+                ", fs=${projectPath.fileSystem.javaClass.name}"
+  if (state == ProjectDirState.NON_EMPTY) {
+    LOG.info("Project contents warmup: $details")
+  }
+  else {
+    LOG.warn("Project contents warmup: $details" +
+             (if (state == ProjectDirState.MISSING) "; the project was not provisioned into the target (mount or copy)" else "") +
+             "; project open may fall back to LightEdit", failure)
+  }
 }
 
 private object ProjectLoadedService {
@@ -109,7 +175,7 @@ private fun subscribeToStopProfile() {
     }
   }
   catch (connectException: ConnectException) {
-    // Some integration tests don't start event bus server. e.g com.jetbrains.rdct.cwm.distributed.connectionTypes.LocalRelayTest
+    // Some integration tests do not start the event bus server.
     LOG.info("Subscription to stop profiling failed", connectException)
   }
 }
@@ -119,6 +185,12 @@ private fun runOnProjectInit(project: Project) {
     val coroutineScope = project.service<CoreUiCoroutineScopeHolder>().coroutineScope
     (ProjectLoadedService.registerScreenshotTaking(System.getProperty("ide.performance.screenshot"), coroutineScope))
     LOG.info("Option ide.performance.screenshot is initialized, screenshots will be captured")
+  }
+
+  if (System.getProperty("ide.performance.run.on.welcome.screen.project") == null
+     && WelcomeScreenProjectProvider.isWelcomeScreenProject(project)) {
+    LOG.info("Option ide.performance.run.on.welcome.screen.project is not initialized, script will not be executed on welcome screen")
+    return
   }
 
   if (ProjectLoaded.TEST_SCRIPT_FILE_PATH == null || ProjectLoadedService.scriptStarted) {
@@ -182,7 +254,7 @@ private fun runScriptWhenInitializedAndIndexed(project: Project, alarm: Alarm) {
           val statusBar = WindowManager.getInstance().getIdeFrame(project)?.statusBar as? StatusBarEx
           val hasUserVisibleIndicators = statusBar != null && statusBar.backgroundProcessModels.isNotEmpty()
           if (isDumb(project) || hasUserVisibleIndicators ||
-              !ProjectInitializationDiagnosticService.getInstance(project).isProjectInitializationAndIndexingFinished) {
+              !ProjectInitializationDiagnostic.isProjectInitializationAndIndexingFinished(project)) {
             runScriptWhenInitializedAndIndexed(project, alarm)
           }
           else {
@@ -216,7 +288,6 @@ private fun runScriptDuringIndexing(project: Project, alarm: Alarm) {
     }))
 }
 
-@Suppress("SpellCheckingInspection")
 @Internal
 class ProjectLoaded : ApplicationInitializedListener {
   override suspend fun execute() {
@@ -224,7 +295,16 @@ class ProjectLoaded : ApplicationInitializedListener {
     if (SystemProperties.getBooleanProperty("STARTER_TESTS_SUPPORT_TARGETS", false)
         || System.getenv("STARTER_TESTS_SUPPORT_TARGETS").toBoolean()) {
       IntegrationTestApplicationLoadListener.data?.let {
-        EelInitialization.runEelInitialization(it.projectPath)
+        val projectPath = Path.of(it.projectPath)
+        try {
+          EelInitialization.runEelInitialization(projectPath.getEelDescriptor())
+        }
+        catch (e: EelUnavailableException) {
+          LOG.error(e)
+        }
+        // Warm the EEL/IJent remote FS mount BEFORE re-evaluating the flags, so detection does not race a
+        // still-mounting WSL/Docker FS and fall back to a LightEdit frame (IJPL-250122).
+        warmUpProjectContents(projectPath)
         // Re-evaluate AppMode flags: the first setFlags call in Main.kt runs before EPs are loaded,
         // so MultiRoutingFileSystemBackend (Docker/WSL) isn't registered yet and mayHappenToBeAFile
         // can't resolve remote paths, incorrectly setting isLightEdit=true.
@@ -248,7 +328,8 @@ class ProjectLoaded : ApplicationInitializedListener {
       })
     }
     if (ApplicationManagerEx.isInIntegrationTest() && AppMode.isHeadless() && AppMode.isCommandLine()) {
-      MessagePool.getInstance().addListener { reportErrorsFromMessagePool() }
+      MessagePool.getInstance().addAdvisor(toErrorDirReporter)
+      sweepExistingErrors()
       LOG.info("Error watcher has started in headless mode")
     }
   }
@@ -263,13 +344,14 @@ class ProjectLoaded : ApplicationInitializedListener {
     override fun appFrameCreated(commandLineArgs: List<String>) {
       val messagePool = MessagePool.getInstance()
       LOG.info("Error watcher has started")
-      messagePool.addListener { reportErrorsFromMessagePool() }
+      messagePool.addAdvisor(toErrorDirReporter)
+      @Suppress("RAW_RUN_BLOCKING")
+      runBlocking { sweepExistingErrors() }
     }
 
     override fun appClosing() {
       ProjectLoadedService.screenshotJobs.forEach { it.cancel() }
       PerformanceTestSpan.endSpan()
-      reportErrorsFromMessagePool()
     }
   }
 
@@ -284,30 +366,6 @@ internal fun runPerformanceScript(project: Project?, script: String?, mustExitOn
   val scriptCallback = playback.run()
   CommandsRunner.setActionCallback(scriptCallback)
   registerOnFinishRunnables(scriptCallback, mustExitOnFailure)
-}
-
-internal fun generifyErrorMessage(originalMessage: String): String {
-  return originalMessage // text@3ba5aac, text => text<ID>, text
-    .replace("[$@#][A-Za-z0-9-_]+".toRegex(), "<ID>") // java-design-patterns-master.db451f59 => java-design-patterns-master.<HASH>
-    .replace("[.]([A-Za-z]+[0-9]|[0-9]+[A-Za-z])[A-Za-z0-9]*".toRegex(), ".<HASH>") // 0x01 => <HEX>
-    .replace("0x[0-9a-fA-F]+".toRegex(), "<HEX>") // text1234text => text<NUM>text
-    .replace("[0-9]+".toRegex(), "<NUM>")
-}
-
-fun reportErrorsFromMessagePool() {
-  val messagePool = MessagePool.getInstance()
-  val ideErrors = messagePool.getFatalErrors(false, true)
-  for (message in ideErrors) {
-    try {
-      reportScriptError(message)
-    }
-    catch (e: IOException) {
-      LOG.error(e)
-    }
-    finally {
-      message.isRead = true
-    }
-  }
 }
 
 private const val INDEXING_PROFILER_PREFIX = "%%profileIndexing"
@@ -334,113 +392,6 @@ private fun initializeProfilerSettingsForIndexing(): Pair<String, List<String>>?
     ApplicationManagerEx.getApplicationEx().exit(true, true, 1)
   }
   return null
-}
-
-@Throws(IOException::class)
-private fun reportScriptError(errorMessage: AbstractMessage) {
-  val throwable = errorMessage.throwable
-  var cause: Throwable? = throwable
-  var causeMessage: String? = ""
-  val maxTestNameLength = 250
-  var testName: String? = throwable.javaClass.name + ": " + throwable.message
-  while (cause!!.cause != null) {
-    cause = cause.cause
-    causeMessage = cause?.message?.let { "${cause.javaClass.name}: $it" } ?: causeMessage
-  }
-  if (!causeMessage.isNullOrEmpty()) {
-    testName = causeMessage
-  }
-  if (causeMessage.isNullOrEmpty()) {
-    causeMessage = errorMessage.message
-    if (causeMessage.isNullOrEmpty()) {
-      val throwableMessage = getNonEmptyThrowableMessage(throwable)
-      val index = throwableMessage.indexOf("\tat ")
-      causeMessage = if (index == -1) throwableMessage else throwableMessage.take(index)
-    }
-  }
-  val scriptErrorsDir = Path.of(PathManager.getLogPath(), "errors")
-  Files.createDirectories(scriptErrorsDir)
-  Files.walk(scriptErrorsDir).use { stream ->
-    val finalCauseMessage = causeMessage
-    val isDuplicated = stream
-      .filter { path -> path.fileName.toString() == "message.txt" }
-      .anyMatch { path ->
-        try {
-          return@anyMatch Files.readString(path) == finalCauseMessage
-        }
-        catch (e: IOException) {
-          LOG.error(e.message)
-          return@anyMatch false
-        }
-      }
-    if (isDuplicated) {
-      return
-    }
-  }
-
-  val appInfo = ApplicationInfoEx.getInstanceEx()
-  val namesInfo = ApplicationNamesInfo.getInstance()
-  val build = appInfo.build
-
-  for (i in 1..999) {
-    val errorDir = scriptErrorsDir.resolve("error-$i")
-    if (Files.exists(errorDir)) {
-      continue
-    }
-
-    Files.createDirectories(errorDir)
-    Files.writeString(errorDir.resolve("message.txt"), causeMessage)
-    Files.writeString(errorDir.resolve("testName.txt"), (testName ?: causeMessage).take(maxTestNameLength))
-    Files.writeString(errorDir.resolve("stacktrace.txt"), errorMessage.throwableText)
-    Files.writeString(errorDir.resolve("product_info.txt"), buildString {
-      appendLine("app.name=${namesInfo.productName}")
-      appendLine("app.name.full=${namesInfo.fullProductName}")
-      appendLine("app.product.code=${build.productCode}")
-    })
-    val attachments = errorMessage.allAttachments
-    val nameConflicts = attachments.groupBy { it.name }.filter { it.value.size > 1 }.keys
-
-    for (j in attachments.indices) {
-      val attachment = attachments[j]
-      val fileName = if (attachment.name in nameConflicts) {
-        addSuffixBeforeExtension(attachment.name, "-$j")
-      } else {
-        attachment.name
-      }
-      writeAttachmentToErrorDir(attachment, errorDir.resolve(fileName))
-    }
-    return
-  }
-
-  LOG.error("Too many errors have been reported during script execution. See $scriptErrorsDir")
-}
-
-private fun addSuffixBeforeExtension(fileName: String, suffix: String): String {
-  val lastDotIndex = fileName.lastIndexOf('.')
-  return if (lastDotIndex != -1) {
-    fileName.take(lastDotIndex) + suffix + fileName.substring(lastDotIndex)
-  } else {
-    fileName + suffix
-  }
-}
-
-private fun writeAttachmentToErrorDir(attachment: Attachment, path: Path) {
-  try {
-    Files.writeString(path, attachment.displayText, StandardOpenOption.APPEND, StandardOpenOption.CREATE)
-    Files.writeString(path, System.lineSeparator(), StandardOpenOption.APPEND, StandardOpenOption.CREATE)
-  }
-  catch (e: Exception) {
-    LOG.warn("Failed to write attachment `display text`", e)
-  }
-}
-
-private fun getNonEmptyThrowableMessage(throwable: Throwable): String {
-  if (throwable.message != null && !throwable.message!!.isEmpty()) {
-    return throwable.message!!
-  }
-  else {
-    return throwable.javaClass.name
-  }
 }
 
 private fun runScriptFromFile(project: Project) {
@@ -484,7 +435,7 @@ private fun registerOnFinishRunnables(future: CompletableFuture<*>, mustExitOnFa
  */
 private fun storeFailureToFile(errorMessage: Throwable) {
   try {
-    val failureCauseFile = Path.of(PathManager.getLogPath()).resolve("failure_cause.txt")
+    val failureCauseFile = LogDirHandler.currentLogDir().resolve("failure_cause.txt")
     Files.writeString(failureCauseFile, errorMessage.message + "\n" + errorMessage.stackTraceToString())
   }
   catch (e: Exception) {

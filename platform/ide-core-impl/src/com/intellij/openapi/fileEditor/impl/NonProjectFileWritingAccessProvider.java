@@ -18,7 +18,6 @@ import com.intellij.openapi.util.NotNullLazyKey;
 import com.intellij.openapi.util.UserDataHolder;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.registry.Registry;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileCopyEvent;
@@ -36,7 +35,6 @@ import org.jetbrains.annotations.TestOnly;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -106,7 +104,7 @@ public final class NonProjectFileWritingAccessProvider extends WritingAccessProv
     if (isAllAccessAllowed()) return true;
     if (file.isDirectory()) return true;
 
-    if (!(file.getFileSystem() instanceof LocalFileSystem)) return true; // do not block e.g., HttpFileSystem, LightFileSystem etc.
+    if (!file.isInLocalFileSystem()) return true; // do not block e.g., HttpFileSystem, LightFileSystem etc.
     if (file.getFileSystem() instanceof TempFileSystemMarker) return true;
 
     Application application = getApp();
@@ -160,14 +158,6 @@ public final class NonProjectFileWritingAccessProvider extends WritingAccessProv
       }
     }
     return false;
-  }
-
-  /**
-   * @deprecated use {@link #allowWriting(Iterable)}
-   */
-  @Deprecated(forRemoval = true)
-  public static void allowWriting(VirtualFile... allowedFiles) {
-    allowWriting(Arrays.asList(allowedFiles));
   }
 
   public static void allowWriting(Iterable<? extends VirtualFile> allowedFiles) {

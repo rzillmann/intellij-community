@@ -7,8 +7,10 @@ import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.EqualsBy
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.annotations.IndexVfu
 import com.intellij.platform.workspace.storage.annotations.Parent
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.NonNls
 
@@ -22,6 +24,7 @@ import org.jetbrains.annotations.NonNls
  */
 interface ContentRootEntity : WorkspaceEntity {
   @EqualsBy
+  @IndexVfu
   val url: VirtualFileUrl
   val excludedPatterns: List<@NlsSafe String>
 
@@ -37,6 +40,7 @@ interface ContentRootEntity : WorkspaceEntity {
     @Deprecated(message = "Use new API instead")
     fun getModule(): ModuleEntity.Builder = module as ModuleEntity.Builder
 
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     fun setModule(value: ModuleEntity.Builder) {
       module = value
@@ -44,6 +48,7 @@ interface ContentRootEntity : WorkspaceEntity {
   }
 
   companion object : EntityType<ContentRootEntity, Builder>() {
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     @JvmOverloads
     @JvmStatic
@@ -60,6 +65,7 @@ interface ContentRootEntity : WorkspaceEntity {
 }
 
 //region generated code
+@ApiStatus.ScheduledForRemoval
 @Deprecated(message = "Use new API instead")
 fun MutableEntityStorage.modifyContentRootEntity(
   entity: ContentRootEntity,
@@ -106,6 +112,7 @@ data class SourceRootTypeId(val name: @NonNls String)
  * [@Parent][com.intellij.platform.workspace.storage.annotations.Parent] reference to this one.
  */
 interface SourceRootEntity : WorkspaceEntity {
+  @IndexVfu
   val url: VirtualFileUrl
   val rootTypeId: SourceRootTypeId
 
@@ -115,9 +122,11 @@ interface SourceRootEntity : WorkspaceEntity {
   //region generated code
   @Deprecated(message = "Use SourceRootEntityBuilder instead")
   interface Builder : SourceRootEntityBuilder {
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     fun getContentRoot(): ContentRootEntity.Builder = contentRoot as ContentRootEntity.Builder
 
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     fun setContentRoot(value: ContentRootEntity.Builder) {
       contentRoot = value
@@ -125,6 +134,7 @@ interface SourceRootEntity : WorkspaceEntity {
   }
 
   companion object : EntityType<SourceRootEntity, Builder>() {
+    @ApiStatus.ScheduledForRemoval
     @Deprecated(message = "Use new API instead")
     @JvmOverloads
     @JvmStatic
@@ -141,6 +151,7 @@ interface SourceRootEntity : WorkspaceEntity {
 }
 
 //region generated code
+@ApiStatus.ScheduledForRemoval
 @Deprecated(message = "Use new API instead")
 fun MutableEntityStorage.modifySourceRootEntity(
   entity: SourceRootEntity,

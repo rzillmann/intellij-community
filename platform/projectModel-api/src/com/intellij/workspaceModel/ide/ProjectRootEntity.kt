@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.annotations.IndexVfu
 import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
@@ -59,9 +60,15 @@ fun unregisterProjectRootBlocking(project: Project, projectDir: VirtualFileUrl) 
 fun registerProjectRootBlocking(project: Project, projectDir: Path) {
   val workspaceModel = WorkspaceModel.getInstance(project)
   val projectBaseDirUrl = projectDir.toVirtualFileUrl(workspaceModel.getVirtualFileUrlManager())
+  registerProjectRootBlocking(project, projectBaseDirUrl)
+}
+
+@Internal
+fun registerProjectRootBlocking(project: Project, projectDir: VirtualFileUrl) {
+  val workspaceModel = WorkspaceModel.getInstance(project)
   ApplicationManager.getApplication().runWriteAction {
     workspaceModel.updateProjectModel("Add project root $projectDir to project ${project.name}") { storage ->
-      val entity = ProjectRootEntity(projectBaseDirUrl, ProjectRootEntitySource)
+      val entity = ProjectRootEntity(projectDir, ProjectRootEntitySource)
       if (storage.entities<ProjectRootEntity>().none { it.root == entity.root }) storage.addEntity(entity)
     }
   }
@@ -75,5 +82,6 @@ object ProjectRootEntitySource : EntitySource
  */
 @Internal
 interface ProjectRootEntity : WorkspaceEntity {
+  @IndexVfu
   val root: VirtualFileUrl
 }

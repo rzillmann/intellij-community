@@ -1,9 +1,8 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.stdlib
 
 import com.intellij.openapi.util.Ref
 import com.intellij.psi.PsiElement
-import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.ArrayUtil
 import com.intellij.util.containers.mapSmartNotNull
 import com.jetbrains.python.PyNames
@@ -18,7 +17,7 @@ import com.jetbrains.python.psi.PyElementGenerator
 import com.jetbrains.python.psi.PyExpression
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyKeywordArgument
-import com.jetbrains.python.psi.PyParameter
+import com.jetbrains.python.psi.PyNamedParameter
 import com.jetbrains.python.psi.PyPsiFacade
 import com.jetbrains.python.psi.PyQualifiedNameOwner
 import com.jetbrains.python.psi.PyReferenceExpression
@@ -30,6 +29,7 @@ import com.jetbrains.python.psi.impl.StubAwareComputation
 import com.jetbrains.python.psi.impl.stubs.PyNamedTupleStubImpl
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.stubs.PyNamedTupleStub
+import com.jetbrains.python.psi.types.PyAnyType
 import com.jetbrains.python.psi.types.PyCallableParameter
 import com.jetbrains.python.psi.types.PyCallableParameterImpl
 import com.jetbrains.python.psi.types.PyCallableType
@@ -37,15 +37,18 @@ import com.jetbrains.python.psi.types.PyCallableTypeImpl
 import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
 import com.jetbrains.python.psi.types.PyNamedTupleType
+import com.jetbrains.python.psi.types.PyOverloadType
+import com.jetbrains.python.psi.types.PySelfType
 import com.jetbrains.python.psi.types.PyType
+import com.jetbrains.python.psi.types.PyTypeChecker
+import com.jetbrains.python.psi.types.PyTypeChecker.hasGenerics
 import com.jetbrains.python.psi.types.PyTypeMember
+import com.jetbrains.python.psi.types.PyTypeParameterMapping
 import com.jetbrains.python.psi.types.PyTypeProviderBase
 import com.jetbrains.python.psi.types.PyTypeUtil
 import com.jetbrains.python.psi.types.PyTypeUtil.notNullToRef
 import com.jetbrains.python.psi.types.PyUnionType
 import com.jetbrains.python.psi.types.TypeEvalContext
-import one.util.streamex.StreamEx
-import java.util.stream.Collectors
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
@@ -55,29 +58,31 @@ private typealias ImmutableNTFields = Map<String, PyNamedTupleType.FieldTypeAndD
 class PyNamedTupleTypeProvider : PyTypeProviderBase() {
 
   override fun getReferenceType(referenceTarget: PsiElement, context: TypeEvalContext, anchor: PsiElement?): Ref<PyType>? {
-    return getNamedTupleTypeForResolvedCallee(referenceTarget, context, anchor).notNullToRef()
+    val anchor = anchor?.let(PyCallExpressionNavigator::getPyCallExpressionByCallee)
+    val type = when (referenceTarget) {
+      is PyFunction if anchor is PyCallExpression -> getNamedTupleFunctionType(referenceTarget, context, anchor)
+      is PyTargetExpression -> getNamedTupleTypeForTarget(referenceTarget, context)
+      is PyClass if anchor is PyCallExpression -> getNamedTupleTypeForClass(referenceTarget, context, anchor)
+      else -> null
+    }
+    return type.notNullToRef()
+  }
+
+  override fun getParameterType(param: PyNamedParameter, func: PyFunction, context: TypeEvalContext): Ref<PyType>? {
+    if (!param.isSelf) return null
+    val cls = func.containingClass ?: return null
+    val type = getNamedTupleTypeForClass(cls, context) ?: return null
+    val scopeClassType = if (func.modifier == PyAstFunction.Modifier.CLASSMETHOD) type.toClass() else type.toInstance()
+    return Ref.create(PySelfType(scopeClassType))
   }
 
   override fun getReferenceExpressionType(referenceExpression: PyReferenceExpression, context: TypeEvalContext): PyType? {
-    val fieldTypeForNamedTuple = getFieldTypeForNamedTupleAsTarget(referenceExpression, context)
-    if (fieldTypeForNamedTuple != null) {
-      return fieldTypeForNamedTuple
-    }
-
-    val fieldTypeForTypingNTFunctionInheritor = getFieldTypeForTypingNTFunctionInheritor(referenceExpression, context)
-    if (fieldTypeForTypingNTFunctionInheritor != null) {
-      return fieldTypeForTypingNTFunctionInheritor
-    }
-
-    val namedTupleReplaceType = getNamedTupleReplaceType(referenceExpression, context)
-    if (namedTupleReplaceType != null) {
-      return namedTupleReplaceType
-    }
-
-    return null
+    return getFieldTypeForNamedTupleAsTarget(referenceExpression, context)
+           ?: getFieldTypeForTypingNTFunctionInheritor(referenceExpression, context)
+           ?: getNamedTupleReplaceType(referenceExpression, context)
   }
 
-  override fun prepareCalleeTypeForCall(type: PyType?, call: PyCallExpression, context: TypeEvalContext): Ref<PyCallableType?>? {
+  override fun prepareCalleeTypeForCall(type: PyType?, callee: PyExpression, context: TypeEvalContext): Ref<PyType?>? {
     return if (type is PyNamedTupleType) Ref.create(type) else null
   }
 
@@ -114,23 +119,6 @@ class PyNamedTupleTypeProvider : PyTypeProviderBase() {
       return cls.getSuperClassTypes(context).any(isTypingNT)
     }
   }
-
-}
-
-private fun getNamedTupleTypeForResolvedCallee(referenceTarget: PsiElement, context: TypeEvalContext, anchor: PsiElement?): PyType? {
-  return when {
-    referenceTarget is PyFunction && anchor is PyCallExpression -> getNamedTupleFunctionType(referenceTarget, context, anchor)
-    referenceTarget is PyTargetExpression -> getNamedTupleTypeForTarget(referenceTarget, context)
-    referenceTarget is PyClass && anchor is PyCallExpression -> getNamedTupleTypeForClass(referenceTarget, context, anchor)
-    referenceTarget is PyParameter && anchor is PyCallExpression && referenceTarget.isSelf -> {
-      PsiTreeUtil.getParentOfType(referenceTarget, PyFunction::class.java)
-        ?.takeIf { it.modifier == PyAstFunction.Modifier.CLASSMETHOD }
-        ?.let { method ->
-          method.containingClass?.let { getNamedTupleTypeForClass(it, context, anchor) }
-        }
-    }
-    else -> null
-  }
 }
 
 private fun getFieldTypeForNamedTupleAsTarget(referenceExpression: PyReferenceExpression, context: TypeEvalContext): PyType? {
@@ -142,14 +130,48 @@ private fun getFieldTypeForTypingNTFunctionInheritor(referenceExpression: PyRefe
   val qualifierType = referenceExpression.qualifier?.let { context.getType(it) } as? PyWithAncestors
   if (qualifierType == null || qualifierType is PyNamedTupleType) return null
 
-  return PyUnionType.union(
-    qualifierType
-      .getAncestorTypes(context)
-      .filterIsInstance<PyNamedTupleType>()
-      .mapNotNull { it.fields[referenceExpression.name] }
-      .map { it.type }
-      .toList()
-  )
+  val fieldTypes = qualifierType
+    .getAncestorTypes(context)
+    .filterIsInstance<PyNamedTupleType>()
+    .mapNotNull { it.fields[referenceExpression.name] }
+    .map { it.type }
+    .toList()
+  if (fieldTypes.isEmpty()) return null
+  return PyUnionType.unionOrUnknown(fieldTypes)
+}
+
+/**
+ * Applies [typeArguments] to the fields of a generic named tuple.
+ *
+ * A named tuple type reports its field types as its type arguments. So [PyTypeChecker.parameterizeType] cannot
+ * bind the type parameters of the class. This function maps the type parameters to [typeArguments]. It then
+ * rewrites each field type. For `class Base(NamedTuple, Generic[T])` with the field `path: T`, `Base[str]`
+ * gets `path: str`.
+ *
+ * The function returns `null` when the class is not generic, or when the type arguments do not match the
+ * type parameters.
+ */
+internal fun parameterizeNamedTupleType(
+  type: PyNamedTupleType,
+  typeArguments: List<PyType?>,
+  context: TypeEvalContext,
+): PyNamedTupleType? {
+  val typeParameters = PyTypeChecker.findGenericDefinitionType(type.pyClass, context)?.typeArguments ?: return null
+  if (typeParameters.isEmpty()) return null
+  val substitutions = PyTypeChecker.mapTypeParametersToSubstitutions(
+    typeParameters,
+    typeArguments,
+    PyTypeParameterMapping.Option.MAP_UNMATCHED_EXPECTED_TYPES_TO_ANY,
+    PyTypeParameterMapping.Option.USE_DEFAULTS,
+  ) ?: return null
+  val fields = type.fields.entries.associateTo(NTFields()) { (name, field) ->
+    // A field without a type parameter keeps its type. `substitutePlainly` also keeps a literal tuple,
+    // because a parameterization must not widen the declared type of a field.
+    val fieldType = if (field.type.hasGenerics(context)) PyTypeChecker.substitute(field.type, substitutions, context)
+    else field.type
+    name to PyNamedTupleType.FieldTypeAndDefaultValue(fieldType, field.defaultValue)
+  }
+  return PyNamedTupleType(type.pyClass, type.name, fields, type.isDefinition, type.isTyped, type.declarationElement)
 }
 
 private fun getNamedTupleReplaceType(referenceExpression: PyReferenceExpression, context: TypeEvalContext): PyCallableType? {
@@ -170,12 +192,10 @@ private fun getCallableType(
   context: TypeEvalContext,
   anchor: PsiElement,
 ): PyCallableType? {
-  val namedTupleType = StreamEx
-    .of<PyType>(qualifierType)
-    .append(qualifierType.getSuperClassTypes(context))
-    .select(PyNamedTupleType::class.java)
-    .findFirst()
-    .orElse(null)
+  val namedTupleType = sequenceOf(qualifierType)
+    .plus(qualifierType.getSuperClassTypes(context))
+    .filterIsInstance<PyNamedTupleType>()
+    .firstOrNull()
 
   if (namedTupleType != null) {
     return if (namedTupleType.isTyped) createTypedNamedTupleReplaceType(anchor, namedTupleType.fields, qualifierType)
@@ -192,24 +212,33 @@ private fun getCallableType(
 }
 
 private fun getNamedTupleFunctionType(function: PyFunction, context: TypeEvalContext, call: PyCallExpression): PyType? {
-  if (ArrayUtil.contains(function.qualifiedName, PyNames.COLLECTIONS_NAMEDTUPLE_PY2, PyNames.COLLECTIONS_NAMEDTUPLE_PY3) ||
-      PyTypingTypeProvider.NAMEDTUPLE == PyUtil.turnConstructorIntoClass(function)?.qualifiedName) {
-    return if (context.maySwitchToAST(call)) {
-      val functionType = context.getType(function) as? PyCallableType ?: return null
-      val returnType = getNamedTupleTypeFromStub(call, PyNamedTupleStubImpl.create(call), context) ?: return null
+  val isCollectionsNamedTuple = ArrayUtil.contains(function.qualifiedName, PyNames.COLLECTIONS_NAMEDTUPLE_PY2, PyNames.COLLECTIONS_NAMEDTUPLE_PY3)
+  val isTypingNamedTupleInit = !isCollectionsNamedTuple &&
+                               PyTypingTypeProvider.NAMEDTUPLE == PyUtil.turnConstructorIntoClass(function)?.qualifiedName
+  if (!isCollectionsNamedTuple && !isTypingNamedTupleInit) return null
+  if (!context.maySwitchToAST(call)) return null
 
-      PyCallableTypeImpl(
-        functionType.getParameters(context),
-        returnType,
-        functionType.callable,
-        functionType.modifier,
-        functionType.implicitOffset
-      )
-    }
-    else null
+  val returnType = getNamedTupleTypeFromStub(call, PyNamedTupleStubImpl.create(call), context) ?: return null
+
+  // `typing.NamedTuple.__init__` is overloaded; build a signature per overload and keep them as a single `PyOverloadType`
+  // (matching any signature is enough), rather than a union of signatures, which would force every signature to match the call.
+  val constructors = if (isTypingNamedTupleInit) function.containingClass?.multiFindInitOrNew(false, context)?.takeIf { it.isNotEmpty() }
+                     else null
+  val signatures = (constructors ?: listOf(function)).mapSmartNotNull { constructor ->
+    val constructorType = context.getType(constructor) as? PyCallableType ?: return@mapSmartNotNull null
+    val parameters = constructorType.getParameters(context)
+    PyCallableTypeImpl(
+      if (isTypingNamedTupleInit) parameters?.drop(1) else parameters,
+      returnType,
+      constructorType.callable,
+      constructorType.modifier
+    )
   }
-
-  return null
+  return when (signatures.size) {
+    0 -> null
+    1 -> signatures.single()
+    else -> PyOverloadType(signatures, null)
+  }
 }
 
 private fun getNamedTupleTypeForTarget(target: PyTargetExpression, context: TypeEvalContext): PyNamedTupleType? {
@@ -221,23 +250,20 @@ private fun getNamedTupleTypeForTarget(target: PyTargetExpression, context: Type
 }
 
 private fun getNamedTupleTypeForClass(cls: PyClass, context: TypeEvalContext, call: PyCallExpression): PyType? {
-  return getNamedTupleTypeForNTInheritorAsCallee(cls, context)
-         ?: PyUnionType.union(
-           cls.multiFindInitOrNew(false, context).mapSmartNotNull { getNamedTupleFunctionType(it, context, call) }
-         )
+  return getNamedTupleTypeForClass(cls, context)
+         ?: cls.multiFindInitOrNew(false, context).firstOrNull()?.let { getNamedTupleFunctionType(it, context, call) }
 }
 
-private fun getNamedTupleTypeForNTInheritorAsCallee(cls: PyClass, context: TypeEvalContext): PyNamedTupleType? {
+internal fun getNamedTupleTypeForClass(cls: PyClass, context: TypeEvalContext): PyNamedTupleType? {
   if (cls.findInitOrNew(false, context) != null) return null
 
+  val name = cls.name ?: return null
+
   return if (isTypingNamedTupleDirectInheritor(cls, context)) {
-    val name = cls.name ?: return null
     PyNamedTupleType(cls, name, collectTypingNTInheritorFields(cls, context), true, true, cls)
   }
   else {
-    val base =
-      cls.getSuperClassTypes(context).firstOrNull(PyNamedTupleType::class.java::isInstance) as PyNamedTupleType? ?: return null
-    val name = cls.name ?: return null
+    val base = cls.getSuperClassTypes(context).filterIsInstance<PyNamedTupleType>().firstOrNull() ?: return null
     PyNamedTupleType(cls, name, LinkedHashMap(base.fields), true, true, cls)
   }
 }
@@ -270,7 +296,7 @@ private fun createTypedNamedTupleReplaceType(
   if (qualifierType.isDefinition) {
     parameters.add(PyCallableParameterImpl.nonPsi(PyNames.CANONICAL_SELF, resultType))
   }
-  parameters.add(PyCallableParameterImpl.psi(elementGenerator.createSingleStarParameter()))
+  parameters.add(PyCallableParameterImpl.keywordOnlySeparatorNonPsi())
 
   val ellipsis = elementGenerator.createEllipsis()
 
@@ -289,16 +315,13 @@ private fun createUntypedNamedTupleReplaceType(
 ): PyCallableType? {
   val parameters = mutableListOf<PyCallableParameter>()
   val resultType = qualifierType.toInstance()
-  val elementGenerator = PyElementGenerator.getInstance(anchor.project)
 
   if (qualifierType.isDefinition) {
     parameters.add(PyCallableParameterImpl.nonPsi(PyNames.CANONICAL_SELF, resultType))
   }
-  parameters.add(PyCallableParameterImpl.psi(elementGenerator.createSingleStarParameter()))
+  parameters.add(PyCallableParameterImpl.keywordOnlySeparatorNonPsi())
 
-  val ellipsis = elementGenerator.createEllipsis()
-
-  fields.keys.mapTo(parameters) { PyCallableParameterImpl.nonPsi(it, null, ellipsis) }
+  fields.keys.mapTo(parameters) { PyCallableParameterImpl.nonPsi(it, PyAnyType.unknown, PyNames.ELLIPSIS) }
 
   return if (resultType is PyNamedTupleType && anchor is PyCallExpression) {
     val newFields = mutableMapOf<String?, PyType?>()
@@ -331,21 +354,15 @@ private fun collectTypingNTInheritorFields(cls: PyClass, context: TypeEvalContex
 
   val ellipsis = PyElementGenerator.getInstance(cls.project).createEllipsis()
 
-  val toNTFields = Collectors.toMap<PyTargetExpression, String, PyNamedTupleType.FieldTypeAndDefaultValue, NTFields>(
-    { it.name },
-    { field ->
-      val value = when {
-        context.maySwitchToAST(field) -> field.findAssignedValue()
-        field.hasAssignedValue() -> ellipsis
-        else -> null
-      }
+  return fields.associateTo(NTFields()) { field ->
+    val value = when {
+      context.maySwitchToAST(field) -> field.findAssignedValue()
+      field.hasAssignedValue() -> ellipsis
+      else -> null
+    }
 
-      PyNamedTupleType.FieldTypeAndDefaultValue(context.getType(field), value)
-    },
-    { _, v2 -> v2 },
-    { NTFields() })
-
-  return fields.stream().collect(toNTFields)
+    field.name!! to PyNamedTupleType.FieldTypeAndDefaultValue(context.getType(field), value)
+  }
 }
 
 private fun parseNamedTupleFields(
@@ -353,22 +370,12 @@ private fun parseNamedTupleFields(
   fields: LinkedHashMap<String, PyNamedTupleStub.FieldTypeAndHasDefault>,
   context: TypeEvalContext,
 ): NTFields {
-  val result = NTFields()
-  for ((name, typeAndDefault) in fields) {
-    result[name] = parseNamedTupleField(anchor, typeAndDefault.type(), typeAndDefault.hasDefault(), context)
+  return fields.entries.associateTo(NTFields()) { (name, typeAndDefault) ->
+    val type = typeAndDefault.type()
+    val pyType = type?.let { Ref.deref(PyTypingTypeProvider.getStringBasedType(type, anchor, context)) } ?: PyAnyType.unknown
+    val defaultValue = if (typeAndDefault.hasDefault()) PyElementGenerator.getInstance(anchor.project).createEllipsis() else null
+    name to PyNamedTupleType.FieldTypeAndDefaultValue(pyType, defaultValue)
   }
-  return result
-}
-
-private fun parseNamedTupleField(
-  anchor: PsiElement,
-  type: String?,
-  hasDefault: Boolean,
-  context: TypeEvalContext,
-): PyNamedTupleType.FieldTypeAndDefaultValue {
-  val pyType = type?.let { Ref.deref(PyTypingTypeProvider.getStringBasedType(type, anchor, context)) }
-  val defaultValue = if (hasDefault) PyElementGenerator.getInstance(anchor.project).createEllipsis() else null
-  return PyNamedTupleType.FieldTypeAndDefaultValue(pyType, defaultValue)
 }
 
 private fun getDeclaration(referenceTarget: PsiElement): PyQualifiedNameOwner? {

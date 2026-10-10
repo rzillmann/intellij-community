@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.ide.impl.legacyBridge.module.roots
 
 import com.intellij.openapi.Disposable
@@ -15,6 +15,7 @@ import com.intellij.openapi.roots.OrderEntry
 import com.intellij.openapi.roots.OrderEnumerator
 import com.intellij.openapi.roots.ProjectModelExternalSource
 import com.intellij.openapi.roots.RootPolicy
+import com.intellij.openapi.roots.impl.ModuleFileIndexImpl
 import com.intellij.openapi.roots.impl.ModuleOrderEnumerator
 import com.intellij.openapi.roots.impl.RootConfigurationAccessor
 import com.intellij.openapi.vfs.VirtualFile
@@ -23,7 +24,8 @@ import com.intellij.platform.workspace.storage.ImmutableEntityStorage
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.workspaceModel.ide.impl.legacyBridge.RootConfigurationAccessorForWorkspaceModel
-import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
+import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntitityLegacy
+import com.intellij.workspaceModel.ide.impl.legacyBridge.module.moduleEntityNotResolved
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.jps.model.module.JpsModuleSourceRoot
@@ -40,9 +42,14 @@ class ModuleRootComponentBridge(
 
   private val orderRootsCache = OrderRootsCacheBridge(currentModule.project, currentModule)
 
+  /**
+   * @throws com.intellij.serviceContainer.AlreadyDisposedException see [moduleEntityNotResolved]: a root model without an entity reports no
+   * content roots and no dependencies, which is indistinguishable from a module which really has none
+   */
   private val modelValue = VersionedCache<RootModelBridgeImpl> {
+    val storage = moduleBridge.entityStorage.current
     RootModelBridgeImpl(
-      moduleEntity = moduleBridge.findModuleEntity(moduleBridge.entityStorage.current),
+      moduleEntity = moduleBridge.findModuleEntitityLegacy(storage),
       storage = moduleBridge.entityStorage,
       itemUpdater = null,
       // TODO
@@ -73,7 +80,8 @@ class ModuleRootComponentBridge(
   override fun removeCachedJpsRootProperties(sourceRootUrl: VirtualFileUrl) {
   }
 
-  override fun dispose() = Unit
+  override fun dispose() {
+  }
 
   override fun dropCaches() {
     orderRootsCache.clearCache()
@@ -89,7 +97,9 @@ class ModuleRootComponentBridge(
   override fun getExternalSource(): ProjectModelExternalSource? =
     ExternalProjectSystemRegistry.getInstance().getExternalSource(module)
 
-  override fun getFileIndex(): ModuleFileIndex = currentModule.getService(ModuleFileIndex::class.java)!!
+  override fun getFileIndex(): ModuleFileIndex {
+    return ModuleFileIndexImpl(module)
+  }
 
   override fun getModifiableModel(): ModifiableRootModel = getModifiableModel(RootConfigurationAccessor.DEFAULT_INSTANCE)
   override fun getModifiableModel(accessor: RootConfigurationAccessor): ModifiableRootModel = ModifiableRootModelBridgeImpl(
@@ -106,7 +116,7 @@ class ModuleRootComponentBridge(
 
   @ApiStatus.Internal
   fun getModifiableModelForMultiCommit(accessor: RootConfigurationAccessor, cacheStorageResult: Boolean): ModifiableRootModel = ModifiableRootModelBridgeImpl(
-    (moduleBridge.diff as? MutableEntityStorage) ?: (accessor as? RootConfigurationAccessorForWorkspaceModel)?.actualDiffBuilder
+    moduleBridge.diff ?: (accessor as? RootConfigurationAccessorForWorkspaceModel)?.actualDiffBuilder
     ?: MutableEntityStorage.from(moduleBridge.entityStorage.current.toSnapshot()),
     moduleBridge,
     accessor,
@@ -145,9 +155,12 @@ class ModuleRootComponentBridge(
   override fun getSdk(): Sdk? = model.sdk
   override fun getSourceRoots(): Array<VirtualFile> = model.sourceRoots
   override fun getSourceRoots(includingTests: Boolean): Array<VirtualFile> = model.getSourceRoots(includingTests)
-  override fun getSourceRoots(rootType: JpsModuleSourceRootType<*>): MutableList<VirtualFile> = model.getSourceRoots(rootType)
-  override fun getSourceRoots(rootTypes: MutableSet<out JpsModuleSourceRootType<*>>): MutableList<VirtualFile> = model.getSourceRoots(
-    rootTypes)
+
+  override fun getSourceRoots(rootType: JpsModuleSourceRootType<*>): List<VirtualFile> = model.getSourceRoots(rootType)
+
+  override fun getSourceRoots(rootTypes: MutableSet<out JpsModuleSourceRootType<*>>): List<VirtualFile> {
+    return model.getSourceRoots(rootTypes)
+  }
 
   override fun getContentRoots(): Array<VirtualFile> = model.contentRoots
   override fun getContentRootUrls(): Array<String> = model.contentRootUrls

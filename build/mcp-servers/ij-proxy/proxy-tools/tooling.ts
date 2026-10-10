@@ -1,93 +1,49 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 import {buildProxyToolingData} from './registry'
-import {shouldApplyWorkaround} from '../workarounds'
-import type {ReadCapabilities, SearchCapabilities, ToolArgs, ToolSpecLike, UpstreamToolCaller} from './types'
+import type {
+  ContainerSessionConfig,
+  ToolArgs,
+  ToolSpecLike,
+  UpstreamToolCaller,
+  UpstreamToolSupport
+} from './types'
 
-const DISABLE_NEW_SEARCH_ENV = 'JETBRAINS_MCP_PROXY_DISABLE_NEW_SEARCH'
-
-function isEnvFlagEnabled(name: string): boolean {
-  const raw = process.env[name]
-  if (!raw) return false
-  const normalized = raw.trim().toLowerCase()
-  return normalized !== '' && normalized !== '0' && normalized !== 'false'
-}
-
-export function resolveSearchCapabilities(
-  upstreamTools: ToolSpecLike[] | undefined
-): {capabilities: SearchCapabilities} {
-  const names = new Set<string>()
+/**
+ * Duck-type the upstream tool list for the batch tools ij-proxy re-routes.
+ * On 262+ `lint_files` and `reformat_file` always take `files: string[]`, so only their
+ * presence matters — an IDE may still filter either out (see `UpstreamToolSupport`).
+ */
+export function resolveUpstreamToolSupport(upstreamTools: ToolSpecLike[] | undefined): UpstreamToolSupport {
+  let hasLintFiles = false
+  let hasReformatFile = false
   for (const tool of upstreamTools ?? []) {
-    const name = typeof tool?.name === 'string' ? tool.name : ''
-    if (name) names.add(name)
+    if (tool?.name === 'lint_files') hasLintFiles = true
+    else if (tool?.name === 'reformat_file') hasReformatFile = true
   }
-
-  const disableNewSearch = isEnvFlagEnabled(DISABLE_NEW_SEARCH_ENV)
-  const hasToolInfo = (upstreamTools ?? []).length > 0
-  const hasSearchText = !disableNewSearch && names.has('search_text')
-  const hasSearchRegex = !disableNewSearch && names.has('search_regex')
-  const hasSearchFile = !disableNewSearch && names.has('search_file')
-  const hasSearchSymbol = names.has('search_symbol')
-  const supportsText = hasSearchText || (hasToolInfo ? names.has('search_in_files_by_text') : true)
-  const supportsRegex = hasSearchRegex || (hasToolInfo ? names.has('search_in_files_by_regex') : true)
-  const supportsFile = hasSearchFile || (hasToolInfo ? names.has('find_files_by_glob') : true)
-  const supportsSymbol = hasSearchSymbol
-
-  const capabilities: SearchCapabilities = {
-    hasSearchText,
-    hasSearchRegex,
-    hasSearchFile,
-    hasSearchSymbol,
-    supportsSymbol,
-    supportsText,
-    supportsRegex,
-    supportsFile
-  }
-
-  return {capabilities}
-}
-
-export function resolveReadCapabilities(
-  upstreamTools: ToolSpecLike[] | undefined
-): {capabilities: ReadCapabilities} {
-  const names = new Set<string>()
-  for (const tool of upstreamTools ?? []) {
-    const name = typeof tool?.name === 'string' ? tool.name : ''
-    if (name) names.add(name)
-  }
-
-  return {
-    capabilities: {
-      hasReadFile: names.has('read_file'),
-      hasApplyPatch: names.has('apply_patch')
-    }
-  }
+  return {hasLintFiles, hasReformatFile}
 }
 
 export function createProxyTooling({
   projectPath,
   callUpstreamTool,
-  searchCapabilities,
-  readCapabilities,
-  ideVersion
+  callUpstreamToolRaw,
+  containerSession
 }: {
   projectPath: string
   callUpstreamTool: UpstreamToolCaller
-  searchCapabilities: SearchCapabilities
-  readCapabilities: ReadCapabilities
-  ideVersion?: string | null
+  callUpstreamToolRaw?: UpstreamToolCaller
+  containerSession?: ContainerSessionConfig | null
 }): {
   proxyToolSpecs: ToolSpecLike[]
   proxyToolNames: Set<string>
   runProxyToolCall: (toolName: string, args: ToolArgs) => Promise<unknown>
 } {
-  const boundVersion = ideVersion ?? null
   const {proxyToolSpecs, proxyToolNames, handlers} = buildProxyToolingData({
     projectPath,
     callUpstreamTool,
-    searchCapabilities,
-    readCapabilities,
-    shouldApplyWorkaround: (key) => shouldApplyWorkaround(key, boundVersion)
+    callUpstreamToolRaw: callUpstreamToolRaw ?? callUpstreamTool,
+    containerSession: containerSession ?? null
   })
 
   async function runProxyToolCall(toolName: string, args: ToolArgs): Promise<unknown> {

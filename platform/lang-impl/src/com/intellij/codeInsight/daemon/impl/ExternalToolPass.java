@@ -21,7 +21,6 @@ import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.impl.DocumentMarkupModel;
 import com.intellij.openapi.progress.Cancellation;
-import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.util.BackgroundTaskUtil;
@@ -34,10 +33,15 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.profile.codeInspection.InspectionProjectProfileManager;
 import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiFile;
+import com.intellij.util.JavaCoroutines;
 import com.intellij.util.TimeoutUtil;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.update.Update;
+import kotlin.Unit;
+import kotlin.coroutines.Continuation;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -209,12 +213,24 @@ final class ExternalToolPass extends ProgressableTextEditorHighlightingPass impl
           externalUpdateTaskCompleted = true;
         }
       }
+
+      @Override
+      public Object execute(@NotNull Continuation<? super Unit> continuation) {
+        // we override `execute` to avoid non-cancellable section coming from `MergingUpdateQueue`
+        return JavaCoroutines.suspendJava((cont -> {
+          try {
+            run();
+          } finally {
+            cont.resume(Unit.INSTANCE);
+          }
+        }), continuation);
+      }
     });
   }
 
   @Override
   public @NotNull List<HighlightInfo> getInfos() {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(60);
 
     while (!externalUpdateTaskCompleted) {
@@ -274,7 +290,10 @@ final class ExternalToolPass extends ProgressableTextEditorHighlightingPass impl
   }
 
   @RequiresBackgroundThread
+  @RequiresReadLock
   private void doFinish() {
+    ThreadingAssertions.assertBackgroundThread();
+    ThreadingAssertions.assertReadAccess();
     List<HighlightInfo> highlights = myAnnotationData.stream()
       .flatMap(data ->
         ContainerUtil.notNullize(data.annotationHolder).stream().map(annotation -> HighlightInfo.fromAnnotation(data.annotator, annotation, getDocument())))
@@ -289,7 +308,9 @@ final class ExternalToolPass extends ProgressableTextEditorHighlightingPass impl
   }
 
   private static void processError(@NotNull Throwable t, @NotNull ExternalAnnotator<?,?> annotator, @NotNull PsiFile root) {
-    if (t instanceof ProcessCanceledException pce) throw pce;
+    if (Logger.shouldRethrow(t)) {
+      throw (RuntimeException)t;
+    }
 
     VirtualFile file = root.getVirtualFile();
     String path = file != null ? file.getPath() : root.getName();

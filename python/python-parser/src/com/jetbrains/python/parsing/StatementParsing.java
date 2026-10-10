@@ -4,6 +4,7 @@ package com.jetbrains.python.parsing;
 import com.intellij.lang.ITokenTypeRemapper;
 import com.intellij.lang.SyntaxTreeBuilder;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.util.NlsContexts.ParsingError;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.TokenSet;
 import com.intellij.util.text.CharArrayUtil;
@@ -45,6 +46,7 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
   protected static final @NonNls String TOK_FROM = PyNames.FROM;
   protected static final @NonNls String TOK_MATCH = PyNames.MATCH;
   protected static final @NonNls String TOK_CASE = PyNames.CASE;
+  protected static final @NonNls String TOK_LAZY = PyNames.LAZY;
 
   protected enum Phase {NONE, FROM, FUTURE, IMPORT} // 'from __future__ import' phase
 
@@ -131,6 +133,13 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
         return;
       }
     }
+    if (atToken(PyTokenTypes.IDENTIFIER, TOK_LAZY)) {
+      IElementType nextToken = myBuilder.lookAhead(1);
+      if (nextToken == PyTokenTypes.IMPORT_KEYWORD || nextToken == PyTokenTypes.FROM_KEYWORD) {
+        parseLazyImport();
+        return;
+      }
+    }
 
     parseSimpleStatement();
   }
@@ -177,12 +186,17 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
       final boolean indentFound = myBuilder.getTokenType() == PyTokenTypes.INDENT;
       if (indentFound) {
         myBuilder.advanceLexer();
+        boolean caseClauseFound = false;
         while (!myBuilder.eof() && myBuilder.getTokenType() != PyTokenTypes.DEDENT) {
+          caseClauseFound = true;
           if (!parseCaseClause()) {
             SyntaxTreeBuilder.Marker illegalStatement = myBuilder.mark();
             parseStatement();
             illegalStatement.error(PyParsingBundle.message("PARSE.expected.case.clause"));
           }
+        }
+        if (!caseClauseFound) {
+          errorAfterComments(PyParsingBundle.message("indent.expected"));
         }
         if (!myBuilder.eof()) {
           assert myBuilder.getTokenType() == PyTokenTypes.DEDENT;
@@ -499,12 +513,32 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
   }
 
   protected void parseImportStatement(IElementType statementType, IElementType elementType) {
+    final SyntaxTreeBuilder.Marker importStatement = myContext.getBuilder().mark();
+    parseImportStatementAfterMark(importStatement, statementType, elementType);
+  }
+
+  private void parseImportStatementAfterMark(SyntaxTreeBuilder.Marker importStatement,
+                                             IElementType statementType,
+                                             IElementType elementType) {
     final SyntaxTreeBuilder builder = myContext.getBuilder();
-    final SyntaxTreeBuilder.Marker importStatement = builder.mark();
     builder.advanceLexer();
     parseImportElements(elementType, true, false, false);
     checkEndOfStatement();
     importStatement.done(statementType);
+  }
+
+  private void parseLazyImport() {
+    assert atToken(PyTokenTypes.IDENTIFIER, TOK_LAZY);
+    final SyntaxTreeBuilder.Marker mark = myBuilder.mark();
+    myBuilder.remapCurrentToken(PyTokenTypes.LAZY_KEYWORD);
+    myBuilder.advanceLexer();
+    final IElementType firstToken = myBuilder.getTokenType();
+    if (firstToken == PyTokenTypes.IMPORT_KEYWORD) {
+      parseImportStatementAfterMark(mark, PyElementTypes.IMPORT_STATEMENT, PyElementTypes.IMPORT_ELEMENT);
+    }
+    else {
+      parseFromImportStatementAfterMark(mark);
+    }
   }
 
   /*
@@ -513,10 +547,14 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
   from . import identifier -- only relative
    */
   private void parseFromImportStatement() {
+    final SyntaxTreeBuilder.Marker fromImportStatement = myContext.getBuilder().mark();
+    parseFromImportStatementAfterMark(fromImportStatement);
+  }
+
+  private void parseFromImportStatementAfterMark(SyntaxTreeBuilder.Marker fromImportStatement) {
     SyntaxTreeBuilder builder = myContext.getBuilder();
     assertCurrentToken(PyTokenTypes.FROM_KEYWORD);
     myFutureImportPhase = Phase.FROM;
-    final SyntaxTreeBuilder.Marker fromImportStatement = builder.mark();
     builder.advanceLexer();
     boolean from_future = false;
     boolean had_dots = parseRelativeImportDots();
@@ -997,6 +1035,17 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
     parseSuite(null, null);
   }
 
+  /**
+   * Reports an error after the comments before the current token.
+   * A suite that holds only comments keeps them before its error, so the comments stay inside the suite.
+   */
+  private void errorAfterComments(@NotNull @ParsingError String message) {
+    SyntaxTreeBuilder.Marker error = myBuilder.mark();
+    error.error(message);
+    // The builder binds an empty marker before the comments. Bind it after them.
+    error.setCustomEdgeTokenBinders((tokens, ignoredAtStreamEdge, ignoredGetter) -> tokens.size(), null);
+  }
+
   public void parseSuite(@Nullable SyntaxTreeBuilder.Marker endMarker, @Nullable IElementType elType) {
     if (myBuilder.getTokenType() == PyTokenTypes.STATEMENT_BREAK) {
       myBuilder.advanceLexer();
@@ -1005,8 +1054,13 @@ public class StatementParsing extends Parsing implements ITokenTypeRemapper {
       final boolean indentFound = myBuilder.getTokenType() == PyTokenTypes.INDENT;
       if (indentFound) {
         myBuilder.advanceLexer();
+        boolean statementFound = false;
         while (!myBuilder.eof() && myBuilder.getTokenType() != PyTokenTypes.DEDENT) {
+          statementFound = true;
           parseStatement();
+        }
+        if (!statementFound) {
+          errorAfterComments(PyParsingBundle.message("indent.expected"));
         }
       }
       else {

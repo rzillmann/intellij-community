@@ -6,6 +6,20 @@
   "editorScheme": "Dark",
   "parentTheme": "Darcula",
   "colors": {
+    "toggle-on-bg": "#3871E1",
+    "toggle-off-bg": "#FFFFFF3B",
+    "toggle-off-border": "#191A1C00",
+    "toggle-on-border": "#3871E1",
+    "toggle-on-disabled-bg": "#191A1C00",
+    "toggle-off-disabled-bg": "#191A1C00",
+    "toggle-on-disabled-border": "#33353B",
+    "toggle-off-disabled-border": "#33353B",
+    "toggle-focus-border": "#3871E1",
+    "toggle-on-notch": "#FFFFFF",
+    "toggle-off-notch": "#D1D3D9",
+    "toggle-on-disabled-notch": "#5F6269",
+    "toggle-off-disabled-notch": "#5F6269",
+
     "Gray1": "#1E1F22",
     "Gray2": "#2B2D30",
     "Gray3": "#393B40",
@@ -159,7 +173,7 @@
     "Badge": {
       "greenOutlineForeground": "Green7",
       "greenOutlineBorderColor": "Green5",
-      "blueSecondaryBackground": "#35538FCC",
+      "blueSecondaryBackground": "#375FADCC",
       "blueSecondaryForeground": "Blue12",
       "blueBackground": "Blue8",
       "blueForeground": "Gray1",
@@ -169,10 +183,10 @@
       "greenForeground": "Gray1",
       "purpleSecondaryBackground": "#6C469CCC",
       "purpleSecondaryForeground": "Purple12",
-      "graySecondaryBackground": "#B4B8BF33",
-      "graySecondaryForeground": "Gray10",
-      "disabledBackground": "#B4B8BF33",
-      "disabledForeground": "Gray8"
+      "graySecondaryBackground": "#FFFFFF29",
+      "graySecondaryForeground": "#FFFFFFCC",
+      "disabledBackground": "#FFFFFF29",
+      "disabledForeground": "#FFFFFF66"
     },
 
     "Bookmark": {
@@ -738,7 +752,8 @@
         }
       },
       "DragAndDrop": {
-        "areaBackground": "#366ACF4D"
+        "areaBackground": "#366ACF4D",
+        "hintBackground": "#366ACF1A"
       }
     },
 
@@ -1213,6 +1228,13 @@
       "disabledForeground": "Gray7",
       "infoForeground": "Gray11",
       "lineSeparatorColor": "Gray3"
+    },
+
+    "NuGet": {
+      "section": {
+        "background": "#252629",
+        "hoverBackground": "#292B2E"
+      }
     },
     
     "DataSummary.Chart.barColor": "Blue6",

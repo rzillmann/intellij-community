@@ -4,6 +4,7 @@ package com.intellij.util.gist;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
@@ -93,7 +94,7 @@ public final class GistManagerImpl extends GistManager {
 
   public GistManagerImpl(@NotNull CoroutineScope coroutineScope) {
     gistStorage = GistStorage.getInstance();
-    myDropCachesQueue = MergingUpdateQueue.Companion.edtMergingUpdateQueue("gist-manager-drop-caches", 500, coroutineScope)
+    myDropCachesQueue = MergingUpdateQueue.Companion.mergingUpdateQueue("gist-manager-drop-caches", 500, coroutineScope)
       .setRestartTimerOnAdd(true);
   }
 
@@ -109,7 +110,7 @@ public final class GistManagerImpl extends GistManager {
     //noinspection unchecked
     return (VirtualFileGist<Data>)myGists.computeIfAbsent(
       id,
-      __ -> new VirtualFileGistOverGistStorage<>(gistStorage.newGist(id, version, externalizer), calcData)
+      _ -> new VirtualFileGistOverGistStorage<>(gistStorage.newGist(id, version, externalizer), calcData)
     );
   }
 
@@ -157,9 +158,11 @@ public final class GistManagerImpl extends GistManager {
 
   private void invalidateDependentCaches() {
     Runnable dropCaches = () -> {
-      for (Project project : ProjectManager.getInstance().getOpenProjects()) {
-        PsiManager.getInstance(project).dropPsiCaches();
-      }
+      WriteAction.run(() -> {
+        for (Project project : ProjectManager.getInstance().getOpenProjects()) {
+          PsiManager.getInstance(project).dropPsiCaches();
+        }
+      });
     };
     if (myMergingDropCachesRequestors.get() == 0) {
       ModalityUiUtil.invokeLaterIfNeeded(ModalityState.nonModal(), dropCaches);
@@ -196,11 +199,19 @@ public final class GistManagerImpl extends GistManager {
   static int getGistStamp(@NotNull VirtualFile file) {
     AtomicInteger invalidationCount = file.getUserData(GIST_INVALIDATION_COUNT_KEY);
     int reindexCount = ((GistManagerImpl)getInstance()).getReindexCount();
+    //modCount is a timestamp, with at best 'ms'-granularity: sometimes >1 change may happen in a 1ms;
+    //modStamp is a sequential modification #, but only about file content;
+    // so both should be used, together:
     long fileModificationCount = file.getModificationCount();
+    long fileModificationStamp = file.getModificationStamp();
+
     //mix the bits in all 4 components so that there is little chance change in one counter
     //  'compensate' change in another, and the resulting stamp happens to be the same:
     return mixBits(
-      mixBits(Long.hashCode(fileModificationCount), reindexCount),
+      mixBits(
+        Long.hashCode(fileModificationCount),
+        mixBits(Long.hashCode(fileModificationStamp), reindexCount)
+      ),
       mixBits(invalidationCount != null ? invalidationCount.get() : 0, INTERNAL_VERSION)
     );
   }

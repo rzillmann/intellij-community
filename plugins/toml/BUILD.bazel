@@ -1,31 +1,54 @@
+load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `dev intellij.toml` start
+dev_dist_plugin(
+    content_modules = [
+        # do not sort,
+        "intellij.toml.core",
+        "intellij.toml.backend",
+        "intellij.toml.frontend",
+        "intellij.toml.json",
+        "intellij.toml.grazie",
+    ],
+    main_module = "intellij.toml",
+)
+### auto-generated section `dev intellij.toml` end
+
 ### auto-generated section `build intellij.toml` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "toml_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "toml",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.toml",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
 )
 
 jvm_library(
-  name = "toml",
-  module_name = "intellij.toml",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":toml_resources"]
-)
-
-jvm_library(
-  name = "toml_test_lib",
-  module_name = "intellij.toml",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  runtime_deps = [":toml"]
+    name = "toml_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.toml",
+    visibility = ["//visibility:public"],
+    runtime_deps = [":toml"],
 )
 ### auto-generated section `build intellij.toml` end
 
 ### auto-generated section `iml intellij.toml` start
-exports_files([
-  "intellij.toml.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.toml.iml",
+        "resources/META-INF/plugin.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.toml` end

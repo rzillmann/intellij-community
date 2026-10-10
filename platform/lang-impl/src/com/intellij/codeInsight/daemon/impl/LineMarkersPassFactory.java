@@ -30,10 +30,7 @@ final class LineMarkersPassFactory implements TextEditorHighlightingPassFactoryR
 
   @Override
   public @NotNull TextEditorHighlightingPass createHighlightingPass(@NotNull PsiFile psiFile, @NotNull Editor editor) {
-    boolean serializeCodeInsightPasses =
-      ((TextEditorHighlightingPassRegistrarImpl)TextEditorHighlightingPassRegistrar.getInstance(psiFile.getProject())).isSerializeCodeInsightPasses();
-    LineMarkersPass.Mode myMode = serializeCodeInsightPasses ? LineMarkersPass.Mode.FAST : LineMarkersPass.Mode.ALL;
-    return createLineMarkersPass(psiFile, editor, myMode, Pass.LINE_MARKERS);
+    return createLineMarkersPass(psiFile, editor, LineMarkersPass.Mode.ALL, Pass.LINE_MARKERS);
   }
 
   static @NotNull TextEditorHighlightingPass createLineMarkersPass(@NotNull PsiFile psiFile, @NotNull Editor editor, @NotNull LineMarkersPass.Mode myMode,
@@ -45,7 +42,7 @@ final class LineMarkersPassFactory implements TextEditorHighlightingPassFactoryR
       return new ProgressableTextEditorHighlightingPass.EmptyPass(project, document);
     }
 
-    HighlightingSession session = HighlightingSessionImpl.getFromCurrentIndicator(psiFile);
+    HighlightingSession session = DaemonCodeAnalyzerEx.getInstanceEx(project).getHighlightSessionFromCurrentIndicator(psiFile);
     ProperTextRange visibleRange = session.getVisibleRange();
     TextRange priorityBounds = expandRangeToCoverWholeLines(document, visibleRange);
     TextRange restrictRange = expandRangeToCoverWholeLines(document, dirtyTextRange);

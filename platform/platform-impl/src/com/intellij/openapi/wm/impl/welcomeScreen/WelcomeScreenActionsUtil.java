@@ -53,6 +53,7 @@ import java.util.List;
 
 import static com.intellij.openapi.wm.impl.welcomeScreen.WelcomeScreenUIManager.getActionsButtonBackground;
 
+@ApiStatus.Internal
 public final class WelcomeScreenActionsUtil {
   @ApiStatus.Internal
   public static final DataKey<Boolean> NON_MODAL_WELCOME_SCREEN = DataKey.create("NON_MODAL_WELCOME_SCREEN");
@@ -62,6 +63,9 @@ public final class WelcomeScreenActionsUtil {
 
   @ApiStatus.Internal
   public static final Key<Icon> TEXT_BUTTON_RIGHT_ICON = Key.create("WelcomeScreenActionsUtil.TEXT_BUTTON_RIGHT_ICON");
+
+  @ApiStatus.Internal
+  public static final Key<@Nls String> LARGE_BUTTON_TEXT = Key.create("WelcomeScreenActionsUtil.LARGE_BUTTON_TEXT");
 
   @ApiStatus.Internal
   public static final Key<@Nls String> INLINE_ACTIONS_POPUP_AD_TEXT = Key.create("WelcomeScreenActionsUtil.POPUP_HINT");
@@ -229,7 +233,8 @@ public final class WelcomeScreenActionsUtil {
         panel.myIconButton.setIcon(presentation.getIcon());
         panel.myIconButton.setSelectedIcon(presentation.getSelectedIcon());
         //noinspection DialogTitleCapitalization
-        panel.myLabel.setText(presentation.getText());
+        String text = presentation.getClientProperty(LARGE_BUTTON_TEXT);
+        panel.myLabel.setText(text != null ? text : presentation.getText());
         panel.myIconButton.getAccessibleContext().setAccessibleName(presentation.getText());
         UIUtil.setEnabled(panel, presentation.isEnabled(), true);
       }

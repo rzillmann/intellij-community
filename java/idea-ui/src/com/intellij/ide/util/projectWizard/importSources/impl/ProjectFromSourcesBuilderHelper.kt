@@ -20,19 +20,23 @@ import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleWithNameAlreadyExists
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.*
+import com.intellij.openapi.roots.CompilerModuleExtension
+import com.intellij.openapi.roots.IdeaModifiableModelsProvider
+import com.intellij.openapi.roots.ModifiableModelsProvider
+import com.intellij.openapi.roots.ModifiableRootModel
+import com.intellij.openapi.roots.ModuleRootManager
+import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.libraries.Library
 import com.intellij.openapi.roots.libraries.LibraryTable
 import com.intellij.openapi.roots.ui.configuration.ModulesProvider
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.InvalidDataException
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.util.ArrayUtil
-import com.intellij.util.ThrowableRunnable
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -48,7 +52,7 @@ internal class ProjectFromSourcesBuilderHelper(private val project: Project,
                                                private val commitModels: Boolean,
                                                private val myUpdaters: List<ProjectConfigurationUpdater>,
                                                private val selectedDescriptors: Collection<ProjectDescriptor>) {
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun commit(): List<Module> {
     return runWithModalProgressBlocking(project, JavaUiBundle.message("modal.text.importing.module")) {
       doCommit()
@@ -164,7 +168,7 @@ internal class ProjectFromSourcesBuilderHelper(private val project: Project,
 
     val contentRoots = descriptor.contentRoots
     for (contentRoot in contentRoots) {
-      val lfs = LocalFileSystem.getInstance()
+      val lfs = StandardFileSystems.local()
       val moduleContentRoot = lfs.refreshAndFindFileByPath(FileUtil.toSystemIndependentName(contentRoot.path))
       if (moduleContentRoot != null) {
         val contentEntry = rootModel.addContentEntry(moduleContentRoot)
@@ -193,9 +197,9 @@ internal class ProjectFromSourcesBuilderHelper(private val project: Project,
           val library = moduleLibraryTable.createLibrary()
           val modifiableModel = library.modifiableModel
           modifiableModel.addRoot(VfsUtil.getUrlForLibraryRoot(file), OrderRootType.CLASSES)
-          WriteAction.runAndWait(ThrowableRunnable {
+          WriteAction.runAndWait<Throwable> {
             modifiableModel.commit()
-          })
+          }
         }
       }
     }

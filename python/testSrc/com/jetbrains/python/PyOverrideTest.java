@@ -1,8 +1,12 @@
 // Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.jetbrains.python;
 
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
+
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.containers.ContainerUtil;
+import com.jetbrains.python.codeInsight.PyCodeInsightSettings;
 import com.jetbrains.python.codeInsight.override.PyMethodMember;
 import com.jetbrains.python.codeInsight.override.PyOverrideImplementUtil;
 import com.jetbrains.python.fixtures.PyTestCase;
@@ -20,6 +24,8 @@ import java.util.Collections;
 import java.util.List;
 
 
+@Subsystems.Refactoring
+@Layers.Functional
 public class PyOverrideTest extends PyTestCase {
 
   private void doTest() {
@@ -220,10 +226,18 @@ public class PyOverrideTest extends PyTestCase {
 
   // PY-34493
   public void testAnnotationNotCopiedFromPyiStubs() {
-    myFixture.copyDirectoryToProject(getTestName(false), "");
-    myFixture.configureByFile("main.py");
-    doOverride(null);
-    myFixture.checkResultByFile(getTestName(false) + "/main_after.py", true);
+    PyCodeInsightSettings settings = PyCodeInsightSettings.getInstance();
+    boolean old = settings.COPY_TYPE_ANNOTATIONS_FROM_STUBS;
+    settings.COPY_TYPE_ANNOTATIONS_FROM_STUBS = false;
+    try {
+      myFixture.copyDirectoryToProject(getTestName(false), "");
+      myFixture.configureByFile("main.py");
+      doOverride(null);
+      myFixture.checkResultByFile(getTestName(false) + "/main_after.py", true);
+    }
+    finally {
+      settings.COPY_TYPE_ANNOTATIONS_FROM_STUBS = old;
+    }
   }
 
   // PY-34493

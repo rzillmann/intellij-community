@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.scratch;
 
 import com.intellij.ide.FileIconPatcher;
@@ -16,6 +16,7 @@ import com.intellij.lang.PerFileMappingsBase;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.components.PersistentStateComponent;
 import com.intellij.openapi.components.RoamingType;
@@ -49,9 +50,10 @@ import com.intellij.openapi.util.Iconable;
 import com.intellij.openapi.util.io.ByteSequence;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileSystem;
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent;
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent;
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
@@ -75,6 +77,7 @@ import com.intellij.util.containers.ConcurrentFactoryMap;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.messages.MessageBusConnection;
 import org.jdom.Element;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.SystemIndependent;
@@ -107,7 +110,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     myIndex = new FewRootsLightDirectoryIndex<>(ApplicationManager.getApplication(), NO_ROOT_TYPE, ScratchFileServiceImpl::shouldResetIndex, () ->
       ContainerUtil.mapNotNull(RootType.getAllRootTypes(),
         root -> {
-          VirtualFile file = LocalFileSystem.getInstance().findFileByPath(getRootPath(root));
+          VirtualFile file = StandardFileSystems.local().findFileByPath(getRootPath(root));
           return file == null ? null : Map.entry(file, root);
         })
     );
@@ -117,7 +120,8 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
   private static boolean shouldResetIndex(@NotNull VFileEvent event) {
     if (event instanceof VFileContentChangeEvent) return false;
     VirtualFile file = event instanceof VFileCreateEvent create ? create.getParent() : event.getFile();
-    return file != null && FileUtil.isAncestor(PathManager.getScratchPath(), file.getPath(), false);
+    return file != null && file.isInLocalFileSystem() &&
+           FileUtil.isAncestor(PathManager.getScratchPath(), file.getPath(), false);
   }
 
   @Override
@@ -221,8 +225,10 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
   private boolean isToBeDeletedOnClose(@NotNull VirtualFile file) {
     RootType rootType = getRootType(file);
     if (rootType == null || rootType.isHidden()) return false;
-    Document document = FileDocumentManager.getInstance().getDocument(file);
-    return document != null && document.getTextLength() < 10240 && StringUtil.isEmptyOrSpaces(document.getText());
+    return ReadAction.compute(() -> {
+      Document document = FileDocumentManager.getInstance().getDocument(file);
+      return document != null && document.getTextLength() < 10240 && StringUtil.isEmptyOrSpaces(document.getText());
+    });
   }
 
   private static void processOpenFiles(@NotNull BiConsumer<? super VirtualFile, ? super FileEditorManager> consumer) {
@@ -290,6 +296,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     }
   }
 
+  @ApiStatus.Internal
   public static final class Detector implements FileTypeRegistry.FileTypeDetector {
     @Override
     public @Nullable FileType detect(@NotNull VirtualFile file, @NotNull ByteSequence firstBytes, @Nullable CharSequence firstCharsIfText) {
@@ -302,6 +309,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     }
   }
 
+  @ApiStatus.Internal
   public static final class Substitutor extends LanguageSubstitutor {
     @Override
     public @Nullable Language getLanguage(@NotNull VirtualFile file, @NotNull Project project) {
@@ -342,7 +350,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
         if (rootType == null) return;
       }
       ScratchFileService scratchFileService = ScratchFileService.getInstance();
-      VirtualFile rootFile = LocalFileSystem.getInstance().findFileByPath(scratchFileService.getRootPath(rootType));
+      VirtualFile rootFile = StandardFileSystems.local().findFileByPath(scratchFileService.getRootPath(rootType));
       String text;
       if (virtualFile == null || virtualFile.isDirectory() && virtualFile.equals(rootFile)) {
         text = rootType.getDisplayName();
@@ -409,7 +417,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     @Override
     public @NotNull Collection<VirtualFile> additionalRoots(Project project) {
       Set<VirtualFile> result = new LinkedHashSet<>();
-      LocalFileSystem fileSystem = LocalFileSystem.getInstance();
+      VirtualFileSystem fileSystem = StandardFileSystems.local();
       ScratchFileService app = ScratchFileService.getInstance();
       for (RootType r : RootType.getAllRootTypes()) {
         ContainerUtil.addIfNotNull(result, fileSystem.findFileByPath(app.getRootPath(r)));
@@ -422,7 +430,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
   public VirtualFile findFile(@NotNull RootType rootType, @NotNull String pathName, @NotNull Option option) throws IOException {
     ApplicationManager.getApplication().assertReadAccessAllowed();
 
-    LocalFileSystem fileSystem = LocalFileSystem.getInstance();
+    VirtualFileSystem fileSystem = StandardFileSystems.local();
     String fullPath = getRootPath(rootType) + "/" + pathName;
     if (option != Option.create_new_always) {
       VirtualFile file = fileSystem.findFileByPath(fullPath);

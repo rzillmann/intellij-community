@@ -24,11 +24,13 @@ import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 
 internal object UnresolvedNameReferenceImportQuickFixFactory : AbstractImportQuickFixFactory() {
-    override fun KaSession.detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext? {
+    context(session: KaSession)
+    override fun detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext? {
         return when (diagnostic) {
             is KaFirDiagnostic.UnresolvedImport,
             is KaFirDiagnostic.UnresolvedReference,
             is KaFirDiagnostic.UnresolvedReferenceWrongReceiver,
+            is KaFirDiagnostic.NotAnAnnotationClass,
             is KaFirDiagnostic.InvisibleReference -> {
                 val diagnosticPsi = diagnostic.psi.operationReferenceForBinaryExpressionOrThis as? KtElement ?: return null
                 DefaultImportContext(diagnosticPsi, ImportPositionTypeAndReceiver.detect(diagnosticPsi))
@@ -42,7 +44,8 @@ internal object UnresolvedNameReferenceImportQuickFixFactory : AbstractImportQui
         return (importContext.position as? KtSimpleNameExpression)?.mainReference?.resolvesByNames?.toSet().orEmpty()
     }
 
-    override fun KaSession.provideImportCandidates(
+    context(session: KaSession)
+    override fun provideImportCandidates(
         unresolvedName: Name,
         importContext: ImportContext,
         indexProvider: KtSymbolFromIndexProvider
@@ -82,7 +85,7 @@ internal object UnresolvedNameReferenceImportQuickFixFactory : AbstractImportQui
         )
 
         is ImportPositionType.KDocNameReference -> sequenceOf(
-            // TODO this is currently reported by KDocUnresolvedReferenceInspection
+            // TODO this is currently reported by KDocUnresolvedLinkInspection
         )
 
         is ImportPositionType.CallableReference -> sequenceOf(

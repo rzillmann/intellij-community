@@ -1,12 +1,10 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.buildScripts.testFramework.pluginModel
 
-import com.intellij.platform.runtime.product.ProductMode
+import com.intellij.platform.productMode.ProductMode
 import com.intellij.platform.runtime.product.ProductModules
-import com.intellij.platform.runtime.product.impl.ServiceModuleMapping
 import com.intellij.platform.runtime.product.serialization.ProductModulesSerialization
 import com.intellij.platform.runtime.product.serialization.ResourceFileResolver
-import com.intellij.platform.runtime.repository.RuntimeModuleDescriptor
 import com.intellij.platform.runtime.repository.RuntimeModuleId
 import com.intellij.platform.runtime.repository.RuntimeModuleLoadingRule
 import com.intellij.platform.runtime.repository.RuntimeModuleRepository
@@ -20,14 +18,15 @@ import kotlin.io.path.pathString
 
 class ModuleBasedPluginLayoutProvider(
   private val project: JpsProject,
-  runtimeModuleRepository: RuntimeModuleRepository,
+  private val runtimeModuleRepository: RuntimeModuleRepository,
+  private val corePluginConfigurationModuleName: String,
   private val productRootModuleName: String,
   productMode: ProductMode,
   private val corePluginDescriptorPath: String,
 ) : PluginLayoutProvider {
   private val productModules: ProductModules
   private val mainModulesOfBundledPlugins: Set<String>
-  private val additionalModulesInBundledPlugins: Map<String, List<String>>
+  private val embeddedModulesInBundledPlugins: Map<String, List<String>>
 
   init {
     val productRootModule = requireNotNull(project.findModuleByName(productRootModuleName)) { "Cannot find module '$productRootModuleName'" }
@@ -43,49 +42,42 @@ class ModuleBasedPluginLayoutProvider(
     productModules = ProductModulesSerialization.loadProductModules(
       productModulesPath.inputStream(),
       productModulesPath.pathString,
-      productMode,
-      runtimeModuleRepository,
       resourceFileResolver,
     )
-    val serviceModuleMapping = ServiceModuleMapping.buildMapping(productModules, includeDebugInfoInErrorMessage = true)
-    mainModulesOfBundledPlugins = productModules.bundledPluginModuleGroups.mapTo(HashSet()) { it.mainModule.moduleId.name }
-    additionalModulesInBundledPlugins = productModules.bundledPluginModuleGroups.associateBy(
-      { it.mainModule.moduleId.name },
-      { serviceModuleMapping.getAdditionalModules(it).mapNotNull { it.moduleId.name.takeUnless { it.startsWith(RuntimeModuleId.LIB_NAME_PREFIX) } } })
+    mainModulesOfBundledPlugins = productModules.bundledPluginDescriptorModules.mapTo(HashSet()) { it.name }
+    embeddedModulesInBundledPlugins = productModules.bundledPluginDescriptorModules.associateBy(
+      { it.name },
+      { pluginDescriptorModule ->
+        val header = runtimeModuleRepository.findBundledPluginHeader(pluginDescriptorModule) ?: return@associateBy emptyList()
+        header.includedModules
+          .filter { it.loadingRule == RuntimeModuleLoadingRule.EMBEDDED && !it.moduleId.namespace.endsWith(RuntimeModuleId.LEGACY_JPS_LIBRARY_NAMESPACE_SUFFIX)
+                    && !it.moduleId.namespace.endsWith(RuntimeModuleId.LEGACY_JPS_MODULE_TESTS_NAMESPACE_SUFFIX) }
+          .map { it.moduleId.name }
+      })
   }
 
   private fun JpsModule.findProductionFile(relativePath: String): Path? = JpsJavaExtensionService.getInstance().findSourceFileInProductionRoots(this, relativePath)
 
   override fun loadCorePluginLayout(): PluginLayoutDescription {
-    val rootEmbeddedModules = productModules.mainModuleGroup.includedModules
+    val corePluginHeader = runtimeModuleRepository.findBundledPluginHeader(RuntimeModuleId.legacyJpsModule(corePluginConfigurationModuleName))
+                           ?: error("Cannot find core plugin header for module '$corePluginConfigurationModuleName'")
+    val embeddedModules = corePluginHeader.includedModules
       .asSequence()
       .filter { it.loadingRule == RuntimeModuleLoadingRule.EMBEDDED }
-      .map { it.moduleDescriptor }
-    val embeddedModulesWithDependencies = LinkedHashSet<RuntimeModuleDescriptor>()
-    fun collectDependencies(descriptor: RuntimeModuleDescriptor, result: MutableSet<RuntimeModuleDescriptor>) {
-      if (result.add(descriptor)) {
-        descriptor.dependencies.forEach { collectDependencies(it, result) }
-      }
-    }
-    for (descriptor in rootEmbeddedModules) {
-      collectDependencies(descriptor, embeddedModulesWithDependencies)
-    }
-
-    val mainGroupModules = embeddedModulesWithDependencies
-      .asSequence()
-      .map { it.moduleId.name }
-      .filterNot { it.startsWith(RuntimeModuleId.LIB_NAME_PREFIX) }
+      .map { it.moduleId }
+      .filterNot { it.namespace.endsWith(RuntimeModuleId.LEGACY_JPS_LIBRARY_NAMESPACE_SUFFIX) }
       .mapNotNull {
-        project.findModuleByName(it)
+        project.findModuleByName(it.name)
       }
-    val mainModule = requireNotNull(mainGroupModules.find { it.findProductionFile(corePluginDescriptorPath) != null }) {
+
+    val mainModule = requireNotNull(embeddedModules.find { it.findProductionFile(corePluginDescriptorPath) != null }) {
       "Cannot find '$corePluginDescriptorPath' in the main module group of '$productRootModuleName'"
     }
 
     return PluginLayoutDescription(
       mainJpsModule = mainModule.name,
       pluginDescriptorPath = corePluginDescriptorPath,
-      jpsModulesInClasspath = mainGroupModules.mapTo(LinkedHashSet()) { it.name },
+      jpsModulesInClasspath = embeddedModules.mapTo(LinkedHashSet()) { it.name },
     )
   }
 
@@ -98,11 +90,11 @@ class ModuleBasedPluginLayoutProvider(
       return null
     }
 
-    val additionalModules = additionalModulesInBundledPlugins[mainModule.name]?.toSet() ?: emptySet()
+    val embeddedModules = embeddedModulesInBundledPlugins[mainModule.name]?.toSet() ?: emptySet()
     return PluginLayoutDescription(
       mainJpsModule = mainModule.name,
       pluginDescriptorPath = "META-INF/plugin.xml",
-      jpsModulesInClasspath = setOf(mainModule.name) + additionalModules,
+      jpsModulesInClasspath = embeddedModules,
     )
   }
 

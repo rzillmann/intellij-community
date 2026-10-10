@@ -3,9 +3,19 @@
 package com.intellij.ide.todo;
 
 import com.intellij.ide.highlighter.HighlighterFactory;
+import com.intellij.ide.todo.model.TodoGrouping;
+import com.intellij.ide.todo.model.TodoModel;
+import com.intellij.ide.todo.model.TodoModelChange;
+import com.intellij.ide.todo.model.TodoScope;
+import com.intellij.ide.todo.nodes.LeafTodoItemNode;
 import com.intellij.ide.todo.nodes.TodoFileNode;
 import com.intellij.ide.todo.nodes.TodoItemNode;
+import com.intellij.ide.todo.nodes.TodoRemoteFileNode;
+import com.intellij.ide.todo.nodes.TodoRemoteItemNode;
 import com.intellij.ide.todo.nodes.TodoTreeHelper;
+import com.intellij.ide.todo.rpc.TodoEvent;
+import com.intellij.ide.todo.rpc.TodoFileResult;
+import com.intellij.ide.todo.rpc.TodoResult;
 import com.intellij.ide.util.treeView.AbstractTreeNode;
 import com.intellij.ide.util.treeView.NodeDescriptor;
 import com.intellij.openapi.Disposable;
@@ -37,6 +47,7 @@ import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.ui.components.JBLoadingPanel;
 import com.intellij.ui.tree.StructureTreeModel;
+import com.intellij.ui.tree.TreeVisitor;
 import com.intellij.usageView.UsageTreeColorsScheme;
 import com.intellij.util.SmartList;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
@@ -89,6 +100,13 @@ public abstract class TodoTreeBuilder implements Disposable {
    */
   protected final Set<VirtualFile> myDirtyFileSet = ConcurrentHashMap.newKeySet();
 
+  /**
+   * Holds cached T.O.D.O data received from the backend for each file.
+   * Used in the remote code path to store {@link TodoFileResult}
+   * entries keyed by {@link VirtualFile}.
+   */
+  private final @NotNull TodoModel myTodoModel;
+
   //used from EDT and from StructureTreeModel invoker thread
   protected final Map<VirtualFile, EditorHighlighter> myFile2Highlighter = ContainerUtil.createConcurrentSoftValueMap();
 
@@ -109,7 +127,7 @@ public abstract class TodoTreeBuilder implements Disposable {
   private StructureTreeModel<? extends TodoTreeStructure> myModel;
   private boolean myDisposed;
 
-  private final TodoTreeBuilderCoroutineHelper myCoroutineHelper = new TodoTreeBuilderCoroutineHelper(this);
+  private final TodoTreeBuilderCoroutineHelper myCoroutineHelper;
 
   /**
    * To be used in {@link #rebuildCache()} only!
@@ -120,11 +138,20 @@ public abstract class TodoTreeBuilder implements Disposable {
                   @NotNull Project project) {
     myTree = tree;
     myProject = project;
+    myTodoModel = new TodoModel();
+    myCoroutineHelper = new TodoTreeBuilderCoroutineHelper(this);
 
     Disposer.register(myProject, this);
-    PsiManager.getInstance(myProject).addPsiTreeChangeListener(new MyPsiTreeChangeListener(), this);
+    if (!shouldUseSplitTodo()) {
+      PsiManager.getInstance(myProject).addPsiTreeChangeListener(new MyPsiTreeChangeListener(), this);
+    }
 
     //setCanYieldUpdate(true);
+  }
+
+  @ApiStatus.Internal
+  public @Nullable TodoScope getScope() {
+    return null;
   }
 
   protected @NotNull PsiTodoSearchHelper getSearchHelper() {
@@ -166,7 +193,9 @@ public abstract class TodoTreeBuilder implements Disposable {
     catch (IndexNotReadyException ignore) {
     }
 
-    FileStatusManager.getInstance(myProject).addFileStatusListener(myFileStatusListener, this);
+    if (!shouldUseSplitTodo()) {
+      FileStatusManager.getInstance(myProject).addFileStatusListener(myFileStatusListener, this);
+    }
   }
 
   public boolean isDisposed() {
@@ -236,6 +265,11 @@ public abstract class TodoTreeBuilder implements Disposable {
         throw new IllegalArgumentException();
       }
     };
+  }
+
+  @ApiStatus.Internal
+  public Iterator<VirtualFile> getAllVirtualFiles() {
+    return myFileTree.getFileIterator();
   }
 
   /**
@@ -368,18 +402,14 @@ public abstract class TodoTreeBuilder implements Disposable {
 
   @RequiresBackgroundThread
   protected void collectFiles(@NotNull Consumer<? super @NotNull PsiFile> consumer) {
-    if (shouldUseSplitTodo()) {
-      myCoroutineHelper.collectFilesFromFlow(getTodoTreeStructure().getTodoFilter(), consumer);
-    } else {
-      TodoTreeStructure treeStructure = getTodoTreeStructure();
-      PsiTodoSearchHelper searchHelper = getSearchHelper();
-      searchHelper.processFilesWithTodoItems(psiFile -> {
-        if (searchHelper.getTodoItemsCount(psiFile) > 0 && treeStructure.accept(psiFile)) {
-          consumer.accept(psiFile);
-        }
-        return true;
-      });
-    }
+    TodoTreeStructure treeStructure = getTodoTreeStructure();
+    PsiTodoSearchHelper searchHelper = getSearchHelper();
+    searchHelper.processFilesWithTodoItems(psiFile -> {
+      if (searchHelper.getTodoItemsCount(psiFile) > 0 && treeStructure.accept(psiFile)) {
+        consumer.accept(psiFile);
+      }
+      return true;
+    });
   }
 
   @RequiresBackgroundThread
@@ -412,19 +442,33 @@ public abstract class TodoTreeBuilder implements Disposable {
     TodoTreeStructure treeStructure = getTodoTreeStructure();
     // First we need to update "dirty" file set.
     for (VirtualFile file : myDirtyFileSet) {
-      PsiFile psiFile = file.isValid() ? PsiManager.getInstance(myProject).findFile(file) : null;
-      if (psiFile == null || !treeStructure.accept(psiFile)) {
-        if (myFileTree.contains(file)) {
+      if (shouldUseSplitTodo()) {
+        if (!hasRemoteTodos(file)) {
+          if (myFileTree.contains(file)) {
+            myFileTree.removeFile(file);
+            myFile2Highlighter.remove(file);
+          }
+        }
+        else {
           myFileTree.removeFile(file);
-          myFile2Highlighter.remove(file);
+          myFileTree.add(file);
         }
       }
-      else { // file is valid and contains T.O.D.O items
-        myFileTree.removeFile(file);
-        myFileTree.add(file); // file can be moved. remove/add calls move it to another place
-        EditorHighlighter highlighter = myFile2Highlighter.get(file);
-        if (highlighter != null) { // update highlighter text
-          highlighter.setText(PsiDocumentManager.getInstance(myProject).getDocument(psiFile).getCharsSequence());
+      else {
+        PsiFile psiFile = file.isValid() ? PsiManager.getInstance(myProject).findFile(file) : null;
+        if (psiFile == null || !treeStructure.accept(psiFile)) {
+          if (myFileTree.contains(file)) {
+            myFileTree.removeFile(file);
+            myFile2Highlighter.remove(file);
+          }
+        }
+        else { // file is valid and contains T.O.D.O items
+          myFileTree.removeFile(file);
+          myFileTree.add(file); // file can be moved. remove/add calls move it to another place
+          EditorHighlighter highlighter = myFile2Highlighter.get(file);
+          if (highlighter != null) { // update highlighter text
+            highlighter.setText(PsiDocumentManager.getInstance(myProject).getDocument(psiFile).getCharsSequence());
+          }
         }
       }
     }
@@ -436,13 +480,63 @@ public abstract class TodoTreeBuilder implements Disposable {
     return getTodoTreeStructure().isAutoExpandNode(descriptor);
   }
 
+  @ApiStatus.Internal
+  @NotNull TodoModelChange applyRemoteTodoEvent(@NotNull TodoEvent event) {
+    return myTodoModel.applyEvent(event);
+  }
+
+  @ApiStatus.Internal
+  public @NotNull List<TodoResult> getCachedRemoteTodos(@NotNull VirtualFile file) {
+    return myTodoModel.getTodosForFile(file);
+  }
+
+  @ApiStatus.Internal
+  public @Nullable TodoFileResult getCachedRemoteTodoFile(@NotNull VirtualFile file) {
+    return myTodoModel.getFileResult(file);
+  }
+
+  @ApiStatus.Internal
+  public boolean hasRemoteTodos(@NotNull VirtualFile file) {
+    return myTodoModel.hasTodos(file);
+  }
+
+  @ApiStatus.Internal
+  @RequiresBackgroundThread
+  public void addRemoteTodoFileToTree(@NotNull VirtualFile file) {
+    myFileTree.add(file);
+  }
+
+  @ApiStatus.Internal
+  @RequiresBackgroundThread
+  public void removeRemoteTodoFileFromTree(@NotNull VirtualFile file) {
+    myFileTree.removeFile(file);
+    myFile2Highlighter.remove(file);
+  }
+
+  @ApiStatus.Internal
+  public int getRemoteTodoFileCount() {
+    return myTodoModel.getFileCount();
+  }
+
+  @ApiStatus.Internal
+  public int getRemoteTodoItemCount() {
+    return myTodoModel.getTodoItemCount();
+  }
+
+  @ApiStatus.Internal
+  public @NotNull TodoGrouping buildRemoteGrouping() {
+    return myTodoModel.buildGrouping(myTreeStructure.isModulesShown(),
+                                    myTreeStructure.isPackagesShown(),
+                                    myTreeStructure.areFlattenPackages());
+  }
+
   /**
    * @return first {@code SmartTodoItemPointer} that is the children (in depth) of the specified {@code element}.
    * If {@code element} itself is a {@code TodoItem} then the method returns the {@code element}.
    */
-  public TodoItemNode getFirstPointerForElement(@Nullable Object element) {
-    if (element instanceof TodoItemNode) {
-      return (TodoItemNode)element;
+  public @Nullable LeafTodoItemNode getFirstLeafForElement(@Nullable Object element) {
+    if (element instanceof LeafTodoItemNode) {
+      return (LeafTodoItemNode)element;
     }
     else if (!(element instanceof AbstractTreeNode)) {
       return null;
@@ -453,11 +547,11 @@ public abstract class TodoTreeBuilder implements Disposable {
         return null;
       }
       Object firstChild = children[0];
-      if (firstChild instanceof TodoItemNode) {
-        return (TodoItemNode)firstChild;
+      if (firstChild instanceof LeafTodoItemNode) {
+        return (LeafTodoItemNode)firstChild;
       }
       else {
-        return getFirstPointerForElement(firstChild);
+        return getFirstLeafForElement(firstChild);
       }
     }
   }
@@ -466,9 +560,12 @@ public abstract class TodoTreeBuilder implements Disposable {
    * @return last {@code SmartTodoItemPointer} that is the children (in depth) of the specified {@code element}.
    * If {@code element} itself is a {@code TodoItem} then the method returns the {@code element}.
    */
-  public TodoItemNode getLastPointerForElement(Object element) {
-    if (element instanceof TodoItemNode) {
-      return (TodoItemNode)element;
+  public @Nullable LeafTodoItemNode getLastLeafForElement(@Nullable Object element) {
+    if (element instanceof LeafTodoItemNode) {
+      return (LeafTodoItemNode)element;
+    }
+    else if (!(element instanceof AbstractTreeNode)) {
+      return null;
     }
     else {
       Object[] children = getTodoTreeStructure().getChildElements(element);
@@ -476,11 +573,11 @@ public abstract class TodoTreeBuilder implements Disposable {
         return null;
       }
       Object firstChild = children[children.length - 1];
-      if (firstChild instanceof TodoItemNode) {
-        return (TodoItemNode)firstChild;
+      if (firstChild instanceof LeafTodoItemNode) {
+        return (LeafTodoItemNode)firstChild;
       }
       else {
-        return getLastPointerForElement(firstChild);
+        return getLastLeafForElement(firstChild);
       }
     }
   }
@@ -504,7 +601,7 @@ public abstract class TodoTreeBuilder implements Disposable {
   }
 
   public void select(Object obj) {
-    TodoNodeVisitor visitor = getVisitorFor(obj);
+    TreeVisitor visitor = getVisitorFor(obj);
 
     if (visitor == null) {
       TreeUtil.promiseSelectFirst(myTree);
@@ -518,16 +615,20 @@ public abstract class TodoTreeBuilder implements Disposable {
   }
 
   @ApiStatus.Internal
-  protected static @Nullable TodoNodeVisitor getVisitorFor(@NotNull Object obj) {
-    if (obj instanceof TodoItemNode) {
-      SmartTodoItemPointer value = ((TodoItemNode)obj).getValue();
+  protected static @Nullable TreeVisitor getVisitorFor(@NotNull Object obj) {
+    if (obj instanceof TodoItemNode localLeaf) {
+      SmartTodoItemPointer value = localLeaf.getValue();
       if (value != null) {
-        return new TodoNodeVisitor(value::getTodoItem,
-                                   value.getTodoItem().getFile().getVirtualFile());
+        return new TodoNodeVisitor(() -> value.getTodoItem(), value.getTodoItem().getFile().getVirtualFile());
       }
-      else {
-        return null;
-      }
+    }
+    if (obj instanceof TodoRemoteItemNode remoteLeaf) {
+      VirtualFile file = remoteLeaf.getVirtualFile();
+      return new TodoNodeVisitor(() -> remoteLeaf, file);
+    }
+    if (obj instanceof TodoRemoteFileNode remoteFileNode) {
+      VirtualFile file = remoteFileNode.getVirtualFile();
+      return new TodoNodeVisitor(() -> remoteFileNode.getValue(), file);
     }
     else {
       Object o = obj instanceof AbstractTreeNode ? ((AbstractTreeNode<?>)obj).getValue() : null;
@@ -590,16 +691,16 @@ public abstract class TodoTreeBuilder implements Disposable {
    * @return next {@code TodoItem} for the passed {@code pointer}. Returns {@code null}
    * if the {@code pointer} is the last t.o.d.o item in the tree.
    */
-  public TodoItemNode getNextPointer(TodoItemNode pointer) {
-    Object sibling = getNextSibling(pointer);
+  public @Nullable LeafTodoItemNode getNextLeaf(LeafTodoItemNode leaf) {
+    Object sibling = getNextSibling(leaf);
     if (sibling == null) {
       return null;
     }
-    if (sibling instanceof TodoItemNode) {
-      return (TodoItemNode)sibling;
+    if (sibling instanceof LeafTodoItemNode) {
+      return (LeafTodoItemNode)sibling;
     }
     else {
-      return getFirstPointerForElement(sibling);
+      return getFirstLeafForElement(sibling);
     }
   }
 
@@ -636,16 +737,16 @@ public abstract class TodoTreeBuilder implements Disposable {
    * @return next {@code SmartTodoItemPointer} for the passed {@code pointer}. Returns {@code null}
    * if the {@code pointer} is the last t.o.d.o item in the tree.
    */
-  public TodoItemNode getPreviousPointer(TodoItemNode pointer) {
-    Object sibling = getPreviousSibling(pointer);
+  public @Nullable LeafTodoItemNode getPreviousLeaf(LeafTodoItemNode leaf) {
+    Object sibling = getPreviousSibling(leaf);
     if (sibling == null) {
       return null;
     }
-    if (sibling instanceof TodoItemNode) {
-      return (TodoItemNode)sibling;
+    if (sibling instanceof LeafTodoItemNode) {
+      return (LeafTodoItemNode)sibling;
     }
     else {
-      return getLastPointerForElement(sibling);
+      return getLastLeafForElement(sibling);
     }
   }
 

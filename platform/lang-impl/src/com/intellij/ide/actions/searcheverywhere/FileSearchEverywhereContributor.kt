@@ -15,6 +15,7 @@ import com.intellij.ide.util.gotoByName.GotoFileModel
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.Logger
@@ -22,6 +23,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.backend.navigation.NavigationRequest
 import com.intellij.platform.backend.navigation.NavigationRequests
 import com.intellij.pom.Navigatable
@@ -33,12 +35,14 @@ import com.intellij.ui.DirtyUI
 import com.intellij.util.Processor
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.Nls
+import java.util.function.BiConsumer
 import java.util.function.Function
 import javax.swing.JList
 import javax.swing.ListCellRenderer
 
 private val LOG = Logger.getInstance(FileSearchEverywhereContributor::class.java)
 
+@Deprecated("The old Search Everywhere is being sunset in favor of the new (Split) Search Everywhere (com.intellij.platform.searchEverywhere).")
 open class FileSearchEverywhereContributor(event: AnActionEvent, contributorModules: List<SearchEverywhereContributorModule>?) : AbstractGotoSEContributor(
   event, contributorModules), EssentialContributor, SearchEverywherePreviewProvider {
   private val modelForRenderer: GotoFileModel
@@ -68,6 +72,11 @@ open class FileSearchEverywhereContributor(event: AnActionEvent, contributorModu
     linkedFilesTabContributors.clear()
     linkedFilesTabContributors.addAll(contributors)
     // Immediately synchronize current scope to linked contributors
+    linkedFilesTabContributors.forEach { it.setScope(myScopeDescriptor) }
+  }
+
+  @Internal
+  fun applyCurrentScopeToLinkedContributors() {
     linkedFilesTabContributors.forEach { it.setScope(myScopeDescriptor) }
   }
 
@@ -153,11 +162,10 @@ open class FileSearchEverywhereContributor(event: AnActionEvent, contributorModu
     return consumer.process(FoundItemDescriptor(element, degree))
   }
 
-  override fun getDataForItem(element: Any, dataId: String): Any? {
-    if (CommonDataKeys.PSI_FILE.`is`(dataId) && element is PsiFile) {
-      return element
+  override fun getDataProviders(): List<BiConsumer<Any, DataSink>> = super.getDataProviders() + BiConsumer { element, sink ->
+    if (element is PsiFile) {
+      sink.lazy(CommonDataKeys.PSI_FILE) { element }
     }
-    return super.getDataForItem(element, dataId)
   }
 
   override fun getItemDescription(element: Any): String? {
@@ -186,6 +194,8 @@ class FileSearchEverywhereContributorFactory : SearchEverywhereContributorFactor
   override fun createContributor(initEvent: AnActionEvent): SearchEverywhereContributor<Any?> {
     return PSIPresentationBgRendererWrapper.wrapIfNecessary(FileSearchEverywhereContributor(initEvent))
   }
+
+  override fun isAvailable(project: Project): Boolean = !WelcomeScreenProjectProvider.isWelcomeScreenProject(project)
 }
 
 @Internal

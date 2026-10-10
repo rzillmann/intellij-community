@@ -1,10 +1,15 @@
 package com.intellij.mcpserver
 
 import com.intellij.mcpserver.annotations.McpDescription
+import com.intellij.mcpserver.annotations.McpToolHintValue.FALSE
+import com.intellij.mcpserver.annotations.McpToolHintValue.TRUE
+import com.intellij.mcpserver.annotations.McpToolHints
 import com.intellij.mcpserver.impl.McpServerService
 import com.intellij.mcpserver.impl.util.asTool
 import com.intellij.mcpserver.impl.util.network.McpServerConnectionAddressProvider
+import com.intellij.mcpserver.impl.util.projectPathParameterName
 import com.intellij.mcpserver.stdio.IJ_MCP_SERVER_PROJECT_PATH
+import com.intellij.mcpserver.testFramework.awaitTool
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.use
@@ -26,7 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -34,6 +38,7 @@ import kotlinx.io.asSink
 import kotlinx.io.asSource
 import kotlinx.io.buffered
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.util.concurrent.TimeUnit
@@ -44,6 +49,8 @@ class TransportTest {
   companion object {
     val projectFixture = projectFixture(openAfterCreation = true)
     val project by projectFixture
+    val secondProjectFixture = projectFixture(openAfterCreation = true)
+    val secondProject by secondProjectFixture
 
     @JvmStatic
     fun getTransports(): Array<TransportHolder> = arrayOf(
@@ -62,26 +69,78 @@ class TransportTest {
 
   @ParameterizedTest
   @MethodSource("getTransports")
-  fun tool_call_has_project(transport: TransportHolder) = transportTest(transport) { client ->
-    delay(500.milliseconds)
+  fun list_tools_has_title(transport: TransportHolder) = transportTest(transport) { client ->
     Disposer.newDisposable().use { disposable ->
       application.extensionArea.getExtensionPoint(McpToolsProvider.EP).registerExtension(object : McpToolsProvider {
         override fun getTools(): List<McpTool> = listOf(this@TransportTest::test_tool.asTool())
       }, disposable)
-      // tools change is being listened in a background coroutine, so we have to wait a bit
-      delay(500.milliseconds)
+
+      val tool = client.awaitTool("test_tool")
+      assertEquals("Test title", tool.title)
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("getTransports")
+  fun list_tools_has_annotations(transport: TransportHolder) = transportTest(transport) { client ->
+    Disposer.newDisposable().use { disposable ->
+      application.extensionArea.getExtensionPoint(McpToolsProvider.EP).registerExtension(object : McpToolsProvider {
+        override fun getTools(): List<McpTool> = listOf(this@TransportTest::test_tool.asTool())
+      }, disposable)
+
+      val tool = client.awaitTool("test_tool")
+      assertThat(tool.annotations?.readOnlyHint).isTrue()
+      assertThat(tool.annotations?.openWorldHint).isFalse()
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("getTransports")
+  fun tool_call_has_project(transport: TransportHolder) = transportTest(transport) { client ->
+    Disposer.newDisposable().use { disposable ->
+      application.extensionArea.getExtensionPoint(McpToolsProvider.EP).registerExtension(object : McpToolsProvider {
+        override fun getTools(): List<McpTool> = listOf(this@TransportTest::test_tool.asTool())
+      }, disposable)
+      client.awaitTool("test_tool")
       client.callTool("test_tool", emptyMap())
 
       val actual = withTimeout(2000.milliseconds) { projectFromTool.await() }
       assertThat(actual).isEqualTo(project)
     }
-    // the same to unregistration. Otherwise, tools change notification is being sent into a closed transport
-    delay(500.milliseconds) // delay for exit from use {}
+  }
+
+  @ParameterizedTest
+  @MethodSource("getTransports")
+  fun tool_call_prefers_project_path_argument_over_session_project(transport: TransportHolder) = transportTest(transport) { client ->
+    Disposer.newDisposable().use { disposable ->
+      application.extensionArea.getExtensionPoint(McpToolsProvider.EP).registerExtension(object : McpToolsProvider {
+        override fun getTools(): List<McpTool> = listOf(this@TransportTest::test_tool.asTool())
+      }, disposable)
+      client.awaitTool("test_tool")
+      client.callTool("test_tool", mapOf(projectPathParameterName to requireNotNull(secondProject.basePath)))
+
+      val actual = withTimeout(2000.milliseconds) { projectFromTool.await() }
+      assertThat(actual).isEqualTo(secondProject)
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("getTransports")
+  fun list_tools_strips_project_path_when_session_header_present(transport: TransportHolder) = transportTest(transport) { client ->
+    val listTools = client.listTools()
+    assertThat(listTools.tools).isNotEmpty()
+    for ((name, inputSchema) in listTools.tools) {
+      val properties = inputSchema.properties
+      assertThat(properties?.containsKey(projectPathParameterName))
+        .describedAs("Tool '$name' should not have '$projectPathParameterName' in schema when session project path is set")
+        .isFalse()
+    }
   }
 
   val projectFromTool = CompletableDeferred<Project?>()
 
-  @com.intellij.mcpserver.annotations.McpTool
+  @com.intellij.mcpserver.annotations.McpTool(title = "Test title")
+  @McpToolHints(readOnlyHint = TRUE, openWorldHint = FALSE)
   @McpDescription("Test description")
   suspend fun test_tool() {
     projectFromTool.complete(currentCoroutineContext().projectOrNull)
@@ -154,13 +213,21 @@ class StdioTransportHolder(project: Project) : TransportHolder() {
 }
 
 class SseTransportHolder(project: Project) : TransportHolder() {
+  private val httpClient = HttpClient {
+    install(SSE)
+  }
+
   override val transport: AbstractTransport by lazy {
     val addressProvider = McpServerConnectionAddressProvider.getInstanceOrNull() ?: throw AssertionError("No address provider")
     val transportUrl = addressProvider.serverSseUrl
-    SseClientTransport(HttpClient {
-      install(SSE)
-    }, transportUrl) {
+    SseClientTransport(httpClient, transportUrl) {
       project.basePath?.let { header(IJ_MCP_SERVER_PROJECT_PATH, it) }
+    }
+  }
+
+  override fun close() {
+    httpClient.use {
+      super.close()
     }
   }
 
@@ -168,13 +235,21 @@ class SseTransportHolder(project: Project) : TransportHolder() {
 }
 
 class HttpTransportHolder(project: Project) : TransportHolder() {
+  private val httpClient = HttpClient {
+    install(SSE)
+  }
+
   override val transport: AbstractTransport by lazy {
     val addressProvider = McpServerConnectionAddressProvider.getInstanceOrNull() ?: throw AssertionError("No address provider")
     val transportUrl = addressProvider.serverStreamUrl
-    StreamableHttpClientTransport(HttpClient {
-      install(SSE)
-    }, transportUrl) {
+    StreamableHttpClientTransport(httpClient, transportUrl) {
       project.basePath?.let { header(IJ_MCP_SERVER_PROJECT_PATH, it) }
+    }
+  }
+
+  override fun close() {
+    httpClient.use {
+      super.close()
     }
   }
 

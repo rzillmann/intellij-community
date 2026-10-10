@@ -5,7 +5,6 @@ import com.intellij.codeHighlighting.BackgroundEditorHighlighter
 import com.intellij.codeInsight.daemon.impl.TextEditorBackgroundHighlighter
 import com.intellij.codeInsight.folding.CodeFoldingManager
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.readActionBlocking
 import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.components.serviceAsync
@@ -27,7 +26,9 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileEditor.FileEditorStateLevel
 import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.fileEditor.createdFileEditorSink
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader.Companion.isEditorLoaded
+import com.intellij.openapi.fileTypes.BinaryFileTypeDecompilers
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.WriteExternalException
 import com.intellij.openapi.vfs.VirtualFile
@@ -40,7 +41,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 import org.jdom.Element
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
@@ -49,6 +49,9 @@ private const val FOLDING_ELEMENT: @NonNls String = "folding"
 
 open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorProvider {
   override fun createEditor(project: Project, file: VirtualFile): FileEditor {
+    val interceptedEditor = ImplicitSplitModeEditorBinder.tryBindSuppliedEditorToBackend(this, project, file)
+    if (interceptedEditor != null) return interceptedEditor
+
     return PsiAwareTextEditorImpl(project = project, file = file, provider = this)
   }
 
@@ -58,6 +61,9 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
     document: Document?,
     editorCoroutineScope: CoroutineScope,
   ): TextEditor {
+    val interceptedEditor = ImplicitSplitModeEditorBinder.tryBindSuppliedEditorToBackendAsync(this, project, file, document, editorCoroutineScope)
+    if (interceptedEditor != null) return interceptedEditor
+
     val asyncLoader = createAsyncEditorLoader(
       provider = this,
       project = project,
@@ -65,11 +71,15 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
       editorCoroutineScope = editorCoroutineScope,
     )
 
+    // if cancellation lands between the editor creation and the consumption of the result, coroutineScope discards the created editor
+    val createdEditors = createdFileEditorSink()
     return coroutineScope {
       val effectiveDocument = document!!
 
       // trigger opening of persistent maps in advance
-      Necropolis.getInstanceAsync(project)
+      span("editor necropolis preload") {
+        Necropolis.getInstanceAsync(project)
+      }
 
       val highlighterDeferred = async(CoroutineName("editor highlighter creating")) {
         val scheme = serviceAsync<EditorColorsManager>().globalScheme
@@ -81,6 +91,12 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
         // editor.setHighlighter also sets text, but we set it here to avoid executing related work in EDT
         // (the document text is compared, so, double work is not performed)
         highlighter.setText(effectiveDocument.immutableCharSequence)
+        if (effectiveDocument.immutableCharSequence.isNotEmpty()) {
+          // preload the syntax highlighter in BGT because it's expensive
+          // - to classload all highlighters and
+          // - enumerate and handle all extensions (see e.g. [com.intellij.ide.highlighter.XmlFileHighlighter.EMBEDDED_HIGHLIGHTERS])
+          highlighter.createIterator(0).textAttributes
+        }
         highlighter
       }
 
@@ -98,13 +114,14 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
       val factory = serviceAsync<EditorFactory>() as EditorFactoryImpl
       val highlighter = highlighterDeferred.await()
 
-      withContext(Dispatchers.EDT) {
+      span("initialize text editor on EDT", Dispatchers.EDT) {
         writeIntentReadAction {
           val editor = initializeEditor(factory, effectiveDocument, project, file, highlighter, asyncLoader)
           editorDeferred.complete(editor)
           editor.gutterComponentEx.setInitialIconAreaWidth(EditorGutterLayout.getInitialGutterWidth())
           val component = createPsiAwareTextEditorComponent(file = file, editor = editor)
           val textEditor = PsiAwareTextEditorImpl(project = project, file = file, component = component, asyncLoader = asyncLoader)
+          createdEditors?.register(textEditor)
           asyncLoader.start(textEditor = textEditor, task = task)
           textEditor
         }
@@ -145,7 +162,9 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
       val highlighterReady = suspend { highlighterDeferred.join() }
 
       val necropolis = Necropolis.getInstanceAsync(project)
-      necropolis?.spawnZombies(project, file, document, editorSupplier, highlighterReady)
+      span("editor cached markup restoring") {
+        necropolis?.spawnZombies(project, file, document, editorSupplier, highlighterReady)
+      }
 
       val editor = editorSupplier()
       span("editor languageSupplier set", Dispatchers.EDT) {
@@ -154,18 +173,32 @@ open class PsiAwareTextEditorProvider : TextEditorProvider(), AsyncFileEditorPro
     }
   }
 
-  override fun readState(element: Element, project: Project, file: VirtualFile): FileEditorState {
+  override fun readState(element: Element, project: Project, file: Lazy<VirtualFile?>): FileEditorState {
     val state = super<TextEditorProvider>.readState(element, project, file) as TextEditorState
     val foldingElement = element.getChild(FOLDING_ELEMENT)
-    if (foldingElement == null) {
-      return state
-    }
-    val document = ReadAction.computeBlocking<Document, RuntimeException> { FileDocumentManager.getInstance().getDocument(file) }
-    return if (document != null) {
-      val foldingState = CodeFoldingManager.getInstance(project).readFoldingState(foldingElement, document)
-      state.withFoldingState(foldingState)
-    } else {
-      state
+    if (foldingElement == null) return state
+
+    // This code is called from loadState() of EditorHistoryManager init
+    // never use read action here, it leads to deadlocks
+    // delay folding state computation till they are needed
+
+    return state.withLazyFoldingState {
+      val vFile = file.value ?: return@withLazyFoldingState null
+
+      val document = if (BinaryFileTypeDecompilers.getInstance().hasDecompiler(vFile)) {
+        // otherwise we will decompile files and cause performance issues
+        FileDocumentManager.getInstance().getCachedDocument(vFile)
+      }
+      else {
+        FileDocumentManager.getInstance().getDocument(vFile)
+      }
+
+      if (document != null) {
+        CodeFoldingManager.getInstance(project).readFoldingState(foldingElement, document)
+      }
+      else {
+        null
+      }
     }
   }
 

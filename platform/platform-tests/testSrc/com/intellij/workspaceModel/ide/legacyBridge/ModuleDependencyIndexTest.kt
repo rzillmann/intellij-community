@@ -13,7 +13,7 @@ import com.intellij.platform.workspace.jps.entities.LibraryTableId
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.platform.workspace.jps.entities.modifyLibraryEntity
-import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.testEntities.entities.MySource
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.rules.ProjectModelExtension
 import com.intellij.testFramework.workspaceModel.update
@@ -84,7 +84,7 @@ class ModuleDependencyIndexTest {
       edtWriteAction {
         GlobalWorkspaceModel.getInstance(LocalEelMachine).updateModel("Test") {
           val manager = GlobalWorkspaceModel.getInstance(LocalEelMachine).getVirtualFileUrlManager()
-          val globalEntitySource = JpsGlobalFileEntitySource(manager.getOrCreateFromUrl("/url"))
+          val globalEntitySource = JpsGlobalFileEntitySource(manager.storeAndGet("/url"))
           it addEntity LibraryEntity("GlobalLib", LibraryTableId.GlobalLibraryTableId("application"), emptyList(), globalEntitySource)
         }
       }
@@ -147,7 +147,7 @@ class ModuleDependencyIndexTest {
       edtWriteAction {
         GlobalWorkspaceModel.getInstance(LocalEelMachine).updateModel("Test") {
           val manager = GlobalWorkspaceModel.getInstance(LocalEelMachine).getVirtualFileUrlManager()
-          val globalEntitySource = JpsGlobalFileEntitySource(manager.getOrCreateFromUrl("/url"))
+          val globalEntitySource = JpsGlobalFileEntitySource(manager.storeAndGet("/url"))
           it addEntity LibraryEntity("GlobalLib", LibraryTableId.GlobalLibraryTableId("application"), emptyList(), globalEntitySource)
         }
       }
@@ -214,6 +214,4 @@ class ModuleDependencyIndexTest {
     }
     return events
   }
-
-  private object MySource : EntitySource
 }

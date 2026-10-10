@@ -1,14 +1,14 @@
-// Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl;
 
 import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.util.Ref;
 import com.intellij.psi.PsiElement;
 import com.jetbrains.python.psi.AccessDirection;
-import com.jetbrains.python.psi.PyCallExpression;
 import com.jetbrains.python.psi.PyCallSiteExpression;
 import com.jetbrains.python.psi.PyCallable;
 import com.jetbrains.python.psi.PyClass;
+import com.jetbrains.python.psi.PyElement;
 import com.jetbrains.python.psi.PyExpression;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyNamedParameter;
@@ -41,6 +41,10 @@ public interface PyTypeProvider {
   @Nullable
   Ref<PyType> getReturnType(@NotNull PyCallable callable, @NotNull TypeEvalContext context);
 
+  @ApiStatus.Internal
+  @Nullable
+  Ref<PyType> getCallType(@NotNull PyFunction function, @NotNull PyElement callSite, @NotNull TypeEvalContext context);
+
   @Nullable
   Ref<PyType> getCallType(@NotNull PyFunction function, @NotNull PyCallSiteExpression callSite, @NotNull TypeEvalContext context);
 
@@ -68,8 +72,11 @@ public interface PyTypeProvider {
 
   /**
    * <p>
-   * If callee type is a class type, it is replaced in code insight for {@code call}
-   * with {@code __init__}/{@code __new__} or {@code __call__} depending on whether it is a definition or an instance.
+   * If callee type is a class type, it is replaced with class constructor or {@code __call__}
+   * depending on whether it is a definition or an instance.
+   * </p>
+   * <p>
+   * The type wrapped into the {@link Ref} must be a {@link PyCallableType} or a {@code PyOverloadType}.
    * </p>
    * <p>
    * If the {@code type} is provided, and it is desirable to stay with the provided {@code type}, please wrap it into {@link Ref}.
@@ -81,9 +88,9 @@ public interface PyTypeProvider {
    * Return {@code null} otherwise.
    * </p>
    */
-  @Nullable Ref<@Nullable PyCallableType> prepareCalleeTypeForCall(@Nullable PyType type,
-                                                                   @NotNull PyCallExpression call,
-                                                                   @NotNull TypeEvalContext context);
+  @Nullable Ref<@Nullable PyType> prepareCalleeTypeForCall(@Nullable PyType calleeType,
+                                                           @NotNull PyExpression callee,
+                                                           @NotNull TypeEvalContext context);
 
   @ApiStatus.Experimental
   @Nullable List<@NotNull PyTypeMember> getMemberTypes(@NotNull PyType type,

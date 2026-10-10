@@ -1,30 +1,25 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.flavors.conda
 
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.execution.target.FullPathOnTarget
 import com.intellij.execution.target.TargetEnvironmentConfiguration
 import com.intellij.execution.target.TargetedCommandLineBuilder
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.registry.RegistryManager
 import com.intellij.python.community.execService.BinaryToExec
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.jetbrains.python.errorProcessing.PyResult
-import com.jetbrains.python.sdk.conda.TargetCommandExecutor
 import com.jetbrains.python.sdk.conda.createCondaSdkFromExistingEnvironment
-import com.jetbrains.python.sdk.flavors.conda.PyCondaEnv.Companion.getEnvs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import org.jetbrains.annotations.ApiStatus
+import java.nio.file.Path
 import kotlin.time.Duration.Companion.seconds
+import com.intellij.openapi.project.Project
 
-/**
- * TODO: Once we get rid of [TargetCommandExecutor] and have access to [TargetEnvironmentConfiguration] use it validate conda binary in [getEnvs]
- * @see `PyCondaTest`
- */
 @ApiStatus.Internal
 data class PyCondaEnv(
   val envIdentity: PyCondaEnvIdentity,
@@ -53,8 +48,21 @@ data class PyCondaEnv(
     }
   }
 
-  suspend fun createSdkFromThisEnv(targetConfig: TargetEnvironmentConfiguration?, existingSdk: List<Sdk>, project: Project? = null): PyResult<Sdk> =
-    PyCondaCommand(fullCondaPathOnTarget, targetConfig).createCondaSdkFromExistingEnvironment(envIdentity, existingSdk, project)
+  /** Creates an SDK for this env. The interpreter belongs to the PyProject of [moduleOrProject], or is shared. */
+  suspend fun createSdkFromThisEnv(
+    moduleOrProject: ModuleOrProject,
+    targetConfig: TargetEnvironmentConfiguration?,
+    workingDirectory: Path,
+  ): PyResult<PythonInterpreter> =
+    PyCondaCommand(fullCondaPathOnTarget, targetConfig).createCondaSdkFromExistingEnvironment(moduleOrProject, envIdentity, workingDirectory)
+
+  /** [createSdkFromThisEnv] for a shared interpreter, which belongs to no PyProject. */
+  suspend fun createSdkFromThisEnv(
+    project: Project,
+    targetConfig: TargetEnvironmentConfiguration?,
+    workingDirectory: Path,
+  ): PyResult<PythonInterpreter> =
+    createSdkFromThisEnv(ModuleOrProject.ProjectOnly(project), targetConfig, workingDirectory)
 
 
   /**
@@ -82,7 +90,6 @@ data class PyCondaEnv(
   override fun toString(): String = "$envIdentity@$fullCondaPathOnTarget"
 }
 
-@OptIn(IntellijInternalApi::class)
 @Service(Service.Level.APP)
 private class CondaEnvService(scope: CoroutineScope) {
   private val _condaEnvProviderImpl: Deferred<PyCondaEnvProvider> = scope.async {
@@ -91,6 +98,7 @@ private class CondaEnvService(scope: CoroutineScope) {
       ttlAfterWrite = RegistryManager.getInstanceAsync().intValue("python.conda.envs.cache.ttl.seconds").seconds,
     )
   }
+
   private suspend fun condaEnvProvider() = _condaEnvProviderImpl.await()
 
   suspend fun getEnvs(binaryToExec: BinaryToExec, forceRefresh: Boolean): PyResult<List<PyCondaEnv>> =

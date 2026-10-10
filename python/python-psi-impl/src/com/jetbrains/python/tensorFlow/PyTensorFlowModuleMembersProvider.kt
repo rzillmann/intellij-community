@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.tensorFlow
 
 import com.intellij.psi.PsiDirectory
@@ -41,7 +41,8 @@ class PyTensorFlowModuleMembersProvider : PyModuleMembersProvider() {
   override fun getMembersByQName(module: PyFile, qName: String, context: TypeEvalContext): Collection<PyCustomMember> = emptyList()
 
   private fun isTensorFlow(module: PyFile): Boolean {
-    return QualifiedNameFinder.findShortestImportableQName(module).let { it != null && it.matches("tensorflow") }
+    val qName = QualifiedNameFinder.findShortestImportableQName(module)
+    return qName != null && qName.matches("tensorflow")
   }
 
   private fun getMembers(

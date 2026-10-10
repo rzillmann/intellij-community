@@ -1,4 +1,5 @@
 import java.net.URI
+import org.jetbrains.intellij.platform.gradle.attributes.ComposedJarRule
 
 plugins {
     jewel
@@ -12,7 +13,6 @@ plugins {
 // from settings.gradle.kts is overridden and we have to redeclare everything here.
 repositories {
     google()
-    maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     mavenCentral()
 
     intellijPlatform {
@@ -33,10 +33,20 @@ repositories {
 dependencies {
     api(projects.markdown.core)
     api(projects.ideLafBridge)
+    compileOnly(libs.coil.compose)
+    compileOnly(libs.coil.network.ktor3)
+    compileOnly(projects.markdown.extensions.frontMatter)
     compileOnly(projects.markdown.extensions.gfmAlerts)
     compileOnly(projects.markdown.extensions.gfmTables)
+    compileOnly(projects.markdown.extensions.images)
 
     intellijPlatform { intellijIdea(libs.versions.idea) }
 
     testImplementation(compose.desktop.uiTestJUnit4)
+
+    // ide-laf-bridge requests a composed-jar from the ui module, which publishes a plain jar. Only the
+    // IntelliJ Platform module plugin registers the rule that accepts it. Remove this when the base plugin does too.
+    attributesSchema {
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE) { compatibilityRules.add(ComposedJarRule::class) }
+    }
 }

@@ -1,18 +1,18 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.SubsetEnumEntity
@@ -24,20 +24,11 @@ import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersio
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class SubsetEnumEntityImpl(private val dataSource: SubsetEnumEntityData) : SubsetEnumEntity, WorkspaceEntityBase(dataSource) {
 
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
-
   override val someEnum: SubsetEnumEnum
     get() {
       readField("someEnum")
       return dataSource.someEnum
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -45,38 +36,14 @@ internal class SubsetEnumEntityImpl(private val dataSource: SubsetEnumEntityData
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: SubsetEnumEntityData?) : ModifiableWorkspaceEntityBase<SubsetEnumEntity, SubsetEnumEntityData>(
-    result), SubsetEnumEntityBuilder {
+  internal class Builder(result: SubsetEnumEntityData?) : ModifiableWorkspaceEntityBase<SubsetEnumEntity, SubsetEnumEntityData>(result),
+                                                          SubsetEnumEntityBuilder {
     internal constructor() : this(SubsetEnumEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity SubsetEnumEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -87,7 +54,7 @@ internal class SubsetEnumEntityImpl(private val dataSource: SubsetEnumEntityData
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     // Relabeling code, move information from dataSource to this builder
@@ -98,23 +65,19 @@ internal class SubsetEnumEntityImpl(private val dataSource: SubsetEnumEntityData
       updateChildToParentReferences(parents)
     }
 
-
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
       set(value) {
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var someEnum: SubsetEnumEnum
       get() = getEntityData().someEnum
       set(value) {
         checkModificationAllowed()
         getEntityData(true).someEnum = value
         changedProperty.add("someEnum")
-
       }
 
     override fun getEntityClass(): Class<SubsetEnumEntity> = SubsetEnumEntity::class.java
@@ -124,30 +87,11 @@ internal class SubsetEnumEntityImpl(private val dataSource: SubsetEnumEntityData
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class SubsetEnumEntityData : WorkspaceEntityData<SubsetEnumEntity>() {
   lateinit var someEnum: SubsetEnumEnum
-
   internal fun isSomeEnumInitialized(): Boolean = ::someEnum.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<SubsetEnumEntity> {
-    val modifiable = SubsetEnumEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): SubsetEnumEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = SubsetEnumEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): SubsetEnumEntity = SubsetEnumEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<SubsetEnumEntity, *> = SubsetEnumEntityImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.SubsetEnumEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.SubsetEnumEntity") as EntityMetadata
   }
 
   override fun getEntityInterface(): Class<out WorkspaceEntity> {
@@ -155,8 +99,7 @@ internal class SubsetEnumEntityData : WorkspaceEntityData<SubsetEnumEntity>() {
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return SubsetEnumEntity(someEnum, entitySource) {
-    }
+    return SubsetEnumEntity(someEnum, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -167,9 +110,7 @@ internal class SubsetEnumEntityData : WorkspaceEntityData<SubsetEnumEntity>() {
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as SubsetEnumEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.someEnum != other.someEnum) return false
     return true
@@ -178,9 +119,7 @@ internal class SubsetEnumEntityData : WorkspaceEntityData<SubsetEnumEntity>() {
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as SubsetEnumEntityData
-
     if (this.someEnum != other.someEnum) return false
     return true
   }

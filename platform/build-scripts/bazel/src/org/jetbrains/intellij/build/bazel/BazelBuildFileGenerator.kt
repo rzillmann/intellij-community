@@ -13,6 +13,7 @@ import org.jetbrains.jps.model.java.JavaSourceRootType
 import org.jetbrains.jps.model.java.JpsJavaDependencyScope
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.java.LanguageLevel
+import org.jetbrains.jps.model.java.compiler.JpsCompilerExcludes
 import org.jetbrains.jps.model.module.JpsLibraryDependency
 import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.model.module.JpsModuleDependency
@@ -22,15 +23,20 @@ import org.jetbrains.jps.util.JpsPathUtil
 import org.jetbrains.kotlin.cli.common.arguments.Argument
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.jps.model.JpsKotlinFacetModuleExtension
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.IdentityHashMap
 import java.util.TreeMap
+import java.util.TreeSet
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlin.io.path.div
+import kotlin.io.path.exists
+import kotlin.io.path.extension
 import kotlin.io.path.invariantSeparatorsPathString
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
+import kotlin.io.path.walk
 import kotlin.reflect.KProperty1
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.jvm.javaField
@@ -39,6 +45,8 @@ internal class ModuleList(
   @JvmField val community: List<ModuleDescriptor>,
   @JvmField val ultimate: List<ModuleDescriptor>,
   @JvmField val skipped: List<ModuleDescriptor>,
+  /** Mapping from module to data of `plugin.xml` file in its resources for plugins that should be built by `ij_plugin` rule */
+  @JvmField val moduleToPluginXmlContentData: Map<ModuleDescriptor, PluginXmlContentData>,
 ) {
   @JvmField val allModules = community + ultimate + skipped
   val skippedModules = skipped.map { it.module.name }
@@ -51,6 +59,16 @@ internal class ModuleList(
 
   @JvmField val deps = IdentityHashMap<ModuleDescriptor, ModuleDeps>()
   @JvmField val testDeps = IdentityHashMap<ModuleDescriptor, ModuleDeps>()
+
+  /**
+   * Names of plugin descriptor modules and content modules included in `ij_plugin` rule
+   */
+  val modulesIncludedInIjPluginRule: Set<String> by lazy {
+    moduleToPluginXmlContentData.entries.flatMapTo(HashSet()) {
+      sequenceOf(it.key.module.name) + it.value.contentModuleNames
+    }
+  }
+
 }
 
 internal data class CustomModuleDescription(
@@ -92,6 +110,23 @@ internal val DEFAULT_CUSTOM_MODULES: Map<String, CustomModuleDescription> = list
                           sources = listOf("@rules_jvm//jps-builders-6:build-javac-rt_sources")),
 ).associateBy { it.moduleName }
 
+/**
+ * The modules whose jar holds a gzip member of each `.xml` entry of their provided module libraries, see
+ * `gzip_resources.bzl`. A provided library stays off the runtime class path, and no packer merges it.
+ */
+internal val GZIP_RESOURCE_MODULES: Set<String> = setOf("intellij.database.dialects.minicat")
+
+/**
+ * The resource jars that join the module jar besides the resource roots of the module. A tree outside the module
+ * package joins the jar through a hand-written `resourcegroup` in the package of the tree.
+ */
+internal val EXTERNAL_RESOURCE_JARS: Map<String, List<String>> = listOf("ja", "ko", "zh").associate { language ->
+  "intellij.localization.$language" to listOf(
+    "//:localization_${language}_inspections_intentions",
+    "//:localization_${language}_properties",
+  )
+}
+
 internal enum class SnapshotLibraryMode {
   WRITE_TO_REPO,
   REUSE_GENERATED,
@@ -106,10 +141,18 @@ internal class BazelBuildFileGenerator(
   val urlCache: UrlCache,
   val customModules: Map<String, CustomModuleDescription>,
   val snapshotLibraryMode: SnapshotLibraryMode = SnapshotLibraryMode.WRITE_TO_REPO,
+  private val kotlincDefaults: KotlincProjectDefaults,
 ) {
   @JvmField
   val javaExtensionService: JpsJavaExtensionService = JpsJavaExtensionService.getInstance()
   private val projectJavacSettings = javaExtensionService.getCompilerConfiguration(project)
+  private val projectCompileExcludes = computeProjectCompileExcludes(projectDir = projectDir, compilerExcludes = projectJavacSettings.compilerExcludes)
+  private val projectLanguageLevel: LanguageLevel = run {
+    val projectExtension = javaExtensionService.getProjectExtension(project)
+                           ?: error("Project-level language version is not defined: JpsJavaProjectExtension is missing on project ${project.name}")
+    projectExtension.languageLevel
+    ?: error("Project-level language version is not defined: JpsJavaProjectExtension.languageLevel is null on project ${project.name}")
+  }
 
   private val moduleToDescriptor = IdentityHashMap<JpsModule, ModuleDescriptor>()
 
@@ -147,7 +190,12 @@ internal class BazelBuildFileGenerator(
       throw IllegalStateException("Computed dir for BUILD.bazel for community module ${module.name} is not under community directory")
     }
 
-    val resourceDescriptors = computeResources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaResourceRootType.RESOURCE)
+    val packageExcludes = computePackageRelativeExcludes(
+      projectDir = projectDir,
+      bazelBuildFileDir = bazelBuildDir,
+      projectCompileExcludes = projectCompileExcludes,
+    )
+    val resourceDescriptors = computeResources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaResourceRootType.RESOURCE, packageExcludes = packageExcludes)
 
     val imlFile = imlDir.resolve("${module.name}.iml")
     val moduleContent = ModuleDescriptor(
@@ -156,10 +204,10 @@ internal class BazelBuildFileGenerator(
       contentRoots = contentRoots,
       bazelBuildFileDir = bazelBuildDir,
       isCommunity = isCommunity,
-      sources = computeSources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaSourceRootType.SOURCE),
+      sources = computeSources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaSourceRootType.SOURCE, packageExcludes = packageExcludes),
       resources = resourceDescriptors,
-      testSources = computeSources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaSourceRootType.TEST_SOURCE),
-      testResources = computeResources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaResourceRootType.TEST_RESOURCE),
+      testSources = computeSources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaSourceRootType.TEST_SOURCE, packageExcludes = packageExcludes),
+      testResources = computeResources(module = module, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, type = JavaResourceRootType.TEST_RESOURCE, packageExcludes = packageExcludes),
       targetName = jpsModuleNameToBazelBuildName(module = module, baseBuildDir = bazelBuildDir, communityRoot = communityRoot, ultimateRoot = ultimateRoot),
       relativePathFromProjectRoot = if (isCommunity) {
         bazelBuildDir.relativeTo(communityRoot)
@@ -362,7 +410,7 @@ internal class BazelBuildFileGenerator(
     return internedLib
   }
 
-  fun computeModuleList(m2Repo: Path): ModuleList {
+  fun computeModuleList(m2Repo: Path, skipGenerationOfPluginTargets: Boolean): ModuleList {
     val community = ArrayList<ModuleDescriptor>()
     val ultimate = ArrayList<ModuleDescriptor>()
     val skippedModules = ArrayList<ModuleDescriptor>()
@@ -393,8 +441,14 @@ internal class BazelBuildFileGenerator(
     ultimate.sortBy { it.module.name }
     skippedModules.sortBy { it.module.name }
 
-    val result = ModuleList(community = community, ultimate = ultimate, skipped = skippedModules)
-    for (module in (community + ultimate)) {
+    val allModules = community + ultimate
+    val result = ModuleList(
+      community = community,
+      ultimate = ultimate,
+      skipped = skippedModules,
+      moduleToPluginXmlContentData = if (!skipGenerationOfPluginTargets) computePluginXmlContentData(allModules) else emptyMap(),
+    )
+    for (module in allModules) {
       val hasSources = module.sources.isNotEmpty()
       result.deps.put(module, generateDeps(m2Repo = m2Repo, module = module, hasSources = hasSources, isTest = false, context = this))
 
@@ -405,9 +459,21 @@ internal class BazelBuildFileGenerator(
     return result
   }
 
+  private fun computePluginXmlContentData(modules: List<ModuleDescriptor>): Map<ModuleDescriptor, PluginXmlContentData> {
+    val result = IdentityHashMap<ModuleDescriptor, PluginXmlContentData>()
+    for (module in modules) {
+      val pluginXmlContentData = module.resources.firstNotNullOfOrNull { descriptor -> parsePluginXmlContent(descriptor) }
+      if (pluginXmlContentData != null) {
+        result[module] = pluginXmlContentData
+      }
+    }
+    return result
+  }
+
   data class ModuleGenerationResult(
     val moduleBuildFiles: Map<Path, BazelFileUpdater>,
     val moduleTargets: List<ModuleTargets>,
+    val generatedBuildFileDirs: Set<Path>,
   )
 
   private fun validateCustomModules(list: ModuleList) {
@@ -419,41 +485,55 @@ internal class BazelBuildFileGenerator(
     }
   }
 
-  fun generateModuleTargets(list: ModuleList, isCommunity: Boolean): List<ModuleTargets> {
+  fun generateModuleTargets(list: ModuleList, manuallyWrittenAttributes: ManuallyWrittenAttributes, isCommunity: Boolean): List<ModuleTargets> {
     validateCustomModules(list)
 
     val targetsPerModule = mutableListOf<ModuleTargets>()
     for (module in (if (isCommunity) list.community else list.ultimate)) {
       if (generated.putIfAbsent(module, true) == null) {
         val buildTargetsBazel = BuildFile()
-        targetsPerModule.add(buildTargetsBazel.generateBuildTargets(module, list))
+        targetsPerModule.add(buildTargetsBazel.generateBuildTargets(module, list, manuallyWrittenAttributes))
       }
     }
     return targetsPerModule
   }
 
-  fun generateModuleBuildFiles(list: ModuleList, isCommunity: Boolean): ModuleGenerationResult {
+  fun generateModuleBuildFiles(
+    list: ModuleList,
+    bazelFilesLoader: BazelFilesLoader,
+    manuallyWrittenAttributes: ManuallyWrittenAttributes,
+    isCommunity: Boolean,
+  ): ModuleGenerationResult {
     validateCustomModules(list)
     val targetsPerModule = mutableListOf<ModuleTargets>()
     val fileToUpdater = LinkedHashMap<Path, BazelFileUpdater>()
     // bazel build file -> (bzlFile (for import) -> already imported symbols)
     val existingLoads = mutableMapOf<Path, MutableMap<String, MutableSet<String>>>()
+
+    fun getOrCreateFileUpdater(module: ModuleDescriptor): BazelFileUpdater {
+      val fileUpdater = fileToUpdater.computeIfAbsent(module.bazelBuildFileDir) {
+        val fileUpdater = BazelFileUpdater(module.bazelBuildFile, bazelFilesLoader.getBuildFileContent(module.bazelBuildFile))
+        fileUpdater.removeSections("build")
+        fileUpdater.removeSections("iml ")
+        fileUpdater.removeSections("test")
+        fileUpdater.removeSections("maven libs of ")
+        
+        fileUpdater
+      }
+      return fileUpdater
+    }
+
     for (module in (if (isCommunity) list.community else list.ultimate)) {
       if (generated.putIfAbsent(module, true) == null) {
-        val fileUpdater = fileToUpdater.computeIfAbsent(module.bazelBuildFileDir) {
-          val fileUpdater = BazelFileUpdater(module.bazelBuildFileDir.resolve("BUILD.bazel"))
-          fileUpdater.removeSections("build")
-          fileUpdater.removeSections("iml ")
-          fileUpdater.removeSections("test")
-          fileUpdater.removeSections("maven libs of ")
-          fileUpdater
-        }
-
+        val fileUpdater = getOrCreateFileUpdater(module)
         val buildTargetsBazel = BuildFile()
-        val moduleBuildTargets = buildTargetsBazel.generateBuildTargets(module, list)
+        val moduleBuildTargets = buildTargetsBazel.generateBuildTargets(module, list, manuallyWrittenAttributes)
+        val buildSectionName = "build ${module.module.name}"
+        val buildSectionSkipped = fileUpdater.isSectionSkipped(buildSectionName)
 
         val imlTargetsBazel = BuildFile()
         imlTargetsBazel.exportFile(module.imlFile.relativeTo(module.bazelBuildFileDir).invariantSeparatorsPathString)
+        exportDescriptorFiles(module = module, buildFile = imlTargetsBazel, alreadyExported = fileUpdater.handWrittenExportedFiles())
 
         val testTargetsBazel = BuildFile()
         testTargetsBazel.generateTestTargets(module, list)
@@ -469,24 +549,45 @@ internal class BazelBuildFileGenerator(
           }
         }
 
-        val buildSectionName = "build ${module.module.name}"
-        if (!fileUpdater.isSectionSkipped(buildSectionName)) {
-          fileUpdater.insertAutoGeneratedSection(sectionName = buildSectionName, autoGeneratedContent = buildTargetsBazel.render(existingLoadSymbols))
+        if (!buildSectionSkipped) {
           collectLoadStatements(buildTargetsBazel.loadStatements)
+          fileUpdater.insertAutoGeneratedSection(
+            sectionName = buildSectionName,
+            autoGeneratedContent = buildTargetsBazel.render(existingLoads = existingLoadSymbols),
+          )
         }
 
         fileUpdater.insertAutoGeneratedSection(sectionName = "iml ${module.module.name}", autoGeneratedContent = imlTargetsBazel.render())
 
+        // `plugin-model-tool` writes the `dev ${module.module.name}` section, and this run never touches it.
+
         val testSectionName = "test ${module.module.name}"
         if (!fileUpdater.isSectionSkipped(testSectionName)) {
-          fileUpdater.insertAutoGeneratedSection(sectionName = testSectionName, autoGeneratedContent = testTargetsBazel.render(existingLoadSymbols))
-          collectLoadStatements(buildTargetsBazel.loadStatements)
+          collectLoadStatements(testTargetsBazel.loadStatements)
+          fileUpdater.insertAutoGeneratedSection(
+            sectionName = testSectionName,
+            autoGeneratedContent = testTargetsBazel.render(existingLoads = existingLoadSymbols),
+          )
         }
+        fileUpdater.appendLoadSymbols(existingLoadSymbols)
       }
     }
+
+    val generatedBuildFileDirs = fileToUpdater.keys.toSet()
+    for (module in list.skipped.filter { it.isCommunity == isCommunity }) {
+      fileToUpdater.computeIfAbsent(module.bazelBuildFileDir) {
+        val buildFile = it.resolve("BUILD.bazel")
+        check(buildFile.isRegularFile()) {
+          "Missing original BUILD.bazel owner for skipped module ${module.module.name}: $buildFile"
+        }
+        BazelFileUpdater(buildFile)
+      }
+    }
+
     return ModuleGenerationResult(
       moduleBuildFiles = fileToUpdater.mapValues { it.value },
       moduleTargets = targetsPerModule,
+      generatedBuildFileDirs = generatedBuildFileDirs,
     )
   }
 
@@ -496,22 +597,23 @@ internal class BazelBuildFileGenerator(
     }
   }
 
-  fun getBazelDependencyLabel(module: ModuleDescriptor, dependent: ModuleDescriptor): String {
+  fun getBazelDependencyLabel(module: ModuleDescriptor, dependent: ModuleDescriptor, targetNameSuffix: String = ""): String {
     val customModule = customModules[module.module.name]
-    if (customModule != null) {
+    if (customModule != null && targetNameSuffix.isEmpty()) {
       return customModule.dependencyLabel
     }
 
     val dependentIsCommunity = dependent.isCommunity
+    val targetName = module.targetName + targetNameSuffix
     if (!dependentIsCommunity && module.isCommunity) {
       require(module.isCommunity)
 
       val path = checkAndGetRelativePath(communityRoot, module.bazelBuildFileDir).invariantSeparatorsPathString
-      return if (path.substringAfterLast('/') == module.targetName) {
+      return if (path.substringAfterLast('/') == targetName) {
         "@community//$path"
       }
       else {
-        "@community//$path:${module.targetName}"
+        "@community//$path:$targetName"
       }
     }
 
@@ -550,8 +652,7 @@ internal class BazelBuildFileGenerator(
       else -> "@community//$relativeToCommunityPath"
     }
 
-    val bazelName = module.targetName
-    val result = path + (if (module.bazelBuildFileDir.fileName.toString() == bazelName) "" else ":${bazelName}")
+    val result = path + (if (module.bazelBuildFileDir.fileName.toString() == targetName) "" else ":$targetName")
     return result
   }
 
@@ -561,6 +662,12 @@ internal class BazelBuildFileGenerator(
     val productionJars: List<String>,
     val testTargets: List<String>,
     val testJars: List<String>,
+    val pluginDistributionTarget: PluginDistributionTarget?,
+  )
+
+  internal data class PluginDistributionTarget(
+    @JvmField val target: String,
+    @JvmField val distributionDirectory: String,
   )
 
   private fun BuildFile.generateTestTargets(moduleDescriptor: ModuleDescriptor, moduleList: ModuleList) {
@@ -583,16 +690,18 @@ internal class BazelBuildFileGenerator(
     }
   }
 
-  private fun BuildFile.generateBuildTargets(moduleDescriptor: ModuleDescriptor, moduleList: ModuleList): ModuleTargets {
+  private fun BuildFile.generateBuildTargets(moduleDescriptor: ModuleDescriptor, moduleList: ModuleList, manuallyWrittenAttributes: ManuallyWrittenAttributes): ModuleTargets {
     val module = moduleDescriptor.module
     val customModule = customModules[moduleDescriptor.module.name]
     val jvmTarget = getLanguageLevel(module)
-    val kotlincOptionsLabel = computeKotlincOptions(buildFile = this, module = moduleDescriptor, jvmTarget = jvmTarget)
-                              ?: (if (jvmTarget == "21") null else "@community//:k$jvmTarget")
+    val kotlincOptionsLabel = computeKotlincOptions(buildFile = this, module = moduleDescriptor, jvmTarget = jvmTarget, kotlincDefaults = kotlincDefaults)
+                              ?: (if (jvmTarget == kotlincDefaults.jvmTarget) null else "@community//:k$jvmTarget")
     val javacOptionsLabel = computeJavacOptions(moduleDescriptor, jvmTarget)
 
-    val resourceTargets = mutableListOf<BazelLabel>()
-    val testResourceTargets = mutableListOf<BazelLabel>()
+    var directResources: ResourcesInfo? = null
+    var directTestResources: ResourcesInfo? = null
+    val resourceJarTargets = mutableListOf<BazelLabel>()
+    val testResourceJarTargets = mutableListOf<BazelLabel>()
     val productionCompileTargets = mutableListOf<BazelLabel>()
     val productionCompileJars = mutableListOf<BazelLabel>()
     val testCompileTargets = mutableListOf<BazelLabel>()
@@ -601,11 +710,13 @@ internal class BazelBuildFileGenerator(
     if (customModule == null) {
       if (moduleDescriptor.resources.isNotEmpty()) {
         val result = generateResources(module = moduleDescriptor, forTests = false)
-        resourceTargets.addAll(result.resourceTargets)
+        directResources = result.resources
+        resourceJarTargets.addAll(result.resourceJarsTargets)
       }
       if (moduleDescriptor.testResources.isNotEmpty()) {
         val result = generateResources(module = moduleDescriptor, forTests = true)
-        testResourceTargets.addAll(result.resourceTargets)
+        directTestResources = result.resources
+        testResourceJarTargets.addAll(result.resourceJarsTargets)
       }
     }
 
@@ -614,56 +725,119 @@ internal class BazelBuildFileGenerator(
 
     load("@rules_jvm//:jvm.bzl", "jvm_library")
 
-    target("jvm_library") {
+    var deps = moduleList.deps.get(moduleDescriptor)
+    if (deps != null && deps.provided.isNotEmpty()) {
+      val extraDeps = generateProvidedLibs(deps.provided)
+      deps = deps.copy(deps = deps.deps + extraDeps)
+      generatedProvidedLibs = extraDeps
+    }
+
+    val mustGenerateFleetPluginServicesResources = moduleDescriptor.isFleetModule() && hasRhizomeDbOrPluginDependency(moduleList, moduleDescriptor)
+    if (mustGenerateFleetPluginServicesResources) {
+      val codegenTargetName = "${moduleDescriptor.targetName}_fleet_plugin_services_resources"
+      val ruleName = "fleet_plugin_services_resources"
+      load("@community//fleet/build:fleet.bzl", ruleName)
+      target(ruleName) {
+        option("name", codegenTargetName)
+        option("srcs", sourcesToGlob(sources, moduleDescriptor))
+        if (deps?.deps?.isNotEmpty() == true) {
+          option("deps", deps.deps.sorted())
+        }
+      }
+      resourceJarTargets.add(BazelLabel(label = codegenTargetName, module = null))
+    }
+
+    if (module.name in GZIP_RESOURCE_MODULES) {
+      val provided = deps?.providedModuleLibraries.orEmpty()
+      require(provided.isNotEmpty()) { "Module ${module.name} gzips its provided module libraries, but it has none" }
+      val gzipTargetName = "${moduleDescriptor.targetName}_gzip_resources"
+      load("@community//platform/build-scripts/bazel-rules:gzip_resources.bzl", "gzip_resources")
+      target("gzip_resources") {
+        option("name", gzipTargetName)
+        option("srcs", provided.unsorted())
+      }
+      resourceJarTargets.add(BazelLabel(label = gzipTargetName, module = null))
+    }
+
+    val useIjPluginModule = shouldUseIjPluginModuleFunction(moduleDescriptor, moduleList, manuallyWrittenAttributes)
+    val moduleTargetType: String
+    if (useIjPluginModule) {
+      load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+      moduleTargetType = "ij_plugin_module"
+    }
+    else {
+      moduleTargetType = "jvm_library"
+    }
+    target(moduleTargetType) {
       option("name", moduleDescriptor.targetName)
       productionCompileTargets.add(moduleDescriptor.targetAsLabel)
       productionCompileJars.add(moduleDescriptor.targetAsLabel)
 
-      option("module_name", module.name)
-
-      visibility(arrayOf("//visibility:public"))
       if (customModule == null) {
         option("srcs", sourcesToGlob(sources, moduleDescriptor))
       }
       else if (customModule.sources.isNotEmpty()) {
         option("srcs", customModule.sources)
       }
-      if (customModule == null) {
-        if (resourceTargets.isNotEmpty()) {
-          option("resources", resourceTargets.map { ":${it.label}" })
-        }
-      }
-      else if (customModule.resources.isNotEmpty()) {
-        option("resources", customModule.resources)
-      }
-      if (javacOptionsLabel != null && sources.isNotEmpty()) {
-        option("javac_opts", javacOptionsLabel)
-      }
-      if (kotlincOptionsLabel != null && sources.isNotEmpty()) {
-        option("kotlinc_opts", kotlincOptionsLabel)
-      }
 
       @Suppress("CascadeIf")
       if (module.name == "fleet.util.multiplatform" || module.name == "intellij.platform.multiplatformSupport") {
         option("exported_compiler_plugins", listOf("@community//fleet/compiler-plugins/expects:expects-plugin"))
       }
-      //else if (module.name == "fleet.rhizomedb") {
-        // https://youtrack.jetbrains.com/issue/IJI-2662/RhizomedbCommandLineProcessor-requires-output-dir-but-we-dont-have-it-for-Bazel-compilation
-        //option("exported_compiler_plugins", arrayOf("@lib//:rhizomedb-plugin"))
-      //}
       else if (module.name == "fleet.rpc") {
         option("exported_compiler_plugins", listOf("@community//fleet/compiler-plugins/rpc:rpc-plugin"))
       }
       else if (module.name == "fleet.noria.cells") {
         option("exported_compiler_plugins", listOf("@community//fleet/compiler-plugins/noria:noria-plugin"))
       }
-
-      var deps = moduleList.deps.get(moduleDescriptor)
-      if (deps != null && deps.provided.isNotEmpty()) {
-        val extraDeps = generateProvidedLibs(deps.provided)
-        deps = deps.copy(deps = deps.deps + extraDeps)
-        generatedProvidedLibs = extraDeps
+      else if (module.name == "intellij.libraries.compose.runtime.desktop") {
+        option("exported_compiler_plugins", listOf("@lib//:compose-plugin"))
       }
+      else if (module.name == "fleet.compose.dependencies") {
+        option("exported_compiler_plugins", listOf("@lib//:compose-plugin"))
+      }
+
+      if (deps != null) {
+        if (deps.associates.isNotEmpty()) {
+          option("associates", deps.associates.sorted())
+        }
+      }
+
+      if (javacOptionsLabel != null && sources.isNotEmpty()) {
+        option("javac_opts", javacOptionsLabel)
+      }
+
+      if (kotlincOptionsLabel != null && sources.isNotEmpty()) {
+        option("kotlinc_opts", kotlincOptionsLabel)
+      }
+
+      option("module_name", module.name)
+
+      insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, NON_CLASSPATH_DATA_ATTRIBUTE))
+
+      if (useIjPluginModule && deps != null && deps.packedDeps.isNotEmpty()) {
+        option("packed_deps", deps.packedDeps.unsorted())
+      }
+
+      if (deps != null && deps.plugins.isNotEmpty()) {
+        option("plugins", deps.plugins.sorted())
+      }
+
+      if (customModule == null) {
+        val resourceJars = resourceJarTargets.map { ":${it.label}" } + EXTERNAL_RESOURCE_JARS.get(module.name).orEmpty()
+        if (resourceJars.isNotEmpty()) {
+          option("resource_jars", resourceJars)
+        }
+        if (directResources != null) {
+          option("resource_strip_prefix", directResources.stripPrefix)
+          option("resources", glob(directResources.fileGlobs, exclude = directResources.excludes, allowEmpty = directResources.allowEmpty))
+        }
+      }
+      else if (customModule.resources.isNotEmpty()) {
+        option("resource_jars", customModule.resources)
+      }
+
+      visibility(arrayOf("//visibility:public"))
 
       renderDeps(deps = deps, target = this, resourceDependencies = emptyList(), forTests = false)
     }
@@ -672,26 +846,45 @@ internal class BazelBuildFileGenerator(
       val testLibTargetName = "${moduleDescriptor.targetName}$TEST_LIB_NAME_SUFFIX"
       testCompileTargets.add(BazelLabel(testLibTargetName, moduleDescriptor))
       option("name", testLibTargetName)
-
-      var testDeps = moduleList.testDeps.get(moduleDescriptor)
-      if (testDeps == null || testDeps.associates.isEmpty()) { // => in this case no 'associates' attribute will be generated
-        option("module_name", module.name)
-      }
-
-      visibility(arrayOf("//visibility:public"))
+      option("testonly", true)
 
       option("srcs", sourcesToGlob(moduleDescriptor.testSources, moduleDescriptor))
-      if (testResourceTargets.isNotEmpty()) {
-        option("resources", testResourceTargets.map { ":${it.label}" })
+
+      var testDeps = moduleList.testDeps.get(moduleDescriptor)
+
+      if (testDeps != null) {
+        if (testDeps.associates.isNotEmpty()) {
+          option("associates", testDeps.associates.sorted())
+        }
       }
 
       javacOptionsLabel?.let { option("javac_opts", it) }
+
       kotlincOptionsLabel?.let { option("kotlinc_opts", it) }
+
+      if (testDeps == null || testDeps.associates.isEmpty()) { // => in this case no 'associates' attribute will be generated
+        option("module_name", module.name)
+      }
 
       if (testDeps != null && testDeps.provided.isNotEmpty()) {
         val extraDeps = generateProvidedLibs(testDeps.provided - moduleList.deps.get(moduleDescriptor)?.provided.orEmpty().toSet())
         testDeps = testDeps.copy(deps = testDeps.deps + generatedProvidedLibs + extraDeps)
       }
+
+      if (testDeps != null && testDeps.plugins.isNotEmpty()) {
+        option("plugins", testDeps.plugins.sorted())
+      }
+
+      if (testResourceJarTargets.isNotEmpty()) {
+        option("resource_jars", testResourceJarTargets.map { ":${it.label}" })
+      }
+
+      if (directTestResources != null) {
+        option("resource_strip_prefix", directTestResources.stripPrefix)
+        option("resources", glob(directTestResources.fileGlobs, exclude = directTestResources.excludes, allowEmpty = directTestResources.allowEmpty))
+      }
+
+      visibility(arrayOf("//visibility:public"))
 
       renderDeps(deps = testDeps, target = this, resourceDependencies = emptyList(), forTests = true)
     }
@@ -715,7 +908,7 @@ internal class BazelBuildFileGenerator(
       else -> "//${bazelModuleRelativePath}"
     }
 
-    val jarOutputDirectory = when {
+    val outputDirectory = when {
       customModule != null -> customModule.outputDirectory
       moduleDescriptor.isCommunity -> "out/bazel-out/jvm-fastbuild/bin/external/community+/$bazelModuleRelativePath"
       else -> "out/bazel-out/jvm-fastbuild/bin/$bazelModuleRelativePath"
@@ -729,7 +922,32 @@ internal class BazelBuildFileGenerator(
       // like @community//plugins/env-files-support:dotenv-go_resources
       jarName.label.startsWith("@community//") ->
         "out/bazel-out/jvm-fastbuild/bin/external/community+/${jarName.label.substringAfter("@community//").replace(':', '/')}.jar"
-      else -> "$jarOutputDirectory/${jarName.label}.jar"
+      else -> "$outputDirectory/${jarName.label}.jar"
+    }
+
+    val pluginDescriptorContentData = moduleList.moduleToPluginXmlContentData[moduleDescriptor]
+    val pluginDistributionTarget = pluginDescriptorContentData?.let {
+      load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+      target("ij_plugin") {
+        option("name", moduleDescriptor.targetName + "_plugin")
+        option("descriptor_module", ":${moduleDescriptor.targetName}${getPluginModuleTargetNameSuffix(moduleDescriptor, moduleList, manuallyWrittenAttributes)}")
+        if (pluginDescriptorContentData.contentModuleNames.isNotEmpty()) {
+          val contentModuleLabels = pluginDescriptorContentData.contentModuleNames.map {
+            val contentModuleDescriptor = moduleList.getModuleDescriptor(it)
+            val contentModuleTargetNameSuffix = getPluginModuleTargetNameSuffix(contentModuleDescriptor, moduleList, manuallyWrittenAttributes)
+            getBazelDependencyLabel(contentModuleDescriptor, moduleDescriptor, targetNameSuffix = contentModuleTargetNameSuffix)
+          }
+          option("content_modules", contentModuleLabels.unsorted())
+        }
+        // the distribution is consumed from other packages: by the build scripts building this plugin by Bazel,
+        // and by the test comparing the result with the build scripts' own output
+        visibility(arrayOf("//visibility:public"))
+      }
+      val label = BazelLabel(moduleDescriptor.targetName + "_plugin", moduleDescriptor)
+      PluginDistributionTarget(
+        target = addPackagePrefix(label),
+        distributionDirectory = "$outputDirectory/${generateNameForPluginDirectory(moduleDescriptor.module.name)}",
+      )
     }
 
     return ModuleTargets(
@@ -738,7 +956,37 @@ internal class BazelBuildFileGenerator(
       productionJars = productionCompileJars.map { getJarLocation(it) } + customModule?.additionalProductionJars.orEmpty(),
       testTargets = testCompileTargets.map { addPackagePrefix(it) },
       testJars = testCompileTargets.map { getJarLocation(it) },
+      pluginDistributionTarget = pluginDistributionTarget,
     )
+  }
+
+  /**
+   * Determines whether `ij_plugin_module` rule should be used for the given module or the default `jvm_library` rule is enough.
+   * Currently, `ij_plugin_module` is used if and only if `packed_deps` attribute (that is generated automatically) or `non_classpath_data` (that is written manually) is present.
+   */
+  private fun shouldUseIjPluginModuleFunction(
+    moduleDescriptor: ModuleDescriptor,
+    moduleList: ModuleList,
+    manuallyWrittenAttributes: ManuallyWrittenAttributes,
+  ): Boolean {
+    if (manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, NON_CLASSPATH_DATA_ATTRIBUTE).isNotEmpty()) {
+      return true
+    }
+    val deps = moduleList.deps[moduleDescriptor]
+    return moduleDescriptor.module.name in moduleList.modulesIncludedInIjPluginRule && deps != null && deps.packedDeps.isNotEmpty()
+  }
+
+  private fun ModuleDescriptor.isFleetModule(): Boolean {
+    return module.name.startsWith("fleet.")
+  }
+
+  private fun hasRhizomeDbOrPluginDependency(
+    moduleList: ModuleList,
+    moduleDescriptor: ModuleDescriptor,
+  ): Boolean {
+    val moduleDeps = moduleList.deps.get(moduleDescriptor) ?: return false
+    val allDependencies = moduleDeps.deps + moduleDeps.provided
+    return allDependencies.any { it.module?.module?.name in setOf("fleet.rhizomedb", "fleet.kernel.plugins") }
   }
 
   private fun Target.sourcesToGlob(sources: List<SourceDirDescriptor>, module: ModuleDescriptor): Renderable {
@@ -761,8 +1009,16 @@ internal class BazelBuildFileGenerator(
     return extraDeps
   }
 
+  private data class ResourcesInfo(
+    val fileGlobs: List<String>,
+    val stripPrefix: String,
+    val excludes: List<String>,
+    val allowEmpty: Boolean,
+  )
+
   private data class GenerateResourcesResult(
-    val resourceTargets: List<BazelLabel>,
+    val resources: ResourcesInfo?,
+    val resourceJarsTargets: List<BazelLabel>,
   )
 
   private fun BuildFile.generateResources(
@@ -794,32 +1050,47 @@ internal class BazelBuildFileGenerator(
       else {
         listOf(BazelLabel("$productionLabel$PRODUCTION_RESOURCES_TARGET_SUFFIX", module))
       }
-      return GenerateResourcesResult(resourceTargets = fixedTargetsList)
+      return GenerateResourcesResult(resources = null, resourceJarsTargets = fixedTargetsList)
     }
-
-    load("@rules_jvm//:jvm.bzl", "resourcegroup")
 
     val targetNameSuffix = if (forTests) TEST_RESOURCES_TARGET_SUFFIX else PRODUCTION_RESOURCES_TARGET_SUFFIX
-
-    val resourceTargets = resources.withIndex().map { (i, resource) ->
-      val name = "${module.targetName}$targetNameSuffix" + (if (i == 0) "" else "_$i")
-
-      target("resourcegroup") {
-        option("name", name)
-        option("srcs", glob(resource.files, allowEmpty = false))
-        if (resource.baseDirectory.isNotEmpty()) {
-          option("strip_prefix", resource.baseDirectory)
+    if (resources.isEmpty()) return GenerateResourcesResult(null, emptyList())
+    val directResources = resources
+      .singleOrNull()
+      ?: resources.find { it.root.containsXmlDescriptors() }
+      ?: resources.first()
+    val resourceJarsTargets = resources
+      .minus(directResources)
+      .withIndex()
+      .map { (i, resource) ->
+        val name = "${module.targetName}$targetNameSuffix" + (if (i == 0) "" else "_$i")
+        target("resourcegroup") {
+          option("name", name)
+          option("srcs", glob(resource.files, exclude = resource.excludes, allowEmpty = resource.allowEmpty))
+          if (resource.baseDirectory.isNotEmpty()) {
+            option("strip_prefix", resource.baseDirectory)
+          }
+          if (resource.relativeOutputPath.isNotEmpty()) {
+            option("add_prefix", resource.relativeOutputPath)
+          }
         }
-        if (resource.relativeOutputPath.isNotEmpty()) {
-          option("add_prefix", resource.relativeOutputPath)
-        }
+
+        BazelLabel(name, module)
       }
 
-      BazelLabel(name, module)
-    }
-
-    return GenerateResourcesResult(resourceTargets = resourceTargets)
+    if (resourceJarsTargets.isNotEmpty()) load("@rules_jvm//:jvm.bzl", "resourcegroup")
+    return GenerateResourcesResult(
+      resources = ResourcesInfo(
+        fileGlobs = directResources.files,
+        stripPrefix = directResources.baseDirectory,
+        excludes = directResources.excludes,
+        allowEmpty = directResources.allowEmpty,
+      ),
+      resourceJarsTargets = resourceJarsTargets
+    )
   }
+
+  private fun Path.containsXmlDescriptors(): Boolean = exists() && walk().any { it.extension == "xml" && it.readText().contains("<idea-plugin") }
 
   private fun BuildFile.computeJavacOptions(module: ModuleDescriptor, jvmTarget: String): String? {
     val extraJavacOptions = projectJavacSettings.currentCompilerOptions.ADDITIONAL_OPTIONS_OVERRIDE.get(module.module.name) ?: ""
@@ -834,25 +1105,36 @@ internal class BazelBuildFileGenerator(
     target("kt_javac_options") {
       option("name", customJavacOptionsName)
       // release is not compatible with --add-exports (*** java)
-      require(jvmTarget == "21")
-      option("x_ep_disable_all_checks", true)
-      option("warn", "off")
+      require(jvmTarget == "25") {
+        "failed requirement: jvmTarget == \"25\" for module ${module.module.name}"
+      }
       option("add_exports", exports)
       option("no_proc", noProc)
+      option("warn", "off")
+      option("x_ep_disable_all_checks", true)
     }
     return ":$customJavacOptionsName"
   }
 
   private fun getLanguageLevel(module: JpsModule): String {
-    val languageLevel = javaExtensionService.getLanguageLevel(module)
-    return when {
-      languageLevel == LanguageLevel.JDK_1_8 -> "8"
-      languageLevel == LanguageLevel.JDK_11 -> "11"
-      languageLevel == LanguageLevel.JDK_17 -> "17"
-      languageLevel == LanguageLevel.JDK_21 -> "21"
-      languageLevel != null -> error("Unsupported language level: $languageLevel")
-      else -> "21"
+    val languageLevel = javaExtensionService.getLanguageLevel(module) ?: projectLanguageLevel
+    return when (languageLevel) {
+      LanguageLevel.JDK_1_8 -> "8"
+      LanguageLevel.JDK_11 -> "11"
+      LanguageLevel.JDK_17 -> "17"
+      LanguageLevel.JDK_21 -> "21"
+      LanguageLevel.JDK_25 -> "25"
+      else -> error("Unsupported language level: $languageLevel for module ${module.name}")
     }
+  }
+
+  private fun getPluginModuleTargetNameSuffix(
+    module: ModuleDescriptor,
+    moduleList: ModuleList,
+    manuallyWrittenAttributes: ManuallyWrittenAttributes
+  ): String {
+    //follows the logic in `ij_plugin_module` function in ij_plugin_module.bzl
+    return if (shouldUseIjPluginModuleFunction(module, moduleList, manuallyWrittenAttributes)) "_plugin_module" else ""
   }
 
   private fun jpsModuleNameToBazelBuildName(module: JpsModule, baseBuildDir: Path, communityRoot: Path, ultimateRoot: Path?): @NlsSafe String {
@@ -885,86 +1167,6 @@ internal class BazelBuildFileGenerator(
       .let { if (parentDirDirName != null) it.removePrefix("$parentDirDirName.") else it }
       .replace('.', '-')
   }
-
-  private data class ToolboxDep(val name: String, val os: String, val arch: String, val url: String, val legacyPath: String, val sha256: String)
-
-  private class TripleQuotedArg(private val value: String) : Renderable {
-    override fun render(): String = "\"\"\"\n${value}\n\"\"\""
-  }
-
-  fun generateToolboxDeps() {
-    if (ultimateRoot == null) {
-      error("Cannot generate toolbox deps without ultimate root")
-    }
-    val sectionName = "toolbox deps"
-    val dependenciesTxtPath = ultimateRoot / "toolbox" / "dependencies.txt"
-    val targetPath = ultimateRoot / "toolbox" / "deps_bazel" / "MODULE.bazel"
-    val dependenciesTxtContent = Files.readString(dependenciesTxtPath)
-    val lines = dependenciesTxtContent.lines()
-      .map { it.trimStart() }
-      .filterNot { it.startsWith("#") || it.isBlank() }
-    val buildFilesDir = ultimateRoot / "toolbox" / "deps_bazel" / "buildfiles"
-    val buildFiles = if (Files.exists(buildFilesDir) && Files.isDirectory(buildFilesDir)) {
-      Files.list(buildFilesDir).map { buildFilePath ->
-        buildFilePath.fileName.toString().removeSuffix(".BUILD.bazel") to Files.readString(buildFilePath)
-      }.toList()
-    } else {
-      emptyList()
-    }
-
-    val deps = lines.mapNotNull { line ->
-      val fields = line.split("\\s+".toRegex())
-      if (fields.size != 6) {
-        println("WARN: Skipping line '$line'")
-        return@mapNotNull null
-      }
-      ToolboxDep(fields[0], fields[1], fields[2], fields[3], fields[4], fields[5])
-    }
-    val bazelFileUpdater = BazelFileUpdater(targetPath).also {
-      it.removeSections(sectionName)
-    }
-
-    fun mapOs(os: String) = when (os) {
-      "Linux" -> "linux"
-      "Darwin" -> "macos"
-      "Windows" -> "win32"
-      else -> ""
-    }
-    buildFile(bazelFileUpdater, sectionName) {
-      deps.forEach { dep ->
-        val isArchive = dep.url.endsWith(".tar.gz") || dep.url.endsWith(".zip") || dep.url.endsWith(".nupkg") || dep.url.endsWith(".tar.zst")
-        target(if (isArchive) "http_archive" else "http_file") {
-          val osComponent = dep.os.takeIf { it != "*" }?.let { "-${mapOs(it)}" }.orEmpty()
-          val archComponent = dep.arch.takeIf { it != "*" }?.let { "-$it" }.orEmpty()
-          val fullName = "${dep.name}$osComponent$archComponent"
-          option("name", fullName)
-          option("url", dep.url)
-          option("sha256", dep.sha256)
-          // TODO: shouldn't be part of dependencies.txt ?
-          if (dep.name == "jbrsdk") {
-            val filename = dep.url.substringAfterLast("/")
-            val filenameWithoutExtension = filename.removeSuffix(".tar.gz")
-            option("strip_prefix", filenameWithoutExtension)
-          }
-          val buildFileContentFromFile = (
-            buildFiles.find { it.first == fullName } ?:
-            buildFiles.find { it.first == "${dep.name}$osComponent" } ?:
-            buildFiles.find { it.first == dep.name })?.second
-          val globStr = """glob(["**"])"""
-          val defaultBuildFileContent = """filegroup(name="all", srcs = $globStr, visibility = ["//visibility:public"])"""
-          if (isArchive) {
-            option(
-              "build_file_content",
-              TripleQuotedArg(buildFileContentFromFile ?: defaultBuildFileContent)
-            )
-          }
-        }
-      }
-    }
-
-    bazelFileUpdater.save()
-  }
-
 }
 
 // This is a usual convention in the intellij repository for storing classpath for running tests
@@ -985,12 +1187,19 @@ private fun getTestClasspathModule(module: ModuleDescriptor, moduleList: ModuleL
   return mainModuleName?.let { moduleList.getModuleDescriptor(it) }
 }
 
-private fun computeSources(module: JpsModule, contentRoots: List<Path>, bazelBuildDir: Path, type: JpsModuleSourceRootType<*>): List<SourceDirDescriptor> {
+private fun computeSources(
+  module: JpsModule,
+  contentRoots: List<Path>,
+  bazelBuildDir: Path,
+  type: JpsModuleSourceRootType<*>,
+  packageExcludes: List<String>,
+): List<SourceDirDescriptor> {
   return module.sourceRoots.asSequence()
     .filter { it.rootType == type }
     .flatMap { root ->
       val rootDir = root.path
       var prefix = resolveRelativeToBazelBuildFileDirectory(childDir = rootDir, contentRoots = contentRoots, bazelBuildDir = bazelBuildDir, module = module).invariantSeparatorsPathString
+      val rootPrefix = prefix
       if (prefix.isNotEmpty()) {
         prefix += "/"
       }
@@ -1006,32 +1215,93 @@ private fun computeSources(module: JpsModule, contentRoots: List<Path>, bazelBui
           excludes.add("$relativeExcludedPath/**/*")
         }
       }
+      excludes.addAll(compileExcludesForRoot(packageExcludes = packageExcludes, rootPrefix = rootPrefix))
+      val sourceExcludes = excludes.distinct()
 
       if (type == JavaSourceRootType.SOURCE || type == JavaSourceRootType.TEST_SOURCE) {
         if (!(root.properties as JavaSourceRootProperties).isForGeneratedSources) {
-          sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*.kt", "$prefix**/*.java", "$prefix**/*.form"), excludes = excludes))
+          sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*.kt", "$prefix**/*.java", "$prefix**/*.form"), excludes = sourceExcludes))
         }
         else {
-          sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*.kt", "$prefix**/*.java"), excludes = excludes))
+          sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*.kt", "$prefix**/*.java"), excludes = sourceExcludes))
         }
       }
       else {
-        sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*"), excludes = excludes))
+        sequenceOf(SourceDirDescriptor(glob = listOf("$prefix**/*"), excludes = sourceExcludes))
       }
     }
     .toList()
 }
 
-private fun computeResources(module: JpsModule, contentRoots: List<Path>, bazelBuildDir: Path, type: JavaResourceRootType): List<ResourceDescriptor> {
+private fun computeResources(
+  module: JpsModule,
+  contentRoots: List<Path>,
+  bazelBuildDir: Path,
+  type: JavaResourceRootType,
+  packageExcludes: List<String>,
+): List<ResourceDescriptor> {
   return module.sourceRoots
     .asSequence()
     .filter { it.rootType == type }
-    .map {
-      val prefix = resolveRelativeToBazelBuildFileDirectory(it.path, contentRoots, bazelBuildDir, module = module).invariantSeparatorsPathString
-      val relativeOutputPath = (it.properties as JavaResourceRootProperties).relativeOutputPath
-      ResourceDescriptor(baseDirectory = prefix, files = listOf("${if (prefix.isEmpty()) "" else "$prefix/"}**/*"), relativeOutputPath = relativeOutputPath)
+    .map { root ->
+      val prefix = resolveRelativeToBazelBuildFileDirectory(root.path, contentRoots, bazelBuildDir, module = module).invariantSeparatorsPathString
+      val globPrefix = if (prefix.isEmpty()) "" else "$prefix/"
+      val excludes = compileExcludesForRoot(packageExcludes = packageExcludes, rootPrefix = prefix)
+      val iconRobots = if (type == JavaResourceRootType.RESOURCE) scanIconRobots(root.path) else IconRobotsScan.NONE
+      val relativeOutputPath = (root.properties as JavaResourceRootProperties).relativeOutputPath
+      ResourceDescriptor(
+        baseDirectory = prefix,
+        files = listOf("$globPrefix**/*"),
+        relativeOutputPath = relativeOutputPath,
+        root = root.path,
+        excludes = if (iconRobots == IconRobotsScan.NONE) excludes else excludes + "$globPrefix**/$ICON_ROBOTS_FILE_NAME",
+        allowEmpty = excludes.isNotEmpty() || iconRobots == IconRobotsScan.ONLY,
+      )
     }
     .toList()
+}
+
+/**
+ * The icon-class generator reads `icon-robots.txt`. No jar ships it, so the resource glob leaves it out.
+ * The converter adds the exclude only to a production resource root that holds such a file.
+ */
+private const val ICON_ROBOTS_FILE_NAME = "icon-robots.txt"
+
+private enum class IconRobotsScan { NONE, MIXED, ONLY }
+
+/** Walks the resource root once and tells if it holds an `icon-robots.txt` file, and if it holds other files too. */
+private fun scanIconRobots(root: Path): IconRobotsScan {
+  if (!root.isDirectory()) {
+    return IconRobotsScan.NONE
+  }
+
+  var iconRobots = false
+  var otherFile = false
+  for (file in root.walk()) {
+    if (file.fileName.toString() == ICON_ROBOTS_FILE_NAME) {
+      iconRobots = true
+    }
+    else {
+      otherFile = true
+    }
+    if (iconRobots && otherFile) {
+      return IconRobotsScan.MIXED
+    }
+  }
+  return if (iconRobots) IconRobotsScan.ONLY else IconRobotsScan.NONE
+}
+
+private fun compileExcludesForRoot(packageExcludes: List<String>, rootPrefix: String): List<String> {
+  if (packageExcludes.isEmpty() || rootPrefix.isEmpty()) {
+    return packageExcludes
+  }
+
+  return packageExcludes.filter { pattern ->
+    pattern == "**/*" ||
+    pattern == rootPrefix ||
+    pattern == "$rootPrefix/**/*" ||
+    pattern.startsWith("$rootPrefix/")
+  }
 }
 
 private fun checkAndGetRelativePath(parentDir: Path, childDir: Path): Path {
@@ -1060,7 +1330,7 @@ private fun resolveRelativeToBazelBuildFileDirectory(childDir: Path, contentRoot
   return bazelBuildDir.relativize(childDir)
 }
 
-private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor, jvmTarget: String): String? {
+private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor, jvmTarget: String, kotlincDefaults: KotlincProjectDefaults): String? {
   val kotlinFacetModuleExtension = module.module.container.getChild(JpsKotlinFacetModuleExtension.KIND) ?: return null
   val mergedCompilerArguments = kotlinFacetModuleExtension.settings.mergedCompilerArguments as? K2JVMCompilerArguments ?: return null
   val options = HashMap<String, Any>()
@@ -1073,24 +1343,21 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
 
   //api_version
   handleArgument(K2JVMCompilerArguments::apiVersion) { apiVersion ->
-    if (apiVersion != null && apiVersion != "2.3") {
+    if (apiVersion != null && apiVersion != kotlincDefaults.apiVersion) {
       options.put("api_version", apiVersion)
     }
   }
   //language_version
   handleArgument(K2JVMCompilerArguments::languageVersion) { languageVersion ->
-    if (languageVersion != null && languageVersion != "2.3") {
+    if (languageVersion != null && languageVersion != kotlincDefaults.languageVersion) {
       options.put("language_version", languageVersion)
     }
   }
   //optin
   handleArgument(K2JVMCompilerArguments::optIn) {
-    // see create_kotlinc_options
-    var effectiveOptIn = it?.asList() ?: emptyList()
-    if (effectiveOptIn.size == 1 && effectiveOptIn[0] == "com.intellij.openapi.util.IntellijInternalApi") {
-      effectiveOptIn = emptyList()
-    }
-    if (effectiveOptIn.isNotEmpty()) {
+    // see create_kotlinc_options; treat empty facet opt-in as "use project default"
+    val effectiveOptIn = it?.asList() ?: emptyList()
+    if (effectiveOptIn.isNotEmpty() && effectiveOptIn != kotlincDefaults.optIn) {
       options.put("opt_in", effectiveOptIn)
     }
   }
@@ -1108,6 +1375,18 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       options.put("progressive", false)
     }
   }
+  // warn: allWarningsAsErrors (-Werror). Default warn = "off" comes from create_kotlinc_options.
+  handleArgument(K2JVMCompilerArguments::allWarningsAsErrors) {
+    if (it) {
+      options.put("warn", "error")
+    }
+  }
+  //x_warning_level: -Xwarning-level=DIAGNOSTIC:severity per-diagnostic overrides (e.g. DEPRECATION:warning).
+  handleArgument(K2JVMCompilerArguments::warningLevels) { warningLevels ->
+    if (!warningLevels.isNullOrEmpty()) {
+      options.put("x_warning_level", warningLevels.asList())
+    }
+  }
   //x_allow_kotlin_package
   handleArgument(K2JVMCompilerArguments::allowKotlinPackage) {
     if (it) {
@@ -1122,6 +1401,12 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   handleArgument(K2JVMCompilerArguments::allowUnstableDependencies) {
     if (it) {
       options.put("x_allow_unstable_dependencies", true)
+    }
+  }
+  //x_compiler_plugin_order: -Xcompiler-plugin-order=<pluginId1>><pluginId2> execution order constraints.
+  handleArgument(K2JVMCompilerArguments::pluginOrderConstraints) { pluginOrderConstraints ->
+    if (pluginOrderConstraints.isNotEmpty()) {
+      options.put("x_compiler_plugin_order", pluginOrderConstraints.asList())
     }
   }
   //x_consistent_data_class_copy_visibility
@@ -1157,7 +1442,7 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   //x_jvm_default
   handleArgument(K2JVMCompilerArguments::jvmDefault) { xJvmDefault ->
     if (xJvmDefault != null) {
-      if (xJvmDefault != "all") {
+      if (xJvmDefault != kotlincDefaults.rawJvmDefault) {
         options.put("x_jvm_default", xJvmDefault)
       }
     } else {
@@ -1166,7 +1451,7 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       }
     }
   }
-  //x_lambdas
+  //x_lambdas: not project-configurable via kotlinc.xml; default is the kt_kotlinc_options default "indy".
   handleArgument(K2JVMCompilerArguments::lambdas) { lambdas ->
     if (lambdas != null && lambdas != "indy") {
       options.put("x_lambdas", lambdas)
@@ -1196,7 +1481,7 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       options.put("x_report_all_warnings", true)
     }
   }
-  //x_sam_conversions
+  //x_sam_conversions: not project-configurable via kotlinc.xml; default is the kt_kotlinc_options default "indy".
   handleArgument(K2JVMCompilerArguments::samConversions) { samConversions ->
     if (samConversions != null && samConversions != "indy") {
       options.put("x_sam_conversions", samConversions)
@@ -1216,6 +1501,14 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xwasm-attach-js-exception") == true) {
     options.put("x_wasm_attach_js_exception", true)
   }
+  //x_wasm_generate_closed_world_multimodule
+  if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xwasm-generate-closed-world-multimodule") == true) {
+    options.put("x_wasm_generate_closed_world_multimodule", true)
+  }
+  //x_wasm_kclass_fqn
+  if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xwasm-kclass-fqn") == true) {
+    options.put("x_wasm_kclass_fqn", true)
+  }
   //x_when_guards
   handleArgument(K2JVMCompilerArguments::whenGuards) {
     if (it) {
@@ -1224,16 +1517,23 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   }
   //x_x_language
   val effectiveXXLanguage = mergedCompilerArguments.internalArguments.map { it.stringRepresentation }.filter { it.startsWith("-XXLanguage:") }
-  if (effectiveXXLanguage.size != 1 || effectiveXXLanguage[0] != "-XXLanguage:+AllowEagerSupertypeAccessibilityChecks") {
-    options.put("x_x_language", effectiveXXLanguage.map { it.removePrefix("-XXLanguage:") })
+    .map { it.removePrefix("-XXLanguage:") }
+  if (effectiveXXLanguage != kotlincDefaults.xxLanguage) {
+    options.put("x_x_language", effectiveXXLanguage)
   }
+
+  val allowedInternalXXLanguage = kotlincDefaults.xxLanguage.map { "-XXLanguage:$it" }.toMutableSet()
+  // Some modules use -XXLanguage:+InlineClasses to opt into inline classes; this pre-existed kotlinc.xml-driven defaults.
+  allowedInternalXXLanguage += "-XXLanguage:+InlineClasses"
 
   checkNoUnhandledKotlincOptions(
     module.module,
     mergedCompilerArguments,
-    handledArguments = handledArguments + setOf("jvmTarget", "pluginClasspaths"),
-    handledInternalArguments = setOf("-XXLanguage:+AllowEagerSupertypeAccessibilityChecks", "-XXLanguage:+InlineClasses"),
-    handledUnknownExtraFlags = setOf("-Xallow-result-return-type", "-Xstrict-java-nullability-assertions", "-Xwasm-attach-js-exception", "-Xwasm-kclass-fqn"),
+    // manuallyConfiguredFeatures is the raw form of -XXLanguage:; the parser also folds it into internalArguments,
+    // which is what the x_x_language handling above reads.
+    handledArguments = handledArguments + setOf("jvmTarget", "pluginClasspaths", "manuallyConfiguredFeatures"),
+    allowedInternalArguments = allowedInternalXXLanguage,
+    allowedUnknownExtraFlags = setOf("-Xallow-result-return-type", "-Xstrict-java-nullability-assertions", "-Xwasm-attach-js-exception", "-Xwasm-generate-closed-world-multimodule", "-Xwasm-kclass-fqn"),
   )
 
   if (options.isEmpty()) {
@@ -1245,7 +1545,7 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   val kotlincOptionsName = "custom_" + module.targetName
   buildFile.target("create_kotlinc_options") {
     option("name", kotlincOptionsName)
-    if (jvmTarget != "21") {
+    if (jvmTarget != kotlincDefaults.jvmTarget) {
       option("jvm_target", jvmTarget)
     }
     for ((name, value) in options.entries.sortedBy { it.key }) {
@@ -1255,20 +1555,20 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
   return ":$kotlincOptionsName"
 }
 
-private fun checkNoUnhandledKotlincOptions(module: JpsModule, mergedCompilerArguments: K2JVMCompilerArguments, handledArguments: Set<String>, handledInternalArguments: Set<String>, handledUnknownExtraFlags: Set<String>) {
+private fun checkNoUnhandledKotlincOptions(module: JpsModule, mergedCompilerArguments: K2JVMCompilerArguments, handledArguments: Set<String>, allowedInternalArguments: Set<String>, allowedUnknownExtraFlags: Set<String>) {
   // check arguments:
   mergedCompilerArguments::class.memberProperties
     .filter { it.javaField!!.getAnnotation(Argument::class.java) != null }
     .filterNot { it.name in handledArguments }
     .forEach {
       val defaultValue = it.getter.call(K2JVMCompilerArguments())
-      if (it.getter.call(mergedCompilerArguments) != defaultValue) {
+      if (!isSameArgumentValue(it.getter.call(mergedCompilerArguments), defaultValue)) {
         error("module '${module.name}' has compiler argument which is not supported: ${it.name}")
       }
     }
 
   // check internal arguments:
-  mergedCompilerArguments.internalArguments.filterNot { it.stringRepresentation in handledInternalArguments }.forEach {
+  mergedCompilerArguments.internalArguments.filterNot { it.stringRepresentation in allowedInternalArguments }.forEach {
     error("module '${module.name}' has compiler internal argument which is not supported: ${it.stringRepresentation}")
   }
 
@@ -1276,14 +1576,21 @@ private fun checkNoUnhandledKotlincOptions(module: JpsModule, mergedCompilerArgu
   mergedCompilerArguments.errors?.unknownArgs.orEmpty().forEach {
     error("module '${module.name}' has unknown compiler argument: $it")
   }
-  mergedCompilerArguments.errors?.unknownExtraFlags.orEmpty().filterNot { it in handledUnknownExtraFlags }.forEach {
+  mergedCompilerArguments.errors?.unknownExtraFlags.orEmpty().filterNot { it in allowedUnknownExtraFlags }.forEach {
     error("module '${module.name}' has unknown compiler extra flag: $it")
   }
-  mergedCompilerArguments.errors?.argumentWithoutValue?.let {
+  mergedCompilerArguments.errors?.argumentsWithoutValue.orEmpty().forEach {
     error("module '${module.name}' has compiler argument without value: $it")
   }
-  mergedCompilerArguments.errors?.booleanArgumentWithValue?.let {
+  mergedCompilerArguments.errors?.booleanArgumentsWithIncorrectValue.orEmpty().forEach {
     error("module '${module.name}' has compiler boolean argument with value: $it")
+  }
+  // Arguments that toggle a language feature are reported separately from the two buckets above.
+  mergedCompilerArguments.errors?.booleanLangFeatureArgumentsWithValue.orEmpty().forEach {
+    error("module '${module.name}' has compiler boolean language feature argument with value: $it")
+  }
+  mergedCompilerArguments.errors?.stringLangFeatureArgumentsWithIncorrectValue.orEmpty().forEach { (argument, allowedValues) ->
+    error("module '${module.name}' has compiler language feature argument with an unsupported value: $argument (allowed: ${allowedValues.joinToString()})")
   }
   mergedCompilerArguments.errors?.argfileErrors.orEmpty().forEach {
     error("module '${module.name}' has compiler argfile error: $it")
@@ -1291,6 +1598,12 @@ private fun checkNoUnhandledKotlincOptions(module: JpsModule, mergedCompilerArgu
   mergedCompilerArguments.errors?.internalArgumentsParsingProblems.orEmpty().forEach {
     error("module '${module.name}' has compiler internal arguments parsing problem: $it")
   }
+}
+
+// Array-valued kotlinc arguments default to a fresh `emptyArray()`, so `==` (reference equality for arrays)
+// would report every unset array argument as customized.
+private fun isSameArgumentValue(value: Any?, defaultValue: Any?): Boolean {
+  return if (value is Array<*> && defaultValue is Array<*>) value.contentEquals(defaultValue) else value == defaultValue
 }
 
 private val addExportsRegex = Regex("""--add-exports\s+([^=]+)=\S+""")
@@ -1302,14 +1615,8 @@ private fun renderDeps(
   forTests: Boolean,
 ) {
   if (deps != null) {
-    if (deps.associates.isNotEmpty()) {
-      target.option("associates", deps.associates)
-    }
-    if (deps.deps.isNotEmpty()) {
-      target.option("deps", deps.deps)
-    }
     if (deps.exports.isNotEmpty()) {
-      target.option("exports", deps.exports)
+      target.option("exports", deps.exports.unsorted())
     }
   }
 
@@ -1339,11 +1646,14 @@ private fun renderDeps(
                           }
                         } + (deps?.runtimeDeps ?: emptyList())
     if (runtimeDeps.isNotEmpty()) {
-      target.option("runtime_deps", runtimeDeps)
+      target.option("runtime_deps", runtimeDeps.unsorted())
     }
   }
-  if (deps != null && deps.plugins.isNotEmpty()) {
-    target.option("plugins", deps.plugins)
+
+  if (deps != null) {
+    if (deps.deps.isNotEmpty()) {
+      target.option("deps", deps.deps.unsorted())
+    }
   }
 }
 
@@ -1359,3 +1669,124 @@ private fun getUniqueSegmentName(labels: List<String>): Map<String, String> {
 }
 
 private val LOG = Logger.getLogger("build-files")
+
+internal fun computeProjectCompileExcludes(projectDir: Path, compilerExcludes: JpsCompilerExcludes): List<String> {
+  val normalizedProjectDir = projectDir.toAbsolutePath().normalize()
+  val patterns = ArrayList<String>()
+
+  for (file in compilerExcludes.excludedFiles) {
+    toProjectRelativePattern(projectDir = normalizedProjectDir, file = file.toPath())?.let { patterns.add(it) }
+  }
+  for (directory in compilerExcludes.excludedDirectories) {
+    toProjectRelativePattern(projectDir = normalizedProjectDir, file = directory.toPath())?.let { patterns.add("$it/*") }
+  }
+  for (directory in compilerExcludes.recursivelyExcludedDirectories) {
+    toProjectRelativePattern(projectDir = normalizedProjectDir, file = directory.toPath())?.let { patterns.add("$it/**/*") }
+  }
+
+  return patterns.distinct()
+}
+
+private fun toProjectRelativePattern(projectDir: Path, file: Path): String? {
+  val path = file.toAbsolutePath().normalize()
+  if (!path.startsWith(projectDir)) {
+    return null
+  }
+
+  val relativePath = projectDir.relativize(path).invariantSeparatorsPathString
+  require(relativePath.isNotEmpty()) {
+    "Project root cannot be excluded from compilation: $file"
+  }
+  return relativePath
+}
+
+// Filters [projectCompileExcludes] (root-relative glob patterns) down to those that apply to the Bazel
+// package located at [bazelBuildFileDir], and converts them to package-relative patterns suitable for
+// Bazel's `glob(..., exclude = [...])`.
+//
+// Patterns that don't fall under [bazelBuildFileDir] are ignored. A pattern that exactly equals the
+// package path becomes a recursive '**/*' exclude for that package.
+internal fun computePackageRelativeExcludes(
+  projectDir: Path,
+  bazelBuildFileDir: Path,
+  projectCompileExcludes: List<String>,
+): List<String> {
+  if (projectCompileExcludes.isEmpty()) {
+    return emptyList()
+  }
+
+  val packagePath = projectDir.relativize(bazelBuildFileDir).invariantSeparatorsPathString
+  if (packagePath.startsWith("..")) {
+    // Bazel package is outside the project root; project-level excludes don't apply.
+    return emptyList()
+  }
+
+  val prefix = if (packagePath.isEmpty()) "" else "$packagePath/"
+  return projectCompileExcludes.mapNotNull { pattern ->
+    when {
+      packagePath.isEmpty() -> pattern
+      pattern == packagePath -> "**/*"
+      pattern.startsWith(prefix) -> pattern.removePrefix(prefix)
+      else -> null
+    }
+  }.sortedBy { compileExcludeSortKey(it) }
+}
+
+/** Uses the same logic as `ij_plugin` rule */
+private fun generateNameForPluginDirectory(moduleName: String): String = moduleName.removePrefix("intellij.").replace('.', '-')
+
+private fun compileExcludeSortKey(pattern: String): String = pattern.lowercase().replace('/', '{')
+
+/**
+ * Exports every XML under this module's production resource roots: content module descriptors,
+ * `META-INF/plugin.xml`, and the fragments those `xi:include`.
+ *
+ * The whole tree, not the root and its `META-INF/`. A reference beginning with `/` is taken verbatim
+ * (`LoadPathUtil.toLoadPath`), so a descriptor can name any path in the module,
+ * and a predicate that assumes two directories leaves those unexported, which is an analysis error
+ * the moment the plan names one.
+ *
+ * Deliberately a superset. An `exports_files` entry costs nothing - only what `build/dev_dist_plan.bzl` and the
+ * convention probe name is materialized into the project model tree - and keeping the two rules independent is what
+ * makes them unable to disagree: this side only has to be wide enough.
+ */
+private fun exportDescriptorFiles(module: ModuleDescriptor, buildFile: BuildFile, alreadyExported: Set<String>) {
+  val exported = TreeSet<String>()
+  for (resource in module.resources) {
+    if (!resource.root.isDirectory()) {
+      continue
+    }
+
+    for (file in resource.root.walk()) {
+      if (file.extension != "xml" || !file.isRegularFile()) {
+        continue
+      }
+
+      val relative = file.relativeTo(module.bazelBuildFileDir).invariantSeparatorsPathString
+      // A resource root above the module's own Bazel package. `getModuleDescriptor` walks the package up until every
+      // content root is under it, so a `customModules` override is the one way to reach this: it names a package of
+      // its own, and `@community//build` is no ancestor of `community/jps/dependency-graph`. `../` is not a label, so
+      // such a descriptor stays on the module-output read it uses today.
+      //
+      // An ultimate module whose resources live in the community tree is not this case, and the entry this writes for
+      // it is inert. The walk drags the package up to the ultimate root, `community` is a `.bazelignore` entry of that
+      // root, and Bazel therefore leaves the subtree out of the main repository's execroot symlink farm:
+      // `//:community/<path>` analyses, and an action that declares it gets a symlink to nothing. The label an action
+      // can read is `@community//<package>:<path>`, which only the community package can export - see
+      // `containingBazelPackageLabel` in `devDistPluginDescriptorPlan.kt`.
+      if (relative.startsWith("../")) {
+        continue
+      }
+
+      // Exporting a file twice in one package is an analysis error, so a hand-written `exports_files` wins - it
+      // is there to give that one file a narrower visibility than `//visibility:public`.
+      if (!alreadyExported.contains(relative)) {
+        exported.add(relative)
+      }
+    }
+  }
+
+  for (path in exported) {
+    buildFile.exportFile(path)
+  }
+}

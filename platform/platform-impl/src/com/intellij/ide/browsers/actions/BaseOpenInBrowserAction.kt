@@ -1,6 +1,7 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.browsers.actions
 
+import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.icons.AllIcons
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.browsers.BrowserLauncher
@@ -23,10 +24,10 @@ import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.psi.PsiDocumentManager
+import com.intellij.openapi.vfs.newvfs.ManagingFS
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
-import com.intellij.ui.SimpleListCellRenderer
+import com.intellij.ui.dsl.listCellRenderer.listCellRenderer
 import com.intellij.util.BitUtil
 import com.intellij.util.Url
 import org.jetbrains.concurrency.AsyncPromise
@@ -34,7 +35,7 @@ import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.resolvedPromise
 import java.awt.event.ActionEvent
 
-internal class BaseOpenInBrowserAction(private val browser: WebBrowser) : DumbAwareAction({ browser.name }, null, { browser.icon }) {
+class BaseOpenInBrowserAction(private val browser: WebBrowser) : DumbAwareAction({ browser.name }, null, { browser.icon }) {
   object Handler {
     private val LOG = logger<BaseOpenInBrowserAction>()
 
@@ -53,6 +54,7 @@ internal class BaseOpenInBrowserAction(private val browser: WebBrowser) : DumbAw
           chooseUrl(urls)
             .onSuccess { url ->
               FileDocumentManager.getInstance().saveAllDocuments()
+              ManagingFS.getInstance().flushPendingUpdatesOrNotify()
               BrowserLauncher.instance.browse(url.toExternalForm(), browser, request.project)
             }
         }
@@ -90,7 +92,6 @@ internal class BaseOpenInBrowserAction(private val browser: WebBrowser) : DumbAw
       if (!isApplicable) {
         return
       }
-      result!!
     }
     else {
       result = Handler.doUpdate(e) ?: return
@@ -141,7 +142,7 @@ private fun createRequest(context: DataContext, isForceFileUrlIfNoUrlProvider: B
   else {
     val project = editor.project
     if (project != null && project.isInitialized) {
-      val psiFile = CommonDataKeys.PSI_FILE.getData(context) ?: PsiDocumentManager.getInstance(project).getPsiFile(editor.document)
+      val psiFile = CommonDataKeys.PSI_FILE.getData(context) ?: EditorContextManager.getPsiFileForEditor(editor, project)
       if (psiFile != null) {
         return object : OpenInBrowserRequest(psiFile, isForceFileUrlIfNoUrlProvider) {
           private val lazyElement by lazy { file.findElementAt(editor.caretModel.offset) }
@@ -155,7 +156,7 @@ private fun createRequest(context: DataContext, isForceFileUrlIfNoUrlProvider: B
   return null
 }
 
-internal fun chooseUrl(urls: Collection<Url>): Promise<Url> {
+fun chooseUrl(urls: Collection<Url>): Promise<Url> {
   if (urls.size == 1) {
     return resolvedPromise(urls.first())
   }
@@ -163,10 +164,10 @@ internal fun chooseUrl(urls: Collection<Url>): Promise<Url> {
   val result = AsyncPromise<Url>()
   JBPopupFactory.getInstance()
     .createPopupChooserBuilder(urls.toMutableList())
-    .setRenderer(SimpleListCellRenderer.create { label, value, _ ->
+    .setRenderer(listCellRenderer("") {
       // todo icons looks good, but is it really suitable for all URLs providers?
-      label.icon = AllIcons.Nodes.Servlet
-      label.text = (value as Url).toDecodedForm()
+      icon(AllIcons.Nodes.Servlet)
+      text(value.toDecodedForm())
     })
     .setTitle(IdeBundle.message("browser.url.popup"))
     .setItemChosenCallback { value ->

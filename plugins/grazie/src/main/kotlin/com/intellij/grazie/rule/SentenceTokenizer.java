@@ -1,12 +1,12 @@
 package com.intellij.grazie.rule;
 
-import ai.grazie.nlp.tokenizer.Tokenizer;
+import ai.grazie.nlp.langs.Language;
 import ai.grazie.nlp.tokenizer.sentence.StandardSentenceTokenizer;
-import ai.grazie.text.Text;
+import ai.grazie.nlp.tokenizer.sentence.StandardSentenceTokenizer.SentenceToken;
 import ai.grazie.text.exclusions.Exclusion;
-import ai.grazie.text.exclusions.ExclusionUtilsKt;
 import ai.grazie.text.exclusions.SentenceWithExclusions;
 import com.intellij.grazie.text.TextContent;
+import com.intellij.grazie.utils.GrazieUtilsKt;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.Cancellation;
@@ -16,7 +16,6 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.util.ReflectionUtil;
 import com.intellij.util.containers.ContainerUtil;
-import kotlin.ranges.IntRange;
 import one.util.streamex.IntStreamEx;
 import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.NotNull;
@@ -27,33 +26,32 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
-public class SentenceTokenizer {
-  private static final Logger LOG = Logger.getInstance("#com.intellij.grazie.text.SentenceTokenizer");
-  private static final Key<List<Tokenizer.Token>> tokenized =
+public final class SentenceTokenizer {
+  private static final Logger LOG = Logger.getInstance("#com.intellij.grazie.rule.SentenceTokenizer");
+  private static final Key<List<SentenceToken>> tokenized =
     Key.create("grazie pro sentence tokenization");
 
-  public static List<Tokenizer.Token> toTokens(@NotNull TextContent text) {
-    List<Tokenizer.Token> result = text.getUserData(tokenized);
+  public static List<SentenceToken> toTokens(@NotNull TextContent text) {
+    List<SentenceToken> result = text.getUserData(tokenized);
     if (result == null) {
-      result = tokenize((CharSequence)text);
+      //noinspection StaticMethodReferencedViaSubclass
+      if (ProgressManager.getGlobalProgressIndicator() == null && Cancellation.currentJob() == null && !ApplicationManager.getApplication().isDispatchThread()) {
+        LOG.error("Sentence tokenizer should be called with a cancellable indicator");
+      }
+      result = StandardSentenceTokenizer.defaultFor(getLanguage(text))
+        .tokenize(bombed(text), rangeExclusions(text, new TextRange(0, text.length())));
       text.putUserData(tokenized, result);
     }
     return result;
   }
 
-  public static List<Tokenizer.Token> tokenize(@NotNull CharSequence text) {
-    CharSequence bombed = bombed(text);
-    return ContainerUtil.map(
-      StandardSentenceTokenizer.Companion.getDefault().tokenRanges(bombed),
-      r -> new Tokenizer.Token(text.subSequence(r.getStart(), r.getEndExclusive()).toString(), new IntRange(r.getStart(), r.getEndInclusive()))
-    );
+  private static Language getLanguage(@NotNull TextContent text) {
+    Language language = GrazieUtilsKt.getLanguageIfAvailable(text);
+    if (language == null) language = Language.UNKNOWN;
+    return language;
   }
 
   private static CharSequence bombed(@NotNull CharSequence text) {
-    //noinspection UnstableApiUsage
-    if (ProgressManager.getGlobalProgressIndicator() == null && Cancellation.currentJob() == null && !ApplicationManager.getApplication().isDispatchThread()) {
-      LOG.error("Sentence tokenizer should be called with a cancellable indicator");
-    }
     return new StringUtil.BombedCharSequence(text) {
       @Override
       protected void checkCanceled() {
@@ -63,14 +61,11 @@ public class SentenceTokenizer {
   }
 
   public static List<Sentence> tokenize(@NotNull TextContent content) {
-    List<Tokenizer.Token> tokens = toTokens(content);
-    return ContainerUtil.map(tokens, SentenceTokenizer::toSentence);
+    return ContainerUtil.map(toTokens(content), SentenceTokenizer::toSentence);
   }
 
-  private static Sentence toSentence(Tokenizer.Token token) {
-    var range = new ai.grazie.text.TextRange(token.getRange().getFirst(), token.getRange().getLast() + 1);
-    @SuppressWarnings({"unchecked", "rawtypes"}) List<Exclusion> exclusions = (List) ExclusionUtilsKt.getExclusions(token.getText());
-    return new Sentence(range.getStart(), token.getToken(), exclusions);
+  private static Sentence toSentence(SentenceToken token) {
+    return new Sentence(token.getRange().getStart(), token.getText(), token.getExclusions());
   }
 
   public static List<Exclusion> rangeExclusions(TextContent textContent, TextRange range) {
@@ -118,6 +113,9 @@ public class SentenceTokenizer {
     }
     public SentenceWithExclusions swe() {
       return new SentenceWithExclusions(text, exclusions);
+    }
+    public TextRange range() {
+      return new TextRange(start, end());
     }
 
     public @Nullable SentenceWithExclusions stubbedSwe() {

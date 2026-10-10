@@ -1,20 +1,10 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
+
+import com.intellij.idea.TestFor;
 import com.intellij.lang.FileASTNode;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
@@ -35,6 +25,11 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * legacy suite. use `PyCodeInsightTestCase` suites instead
+ */
+@Subsystems.Inspections
+@Layers.Functional
 public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase {
   private static final String TEST_DIRECTORY = "inspections/PyUnresolvedReferencesInspection3K/";
 
@@ -50,7 +45,11 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
   }
 
   protected void doMultiFileTest(@NotNull String filename, @NotNull List<String> sourceRoots) {
-    myFixture.copyDirectoryToProject(getTestDirectoryPath(), "");
+    doMultiFileTest(getTestName(false), filename, sourceRoots);
+  }
+
+  protected void doMultiFileTest(@NotNull String testDirectory, @NotNull String filename, @NotNull List<String> sourceRoots) {
+    myFixture.copyDirectoryToProject(TEST_DIRECTORY + testDirectory, "");
     final Module module = myFixture.getModule();
     for (String root : sourceRoots) {
       PsiTestUtil.addSourceRoot(module, myFixture.findFileInTempDir(root));
@@ -524,6 +523,26 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
     });
   }
 
+  // PY-55589
+  public void testPartialStubPackageUser() {
+    doMultiFileTest("a.py");
+  }
+
+  // PY-55589
+  public void testPartialStubPackageUserNested() {
+    doMultiFileTest("a/b.py");
+  }
+
+  // PY-55589
+  public void testPartialStubPackageUserNestedWithSiblingStub() {
+    doMultiFileTest("a/b.py");
+  }
+
+  // PY-55589
+  public void testPartialStubPackageUserNestedWithSiblingStubSourceRoot() {
+    doMultiFileTest("PartialStubPackageUserNestedWithSiblingStub", "a/b.py", Collections.singletonList("mypackage-stubs"));
+  }
+
   // PY-85880
   public void testLiteralUnionInTuple() {
     doTestByText("""
@@ -532,18 +551,6 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
                    
                    def f(e: Literal[1, 2]):
                        _ = e in ()
-                   """);
-  }
-
-  // PY-85880
-  public void testLiteralInUnionTupleNone() {
-    doTestByText("""
-                   from typing import Literal
-                   
-                   
-                   def f(e: Literal[1, 2]):
-                       a: tuple | None = None
-                       _ = e <weak_warning descr="Member 'None' of 'tuple[Any, ...] | None' does not have attribute '__contains__'">in</weak_warning> a
                    """);
   }
 
@@ -560,7 +567,7 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
                        def do_smth(self):
                            print("Something more from", self)
                            super().do_smth()
-                           super().<warning descr="Cannot find reference 'non_existing' in 'A | ABC'">non_existing</warning>()
+                           super().<warning descr="Cannot find reference 'non_existing' in 'UnsafeUnion[A, ABC]'">non_existing</warning>()
                    """);
   }
 
@@ -576,7 +583,21 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
 
   // PY-86608
   public void testFromImportComprehensionVariableLeakUnstubbed() {
-    String testDir = getTestCaseDirectory() + "FromImportComprehensionVariableLeak";
+    doUnstubbedComprehensionVariableLeakTest("FromImportComprehensionVariableLeak");
+  }
+
+  @TestFor(issues = "PY-88569")
+  public void testFromImportWalrusComprehensionVariableLeak() {
+    doMultiFileTest();
+  }
+
+  @TestFor(issues = "PY-88569")
+  public void testFromImportWalrusComprehensionVariableLeakUnstubbed() {
+    doUnstubbedComprehensionVariableLeakTest("FromImportWalrusComprehensionVariableLeak");
+  }
+
+  private void doUnstubbedComprehensionVariableLeakTest(@NotNull String testDirName) {
+    String testDir = getTestCaseDirectory() + testDirName;
     myFixture.copyDirectoryToProject(testDir, "");
     PsiFile cPy = myFixture.configureFromTempProjectFile("c.py");
 
@@ -602,6 +623,22 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
                    """);
   }
 
+  // PY-89245
+  public void testFlakyLoop() {
+    doTestByText("""
+                   class ListNode:
+                       def __init__(self, val=0, next=None):
+                           self.val = val
+                           self.next = next
+                   
+                   
+                   def find_by_value(node: ListNode | None, val: int) -> ListNode | None:
+                       while node is not None and node.val != val:
+                           node = node.next
+                       return node
+                   """);
+  }
+
   // PY-40883
   public void testStrictClassAttributes() {
     doTest();
@@ -615,4 +652,30 @@ public class Py3UnresolvedReferencesInspectionTest extends PyInspectionTestCase 
     myFixture.configureByFile(getTestCaseDirectory() + getTestName(true) + ".py");
     myFixture.checkHighlighting(isWarning(), isInfo(), isWeakWarning());
   }
+
+  @TestFor(issues="PY-87799")
+  public void testStrictInstanceAttributes() {
+    doTest();
+  }
+
+  @TestFor(issues="PY-87799")
+  public void testStrictInstanceAttributesOff() {
+    final PyUnresolvedReferencesInspection inspection = new PyUnresolvedReferencesInspection();
+    inspection.strictInstanceAttributes = false;
+    myFixture.enableInspections(inspection);
+    myFixture.configureByFile(getTestCaseDirectory() + getTestName(true) + ".py");
+    myFixture.checkHighlighting(isWarning(), isInfo(), isWeakWarning());
+  }
+
+  @TestFor(issues="PY-82245")
+  public void testStringInAnnotated() {
+    doTestByText(
+      """
+        from typing import Annotated
+        
+        type A = Annotated[str, print(end="foo")]
+        """
+    );
+  }
+
 }

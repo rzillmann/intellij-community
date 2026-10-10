@@ -12,12 +12,13 @@ import com.intellij.codeInspection.ex.InspectionProfileImpl
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.writeAction
 import com.intellij.openapi.command.writeCommandAction
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.module.JavaModuleType
+import com.intellij.openapi.module.ModifiableModuleModel
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.module.ModuleUtilCore
@@ -27,9 +28,11 @@ import com.intellij.openapi.project.modules
 import com.intellij.openapi.project.rootManager
 import com.intellij.openapi.projectRoots.JavaSdk
 import com.intellij.openapi.projectRoots.ProjectJdkTable
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.DependencyScope
 import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.roots.libraries.Library
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VfsUtil
@@ -39,7 +42,7 @@ import com.intellij.openapi.vfs.readText
 import com.intellij.openapi.vfs.writeText
 import com.intellij.platform.eel.codegen.BuilderRequest.Ownership
 import com.intellij.profile.codeInspection.InspectionProjectProfileManager
-import com.intellij.project.IntelliJProjectConfiguration
+import com.intellij.project.loadIntelliJProject
 import com.intellij.project.stateStore
 import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiClass
@@ -54,6 +57,7 @@ import com.intellij.psi.stubs.StubUpdatingIndex
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.TestApplicationManager
 import com.intellij.testFramework.UsefulTestCase
+import com.intellij.testFramework.common.ThreadLeakTracker
 import com.intellij.testFramework.junit5.fixture.TestFixtures
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.util.indexing.FileBasedIndex
@@ -67,14 +71,23 @@ import org.intellij.lang.annotations.Language
 import org.jetbrains.jps.model.JpsProject
 import org.jetbrains.jps.model.java.JavaSourceRootProperties
 import org.jetbrains.jps.model.java.JavaSourceRootType
+import org.jetbrains.jps.model.java.impl.JpsJavaDependencyExtensionRole
 import org.jetbrains.jps.model.library.JpsLibrary
 import org.jetbrains.jps.model.library.JpsOrderRootType
 import org.jetbrains.jps.model.module.JpsLibraryDependency
+import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.model.module.JpsModuleDependency
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.session.analyze
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
+import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
+import org.jetbrains.kotlin.analysis.api.types.receiverType
 import org.jetbrains.kotlin.analysis.api.types.symbol
+import org.jetbrains.kotlin.analysis.api.types.type
 import org.jetbrains.kotlin.asJava.classes.KtLightClass
 import org.jetbrains.kotlin.asJava.elements.KtLightField
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.ALL
@@ -87,7 +100,6 @@ import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.PROP
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.PROPERTY_SETTER
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.RECEIVER
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.SETTER_PARAMETER
-import org.jetbrains.kotlin.idea.test.UseK2PluginMode
 import org.jetbrains.kotlin.kdoc.psi.api.KDoc
 import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
@@ -115,7 +127,6 @@ import java.nio.file.Path
 import java.util.Optional
 import java.util.TreeSet
 import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.pathString
 import kotlin.io.path.readText
 import kotlin.io.path.walk
 import kotlin.jvm.optionals.getOrNull
@@ -128,7 +139,7 @@ import kotlin.jvm.optionals.getOrNull
  * Remember to commit new builders.
  */
 @TestFixtures
-@UseK2PluginMode
+
 class BuildersGeneratorTest {
   companion object {
     private var oldInitInspections = false
@@ -147,6 +158,10 @@ class BuildersGeneratorTest {
     fun beforeAll() {
       TestApplicationManager.getInstance()
       testClassDisposable = Disposer.newDisposable()
+
+      // Opening the temporary project may lazily initialize these application-scoped Android ADB helper threads
+      // after the JUnit thread snapshot.
+      ThreadLeakTracker.longRunningThreadCreated(testClassDisposable, "AndroidAdbSessionHost", "InnocuousThread")
 
       oldInitInspections = InspectionProfileImpl.INIT_INSPECTIONS
       InspectionProfileImpl.INIT_INSPECTIONS = true
@@ -227,7 +242,7 @@ class BuildersGeneratorTest {
         if (!Files.exists(path)) Files.createFile(path)
         val virtualFile = VfsUtil.findFile(path, true)!!
         val (_, newContent) = contentPair
-        writeAction {
+        edtWriteAction {
           if (newContent.isPresent) {
             virtualFile.writeText(newContent.get())
           }
@@ -285,7 +300,7 @@ class BuildersGeneratorTest {
   }
 
   private suspend fun synchronizeVariousCaches(tempProject: Project) {
-    writeAction {
+    edtWriteAction {
       FileDocumentManager.getInstance().saveAllDocuments()
     }
     IndexingTestUtil.suspendUntilIndexesAreReady(tempProject)
@@ -334,82 +349,115 @@ class BuildersGeneratorTest {
     tempProject: Project,
     moduleName: String,
   ): Pair<Module, Path> {
-    var genSrcDirName: Path? = null
-    val ultimateProject: JpsProject = IntelliJProjectConfiguration.loadIntelliJProject(Path.of(PathManager.getHomePath()).pathString)
+    val ultimateProject: JpsProject = loadIntelliJProject(PathManager.getHomeDir())
+    val jpsModule = ultimateProject.findModuleByName(moduleName)!!
 
-    val libraries = mutableSetOf<JpsLibrary>()
-
-    val newEelModule: Module = writeAction {
+    val newEelModule: Module = edtWriteAction {
       val projectModel = ModuleManager.getInstance(tempProject).getModifiableModel()
 
-      val jpsModuleQueue = mutableListOf(ultimateProject.findModuleByName(moduleName)!!)
-
-      val jdkName = "jbr-21"
+      val jdkName = "jbr-25"
       val projectJdkTable = ProjectJdkTable.getInstance(tempProject)
-      val projectJdk = JavaSdk.getInstance().createJdk("jbr-21", System.getProperty("java.home"))
+      val projectJdk = JavaSdk.getInstance().createJdk("jbr-25", System.getProperty("java.home"))
       projectJdkTable.addJdk(projectJdk)
       ProjectRootManager.getInstance(tempProject).setProjectSdkName(jdkName, JavaSdk.getInstance().name)
 
-      // TODO Dependencies don't work well. Kotlin can't resolve types from them.
-      run {
-        var i = 0
-        while (i < jpsModuleQueue.size) {
-          val jpsModule = jpsModuleQueue[i]
-          for (dependencyElement in jpsModule.dependenciesList.dependencies) {
-            when (dependencyElement) {
-              is JpsModuleDependency -> jpsModuleQueue.add(dependencyElement.module!!)
-              is JpsLibraryDependency -> libraries.add(dependencyElement.library!!)
-            }
-          }
-          ++i
-        }
-      }
-
-      val platformLibs = libraries.map { jpsLibrary ->
-        val tempProjectLibrary = LibraryTablesRegistrar.getInstance().getLibraryTable(tempProject).createLibrary(jpsLibrary.name)
-        val libModel = tempProjectLibrary.modifiableModel
-        for (root in jpsLibrary.getRoots(JpsOrderRootType.COMPILED)) {
-          libModel.addRoot(root.url, OrderRootType.CLASSES)
-        }
-        libModel.commit()
-        tempProjectLibrary
-      }
-
-      while (true) {
-        val jpsModule = jpsModuleQueue.removeLastOrNull() ?: break
-        val module = projectModel.newModule(Path.of(tempProject.basePath!!).resolve(".idea/${jpsModule.name}.iml"), JavaModuleType.getModuleType().id)
-
-        val rootModel = module.rootManager.modifiableModel
-
-        rootModel.sdk = projectJdk
-        rootModel.addLibraryEntries(platformLibs, DependencyScope.COMPILE, false)
-
-        for (sourceRoot in jpsModule.sourceRoots) {
-          when (val rootType = sourceRoot.rootType) {
-            is JavaSourceRootType -> {
-              if (!rootType.isForTests) {
-                val properties = sourceRoot.properties as JavaSourceRootProperties
-                if (properties.isForGeneratedSources) {
-                  check(genSrcDirName == null) { "Multiple gen src dirs: $genSrcDirName, ${sourceRoot.path}" }
-                  genSrcDirName = sourceRoot.path
-                }
-                rootModel.addContentEntry(sourceRoot.url).addSourceFolder(sourceRoot.url, false)
-              }
-            }
-          }
-        }
-        rootModel.commit()
-      }
+      createModuleMirrorImpl(
+        tempProject = tempProject,
+        projectJdk = projectJdk,
+        projectModel = projectModel,
+        jpsModule = jpsModule,
+        alreadyMirroredModules = hashMapOf(),
+        alreadyMirroredLibraries = hashMapOf(),
+      )
 
       projectModel.commit()
 
       tempProject.modules.first { it.name == moduleName }
     }
 
-    check(genSrcDirName != null) { "No gen src dir found" }
-
     tempProject.stateStore.save(forceSavingAllSettings = true)
+
+    val genSrcDirName = jpsModule.sourceRoots
+      .filter {
+        val rootType = it.rootType
+        rootType is JavaSourceRootType && !rootType.isForTests
+      }
+      .filter {
+        val properties = it.properties as JavaSourceRootProperties
+        properties.isForGeneratedSources
+      }
+      .single()
+      .path
+
     return Pair(newEelModule, genSrcDirName)
+  }
+
+  private fun createModuleMirrorImpl(
+    tempProject: Project,
+    projectJdk: Sdk,
+    projectModel: ModifiableModuleModel,
+    jpsModule: JpsModule,
+    alreadyMirroredModules: MutableMap<JpsModule, Module>,
+    alreadyMirroredLibraries: MutableMap<JpsLibrary, Library>,
+  ): Module {
+    // Not sure if it's safe to call `computeIfAbsent` recursively.
+    alreadyMirroredModules[jpsModule]?.let {
+      return it
+    }
+
+    val module = projectModel.newModule(
+      Path.of(tempProject.basePath!!).resolve(".idea/${jpsModule.name}.iml"),
+      JavaModuleType.getModuleType().id
+    )
+    val rootModel = module.rootManager.modifiableModel
+    rootModel.sdk = projectJdk
+    for (sourceRoot in jpsModule.sourceRoots) {
+      when (val rootType = sourceRoot.rootType) {
+        is JavaSourceRootType -> {
+          if (!rootType.isForTests) {
+            val sourceFolder = rootModel.addContentEntry(sourceRoot.url).addSourceFolder(sourceRoot.url, false)
+            val properties = sourceRoot.asTyped().properties as JavaSourceRootProperties
+            sourceFolder.packagePrefix = properties.packagePrefix
+          }
+        }
+      }
+    }
+
+    for (dependencyElement in jpsModule.dependenciesList.dependencies) {
+      when (dependencyElement) {
+        is JpsModuleDependency -> {
+          val depModule = createModuleMirrorImpl(
+            tempProject = tempProject,
+            projectJdk = projectJdk,
+            projectModel = projectModel,
+            jpsModule = dependencyElement.module!!,
+            alreadyMirroredModules = alreadyMirroredModules,
+            alreadyMirroredLibraries = alreadyMirroredLibraries,
+          )
+
+          val exported = dependencyElement.container.getChild(JpsJavaDependencyExtensionRole.INSTANCE).isExported
+          rootModel.addModuleEntries(listOf(depModule), DependencyScope.COMPILE, exported)
+        }
+
+        is JpsLibraryDependency -> {
+          val library = alreadyMirroredLibraries.computeIfAbsent(dependencyElement.library!!) { jpsLibrary ->
+            val tempProjectLibrary = LibraryTablesRegistrar.getInstance().getLibraryTable(tempProject).createLibrary(jpsLibrary.name)
+            val libModel = tempProjectLibrary.modifiableModel
+            for (root in jpsLibrary.getRoots(JpsOrderRootType.COMPILED)) {
+              libModel.addRoot(root.url, OrderRootType.CLASSES)
+            }
+            libModel.commit()
+            tempProjectLibrary
+          }
+          val libraryOrderEntry = rootModel.addLibraryEntry(library)
+
+          libraryOrderEntry.isExported = dependencyElement.container.getChild(JpsJavaDependencyExtensionRole.INSTANCE).isExported
+        }
+      }
+    }
+
+    rootModel.commit()
+    return module
   }
 }
 
@@ -525,6 +573,8 @@ private fun findBuilders(psiFile: PsiFile, methods: MutableList<BuilderRequest>)
             org[.]jetbrains[.]annotations[.]ApiStatus[.](Internal|Experimental|Obsolete|ScheduledForRemoval)
             |
             kotlin[.]Deprecated
+            |
+            com[.]intellij[.]platform[.]util[.]annotations[.]VisibleToClasses
             )
           """.trimIndent(), RegexOption.COMMENTS)
 
@@ -763,6 +813,11 @@ private suspend fun writeBuilderFiles(
           else -> null
         }
 
+        val ownedBuilderClass = when (val o = builderRequest.ownership) {
+          is Ownership.ExtensionFunction -> "com.intellij.platform.eel.EelOwnedBuilder"
+          is Ownership.Method -> "com.intellij.platform.eel.EelOwnedBuilder"
+          else -> "com.intellij.platform.eel.OwnedBuilder"
+        }
         text += """
         /**
          * Create it via [${ownerForKdoc?.plus(".").orEmpty()}${builderRequest.methodName}]. 
@@ -774,7 +829,7 @@ private suspend fun writeBuilderFiles(
             "\nprivate var ${prop.name}: ${prop.typeFqn},"
           }
         }
-        ) : com.intellij.platform.eel.OwnedBuilder<${builderRequest.returnTypeFqn}> {
+        ) : $ownedBuilderClass<${builderRequest.returnTypeFqn}> {
         ${
           argsInterfaceInfo.optionalArguments.joinToString("\n\n") { prop ->
             "private var ${prop.name}: ${prop.typeFqn} = ${prop.body}"
@@ -802,6 +857,9 @@ private suspend fun writeBuilderFiles(
           argsInterfaceInfo.properties.map { it.name }.joinToString("\n") { name -> "$name = $name," }
         })
             )
+          ${if (ownerForPropertyType != null) {
+            "override val eelDescriptor: EelDescriptor get() = owner.descriptor".trimIndent()
+          } else ""}
         }
         """
       }
@@ -922,15 +980,25 @@ private fun renderPropertyInBuilder(
     for ((enumMethodName, field) in fields) {
       val passingAnnotations = field.annotations
         .filter { annotation ->
-          val annotationClass =
-            annotation.nameReferenceElement?.resolve()?.let { it as? KtClass }
-            ?: return@filter false
-          annotationClass.annotationEntries.none { annotationOfAnnotation ->
-            annotationOfAnnotation.name == null &&
-            annotationOfAnnotation.shortName?.asString() == "Target" &&
-            annotationOfAnnotation.valueArguments.none { target ->
-              (target as KtValueArgument).renderWithFqnTypes() == "AnnotationTarget.FUNCTION"
+          when (val resolved = annotation.nameReferenceElement?.resolve()) {
+            is PsiClass -> {
+              val targetAnnotation = resolved.getAnnotation("java.lang.annotation.Target")
+                                     ?: resolved.getAnnotation("kotlin.annotation.Target")
+
+              targetAnnotation == null || targetAnnotation.text.let { text ->
+                text.contains("METHOD") || text.contains("FUNCTION")
+              }
             }
+            is KtClass -> {
+              val targetAnnotation = resolved.annotationEntries.find {
+                it.shortName?.asString() == "Target"
+              }
+
+              targetAnnotation == null || targetAnnotation.valueArguments.any { target ->
+                (target as KtValueArgument).renderWithFqnTypes().contains("FUNCTION")
+              }
+            }
+            else -> false
           }
         }
         .joinToString("") { "$it\n" }
@@ -1005,7 +1073,10 @@ private fun PsiElement.getImportableTypes(): Collection<String> {
     override fun visitElement(element: PsiElement) {
       if (element is KtTypeReference) {
         val clsName = analyze(element) {
-          val maybeNestedClass = element.type.takeIf { !it.isPrimitive && !it.isAnyType && !it.isNothingType }?.expandedSymbol?.classId
+          val maybeNestedClass = element.type.takeIf {
+            val classId = it.classId
+            classId !in KaStandardTypeClassIds.PRIMITIVES && classId != KaStandardTypeClassIds.ANY && classId != KaStandardTypeClassIds.NOTHING
+          }?.expandedSymbol?.classId
           val rootClass = generateSequence(maybeNestedClass) { it.outerClassId }.lastOrNull()
           rootClass?.asFqNameString()
         }

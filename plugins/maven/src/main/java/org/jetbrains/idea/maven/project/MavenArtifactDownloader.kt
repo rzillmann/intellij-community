@@ -4,11 +4,13 @@ package org.jetbrains.idea.maven.project
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.newvfs.RefreshQueue
 import com.intellij.platform.util.progress.RawProgressReporter
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.idea.maven.buildtool.MavenEventHandler
 import org.jetbrains.idea.maven.importing.MavenExtraArtifactType
+import org.jetbrains.idea.maven.importing.getClassifierAndExtension
+import org.jetbrains.idea.maven.importing.getDependencyTypesFromImporters
 import org.jetbrains.idea.maven.model.MavenArtifact
 import org.jetbrains.idea.maven.model.MavenArtifactInfo
 import org.jetbrains.idea.maven.model.MavenConstants
@@ -75,7 +77,7 @@ internal class MavenArtifactDownloader(
         filesToRefresh.add(file)
         filesToRefresh.add(file.parent)
       }
-      LocalFileSystem.getInstance().refreshNioFiles(filesToRefresh, true, false, null)
+      RefreshQueue.getInstance().refreshPaths(true, false, null, filesToRefresh)
     }
   }
 

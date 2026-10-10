@@ -1,23 +1,20 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.base.analysis.api.utils
 
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.approximateToDenotableSupertypeOrSelf
-import org.jetbrains.kotlin.analysis.api.components.buildClassType
-import org.jetbrains.kotlin.analysis.api.components.buildStarTypeProjection
-import org.jetbrains.kotlin.analysis.api.components.defaultType
-import org.jetbrains.kotlin.analysis.api.components.expandedSymbol
-import org.jetbrains.kotlin.analysis.api.components.hasCommonSubtypeWith
-import org.jetbrains.kotlin.analysis.api.components.isNullable
-import org.jetbrains.kotlin.analysis.api.components.isSubtypeOf
-import org.jetbrains.kotlin.analysis.api.components.withNullability
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.analysis.api.types.approximateToDenotableSupertypeOrSelf
+import org.jetbrains.kotlin.analysis.api.types.defaultTypeWithStarProjections
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
+import org.jetbrains.kotlin.analysis.api.types.hasCommonSubtypeWith
+import org.jetbrains.kotlin.analysis.api.types.isNullable
+import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
+import org.jetbrains.kotlin.analysis.api.types.withNullability
 
 /**
  * Checks whether [this] is possibly a subtype of [superType] by replacing all type arguments in [superType] with star projections and
@@ -40,19 +37,11 @@ infix fun KaType.isPossiblySubTypeOf(superType: KaType): Boolean {
 }
 
 context(_: KaSession)
-@OptIn(KaExperimentalApi::class)
 private fun buildClassTypeWithStarProjections(symbol: KaClassSymbol, nullability: Boolean): KaType =
     buildClassTypeWithStarProjections(symbol).withNullability(nullability)
 
 context(_: KaSession)
-@OptIn(KaExperimentalApi::class)
-fun buildClassTypeWithStarProjections(symbol: KaClassLikeSymbol): KaType =
-    buildClassType(symbol) {
-        @OptIn(KaExperimentalApi::class)
-        repeat((symbol.defaultType as? KaClassType)?.qualifiers?.sumOf { it.typeArguments.size } ?: 0) {
-            argument(buildStarTypeProjection())
-        }
-    }
+fun buildClassTypeWithStarProjections(symbol: KaClassLikeSymbol): KaType = symbol.defaultTypeWithStarProjections
 
 /**
  * Approximates anonymous object types to their denotable supertypes.
@@ -63,7 +52,6 @@ fun buildClassTypeWithStarProjections(symbol: KaClassLikeSymbol): KaType =
  * @return The approximated type if the input is an anonymous object type, otherwise returns the input type unchanged.
  */
 context(_: KaSession)
-@OptIn(KaExperimentalApi::class)
 fun KaType.approximateAnonymousObjectToSupertypeOrSelf(): KaType {
     return (this as? KaClassType)?.let { classType ->
         when (val symbol = classType.symbol) {

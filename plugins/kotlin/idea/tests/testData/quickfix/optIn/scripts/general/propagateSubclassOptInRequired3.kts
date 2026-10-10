@@ -1,5 +1,4 @@
 // "Propagate 'SubclassOptInRequired(UnstableApi::class)' opt-in requirement to 'SomeImplementation'" "true"
-// ACTION: Add full qualifier
 // ACTION: Create subclass
 // ACTION: Introduce import alias
 // ACTION: Opt in for 'UnstableApi' in containing file 'propagateSubclassOptInRequired3.kts'
@@ -8,6 +7,7 @@
 // ACTION: Propagate 'SubclassOptInRequired(UnstableApi::class)' opt-in requirement to 'SomeImplementation'
 // RUNTIME_WITH_SCRIPT_RUNTIME
 // LANGUAGE_VERSION: 2.1
+// K2_ERROR: OPT_IN_TO_INHERITANCE_ERROR
 
 @RequiresOptIn
 annotation class UnstableApi

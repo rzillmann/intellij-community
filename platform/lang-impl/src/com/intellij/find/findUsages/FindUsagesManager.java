@@ -4,6 +4,7 @@ package com.intellij.find.findUsages;
 import com.intellij.codeInsight.hint.HintManager;
 import com.intellij.codeInsight.hint.HintManagerImpl;
 import com.intellij.codeInsight.hint.HintUtil;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.find.FindBundle;
 import com.intellij.find.FindUsagesSettings;
 import com.intellij.find.findUsages.FindUsagesHandlerFactory.OperationMode;
@@ -18,7 +19,6 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.TextEditor;
@@ -41,7 +41,6 @@ import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.wm.StatusBar;
-import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiInvalidElementAccessException;
@@ -155,8 +154,7 @@ public final class FindUsagesManager {
         return false;
     }
 
-    Document document = editor.getDocument();
-    PsiFile psiFile = PsiDocumentManager.getInstance(myProject).getPsiFile(document);
+    PsiFile psiFile = EditorContextManager.getPsiFileForEditor(editor, myProject);
     if (psiFile == null) return false;
 
     FindUsagesHandler handler = getFindUsagesHandler(primaryElements[0], false);
@@ -180,6 +178,37 @@ public final class FindUsagesManager {
 
   public @Nullable FindUsagesHandler getFindUsagesHandler(@NotNull PsiElement element, @NotNull OperationMode operationMode) {
     return getFindUsagesHandler(element, factory -> factory.createFindUsagesHandler(element, operationMode));
+  }
+
+  /**
+   * Creates a handler that can be used to show the Find Usages dialog.
+   * <p>
+   *   If it's known that the handler will be used for {@link FindUsagesHandler#getFindUsagesDialog(boolean, boolean, boolean)},
+   *   it's better to use this function instead of {@link #getFindUsagesHandler(PsiElement, OperationMode)} and its overloads.
+   *   The difference is that it'll precompute the necessary information to show create the dialog without a UI freeze.
+   * </p>
+   * <p>
+   *   If this function is not used, then it's recommended to explicitly call {@link CommonFindUsagesDialog#precomputeFindUsagesDialogData(FindUsagesHandlerBase)}
+   *   later, before creating the dialog.
+   * </p>
+   * @param element       the PSI element to search for
+   * @param operationMode the search mode
+   * @return the new handler or {@code null} if the handler can't be created or if the user cancelled the operation
+   */
+  @ApiStatus.Experimental
+  public @Nullable FindUsagesHandler getFindUsagesHandlerForDialog(@NotNull PsiElement element, @NotNull OperationMode operationMode) {
+    var handler = getFindUsagesHandler(element, operationMode);
+    ProgressManager.getInstance().runProcessWithProgressSynchronously(
+      () -> {
+        ReadAction.runBlocking(() -> {
+          CommonFindUsagesDialog.precomputeFindUsagesDialogData(handler);
+        });
+      },
+      FindBundle.message("progress.title.prepare.find.usages"),
+      true,
+      element.getProject()
+    );
+    return handler;
   }
 
   public @Nullable FindUsagesHandler getNewFindUsagesHandler(@NotNull PsiElement element, boolean forHighlightUsages) {
@@ -214,7 +243,8 @@ public final class FindUsagesManager {
 
   public void findUsages(@NotNull PsiElement psiElement, @Nullable PsiFile scopeFile, FileEditor editor, boolean showDialog, @Nullable("null means default (stored in options)") SearchScope searchScope) {
     ThreadingAssertions.assertEventDispatchThread();
-    FindUsagesHandler handler = getFindUsagesHandler(psiElement, showDialog ? OperationMode.DEFAULT : OperationMode.USAGES_WITH_DEFAULT_OPTIONS);
+    // Using the "forDialog" variant regardless of showDialog because we use a dialog below even if we don't show it.
+    FindUsagesHandler handler = getFindUsagesHandlerForDialog(psiElement, showDialog ? OperationMode.DEFAULT : OperationMode.USAGES_WITH_DEFAULT_OPTIONS);
     if (handler == null) return;
 
     boolean singleFile = scopeFile != null;
@@ -400,6 +430,7 @@ public final class FindUsagesManager {
       }
       ClusteringSearchSession clusteringSearchSession = ClusteringSearchSession.createClusteringSessionIfEnabled();
       Processor<UsageInfo> usageInfoProcessor = new CommonProcessors.UniqueProcessor<>(usageInfo -> {
+        if (FindUsagesHelper.isHiddenTextOccurrence(usageInfo, optionsClone)) return true;
         Usage usage = ReadAction.computeBlocking(
           () -> clusteringSearchSession != null
                 ? UsageInfoToUsageConverter.convertToSimilarUsage(primaryElements, usageInfo, clusteringSearchSession)
@@ -440,6 +471,7 @@ public final class FindUsagesManager {
 
         PsiSearchHelper.getInstance(project)
           .processRequests(optionsClone.fastTrack, ref -> {
+            if (FindUsagesHelper.isHiddenTextOccurrence(ref, optionsClone)) return true;
             UsageInfo info = ReadAction.computeBlocking(() -> {
               if (!ref.getElement().isValid()) return null;
               return new UsageInfo(ref);

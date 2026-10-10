@@ -4,12 +4,12 @@ package org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt
 import com.intellij.psi.PsiElement
 import com.intellij.util.applyIf
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.declaredMemberScope
-import org.jetbrains.kotlin.analysis.api.components.expressionType
-import org.jetbrains.kotlin.analysis.api.components.withNullability
+import org.jetbrains.kotlin.analysis.api.components.scopeContext
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeOwner
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
+import org.jetbrains.kotlin.analysis.api.scopes.declaredMemberScope
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
@@ -19,7 +19,10 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.receiverType
 import org.jetbrains.kotlin.analysis.api.symbols.sourcePsi
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.types.KaTypeNullability
+import org.jetbrains.kotlin.analysis.api.types.arrayElementType
+import org.jetbrains.kotlin.analysis.api.types.isArrayOrPrimitiveArray
+import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
+import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isPossiblySubTypeOf
 import org.jetbrains.kotlin.idea.codeinsight.api.classic.quickfixes.KotlinAutoImportCallableWeigher
 import org.jetbrains.kotlin.idea.codeinsight.utils.getFqNameIfPackageOrNonLocal
@@ -48,8 +51,8 @@ interface ExpressionImportWeigher {
                 is KtNameReferenceExpression -> CallExpressionImportWeigher(
                     session.token,
                     element,
-                    session.calculateReceiverTypes(element),
-                    session.calculateValueArgumentTypes(element),
+                    calculateReceiverTypes(element),
+                    calculateValueArgumentTypes(element),
                 )
 
                 is KtOperationReferenceExpression -> {
@@ -71,14 +74,15 @@ interface ExpressionImportWeigher {
                 else -> Empty
             }
 
-        private fun KaSession.calculateReceiverTypes(element: KtNameReferenceExpression): List<KaType> {
+        context(session: KaSession)
+        private fun calculateReceiverTypes(element: KtNameReferenceExpression): List<KaType> {
             val receiverExpression = element.getParentOfType<KtQualifiedExpression>(false)?.receiverExpression
 
             return if (receiverExpression != null) {
                 val explicitType = receiverExpression.expressionType
                 // use non-nullable type if safe call is used i.e `val value: T? = ...; value?.smth()
                 val correctedExplicitType = explicitType?.applyIf(receiverExpression.parent is KtSafeQualifiedExpression) {
-                    withNullability(KaTypeNullability.NON_NULLABLE)
+                    withNullability(isMarkedNullable = false)
                 }
                 listOfNotNull(correctedExplicitType)
             } else {
@@ -86,7 +90,8 @@ interface ExpressionImportWeigher {
             }
         }
 
-        private fun KaSession.calculateValueArgumentTypes(element: KtNameReferenceExpression): List<KaType?> {
+        context(session: KaSession)
+        private fun calculateValueArgumentTypes(element: KtNameReferenceExpression): List<KaType?> {
             val callExpression = element.getParentOfType<KtCallElement>(strict = false)
             val valueArgumentList = callExpression?.valueArgumentList ?: return emptyList()
 
@@ -110,17 +115,17 @@ internal abstract class AbstractExpressionImportWeigher : ExpressionImportWeighe
         return baseWeight + ownWeigh(symbol)
     }
 
-    context(_: KaSession)
+    context(session: KaSession)
     protected abstract fun ownWeigh(symbol: KaDeclarationSymbol): Int
 
     context(_: KaSession)
     protected fun weighType(presentType: KaType, typeFromImport: KaType, baseWeight: Int): Int? {
         val adjustedType: KaType
-        val nullablesWeight = if (presentType.nullability.isNullable == typeFromImport.nullability.isNullable) {
+        val nullablesWeight = if (presentType.isMarkedNullable == typeFromImport.isMarkedNullable) {
             adjustedType = presentType
             2
         } else {
-            adjustedType = presentType.applyIf(presentType.nullability.isNullable) { withNullability(false) }
+            adjustedType = presentType.applyIf(presentType.isMarkedNullable) { withNullability(false) }
             // no reason to make `typeFromImport` not nullable as `T` is a subtype of `T?`
             0
         }
@@ -144,18 +149,19 @@ internal class CallExpressionImportWeigher(
     context(session: KaSession)
     override fun ownWeigh(symbol: KaDeclarationSymbol): Int = this.withValidityAssertion {
         when {
-            symbol is KaCallableSymbol -> session.calculateWeight(symbol, presentReceiverTypes, valueArgumentTypes)
+            symbol is KaCallableSymbol -> calculateWeight(symbol, presentReceiverTypes, valueArgumentTypes)
             // TODO: some constructors could be not visible
             symbol is KaClassSymbol && presentReceiverTypes.isEmpty() -> {
                 val constructors = symbol.declaredMemberScope.constructors
-                constructors.maxOfOrNull { session.calculateWeight(it, presentReceiverTypes = emptyList(), valueArgumentTypes) } ?: 0
+                constructors.maxOfOrNull { calculateWeight(it, presentReceiverTypes = emptyList(), valueArgumentTypes) } ?: 0
             }
 
             else -> 0
         }
     }
 
-    private fun KaSession.calculateWeight(
+    context(session: KaSession)
+    private fun calculateWeight(
         symbolToBeImported: KaCallableSymbol,
         presentReceiverTypes: List<KaType>,
         presentValueArgumentTypes: List<KaType?>,
@@ -215,7 +221,8 @@ internal class CallExpressionImportWeigher(
         return weight
     }
 
-    private fun KaSession.calculateCallExtensionsWeight(symbolToBeImported: KaCallableSymbol): Int =
+    context(session: KaSession)
+    private fun calculateCallExtensionsWeight(symbolToBeImported: KaCallableSymbol): Int =
         with(KotlinAutoImportCallableWeigher) { weigh(symbolToBeImported, element) }
 }
 
@@ -233,7 +240,7 @@ internal class OperatorExpressionImportWeigher(
         return super.weigh(functionSymbol)
     }
 
-    context(_: KaSession)
+    context(session: KaSession)
     override fun ownWeigh(symbol: KaDeclarationSymbol): Int = this.withValidityAssertion {
         symbol as KaNamedFunctionSymbol
 

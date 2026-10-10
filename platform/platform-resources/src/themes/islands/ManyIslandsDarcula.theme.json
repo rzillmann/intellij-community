@@ -50,7 +50,21 @@
 
     "SelectionActive": "#304c80",
     "SelectionActiveLight": "#304c80",
-    "SelectionInactive": "#474A4D"
+    "SelectionInactive": "#474A4D",
+
+    "toggle-on-bg": "SelectionActive",
+    "toggle-off-bg": "#FFFFFF29",
+    "toggle-off-border": "BorderTransparent",
+    "toggle-on-border": "ComponentBorderFocus",
+    "toggle-on-disabled-bg": "#43494A",
+    "toggle-off-disabled-bg": "#43494A",
+    "toggle-on-disabled-border": "#545556",
+    "toggle-off-disabled-border": "#545556",
+    "toggle-focus-border": "ComponentBorderFocus",
+    "toggle-on-notch": "#DFE1E5",
+    "toggle-off-notch": "#CED0D6",
+    "toggle-on-disabled-notch": "#606060",
+    "toggle-off-disabled-notch": "#606060"
   },
 
   "ui": {
@@ -75,12 +89,7 @@
       "borderWidth": 6,
       "borderWidth.compact": 4,
       "borderColor": "ToolWindowBackground",
-      "inactiveAlpha": 0.55,
-      "inactiveAlphaInStatusBar": {
-        "os.mac": 0.2,
-        "os.windows": 0.2,
-        "os.linux": 0.15
-      }
+      "inactiveAlpha": 0.55
     },
 
     "MainWindow.background": "#3C3F41",
@@ -148,7 +157,7 @@
       "Stripe": {
         "background": "BackgroundLight",
         "borderColor": "BorderTransparent",
-        "separatorColor": "Gray5"
+        "separatorColor": "Gray6"
       }
     },
 
@@ -437,10 +446,51 @@
 
     "Bookmark.MnemonicAssigned.foreground": "#1e1f22",
 
+    "Profiler": {
+      "ChartSlider": {
+        "foreground": "Gray12",
+        "lineColor": "Gray5"
+      },
+      "CpuChart": {
+        "background": "Green3",
+        "borderColor": "Green6",
+        "inactiveBackground": "Green1",
+        "inactiveBorderColor": "Green3",
+        "pointBackground": "Green6",
+        "pointBorderColor": "Gray2"
+      },
+      "MemoryChart": {
+        "background": "Blue2",
+        "borderColor": "Blue8",
+        "inactiveBackground": "Blue1",
+        "inactiveBorderColor": "Blue3",
+        "pointBackground": "Blue5",
+        "pointBorderColor": "Gray2"
+      },
+      "Timer": {
+        "foreground": "Gray12",
+        "disabledForeground": "Gray7"
+      },
+      "LiveChart": {
+        "horizontalAxisColor": "Gray4"
+      }
+    },
+
     "LineProfiler": {
-      "HotLine.foreground": "#db5c5c",
-      "IgnoredLine.foreground": "#4e5157",
-      "Line.foreground": "#6f737a"
+      "Line": {
+        "labelBackground": "#FFFFFF17",
+        "foreground": "#9FA2A8",
+        "hoverBackground": "#FFFFFF29"
+      },
+      "HotLine": {
+        "labelBackground": "#402929",
+        "foreground": "#DB5C5C",
+        "hoverBackground": "#5E3838"
+      },
+      "IgnoredLine": {
+        "labelBackground": "#FFFFFF17",
+        "foreground": "#73767C"
+      }
     },
 
     "PresentationAssistant": {
@@ -822,6 +872,13 @@
         "trackColor": "#80808000"
       }
     },
+    "Diff": {
+      "ContentTitle.gap": 6,
+      "ContentTitle.insets": "6,6,6,6",
+      "HeaderToolbarPanel": {
+        "UI": "com.intellij.diff.impl.ui.DiffToolbarIslandPanelUI"
+      }
+    },
 
     "VersionControl":{
       "MarkerPopup.borderColor": "Gray4",
@@ -883,17 +940,15 @@
   },
   "icons": {
     "ColorPalette": {
-      "Checkbox.Background.Default.Dark": "#363738",
-      "Checkbox.Border.Default.Dark": "#6B6B6B",
-      "Checkbox.Border.Selected.Dark": "#6B6B6B",
-      "Checkbox.Foreground.Selected.Dark": "#A7A7A7",
-      "Checkbox.Focus.Wide.Dark": "#366799",
-      "Checkbox.Focus.Thin.Default.Dark": "#466D94",
-      "Checkbox.Focus.Thin.Selected.Dark": "#466D94",
-      "Checkbox.Background.Disabled.Dark": "#43494A",
-      "Checkbox.Background.Selected.Dark": "#363738",
-      "Checkbox.Border.Disabled.Dark": "#545556",
-      "Checkbox.Foreground.Disabled.Dark": "#606060"
+      "Checkbox.Background.Default": "#363738",
+      "Checkbox.Border.Default": "#6B6B6B",
+      "Checkbox.Border.Selected": "#6B6B6B",
+      "Checkbox.Foreground.Selected": "#A7A7A7",
+      "Checkbox.Focus.Wide": "#366799",
+      "Checkbox.Background.Disabled": "#43494A",
+      "Checkbox.Background.Selected": "#363738",
+      "Checkbox.Border.Disabled": "#545556",
+      "Checkbox.Foreground.Disabled": "#606060"
     }
   }
 }

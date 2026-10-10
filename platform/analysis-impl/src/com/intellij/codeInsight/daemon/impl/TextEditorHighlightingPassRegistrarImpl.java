@@ -13,8 +13,8 @@ import com.intellij.codeInsight.multiverse.CodeInsightContextUtil;
 import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.codeInspection.ex.GlobalInspectionContextBase;
 import com.intellij.codeWithMe.ClientId;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.AccessToken;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.ClientEditorManager;
 import com.intellij.openapi.editor.Document;
@@ -32,6 +32,7 @@ import com.intellij.psi.PsiFile;
 import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.containers.ContainerUtil;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
@@ -52,7 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 @ApiStatus.Internal
-public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHighlightingPassRegistrarEx {
+public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHighlightingPassRegistrarEx implements Disposable {
   public static final ExtensionPointName<TextEditorHighlightingPassFactoryRegistrar> EP_NAME = new ExtensionPointName<>("com.intellij.highlightingPassFactory");
 
   private static final @NotNull Logger LOG = Logger.getInstance(TextEditorHighlightingPassRegistrarImpl.class);
@@ -62,7 +63,6 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
   private final List<DirtyScopeTrackingHighlightingPassFactory> myDirtyScopeTrackingFactories = ContainerUtil.createConcurrentList();
   private final AtomicInteger nextAvailableId = new AtomicInteger();
   private final Project myProject;
-  private boolean serializeCodeInsightPasses;
 
   public TextEditorHighlightingPassRegistrarImpl(@NotNull Project project) {
     myProject = project;
@@ -81,7 +81,11 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
                                    @NotNull PluginDescriptor pluginDescriptor) {
         reRegisterFactories();
       }
-    }, project);
+    }, this);
+  }
+
+  @Override
+  public void dispose() {
   }
 
   @VisibleForTesting
@@ -91,34 +95,43 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
       myFrozenPassConfigs = null;
       nextAvailableId.set(Pass.LAST_PASS + 1);
       myDirtyScopeTrackingFactories.clear();
+      allKnownIds = null;
     }
     EP_NAME.forEachExtensionSafe(registrar -> registrar.registerHighlightingPassFactory(this, myProject));
   }
 
-  private synchronized PassConfig @NotNull [] freezeRegisteredPassFactories() {
-    PassConfig[] configs = myFrozenPassConfigs;
-    if (configs == null) {
-      int maxId = myRegisteredPassFactories.keySet().intStream().max().orElse(0);
-      configs = new PassConfig[maxId + 1];
-      for (Int2ObjectMap.Entry<PassConfig> entry : myRegisteredPassFactories.int2ObjectEntrySet()) {
-        int id = entry.getIntKey();
-        PassConfig config = entry.getValue();
-        configs[id] = config;
+  private int[] allKnownIds;
+  int @NotNull [] getAllPassIds() {
+    int[] ids = allKnownIds;
+    if (ids == null) {
+      IntArrayList r = IntArrayList.of(Pass.UPDATE_ALL, Pass.EXTERNAL_TOOLS, Pass.LOCAL_INSPECTIONS, Pass.LINE_MARKERS, Pass.SLOW_LINE_MARKERS, Pass.INJECTED_GENERAL);
+      for (DirtyScopeTrackingHighlightingPassFactory factory : getDirtyScopeTrackingFactories()) {
+        r.add(factory.getPassId());
       }
-      myFrozenPassConfigs = configs;
+      allKnownIds = ids = r.toIntArray();
     }
-    return configs;
+    return ids;
   }
 
-  @ApiStatus.Internal
-  public void serializeCodeInsightPasses(boolean flag) {
-    serializeCodeInsightPasses = flag;
-    reRegisterFactories();
-  }
-
-  @ApiStatus.Internal
-  public boolean isSerializeCodeInsightPasses() {
-    return serializeCodeInsightPasses;
+  private PassConfig @NotNull [] freezeRegisteredPassFactories() {
+    PassConfig[] configs = myFrozenPassConfigs;
+    if (configs != null) {
+      return configs;
+    }
+    synchronized (this) {
+      configs = myFrozenPassConfigs;
+      if (configs == null) {
+        int maxId = myRegisteredPassFactories.keySet().intStream().max().orElse(0);
+        configs = new PassConfig[maxId + 1];
+        for (Int2ObjectMap.Entry<PassConfig> entry : myRegisteredPassFactories.int2ObjectEntrySet()) {
+          int id = entry.getIntKey();
+          PassConfig config = entry.getValue();
+          configs[id] = config;
+        }
+        myFrozenPassConfigs = configs;
+      }
+      return configs;
+    }
   }
 
   private record PassConfig(@NotNull TextEditorHighlightingPassFactory passFactory,
@@ -186,7 +199,7 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
   public @NotNull List<@NotNull TextEditorHighlightingPass> instantiatePasses(@NotNull PsiFile psiFile,
                                                                               @NotNull Editor editor,
                                                                               int @NotNull [] passesToIgnore) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     DaemonProgressIndicator indicator = GlobalInspectionContextBase.assertUnderDaemonProgress();
     PsiDocumentManager documentManager = PsiDocumentManager.getInstance(myProject);
     Document document = editor.getDocument();
@@ -267,7 +280,7 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
   public @NotNull List<@NotNull TextEditorHighlightingPass> instantiateMainPasses(@NotNull PsiFile psiFile,
                                                                                   @NotNull Document document,
                                                                                   @NotNull HighlightInfoProcessor highlightInfoProcessor) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     Set<TextEditorHighlightingPass> ids = new HashSet<>();
     PassConfig[] frozenPassConfigs = freezeRegisteredPassFactories();
     CodeInsightContext context = CodeInsightContextUtil.getCodeInsightContext(psiFile);

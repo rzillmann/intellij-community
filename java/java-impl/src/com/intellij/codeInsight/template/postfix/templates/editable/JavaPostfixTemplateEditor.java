@@ -11,6 +11,7 @@ import com.intellij.ide.util.TreeClassChooserFactory;
 import com.intellij.java.JavaBundle;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorFactory;
@@ -24,8 +25,8 @@ import com.intellij.psi.JavaCodeFragment;
 import com.intellij.psi.JavaCodeFragmentFactory;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiDocumentManager;
-import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.components.JBCheckBox;
+import com.intellij.ui.dsl.listCellRenderer.BuilderKt;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.FormBuilder;
@@ -48,7 +49,7 @@ public class JavaPostfixTemplateEditor extends PostfixTemplateEditorBase<JavaPos
     super(provider, createEditor(), true);
     myStaticImportCheckBox = new JBCheckBox(JavaBundle.message("dialog.edit.template.checkbox.use.static.import"));
     myLanguageLevelCombo = new ComboBox<>(LanguageLevel.getEntries().toArray(new LanguageLevel[0]));
-    myLanguageLevelCombo.setRenderer(SimpleListCellRenderer.create("", LanguageLevel::getPresentableText));
+    myLanguageLevelCombo.setRenderer(BuilderKt.textListCellRenderer("", LanguageLevel::getPresentableText));
 
     myPanel = FormBuilder.createFormBuilder()
                          .addLabeledComponent(JavaBundle.message("postfix.template.language.level.title"), myLanguageLevelCombo)
@@ -86,10 +87,12 @@ public class JavaPostfixTemplateEditor extends PostfixTemplateEditorBase<JavaPos
     if (project == null) {
       return EditorFactory.getInstance().createDocument("");
     }
-    final JavaCodeFragmentFactory factory = JavaCodeFragmentFactory.getInstance(project);
-    final JavaCodeFragment fragment = factory.createCodeBlockCodeFragment("", null, true);
-    DaemonCodeAnalyzer.getInstance(project).setHighlightingEnabled(fragment, false);
-    return PsiDocumentManager.getInstance(project).getDocument(fragment);
+    return ReadAction.computeBlocking(() -> {
+      final JavaCodeFragmentFactory factory = JavaCodeFragmentFactory.getInstance(project);
+      final JavaCodeFragment fragment = factory.createCodeBlockCodeFragment("", null, true);
+      DaemonCodeAnalyzer.getInstance(project).setHighlightingEnabled(fragment, false);
+      return PsiDocumentManager.getInstance(project).getDocument(fragment);
+    });
   }
 
   @Override

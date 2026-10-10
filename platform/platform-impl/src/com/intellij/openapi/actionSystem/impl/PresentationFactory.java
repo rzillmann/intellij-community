@@ -1,11 +1,11 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.actionSystem.impl;
 
+import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.openapi.actionSystem.ActionWithDelegate;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.Presentation;
 import com.intellij.openapi.util.Key;
-import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.WeakList;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -16,11 +16,11 @@ import java.util.Map;
 import java.util.Objects;
 
 public class PresentationFactory {
-  private static final Key<Boolean> NEED_UPDATE_PRESENTATION = Key.create("NEED_UPDATE_PRESENTATION");
-  private final Map<AnAction, Presentation> myPresentations = CollectionFactory.createConcurrentWeakMap();
-
+  private final Map<AnAction, Presentation> myPresentations = ConcurrentCollectionFactory.createConcurrentWeakMap();
   private volatile boolean myNeedRebuild;
-
+  private static class Holder {
+    private static final Key<Boolean> NEED_UPDATE_PRESENTATION = Key.create("NEED_UPDATE_PRESENTATION");
+  }
   private static final Collection<PresentationFactory> ourAllFactories = new WeakList<>();
 
   public PresentationFactory() {
@@ -32,7 +32,7 @@ public class PresentationFactory {
     if (presentation == null && action instanceof TransparentWrapper && action instanceof ActionWithDelegate<?> wrapper) {
       presentation = myPresentations.get(wrapper.getDelegate());
     }
-    boolean needUpdate = presentation != null && Boolean.TRUE.equals(presentation.getClientProperty(NEED_UPDATE_PRESENTATION));
+    boolean needUpdate = presentation != null && Boolean.TRUE.equals(presentation.getClientProperty(Holder.NEED_UPDATE_PRESENTATION));
     if (presentation == null || needUpdate) {
       Presentation templatePresentation = action.getTemplatePresentation();
       if (presentation == null) {
@@ -42,7 +42,7 @@ public class PresentationFactory {
       if (needUpdate) {
         presentation.setIcon(templatePresentation.getIcon());
         presentation.setDisabledIcon(templatePresentation.getDisabledIcon());
-        presentation.putClientProperty(NEED_UPDATE_PRESENTATION, null);
+        presentation.putClientProperty(Holder.NEED_UPDATE_PRESENTATION, null);
       }
       processPresentation(action, presentation);
     }
@@ -93,11 +93,12 @@ public class PresentationFactory {
     for (PresentationFactory factory : ourAllFactories) {
       Presentation presentation = factory.myPresentations.get(action);
       if (presentation != null) {
-        presentation.putClientProperty(NEED_UPDATE_PRESENTATION, true);
+        presentation.putClientProperty(Holder.NEED_UPDATE_PRESENTATION, true);
       }
     }
   }
 
+  @ApiStatus.Internal
   public interface TransparentWrapper {
   }
 }

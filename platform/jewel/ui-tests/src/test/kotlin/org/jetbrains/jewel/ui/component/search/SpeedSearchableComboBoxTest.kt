@@ -10,23 +10,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.dp
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -37,6 +41,7 @@ import org.jetbrains.jewel.ui.component.interactions.performKeyPress
 import org.junit.Rule
 
 @Suppress("ImplicitUnitReturnType")
+@OptIn(ExperimentalCoroutinesApi::class)
 class SpeedSearchableComboBoxTest {
     @get:Rule val rule = createComposeRule()
 
@@ -50,6 +55,13 @@ class SpeedSearchableComboBoxTest {
 
     private fun ComposeContentTestRule.onComboBoxItem(text: String) =
         onNode(hasAnyAncestor(hasTestTag("Jewel.ComboBox.List")) and hasText(text))
+
+    private fun SemanticsNodeInteraction.hover() = performMouseInput {
+        // The first move only makes the pointer enter the item; onMove needs a second one to see it.
+        moveTo(center)
+        advanceEventTime()
+        moveBy(Offset(1f, 0f))
+    }
 
     @BeforeTest
     fun setUp() {
@@ -75,7 +87,7 @@ class SpeedSearchableComboBoxTest {
     }
 
     @Test
-    fun `should hide on esc press`() = runComposeTest {
+    fun `should hide speed search before closing the popup on esc press`() = runComposeTest {
         comboBox.performClick()
 
         comboBox.performKeyPress("Item", rule = this)
@@ -83,6 +95,10 @@ class SpeedSearchableComboBoxTest {
 
         comboBox.performKeyPress(Key.Escape, rule = this)
         onSpeedSearchAreaInput.assertDoesNotExist()
+        onNodeWithTag("Jewel.ComboBox.Popup").assertIsDisplayed()
+
+        comboBox.performKeyPress(Key.Escape, rule = this)
+        onNodeWithTag("Jewel.ComboBox.Popup").assertDoesNotExist()
     }
 
     @Test
@@ -104,6 +120,31 @@ class SpeedSearchableComboBoxTest {
         comboBox.performKeyPress("Item 2", rule = this)
         onComboBoxItem("Item 2").assertIsDisplayed().assertIsSelected()
     }
+
+    @Test
+    fun `on type while an item is hovered, select the match instead of the hovered item`() = runComposeTest {
+        comboBox.performClick()
+
+        onComboBoxItem("Item 3").assertIsDisplayed().hover().assertIsSelected()
+
+        comboBox.performKeyPress("Item 5", rule = this)
+
+        onComboBoxItem("Item 5").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 3").assertIsNotSelected()
+    }
+
+    @Test
+    fun `on type matching the selected item while another is hovered, keep the selection highlighted`() =
+        runComposeTest(entries = listOf("one", "two", "three"), initialSelectedIndex = 2) {
+            comboBox.performClick()
+
+            onComboBoxItem("two").assertIsDisplayed().hover().assertIsSelected()
+
+            comboBox.performKeyPress("three", rule = this)
+
+            onComboBoxItem("three").assertIsDisplayed().assertIsSelected()
+            onComboBoxItem("two").assertIsNotSelected()
+        }
 
     @Test
     fun `on type continue typing, continue selecting first occurrence`() = runComposeTest {
@@ -138,20 +179,20 @@ class SpeedSearchableComboBoxTest {
     @Test
     fun `on arrow up or down, navigate to the next and previous occurrences`() = runComposeTest {
         comboBox.performClick()
-        comboBox.performKeyPress("Item 9", rule = this)
-        onComboBoxItem("Item 9").assertIsDisplayed().assertIsSelected()
+        comboBox.performKeyPress("1", rule = this)
+        onComboBoxItem("Item 1").assertIsDisplayed().assertIsSelected()
 
         comboBox.performKeyPress(Key.DirectionDown, rule = this)
-        onComboBoxItem("Item 19").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 10").assertIsDisplayed().assertIsSelected()
 
         comboBox.performKeyPress(Key.DirectionDown, rule = this)
-        onComboBoxItem("Item 29").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 11").assertIsDisplayed().assertIsSelected()
 
         comboBox.performKeyPress(Key.DirectionUp, rule = this)
-        onComboBoxItem("Item 19").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 10").assertIsDisplayed().assertIsSelected()
 
         comboBox.performKeyPress(Key.DirectionUp, rule = this)
-        onComboBoxItem("Item 9").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 1").assertIsDisplayed().assertIsSelected()
     }
 
     @Test
@@ -177,35 +218,36 @@ class SpeedSearchableComboBoxTest {
     @Test
     fun `should keep text when navigating through matches`() = runComposeTest {
         comboBox.performClick()
-        comboBox.performKeyPress("Item 9", rule = this)
-        onComboBoxItem("Item 9").assertIsDisplayed().assertIsSelected()
+        comboBox.performKeyPress("Item 1", rule = this)
+        onComboBoxItem("Item 1").assertIsDisplayed().assertIsSelected()
 
         comboBox.performKeyPress(Key.DirectionDown, rule = this)
-        onComboBoxItem("Item 19").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 10").assertIsDisplayed().assertIsSelected()
         onSpeedSearchAreaInput.assertExists().assertIsDisplayed()
 
         comboBox.performKeyPress(Key.DirectionDown, rule = this)
-        onComboBoxItem("Item 29").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 11").assertIsDisplayed().assertIsSelected()
         onSpeedSearchAreaInput.assertExists().assertIsDisplayed()
 
         comboBox.performKeyPress(Key.DirectionUp, rule = this)
-        onComboBoxItem("Item 19").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 10").assertIsDisplayed().assertIsSelected()
         onSpeedSearchAreaInput.assertExists().assertIsDisplayed()
 
         comboBox.performKeyPress(Key.DirectionUp, rule = this)
-        onComboBoxItem("Item 9").assertIsDisplayed().assertIsSelected()
+        onComboBoxItem("Item 1").assertIsDisplayed().assertIsSelected()
         onSpeedSearchAreaInput.assertExists().assertIsDisplayed()
     }
 
     private fun runComposeTest(
         entries: List<String> = List(500) { "Item ${it + 1}" },
+        initialSelectedIndex: Int = 0,
         block: ComposeContentTestRule.() -> Unit,
     ) {
         rule.setContent {
             val focusRequester = remember { FocusRequester() }
 
             IntUiTheme {
-                var selectedIndex by remember { mutableIntStateOf(0) }
+                var selectedIndex by remember { mutableIntStateOf(initialSelectedIndex) }
                 SpeedSearchArea(
                     modifier = Modifier.widthIn(max = 200.dp).focusRequester(focusRequester).testTag("SpeedSearchArea")
                 ) {

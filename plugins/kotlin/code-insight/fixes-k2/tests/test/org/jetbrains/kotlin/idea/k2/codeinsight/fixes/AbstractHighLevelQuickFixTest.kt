@@ -10,7 +10,6 @@ import org.jetbrains.kotlin.idea.test.DirectiveBasedActionUtils
 import org.jetbrains.kotlin.idea.test.DirectiveBasedActionUtils.KEEP_ACTIONS_LIST_ORDER_DIRECTIVE
 import org.jetbrains.kotlin.idea.test.KotlinLightProjectDescriptor
 import org.jetbrains.kotlin.idea.test.KotlinWithJdkAndRuntimeLightProjectDescriptor
-import org.jetbrains.kotlin.idea.test.actionsListDirectives
 import org.jetbrains.kotlin.idea.test.runAll
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.test.util.invalidateCaches
@@ -28,21 +27,6 @@ abstract class AbstractHighLevelQuickFixTest : AbstractQuickFixTest() {
         )
     }
 
-    override fun doTest(beforeFileName: String) {
-        val effectiveBeforeFileName = getK2BeforeFileName(beforeFileName)
-        super.doTest(effectiveBeforeFileName)
-    }
-
-    private fun getK2BeforeFileName(beforeFileName: String): String {
-        val beforeFilename = beforeFileName.replace(".kt", ".k2.kt")
-        val beforeFile = File(beforeFilename)
-        return if (beforeFile.exists()) {
-            beforeFile.canonicalPath
-        } else {
-            beforeFileName
-        }
-    }
-
     override fun getAfterFileName(beforeFileName: String): String {
         val afterFile = File(dataFilePath(beforeFileName.replace(".kt", ".k2.kt.after")))
         return if (afterFile.exists()) {
@@ -52,16 +36,21 @@ abstract class AbstractHighLevelQuickFixTest : AbstractQuickFixTest() {
         }
     }
 
+    override fun checkForWarningsBefore(mainFile: File, ktFile: KtFile, fileText: String) {
+        K2DirectiveBasedActionUtils.checkForWarningsBefore(mainFile, ktFile, fileText)
+    }
+
     override fun checkForErrorsBefore(mainFile: File, ktFile: KtFile, fileText: String) {
         K2DirectiveBasedActionUtils.checkForErrorsBefore(mainFile, ktFile, fileText)
+    }
+
+    override fun checkForWarningsAfter(mainFile: File, ktFile: KtFile, fileText: String) {
+        K2DirectiveBasedActionUtils.checkForWarningsAfter(mainFile, ktFile, fileText)
     }
 
     override fun checkForErrorsAfter(mainFile: File, ktFile: KtFile, fileText: String) {
         K2DirectiveBasedActionUtils.checkForErrorsAfter(mainFile, ktFile, fileText)
     }
-
-    override val inspectionFileName: String
-        get() = ".k2Inspection"
 
     override val actionPrefix: String? = "K2_ACTION:"
 
@@ -77,7 +66,10 @@ abstract class AbstractHighLevelQuickFixTest : AbstractQuickFixTest() {
             file,
             dataFile(), actions,
             actionsToExclude = emptyList(),
-            actionsListDirectives = pluginMode.actionsListDirectives
+            actionsListDirectives = arrayOf(
+                DirectiveBasedActionUtils.K2_ACTIONS_LIST_DIRECTIVE,
+                DirectiveBasedActionUtils.K1_ACTIONS_LIST_DIRECTIVE
+            )
         )
     }
 }

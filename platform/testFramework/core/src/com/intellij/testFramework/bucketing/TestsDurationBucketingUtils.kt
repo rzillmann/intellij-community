@@ -5,7 +5,12 @@ import com.intellij.GroupBasedTestClassFilter
 import com.intellij.TestCaseLoader
 import com.intellij.TestCaseLoader.TEST_RUNNERS_COUNT
 import com.intellij.TestCaseLoader.TEST_RUNNER_INDEX
+import com.intellij.platform.bazel.runfiles.BazelLabel
+import com.intellij.platform.bazel.runfiles.BazelRunfiles
+import com.intellij.platform.testFramework.teamCity.TeamCityReporter
 import com.intellij.testFramework.TeamCityLogger
+import jetbrains.buildServer.messages.serviceMessages.ServiceMessage
+import jetbrains.buildServer.messages.serviceMessages.ServiceMessageTypes
 import org.jetbrains.annotations.ApiStatus
 import tools.jackson.databind.SerializationFeature
 import tools.jackson.databind.json.JsonMapper
@@ -57,9 +62,9 @@ internal object TestsDurationBucketingUtils {
       }
     }
     if (TeamCityLogger.isUnderTC) {
-      println(String.format("##teamcity[buildStatisticValue key='testDurationClasses.loaded' value='%d']", loadedSize))
-      println(String.format("##teamcity[buildStatisticValue key='testDurationClasses.relevant' value='%d']", relevantSize))
-      println(String.format("##teamcity[buildStatisticValue key='testDurationClasses.missing' value='%d']", missing.size))
+      TeamCityReporter.reportStatisticValue("testDurationClasses.loaded", loadedSize)
+      TeamCityReporter.reportStatisticValue("testDurationClasses.relevant", relevantSize)
+      TeamCityReporter.reportStatisticValue("testDurationClasses.missing", missing.size)
     }
 
     if (classesDurations.isEmpty()) return emptyList()
@@ -78,20 +83,56 @@ internal object TestsDurationBucketingUtils {
     return filters
   }
 
-  @JvmStatic
-  fun loadSeasonData(season: String?): Map<String, Int>? {
-    if (season == null) return null
-
-    val files = getDataDirectories().map { it.resolve("seasons/$season.csv") }.filter { Files.isRegularFile(it) }.distinct().toList()
+  private fun loadSeasonData(season: String, reportFailure: Boolean): Path? {
+    val files = if (BazelRunfiles.isRunningFromBazel) {
+      val label = BazelLabel.fromString("//:tests/classes-duration")
+      BazelRunfiles.getFileByLabelOrNull(label)?.absolute()?.resolve("seasons/$season.csv")?.let { listOf(it) } ?: emptyList()
+    }
+    else {
+      getDataDirectories().map { it.resolve("seasons/$season.csv") }.filter { Files.isRegularFile(it) }.distinct().toList()
+    }
     if (files.isEmpty()) {
-      System.err.println("No CSV file for season '$season' found")
-      return null
+      val msg = "No CSV file for season '$season' found"
+      if (reportFailure) {
+        println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM, mapOf("description" to msg)))
+      }
+      else {
+        println(msg)
+      }
     }
     if (files.size > 1) {
-      System.err.println("Multiple files for season '$season' found, will use the first one: ${files.joinToString { it.absolutePathString() }}")
+      val msg = "Multiple files for season '$season' found, will use the first one: ${files.joinToString { it.absolutePathString() }}"
+      if (reportFailure) {
+        println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM, mapOf("description" to msg)))
+      }
+      else {
+        println(msg)
+      }
     }
+    return files.firstOrNull()
+  }
+
+  @JvmStatic
+  fun loadSeasonData(season: String?, fallbackSeason: String?): Map<String, Int>? {
+    if (season == null) {
+      require(fallbackSeason == null) {
+        "No season specified but the fallback season is: $fallbackSeason"
+      }
+      return null
+    }
+    var file = loadSeasonData(season, reportFailure = fallbackSeason == null)
+    if (file != null) {
+      println("Tests duration bucketing with the season: $season")
+    }
+    else if (fallbackSeason != null) {
+      file = loadSeasonData(fallbackSeason, reportFailure = true)
+      if (file != null) {
+        println("Tests duration bucketing with the season fallback: $fallbackSeason")
+      }
+    }
+    if (file == null) return null
     val result = HashMap<String, Int>()
-    loadCSV(files.first(), result)
+    loadCSV(file, result)
     return result
   }
 
@@ -121,12 +162,12 @@ internal object TestsDurationBucketingUtils {
 
       println("Dumped bucketing data to: $outputFile")
       if (TeamCityLogger.isUnderTC) {
-        println("##teamcity[publishArtifacts '${outputFile.absolutePathString()}']")
+        TeamCityReporter.reportPublishArtifacts(outputFile.absolutePathString())
       }
     }
     catch (e: Exception) {
-      System.err.println("Failed to dump bucketing data: ${e.message}")
-      e.printStackTrace()
+      println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM,
+                                      mapOf("description" to "Failed to dump bucketing data: ${e.stackTraceToString()}")))
     }
   }
 
@@ -162,9 +203,9 @@ internal object TestsDurationBucketingUtils {
     val averageTime = (buckets.sumOf { it.totalTime.inWholeMilliseconds } / bucketsCount).milliseconds
     println("*** Calculated bucket partitions, average bucket time is ${averageTime}")
     if (TeamCityLogger.isUnderTC) {
-      println(String.format("##teamcity[buildStatisticValue key='buckets.averageMs' value='%d']", averageTime.inWholeMilliseconds))
+      TeamCityReporter.reportStatisticValue("buckets.averageMs", averageTime.inWholeMilliseconds)
       val bucket = buckets.getOrNull(currentBucketIndex)
-      println(String.format("##teamcity[buildStatisticValue key='buckets.currentMs' value='%d']", bucket?.totalTime?.inWholeMilliseconds ?: 0))
+      TeamCityReporter.reportStatisticValue("buckets.currentMs", bucket?.totalTime?.inWholeMilliseconds ?: 0)
     }
     filters.forEachIndexed { index, filter ->
       val bucket = buckets[index]
@@ -192,7 +233,7 @@ internal object TestsDurationBucketingUtils {
 
   private fun createBucketsFromTestsStatistics(statistics: Map<String, Int>,
                                                bucketsCount: Int): List<ItemsAndTotalTime<PackageClassesGroup>> {
-    val partitionPerPackages = statistics.entries.groupBy { it.packageName() }.map {
+    val partitionPerPackages = statistics.entries.groupBy { it.packageName() }.map {  // TODO: partition per jars
       ItemsAndTotalTime(it.value, it.value.sumOf { it.value }.milliseconds)
     }
     val averageTime = (partitionPerPackages.sumOf { it.totalTime.inWholeMilliseconds } / bucketsCount).milliseconds
@@ -225,21 +266,29 @@ internal object TestsDurationBucketingUtils {
       result
     }
 
-    return tossElementsIntoBuckets(partition.map { Pair(it, it.groupTime) }, bucketsCount)
+    return tossElementsIntoBuckets(partition.map { Pair(it, it.groupTime) }, bucketsCount, averageTime, deltaTimeMax)
   }
 
   private data class ItemsAndTotalTime<T>(val items: List<T>, val totalTime: Duration)
 
-  private fun <T> tossElementsIntoBuckets(elements: List<Pair<T, Duration>>, binCount: Int): List<ItemsAndTotalTime<T>> {
+  private fun <T> tossElementsIntoBuckets(elements: List<Pair<T, Duration>>, binCount: Int, averageTime: Duration, deltaTimeMax: Duration): List<ItemsAndTotalTime<T>> {
     val queue = PriorityQueue<ItemsAndTotalTime<T>>(binCount, Comparator.comparing { it.totalTime })
     (0 until binCount).forEach { _ ->
         queue.add(ItemsAndTotalTime(emptyList(), ZERO))
     }
 
-    for (element in elements.sortedByDescending { it.second }) {
-      val smallestBin = queue.poll()
-      queue.add(ItemsAndTotalTime(smallestBin.items + element.first, smallestBin.totalTime + element.second))
+    var smallestBin = queue.poll()
+    for (element in elements) {  // keep alphabetical order
+      // add consecutive elements while they don't exceed the limit, don't skip the big ones to preserve alphabetical order
+      if (smallestBin.totalTime >= averageTime ||
+          smallestBin.totalTime + element.second >= averageTime + deltaTimeMax) {
+        queue.add(smallestBin)
+        smallestBin = queue.poll()
+      }
+
+      smallestBin = ItemsAndTotalTime(smallestBin.items + element.first, smallestBin.totalTime + element.second)
     }
+    queue.add(smallestBin)
 
     return queue.sortedBy { it.totalTime }
   }
@@ -257,7 +306,8 @@ internal object TestsDurationBucketingUtils {
         }
       }
       catch (e: IOException) {
-        System.err.println("Failed to load test classes duration from files in '$directory': ${e.message}")
+        println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM,
+                                        mapOf("description" to "Failed to load test classes duration from files in '$directory': ${e.stackTraceToString()}")))
       }
       // load only from the first directory
       return result
@@ -300,7 +350,7 @@ internal object TestsDurationBucketingUtils {
             val previous = result[name]
             if (previous != null) {
               if (previous != duration) {
-                System.err.println("Conflicting test duration for '$name': $previous vs $duration")
+                println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM, mapOf("description" to "Conflicting test duration for '$name': $previous vs $duration")))
                 duration = maxOf(previous, duration)
               }
             }
@@ -310,7 +360,8 @@ internal object TestsDurationBucketingUtils {
       }
     }
     catch (e: Exception) {
-      System.err.println("Failed to load test classes duration from '$path': ${e.message}")
+      println(ServiceMessage.asString(ServiceMessageTypes.BUILD_PROBLEM,
+                                      mapOf("description" to "Failed to load test classes duration from '$path': ${e.stackTraceToString()}")))
     }
   }
 

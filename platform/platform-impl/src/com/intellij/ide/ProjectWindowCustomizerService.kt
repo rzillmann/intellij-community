@@ -8,6 +8,7 @@ import com.intellij.ide.ui.LafManagerListener
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.ide.welcomeScreen.WelcomeUtils
 import com.intellij.internal.statistic.beans.MetricEvent
 import com.intellij.internal.statistic.eventLog.EventLogGroup
 import com.intellij.internal.statistic.eventLog.events.EventFields
@@ -20,6 +21,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.CoroutineSupport.UiDispatcherKind
 import com.intellij.openapi.application.UI
 import com.intellij.openapi.application.impl.InternalUICustomization
+import com.intellij.openapi.application.impl.islands.isColorIslandGradientAvailable
 import com.intellij.openapi.application.ui
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -35,6 +37,7 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.wm.impl.ProjectFrameHelper
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil
 import com.intellij.openapi.wm.impl.headertoolbar.MainToolbar
+import com.intellij.openapi.wm.impl.welcomeScreen.projectActions.repaintFrame
 import com.intellij.ui.ColorHexUtil
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.ComponentUtil
@@ -48,6 +51,8 @@ import com.intellij.util.IconUtil
 import com.intellij.util.PlatformUtils
 import com.intellij.util.concurrency.SynchronizedClearableLazy
 import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.util.concurrency.annotations.RequiresEdt
+import com.intellij.util.messages.Topic
 import com.intellij.util.ui.AvatarIcon
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.launchOnShow
@@ -63,6 +68,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
+import org.jetbrains.annotations.SystemIndependent
 import java.awt.Color
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -96,6 +102,10 @@ private class ProjectWindowCustomizerIconCache(private val project: Project, cor
   }
 
   private fun getIconRaw(): Icon {
+    val icon = WelcomeUtils.getWelcomeProjectIcon(project)
+    if (icon != null) {
+      return icon
+    }
     val path = ProjectWindowCustomizerService.projectPath(project)?.invariantSeparatorsPathString ?: ""
     val size = JBUI.CurrentTheme.Toolbar.recentProjectAvatarIconSize()
     return RecentProjectsManagerBase.getInstanceEx().getProjectIcon(path = path, isProjectValid = true, unscaledIconSize = size, name = project.name)
@@ -113,6 +123,68 @@ private data class ProjectColors(val gradient: Color,
                                  val iconColorStart: Color,
                                  val iconColorEnd: Color,
                                  val index: Int? = null)
+
+/**
+ * Shared visual palette for UI surfaces that identify projects by already stored recent-project color metadata.
+ * This intentionally does not expose path-based lookup: those helpers may generate and persist a missing color index.
+ */
+@Internal
+object RecentProjectColorPalette {
+  const val COLOR_COUNT: Int = 9
+
+  private const val SOFT_BACKGROUND_BALANCE = 0.25
+
+  @Suppress("UnregisteredNamedColor")
+  private val mainToolbarGradientStartColors: Array<Color>
+    get() = arrayOf(
+      JBColor.namedColor("RecentProject.Color1.MainToolbarGradientStart", JBColor(0xDB3D3C, 0xCE443C)),
+      JBColor.namedColor("RecentProject.Color2.MainToolbarGradientStart", JBColor(0xF57236, 0xE27237)),
+      JBColor.namedColor("RecentProject.Color3.MainToolbarGradientStart", JBColor(0x2BC8BB, 0x2DBCAD)),
+      JBColor.namedColor("RecentProject.Color4.MainToolbarGradientStart", JBColor(0x359AF2, 0x3895E1)),
+      JBColor.namedColor("RecentProject.Color5.MainToolbarGradientStart", JBColor(0x8379FB, 0x7B75E8)),
+      JBColor.namedColor("RecentProject.Color6.MainToolbarGradientStart", JBColor(0x7E54B5, 0x7854AD)),
+      JBColor.namedColor("RecentProject.Color7.MainToolbarGradientStart", JBColor(0xD63CC8, 0x8F4593)),
+      JBColor.namedColor("RecentProject.Color8.MainToolbarGradientStart", JBColor(0x954294, 0xC840B9)),
+      JBColor.namedColor("RecentProject.Color9.MainToolbarGradientStart", JBColor(0xE75371, 0xD75370))
+    )
+
+  fun mainToolbarGradientStart(index: Int): Color? {
+    return mainToolbarGradientStartColors.getOrNull(index)
+  }
+
+  /**
+   * Returns the soft background of the project avatar color at [index], or `null` for an index out of range.
+   * It mixes the avatar color into the panel background, in the same way as a custom project color.
+   */
+  fun softBackground(index: Int): Color? {
+    return ProjectIconPalette.gradients.getOrNull(index)?.first?.let(::softBackground)
+  }
+
+  /**
+   * Returns [projectColor] mixed into the panel background.
+   * The result keeps the brightness of the panel, and not of the main toolbar.
+   * Thus a light theme with a dark header gives a light background.
+   */
+  fun softBackground(projectColor: Color): Color {
+    return ColorUtil.mix(JBColor.PanelBackground, projectColor, SOFT_BACKGROUND_BALANCE)
+  }
+
+  fun softBackground(colorInfo: RecentProjectColorInfo): Color? {
+    colorInfo.customColor
+      ?.takeIf { it.isNotBlank() }
+      ?.let { customColor ->
+        return softBackground(ColorHexUtil.fromHex(customColor, null) ?: return null)
+      }
+
+    return softBackground(colorInfo.associatedIndex)
+  }
+}
+
+@Internal
+interface ProjectColorChangeListener {
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  fun projectColorChanged(projectPath: @SystemIndependent String)
+}
 
 internal class ProjectGradients(val index: Int) {
   val diagonalColor1 = JBColor.namedColor("ProjectGradients.Group${index}.DiagonalGradient.Color1")
@@ -151,6 +223,10 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
     private var rightGradientCache: GradientTextureCache = GradientTextureCache()
     private val LOG = logger<ProjectWindowCustomizerService>()
 
+    @Topic.AppLevel
+    val PROJECT_COLOR_CHANGE_TOPIC: Topic<ProjectColorChangeListener> =
+      Topic(ProjectColorChangeListener::class.java, Topic.BroadcastDirection.NONE)
+
     init {
       ApplicationManager.registerCleaner { instance = null }
     }
@@ -173,24 +249,10 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
   private var ourSettingsValue = UISettings.getInstance().differentiateProjects
   private val colorCache = HashMap<Path, ProjectColors>()
   private val listeners = mutableListOf<(Boolean) -> Unit>()
-  private val defaultColors = ProjectColors(gradient = gradientColors[0],
+  private val defaultColors = ProjectColors(gradient = RecentProjectColorPalette.mainToolbarGradientStart(0) ?: JBColor.PanelBackground,
                                             iconColorStart = ProjectIconPalette.gradients[0].first,
                                             iconColorEnd = ProjectIconPalette.gradients[0].second,
                                             index = 0)
-
-  @Suppress("UnregisteredNamedColor")
-  private val gradientColors: Array<Color>
-    get() = arrayOf(
-      JBColor.namedColor("RecentProject.Color1.MainToolbarGradientStart", JBColor(0xDB3D3C, 0xCE443C)),
-      JBColor.namedColor("RecentProject.Color2.MainToolbarGradientStart", JBColor(0xF57236, 0xE27237)),
-      JBColor.namedColor("RecentProject.Color3.MainToolbarGradientStart", JBColor(0x2BC8BB, 0x2DBCAD)),
-      JBColor.namedColor("RecentProject.Color4.MainToolbarGradientStart", JBColor(0x359AF2, 0x3895E1)),
-      JBColor.namedColor("RecentProject.Color5.MainToolbarGradientStart", JBColor(0x8379FB, 0x7B75E8)),
-      JBColor.namedColor("RecentProject.Color6.MainToolbarGradientStart", JBColor(0x7E54B5, 0x7854AD)),
-      JBColor.namedColor("RecentProject.Color7.MainToolbarGradientStart", JBColor(0xD63CC8, 0x8F4593)),
-      JBColor.namedColor("RecentProject.Color8.MainToolbarGradientStart", JBColor(0x954294, 0xC840B9)),
-      JBColor.namedColor("RecentProject.Color9.MainToolbarGradientStart", JBColor(0xE75371, 0xD75370))
-    )
 
   private val gradientRepaintRoots = HashSet<JComponent>()
 
@@ -268,7 +330,7 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
       }
       else {
         val associatedIndex = getOrGenerateAssociatedColorIndex(colorStorage)
-        ProjectColors(gradient = gradientColors[associatedIndex],
+        ProjectColors(gradient = RecentProjectColorPalette.mainToolbarGradientStart(associatedIndex) ?: defaultColors.gradient,
                       iconColorStart = ProjectIconPalette.gradients[associatedIndex].first,
                       iconColorEnd = ProjectIconPalette.gradients[associatedIndex].second,
                       index = associatedIndex)
@@ -280,7 +342,7 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
     getAssociatedColorIndex(colorStorage)?.let { return it }
 
     // Calculate next colors by incrementing (and saving the new value) color index
-    val index = PropertiesComponent.getInstance().nextColorIndex(gradientColors.size)
+    val index = PropertiesComponent.getInstance().nextColorIndex(RecentProjectColorPalette.COLOR_COUNT)
 
     // Save calculated colors and clear customized colors for the project
     setAssociatedColorsIndex(colorStorage, index, false)
@@ -290,7 +352,7 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
 
   private fun getAssociatedColorIndex(colorStorage: ProjectColorStorage): Int? {
     val index = colorStorage.associatedIndex ?: return null
-    if (index >= 0 && index < gradientColors.size) return index
+    if (index >= 0 && index < RecentProjectColorPalette.COLOR_COUNT) return index
     return null
   }
 
@@ -301,7 +363,7 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
 
   @Internal
   fun setIconMainColorAsProjectColor(project: Project): Boolean {
-    if (!RecentProjectsManagerBase.getInstanceEx().hasCustomIcon(project)) return false
+    if (!RecentProjectsManagerBase.getInstanceEx().hasCustomIcon(project) || isColorIslandGradientAvailable()) return false
 
     val icon = project.service<ProjectWindowCustomizerIconCache>().cachedIcon.get()
     if (icon is AvatarIcon) {
@@ -326,6 +388,7 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
   private fun setCustomProjectColorWithIcon(project: Project, icon: Icon, evaluate: Boolean) {
     val iconMainColor = IconUtil.mainColor(icon, evaluate)
     setCustomProjectColor(project, iconMainColor, false)
+    repaintFrame(project)
   }
 
   @Internal
@@ -358,7 +421,6 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
     }
   }
 
-  @Internal
   internal fun setupWorkspaceStorage(project: Project) {
     clearToolbarColorsAndInMemoryCache(project)
 
@@ -411,7 +473,6 @@ class ProjectWindowCustomizerService internal constructor(private val coroutineS
 
   private fun storageFor(project: Project) = if (project.isDisposed) null else WorkspaceProjectColorStorage(project)
 
-  @Internal
   internal fun getStorageFor(project: Project): ProjectColorStorage = storageFor(project)!!
 
   internal fun update(newValue: Boolean) {
@@ -609,7 +670,6 @@ internal class ProjectWindowCustomizerListener : ProjectActivity, UISettingsList
   }
 }
 
-@Internal
 internal interface ProjectColorStorage {
   var customColor: String?
   var associatedIndex: Int?

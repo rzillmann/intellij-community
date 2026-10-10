@@ -26,6 +26,7 @@ import org.jetbrains.annotations.Nls
  *
  * For all APIs but full interactive mode (which is a very low-level custom mode) stdout/stderr is reported as progress.
  */
+@ApiStatus.NonExtendable
 @ApiStatus.Internal
 interface ExecService {
 
@@ -82,6 +83,12 @@ fun interface ProcessInteractiveHandler<T> {
  * Process stdout -> result
  */
 typealias ProcessSemiInteractiveFun<T> = suspend (EelSendChannel, Deferred<EelProcessExecutionResult>) -> Result<T, CustomErrorMessage?>
+
+/**
+ * Writes something to the `stdin` of a process.
+ * The function owns [EelSendChannel]. Close the channel if the process must get `EOF`.
+ */
+typealias StdInConsumer = suspend (stdin: EelSendChannel) -> Unit
 
 /**
  * [ProcessInteractiveHandler], but you do not have to collect output by yourself. You only have access to stdout and exit code.

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.module
 
 import com.intellij.ide.projectView.actions.MarkRootsManager
@@ -7,7 +7,7 @@ import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.writeAction
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.components.RoamingType
 import com.intellij.openapi.components.SerializablePersistentStateComponent
 import com.intellij.openapi.components.Service
@@ -34,13 +34,12 @@ import org.jetbrains.annotations.TestOnly
 import org.jetbrains.jps.model.java.JavaSourceRootType
 import java.io.File
 
-@ApiStatus.Internal
 @Service( Service.Level.PROJECT)
 @State(
   name = "PySourceRootDetectionService",
   storages = [Storage(value = "pySourceRootDetection.xml", roamingType = RoamingType.DISABLED)]
 )
-class PySourceRootDetectionService(
+internal class PySourceRootDetectionService(
   private val project: Project,
   private val cs: CoroutineScope
 ) : ModuleRootListener, SerializablePersistentStateComponent<PySourceRootDetectionService.HiddenSourcesState>(HiddenSourcesState()) {
@@ -82,15 +81,15 @@ class PySourceRootDetectionService(
 
   fun markAsSourceRoot(sourceRoot: VirtualFile, showNotification: Boolean = true) {
     cs.launch {
-      writeAction {
-        val module = ModuleUtil.findModuleForFile(sourceRoot, project) ?: return@writeAction
+      edtWriteAction {
+        val module = ModuleUtil.findModuleForFile(sourceRoot, project) ?: return@edtWriteAction
         val model = ModuleRootManager.getInstance(module).modifiableModel
-        val entry = MarkRootsManager.findContentEntry(model, sourceRoot) ?: return@writeAction
+        val entry = MarkRootsManager.findContentEntry(model, sourceRoot) ?: return@edtWriteAction
         // In general, `markAsSourceRoot` is called only for folders that are not source roots yet.
         // Double-check in case this method was called twice before the folder was marked as a source root.
         val isAlreadyMarkedAsSourceRoot = entry.getSourceFolders().any { it.file == sourceRoot }
         if (isAlreadyMarkedAsSourceRoot) {
-          return@writeAction
+          return@edtWriteAction
         }
         entry.addSourceFolder(sourceRoot, JavaSourceRootType.SOURCE)
         model.commit()
@@ -107,10 +106,10 @@ class PySourceRootDetectionService(
       hideSourceRoot(sourceRoot)
     }
     cs.launch {
-      writeAction {
-        val module = ModuleUtil.findModuleForFile(sourceRoot, project) ?: return@writeAction
+      edtWriteAction {
+        val module = ModuleUtil.findModuleForFile(sourceRoot, project) ?: return@edtWriteAction
         val model = ModuleRootManager.getInstance(module).modifiableModel
-        val entry = MarkRootsManager.findContentEntry(model, sourceRoot) ?: return@writeAction
+        val entry = MarkRootsManager.findContentEntry(model, sourceRoot) ?: return@edtWriteAction
         val toRemove = entry.sourceFolders.firstOrNull { it.file == this || it.url == sourceRoot.url }
         if (toRemove != null) {
           entry.removeSourceFolder(toRemove)

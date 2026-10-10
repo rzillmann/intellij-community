@@ -1,12 +1,11 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:Suppress("ReplaceGetOrSet", "SSBasedInspection")
-
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.core.fileIndex.impl
 
+import com.intellij.diagnostic.CoroutineTracerShim
 import com.intellij.ide.highlighter.ArchiveFileType
-import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileTypes.FileTypeRegistry
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.impl.PackageDirectoryCacheImpl
@@ -14,15 +13,12 @@ import com.intellij.openapi.vfs.NonPhysicalFileSystem
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.VirtualFileWithId
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
-import com.intellij.openapi.vfs.pointers.VirtualFilePointer
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.backend.workspace.impl.WorkspaceModelInternal
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.diagnostic.telemetry.helpers.Nanoseconds
-import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.platform.workspace.storage.EntityChange
 import com.intellij.platform.workspace.storage.EntityPointer
 import com.intellij.platform.workspace.storage.EntityStorage
@@ -35,11 +31,13 @@ import com.intellij.platform.workspace.storage.WorkspaceEntityWithSymbolicId
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.util.CollectionQuery
 import com.intellij.util.Query
+import com.intellij.util.SmartList
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.containers.CollectionFactory
 import com.intellij.util.containers.ConcurrentBitSet
 import com.intellij.util.containers.HashingStrategy
+import com.intellij.util.containers.forEachLoggingErrors
 import com.intellij.workspaceModel.core.fileIndex.DependencyDescription
 import com.intellij.workspaceModel.core.fileIndex.EntityStorageKind
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndexChangedEvent
@@ -51,17 +49,18 @@ import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetData
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetExclusionCondition
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetRegistrar
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetWithCustomData
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap
-import kotlin.collections.map
+import java.util.concurrent.ConcurrentHashMap
 
 @Suppress("DuplicatedCode")
 internal suspend fun initWorkspaceFileIndexData(
   project: Project,
   contributorList: List<WorkspaceFileIndexContributor<*>>,
 ): WorkspaceFileIndexDataImpl {
-  val fileSets = Object2ObjectOpenHashMap<VirtualFile, StoredFileSetCollection>()
+  @Suppress("SSBasedInspection")
+  val fileSets = ConcurrentHashMap<VirtualFile, StoredFileSetCollection>()
   val fileSetsByPackagePrefix = PackagePrefixStorage()
 
+  @Suppress("UnsafeOpenServiceCast")
   val workspaceModel = project.serviceAsync<WorkspaceModel>() as WorkspaceModelInternal
   val nonExistingFilesRegistry = NonExistingWorkspaceRootsRegistry(project, workspaceModel.getVirtualFileUrlManager())
 
@@ -70,19 +69,21 @@ internal suspend fun initWorkspaceFileIndexData(
   WorkspaceFileIndexDataMetrics.instancesCounter.incrementAndGet()
   val start = Nanoseconds.now()
 
-  span("register main entities") {
+  val coroutineTracer = CoroutineTracerShim.coroutineTracer
+  coroutineTracer.span("register main entities") {
     val registrar = StoreFileSetsRegistrarImpl(EntityStorageKind.MAIN, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
     WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
       for ((entityClass, contributors) in contributors) {
-        span("register file sets by ${entityClass.name.substringAfterLast('.')}") {
+        coroutineTracer.span("register file sets by ${entityClass.name.substringAfterLast('.')}") {
           for (entity in workspaceModel.currentSnapshot.entities(entityClass)) {
             registerFileSets(entity = entity, storage = workspaceModel.currentSnapshot, contributors = contributors, registrar = registrar)
           }
+          registrar.flush()
         }
       }
     }
   }
-  span("register unloaded entities") {
+  coroutineTracer.span("register unloaded entities") {
     val registrar = StoreFileSetsRegistrarImpl(EntityStorageKind.UNLOADED, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
     registerAllEntities(
       registrar = registrar,
@@ -93,14 +94,7 @@ internal suspend fun initWorkspaceFileIndexData(
 
   WorkspaceFileIndexDataMetrics.initTimeNanosec.addElapsedTime(start)
 
-  return WorkspaceFileIndexDataImpl(
-    contributorList = contributorList,
-    project = project,
-    fileSets = fileSets,
-    fileSetsByPackagePrefix = fileSetsByPackagePrefix,
-    nonExistingFilesRegistry = nonExistingFilesRegistry,
-    contributors = contributors,
-  )
+  return WorkspaceFileIndexDataImpl(contributorList, project, fileSets, fileSetsByPackagePrefix, nonExistingFilesRegistry, contributors)
 }
 
 private fun getContributors(
@@ -122,12 +116,13 @@ private fun getContributors(
 @Suppress("DuplicatedCode")
 internal fun blockingInitWorkspaceFileIndexData(
   project: Project,
-  parentDisposable: Disposable,
   contributorList: List<WorkspaceFileIndexContributor<*>>,
 ): WorkspaceFileIndexDataImpl {
-  val fileSets = Object2ObjectOpenHashMap<VirtualFile, StoredFileSetCollection>()
+  @Suppress("SSBasedInspection")
+  val fileSets = ConcurrentHashMap<VirtualFile, StoredFileSetCollection>()
   val fileSetsByPackagePrefix = PackagePrefixStorage()
 
+  @Suppress("UnsafeOpenServiceCast")
   val workspaceModel = WorkspaceModel.getInstance(project) as WorkspaceModelInternal
   val nonExistingFilesRegistry = NonExistingWorkspaceRootsRegistry(project, workspaceModel.getVirtualFileUrlManager())
 
@@ -149,20 +144,13 @@ internal fun blockingInitWorkspaceFileIndexData(
 
   WorkspaceFileIndexDataMetrics.initTimeNanosec.addElapsedTime(start)
 
-  return WorkspaceFileIndexDataImpl(
-    contributorList = contributorList,
-    project = project,
-    fileSets = fileSets,
-    fileSetsByPackagePrefix = fileSetsByPackagePrefix,
-    nonExistingFilesRegistry = nonExistingFilesRegistry,
-    contributors = contributors,
-  )
+  return WorkspaceFileIndexDataImpl(contributorList, project, fileSets, fileSetsByPackagePrefix, nonExistingFilesRegistry, contributors)
 }
 
 /** Maps are accessed under 'Read Action' and updated under 'Write Action' or under 'Read Action' with a special lock in [NonIncrementalContributors.updateIfNeeded]
  * [VirtualFile] is used as a key instead of [VirtualFileUrl] primarily for performance and memory efficiency.
- * Using VirtualFile allows for fast HashMap lookups in getFileInfo (which is requested via for example [com.intellij.openapi.roots.FileIndex.isInContent])
- * Also, we would need to convert all virtual files to urls but all created instances of VirtualFileUrl are retained indefinitely which will
+ * Using VirtualFile allows for fast HashMap lookups in getFileInfo (which is requested via for example [com.intellij.openapi.roots.FileIndex.isInContent]).
+ * Also, we would need to convert all virtual files to URLs, but all created instances of VirtualFileUrl are retained indefinitely, which will
  * lead to memory leak. Maybe it is possible to implement lightweight [VirtualFileUrl] but it's not clear how to then implement efficient
  * equals and hashCode.
  */
@@ -175,10 +163,13 @@ internal class WorkspaceFileIndexDataImpl(
   private val contributors: Map<Class<WorkspaceEntity>, List<WorkspaceFileIndexContributor<WorkspaceEntity>>>,
 ): WorkspaceFileIndexData {
   private val contributorDependencies = contributorList.associateWith { it.dependenciesOnOtherEntities }
-
   private val packageDirectoryCache = PackageDirectoryCacheImpl(::fillPackageFilesAndDirectories, ::isPackageDirectory)
   private val nonIncrementalContributors = NonIncrementalContributors(project)
   private val fileIdWithoutFileSets = ConcurrentBitSet.create()
+  // A set bit for a directory means: no collection at the directory or above it holds an unscoped exclusion.
+  private val fileIdWithoutUnscopedConditionsAbove = ConcurrentBitSet.create()
+  @Volatile
+  private var hasUnscopedExclusions = fileSets.values.any { it.hasUnscopedExclusion() }
   private val fileTypeRegistry = FileTypeRegistry.getInstance()
   private val dirtyEntities = HashSet<EntityPointer<WorkspaceEntity>>()
   private val dirtyFiles = HashSet<VirtualFile>()
@@ -203,12 +194,12 @@ internal class WorkspaceFileIndexDataImpl(
 
     val originalAcceptedKindMask =
       (if (includeContentSets) WorkspaceFileKindMask.CONTENT else 0) or
-        (if (includeContentNonIndexableSets) WorkspaceFileKindMask.CONTENT_NON_INDEXABLE else 0) or
-        (if (includeExternalSets) WorkspaceFileKindMask.EXTERNAL_BINARY else 0) or
-        (if (includeExternalSourceSets) WorkspaceFileKindMask.EXTERNAL_SOURCE else 0) or
-        (if (includeExternalNonIndexableSets) WorkspaceFileKindMask.EXTERNAL_NON_INDEXABLE else 0) or
-        (if (includeCustomKindSets) WorkspaceFileKindMask.CUSTOM else 0)
-    var acceptedKindsMask = originalAcceptedKindMask 
+      (if (includeContentNonIndexableSets) WorkspaceFileKindMask.CONTENT_NON_INDEXABLE else 0) or
+      (if (includeExternalSets) WorkspaceFileKindMask.EXTERNAL_BINARY else 0) or
+      (if (includeExternalSourceSets) WorkspaceFileKindMask.EXTERNAL_SOURCE else 0) or
+      (if (includeExternalNonIndexableSets) WorkspaceFileKindMask.EXTERNAL_NON_INDEXABLE else 0) or
+      (if (includeCustomKindSets) WorkspaceFileKindMask.CUSTOM else 0)
+    var acceptedKindsMask = originalAcceptedKindMask
     var current: VirtualFile? = file
     while (current != null) {
       val fileId = (current as? VirtualFileWithId)?.id ?: -1
@@ -218,26 +209,35 @@ internal class WorkspaceFileIndexDataImpl(
         if (storedFileSets != null) {
           val masks = storedFileSets.computeMasks(acceptedKindsMask shl ACCEPTED_KINDS_MASK_SHIFT, project, honorExclusion, file)
           val storedKindMask = masks and StoredFileSetKindMask.ALL
-          acceptedKindsMask = (masks shr ACCEPTED_KINDS_MASK_SHIFT) and WorkspaceFileKindMask.ALL 
-          
+          acceptedKindsMask = (masks shr ACCEPTED_KINDS_MASK_SHIFT) and WorkspaceFileKindMask.ALL
+
           if (acceptedKindsMask == 0) {
             return@addMeasuredTime WorkspaceFileInternalInfo.NonWorkspace.EXCLUDED
           }
-          
+
           if (storedKindMask and StoredFileSetKindMask.ACCEPTED_FILE_SET != 0) {
+            if (honorExclusion && hasUnscopedExclusions && isExcludedAbove(file, current)) {
+              return@addMeasuredTime WorkspaceFileInternalInfo.NonWorkspace.EXCLUDED
+            }
+            val result: WorkspaceFileInternalInfo?
             if (storedKindMask == StoredFileSetKindMask.ACCEPTED_FILE_SET) {
-              return@addMeasuredTime storedFileSets as WorkspaceFileInternalInfo
+              result = storedFileSets as WorkspaceFileInternalInfo
             }
-            val acceptedFileSets = ArrayList<WorkspaceFileSetImpl>()
-            //copy a mutable variable used from lambda to a 'val' to ensure that kotlinc won't wrap it into IntRef
-            val currentKindMask = acceptedKindsMask 
-            //this should be a rare case, so it's ok to use less optimal code here and check 'isUnloaded' again
-            storedFileSets.forEach { fileSet ->
-              if (fileSet is WorkspaceFileSetImpl && fileSet.accepts(currentKindMask, file)) {
-                acceptedFileSets.add(fileSet)
+            else {
+              val acceptedFileSets = SmartList<WorkspaceFileSetImpl>()
+              //copy a mutable variable used from lambda to a 'val' to ensure that kotlinc won't wrap it into IntRef
+              val currentKindMask = acceptedKindsMask
+              //this should be a rare case, so it's ok to use less optimal code here and check 'isUnloaded' again
+              storedFileSets.forEach { fileSet ->
+                if (fileSet is WorkspaceFileSetImpl && fileSet.accepts(currentKindMask, file)) {
+                  acceptedFileSets.add(fileSet)
+                }
               }
+              result = if (acceptedFileSets.size > 1) MultipleWorkspaceFileSetsImpl(acceptedFileSets) else acceptedFileSets.firstOrNull()
             }
-            return@addMeasuredTime if (acceptedFileSets.size > 1) MultipleWorkspaceFileSetsImpl(acceptedFileSets) else acceptedFileSets.first()
+            if (result != null) {
+              return@addMeasuredTime result
+            }
           }
         }
         if (fileTypeRegistry.isFileIgnored(current)) {
@@ -247,12 +247,7 @@ internal class WorkspaceFileIndexDataImpl(
           fileIdWithoutFileSets.set(fileId)
         }
       }
-      val parent = current.parent
-      current = if (parent != current) {
-        parent
-      } else {
-        null // thin-client files may return the directory itself as a parent
-      }
+      current = parentOf(current)
     }
     if (originalAcceptedKindMask != acceptedKindsMask) {
       return@addMeasuredTime WorkspaceFileInternalInfo.NonWorkspace.EXCLUDED
@@ -260,15 +255,78 @@ internal class WorkspaceFileIndexDataImpl(
     return@addMeasuredTime WorkspaceFileInternalInfo.NonWorkspace.NOT_UNDER_ROOTS
   }
 
+  /**
+   * Returns `true` if an [unscoped exclusion][isUnscopedExclusion] above [nestedRoot] excludes [file]. [nestedRoot] is the nearest root of
+   * [file]. The exclusion checks only the path from [file] up to [nestedRoot], so a file set below the matched path includes the files again.
+   */
+  private fun isExcludedAbove(file: VirtualFile, nestedRoot: VirtualFile): Boolean {
+    var current = nestedRoot.parent
+    var highestUnscopedConditionRoot: VirtualFile? = null
+    while (current != null) {
+      val fileId = (current as? VirtualFileWithId)?.id ?: -1
+      if (fileId >= 0 && fileIdWithoutUnscopedConditionsAbove.get(fileId)) break
+      if (fileId < 0 || !fileIdWithoutFileSets.get(fileId)) {
+        val storedFileSets = fileSets[current]
+        if (storedFileSets != null && storedFileSets.hasUnscopedExclusion()) {
+          highestUnscopedConditionRoot = current
+          if (storedFileSets.excludesByUnscopedExclusion(file, nestedRoot)) {
+            return true
+          }
+        }
+      }
+      current = parentOf(current)
+    }
+    markWithoutUnscopedConditionsAbove(if (highestUnscopedConditionRoot == null) nestedRoot.parent else parentOf(highestUnscopedConditionRoot))
+    return false
+  }
+
+  private fun StoredFileSetCollection.hasUnscopedExclusion(): Boolean {
+    var found = false
+    forEach { if (it.isUnscopedExclusion()) found = true }
+    return found
+  }
+
+  /** An exclusion that applies also inside a file set nested below its root. */
+  private fun StoredFileSet.isUnscopedExclusion(): Boolean = this is ExcludedFileSet.ByUnscopedCondition
+
+  private fun updateHasUnscopedExclusions(registeredFileSets: Set<StoredFileSet>, removedFileSets: Set<StoredFileSet>) {
+    if (registeredFileSets.any { it.isUnscopedExclusion() }) {
+      hasUnscopedExclusions = true
+    }
+    else if (removedFileSets.any { it.isUnscopedExclusion() }) {
+      hasUnscopedExclusions = fileSets.values.any { it.hasUnscopedExclusion() }
+    }
+  }
+
+  private fun StoredFileSetCollection.excludesByUnscopedExclusion(file: VirtualFile, nestedRoot: VirtualFile): Boolean {
+    var excluded = false
+    forEach { if (!excluded && it is ExcludedFileSet.ByUnscopedCondition) excluded = it.excludesUpTo(file, nestedRoot) }
+    return excluded
+  }
+
+  private fun markWithoutUnscopedConditionsAbove(start: VirtualFile?) {
+    var current = start
+    while (current != null) {
+      val fileId = (current as? VirtualFileWithId)?.id ?: -1
+      if (fileId >= 0 && fileIdWithoutUnscopedConditionsAbove.set(fileId)) break
+      current = parentOf(current)
+    }
+  }
+
+  /** A thin-client file can return itself as its parent. */
+  private fun parentOf(file: VirtualFile): VirtualFile? {
+    val parent = file.parent
+    return if (parent != file) parent else null
+  }
+
   private fun ensureIsUpToDate() {
     if (hasDirtyEntities && ApplicationManager.getApplication().isWriteAccessAllowed) {
       updateDirtyEntities()
     }
-    ThreadingAssertions.assertReadAccess()
     nonIncrementalContributors.updateIfNeeded(fileSets, fileSetsByPackagePrefix, nonExistingFilesRegistry)
   }
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   override fun visitFileSets(visitor: WorkspaceFileSetVisitor) {
     ThreadingAssertions.assertReadAccess()
     val start = Nanoseconds.now()
@@ -311,33 +369,39 @@ internal class WorkspaceFileIndexDataImpl(
     for (dependency in contributorDependencies.getValue(contributor)) {
       @Suppress("UNCHECKED_CAST")
       when (dependency) {
-        is DependencyDescription.OnParent<*, *> -> collectEntitiesWithChangedParent(dependency as DependencyDescription.OnParent<E, *>,
-                                                                                    event, removedEntities, addedEntities)
-        is DependencyDescription.OnChild<*, *> -> collectEntitiesWithChangedChild(dependency as DependencyDescription.OnChild<E, *>,
-                                                                                  event, removedEntities, addedEntities)
+        is DependencyDescription.OnParent<*, *> -> collectEntitiesWithChangedParent(
+          dependency as DependencyDescription.OnParent<E, *>, event, removedEntities, addedEntities
+        )
+        is DependencyDescription.OnChild<*, *> -> collectEntitiesWithChangedChild(
+          dependency as DependencyDescription.OnChild<E, *>, event, removedEntities, addedEntities
+        )
         is DependencyDescription.OnArbitraryEntity<*, *> -> processOnArbitraryEntityDependency(
-          dependency as DependencyDescription.OnArbitraryEntity<E, *>,
-          event,
-          removedEntities,
-          addedEntities,
+          dependency as DependencyDescription.OnArbitraryEntity<E, *>, event, removedEntities, addedEntities
         )
         is DependencyDescription.OnReference<*> -> processOnReference(
-          dependency,
-          event,
-          removedEntities as MutableSet<WorkspaceEntity>,
-          addedEntities as MutableSet<WorkspaceEntity>,
+          dependency, event, removedEntities as MutableSet<WorkspaceEntity>, addedEntities as MutableSet<WorkspaceEntity>
         )
       }
     }
 
     WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
-      for (removed in removedEntities) {
-        contributor.registerFileSets(removed, removeRegistrar, event.storageBefore)
+      try {
+        for (removed in removedEntities) {
+          contributor.registerFileSets(removed, removeRegistrar, event.storageBefore)
+        }
+      }
+      finally {
+        removeRegistrar.flush()
       }
     }
     WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
-      for (added in addedEntities) {
-        contributor.registerFileSets(added, storeRegistrar, event.storageAfter)
+      try {
+        for (added in addedEntities) {
+          contributor.registerFileSets(added, storeRegistrar, event.storageAfter)
+        }
+      }
+      finally {
+        storeRegistrar.flush()
       }
     }
   }
@@ -348,7 +412,6 @@ internal class WorkspaceFileIndexDataImpl(
     removedEntities: MutableSet<WorkspaceEntity>,
     addedEntities: MutableSet<WorkspaceEntity>,
   ) {
-
     fun processAddedSymbolicEntityId(symbolicEntityId: SymbolicEntityId<R>) {
       symbolicEntityId.resolve(event.storageAfter)?.let {
         addedEntities.add(it)
@@ -387,7 +450,6 @@ internal class WorkspaceFileIndexDataImpl(
     removedEntities: MutableSet<R>,
     addedEntities: MutableSet<R>,
   ) {
-
     event.getChanges(dependency.entityClass).forEach { change ->
       change.oldEntity?.let { it: E ->
         val dependantEntities = dependency.dependantEntitiesGetter(it)
@@ -467,22 +529,20 @@ internal class WorkspaceFileIndexDataImpl(
     ThreadingAssertions.assertWriteAccess()
     val removeRegistrar = RemoveFileSetsRegistrarImpl(storageKind, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
     val storeRegistrar = StoreFileSetsRegistrarImpl(storageKind, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
-    contributorList.filter { it.storageKind == storageKind }.forEach { 
+    contributorList.filter { it.storageKind == storageKind }.forEachLoggingErrors(logger) {
       processChangesByContributor(it, event, storeRegistrar, removeRegistrar)
     }
     resetFileCache()
     val registeredFileSets = storeRegistrar.registeredFileSets
     val removedFileSets = removeRegistrar.removedFileSets
-    deduplicateFileSetsAndPublishChangeEvent(registeredFileSets,
-                                             removedFileSets,
-                                             event.storageAfter
-    )
+    deduplicateFileSetsAndPublishChangeEvent(registeredFileSets, removedFileSets)
+    updateHasUnscopedExclusions(registeredFileSets, removedFileSets)
   }
 
   /**
-   * When an entity is changed or a file referenced from an entity is added/deleted the whole entity is reindexed by WorkspaceFileIndex.
-   * It means that all the file sets from that entity (registered via corresponding [WorkspaceFileIndexContributor]) are removed and then re-added to WFI.
-   * It may happen that a [WorkspaceFileIndexContributor] registers more than one file set (not only the one for added/deleted file)
+   * When an entity is changed or a file referenced from an entity is added/deleted, the whole entity is re-indexed by WorkspaceFileIndex.
+   * It means that all the file sets from that entity (registered via corresponding [WorkspaceFileIndexContributor]) are removed and then re-added to the index.
+   * It may happen that a [WorkspaceFileIndexContributor] registers more than one file set (not only the one for an added/deleted file)
    * or that the entity is changed, but it still registers the same file sets.
    * In that case registeredFileSets and removedFileSets will contain the same file sets, here we want to delete such pairs to avoid
    * unnecessary scanning events.
@@ -490,7 +550,6 @@ internal class WorkspaceFileIndexDataImpl(
   private fun deduplicateFileSetsAndPublishChangeEvent(
     registeredFileSets: MutableSet<StoredFileSet>,
     removedFileSets: MutableSet<StoredFileSet>,
-    storageAfter: ImmutableEntityStorage,
   ) {
     val iterator = registeredFileSets.iterator()
     while (iterator.hasNext()) {
@@ -504,12 +563,7 @@ internal class WorkspaceFileIndexDataImpl(
     val registeredFileSets = registeredFileSets.filterIsInstance<WorkspaceFileSet>()
 
     if (registeredFileSets.isNotEmpty() || removedExclusions.isNotEmpty()) {
-      val changeLog =
-        WorkspaceFileIndexChangedEvent(
-          registeredFileSets = registeredFileSets,
-          removedExclusions = removedExclusions,
-          storageAfter = storageAfter,
-        )
+      val changeLog = WorkspaceFileIndexChangedEvent(registeredFileSets, removedExclusions)
       project.messageBus.syncPublisher(WorkspaceFileIndexListener.TOPIC).workspaceFileIndexChanged(changeLog)
     }
   }
@@ -529,14 +583,21 @@ internal class WorkspaceFileIndexDataImpl(
     val storage = WorkspaceModel.getInstance(project).currentSnapshot
     val removeRegistrar = RemoveFileSetsRegistrarImpl(EntityStorageKind.MAIN, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
     val storeRegistrar = StoreFileSetsRegistrarImpl(EntityStorageKind.MAIN, nonExistingFilesRegistry, fileSets, fileSetsByPackagePrefix)
-    for (reference in dirtyEntities) {
-      val entity = reference.resolve(storage) ?: continue
-      @Suppress("UNCHECKED_CAST")
-      val contributors = contributors.get(entity.getEntityInterface()) ?: continue
-      WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
-        registerFileSets(entity = entity, storage = storage, contributors = contributors, registrar = removeRegistrar)
-        registerFileSets(entity = entity, storage = storage, contributors = contributors, registrar = storeRegistrar)
+    val dirty = dirtyEntities.mapNotNull { reference ->
+      val entity = reference.resolve(storage) ?: return@mapNotNull null
+      val entityContributors = contributors[entity.getEntityInterface()] ?: return@mapNotNull null
+      entity to entityContributors
+    }
+    // a removal matches the owner, so it never touches another entity's new file sets: all of them may run first
+    WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
+      for ((entity, entityContributors) in dirty) {
+        registerFileSets(entity, storage, removeRegistrar, entityContributors)
       }
+      removeRegistrar.flush()
+      for ((entity, entityContributors) in dirty) {
+        registerFileSets(entity, storage, storeRegistrar, entityContributors)
+      }
+      storeRegistrar.flush()
     }
     dirtyFiles.clear()
     dirtyEntities.clear()
@@ -545,15 +606,13 @@ internal class WorkspaceFileIndexDataImpl(
 
     removedFileSets.addAll(removeRegistrar.removedFileSets)
     WorkspaceFileIndexDataMetrics.updateDirtyEntitiesTimeNanosec.addElapsedTime(start)
-    deduplicateFileSetsAndPublishChangeEvent(
-      registeredFileSets = storeRegistrar.registeredFileSets,
-      removedFileSets = removedFileSets,
-      storageAfter = storage
-    )
+    deduplicateFileSetsAndPublishChangeEvent(storeRegistrar.registeredFileSets, removedFileSets)
+    updateHasUnscopedExclusions(storeRegistrar.registeredFileSets, removedFileSets)
   }
 
   override fun resetFileCache() {
     fileIdWithoutFileSets.clear()
+    fileIdWithoutUnscopedConditionsAbove.clear()
     packageDirectoryCache.clear()
   }
 
@@ -561,7 +620,8 @@ internal class WorkspaceFileIndexDataImpl(
 
   private fun fillPackageFilesAndDirectories(packageName: String, result: MutableList<in VirtualFile>) {
     val addedRoots = HashSet<VirtualFile>()
-    val map = fileSetsByPackagePrefix.get(packageName) ?: return
+    val processedRoots = HashSet<VirtualFile>()
+    val map = fileSetsByPackagePrefix[packageName] ?: return
     for (list in map.values) {
       for (fileSet in list) {
         val root = fileSet.root
@@ -569,6 +629,9 @@ internal class WorkspaceFileIndexDataImpl(
           continue
         }
 
+        if (!processedRoots.add(root)) {
+          continue
+        }
         // single file source roots could be added here as well
         if (addedRoots.add(root)) result.add(root)
         if (root.fileSystem.protocol == StandardFileSystems.JAR_PROTOCOL) {
@@ -606,14 +669,22 @@ internal class WorkspaceFileIndexDataImpl(
   }
 
   override fun getPackageName(dirOrFile: VirtualFile): String? = WorkspaceFileIndexDataMetrics.getPackageNameTimeNanosec.addMeasuredTime {
-    val fileSet = when (val info = getFileInfo(dirOrFile, true, true, true, true, true, true, true)) {
-                    is WorkspaceFileSetWithCustomData<*> -> info.takeIf { it.data is JvmPackageRootDataInternal }
-                    is MultipleWorkspaceFileSets -> info.find(JvmPackageRootDataInternal::class.java)
-                    else -> null
-                  } ?: return@addMeasuredTime null
+    val info = getFileInfo(
+      dirOrFile, honorExclusion = true, includeContentSets = true, includeContentNonIndexableSets = true, includeExternalSets = true,
+      includeExternalSourceSets = true, includeExternalNonIndexableSets = true, includeCustomKindSets = true
+    )
+    val fileSet = when (info) {
+      is WorkspaceFileSetWithCustomData<*> -> info.takeIf { it.data is JvmPackageRootDataInternal }
+      // A directory can belong to several file sets. Prefer a file set which defines the package name of the directory.
+      is MultipleWorkspaceFileSets -> info.findFileSet { (it.data as? JvmPackageRootDataInternal)?.packageMatchesDirectory == true }
+                                      ?: info.find(JvmPackageRootDataInternal::class.java)
+      else -> null
+    } ?: return@addMeasuredTime null
 
-    val packagePrefix = (fileSet.data as JvmPackageRootDataInternal).packagePrefix
+    val rootData = fileSet.data as JvmPackageRootDataInternal
+    val packagePrefix = rootData.packagePrefix
     if (!fileSet.root.isDirectory) return@addMeasuredTime packagePrefix
+    if (!rootData.packageMatchesDirectory) return@addMeasuredTime null
     val dir = if (dirOrFile.isDirectory) dirOrFile else dirOrFile.parent
     if (!dir.isDirectory) return@addMeasuredTime null
     val packageName = VfsUtilCore.getRelativePath(dir, correctRoot(fileSet.root, dir), '.')
@@ -629,6 +700,7 @@ internal class WorkspaceFileIndexDataImpl(
     packageName: String,
     includeLibrarySources: Boolean,
   ): Query<VirtualFile> = WorkspaceFileIndexDataMetrics.getDirectoriesByPackageNameTimeNanosec.addMeasuredTime {
+    ensureIsUpToDate()
     val query = CollectionQuery(packageDirectoryCache.getDirectoriesByPackageName(packageName))
     return@addMeasuredTime if (includeLibrarySources) query
     else query.filtering {
@@ -637,6 +709,7 @@ internal class WorkspaceFileIndexDataImpl(
   }
 
   override fun getFilesByPackageName(packageName: String): Query<VirtualFile> {
+    ensureIsUpToDate()
     return CollectionQuery(packageDirectoryCache.getFilesByPackageName(packageName))
   }
 
@@ -648,13 +721,17 @@ internal class WorkspaceFileIndexDataImpl(
     packageDirectoryCache.clear()
   }
 
-  override fun getNonExistentFileSetKinds(url: VirtualFileUrl): Set<NonExistingFileSetKind> {
-    return nonExistingFilesRegistry.getFileSetKindsFor(url)
+  override fun getNonExistentFileSets(url: VirtualFileUrl): Collection<NonExistingFileSetData> {
+    ensureIsUpToDate()
+    return nonExistingFilesRegistry.getFileSetsFor(url)
   }
 
-  override fun analyzeVfsChanges(events: List<VFileEvent>): VfsChangeApplier? {
-    return nonExistingFilesRegistry.analyzeVfsChanges(events, this)
+  override fun getFileSetsAt(file: VirtualFile): WorkspaceFileSets {
+    ensureIsUpToDate()
+    return fileSets[file]?.toFileSetsAt() ?: WorkspaceFileSets.EMPTY
   }
+
+  override fun analyzeVfsChanges(events: List<VFileEvent>): VfsChangeApplier? = nonExistingFilesRegistry.analyzeVfsChanges(events, this)
 }
 
 private fun registerAllEntities(
@@ -667,9 +744,12 @@ private fun registerAllEntities(
       for (entity in storage.entities(entityClass)) {
         registerFileSets(entity = entity, storage = storage, contributors = contributors, registrar = registrar)
       }
+      registrar.flush()
     }
   }
 }
+
+private val logger = Logger.getInstance(WorkspaceFileIndexDataImpl::class.java)
 
 private fun <E : WorkspaceEntity> registerFileSets(
   entity: E,
@@ -678,11 +758,13 @@ private fun <E : WorkspaceEntity> registerFileSets(
   contributors: List<WorkspaceFileIndexContributor<WorkspaceEntity>>,
 ) {
   WorkspaceFileIndexDataMetrics.registerFileSetsTimeNanosec.addMeasuredTime {
-    for (contributor in contributors) {
+    contributors.forEachLoggingErrors(logger) { contributor ->
       contributor.registerFileSets(entity, registrar, storage)
     }
   }
 }
+
+private data class PendingRemovalKey(val root: VirtualFile, val fileSetClass: Class<out StoredFileSet>)
 
 private class RemoveFileSetsRegistrarImpl(
   private val storageKind: EntityStorageKind,
@@ -690,13 +772,19 @@ private class RemoveFileSetsRegistrarImpl(
   private val fileSets: MutableMap<VirtualFile, StoredFileSetCollection>,
   private val fileSetsByPackagePrefix: PackagePrefixStorage,
 ) : WorkspaceFileSetRegistrar {
-
   val removedFileSets = CollectionFactory.createCustomHashingStrategySet(StoredFileSetHashingStrategy)
+
+  private val pendingRemovals = HashMap<PendingRemovalKey, MutableSet<EntityPointer<WorkspaceEntity>>>()
+
+  private fun removeLater(root: VirtualFile, fileSetClass: Class<out StoredFileSet>, entity: WorkspaceEntity) {
+    pendingRemovals.computeIfAbsent(PendingRemovalKey(root, fileSetClass)) { HashSet() }.add(entity.createPointer())
+  }
 
   override fun registerFileSet(root: VirtualFileUrl, kind: WorkspaceFileKind, entity: WorkspaceEntity, customData: WorkspaceFileSetData?) {
     val rootFile = root.virtualFile
     if (rootFile == null) {
       nonExistingFilesRegistry.unregisterUrl(root, entity, storageKind)
+      removePackagePrefixFileSets(entity, customData)
     }
     else {
       registerFileSet(rootFile, kind, entity, customData)
@@ -704,16 +792,28 @@ private class RemoveFileSetsRegistrarImpl(
   }
 
   override fun registerFileSet(root: VirtualFile, kind: WorkspaceFileKind, entity: WorkspaceEntity, customData: WorkspaceFileSetData?) {
-    val removeCondition = { fileSet: StoredFileSet -> fileSet is WorkspaceFileSetImpl && isOriginatedFrom(fileSet, entity) }
+    removeLater(root, WorkspaceFileSetImpl::class.java, entity)
+    removePackagePrefixFileSets(entity, customData)
+  }
 
-    val fileSetToRemove = fileSets[root]
-    fileSetToRemove?.forEach { fileSet ->
-      if (removeCondition(fileSet)) {
-        removedFileSets.add(fileSet)
+  fun flush() {
+    if (pendingRemovals.isEmpty()) return
+    try {
+      for ((key, owners) in pendingRemovals) {
+        removeAndTrackValue(key.root) {
+          // only the included file sets are scoped by the storage kind, as they always were
+          key.fileSetClass.isInstance(it) &&
+          (it !is WorkspaceFileSetImpl || it.entityStorageKind == storageKind) &&
+          it.entityPointer in owners
+        }
       }
     }
+    finally {
+      pendingRemovals.clear()
+    }
+  }
 
-    fileSets.removeValueIf(root, removeCondition)
+  private fun removePackagePrefixFileSets(entity: WorkspaceEntity, customData: WorkspaceFileSetData?) {
     if (customData is JvmPackageRootDataInternal) {
       fileSetsByPackagePrefix.removeByPrefixAndPointer(customData.packagePrefix, entity.createPointer())
     }
@@ -728,10 +828,6 @@ private class RemoveFileSetsRegistrarImpl(
     registerFileSet(file, kind, entity, customData)
   }
 
-  private fun isOriginatedFrom(fileSet: StoredFileSet, entity: WorkspaceEntity): Boolean {
-    return fileSet.entityStorageKind == storageKind && fileSet.entityPointer.isPointerTo(entity)
-  }
-
   override fun registerExcludedRoot(excludedRoot: VirtualFileUrl, entity: WorkspaceEntity) {
     val excludedRootFile = excludedRoot.virtualFile
     if (excludedRootFile == null) {
@@ -739,7 +835,7 @@ private class RemoveFileSetsRegistrarImpl(
     }
     else {
       //todo compare origins, not just their entities?
-      removeAndTrackValue(excludedRootFile) { it is ExcludedFileSet && it.entityPointer.isPointerTo(entity) }
+      removeLater(excludedRootFile, ExcludedFileSet::class.java, entity)
     }
   }
 
@@ -749,8 +845,12 @@ private class RemoveFileSetsRegistrarImpl(
       nonExistingFilesRegistry.unregisterUrl(excludedRoot, entity, storageKind)
     }
     else {
-      removeAndTrackValue(excludedRootFile) { it is ExcludedFileSet && it.entityPointer.isPointerTo(entity) }
+      removeLater(excludedRootFile, ExcludedFileSet::class.java, entity)
     }
+  }
+
+  override fun registerExcludedRoot(excludedRoot: VirtualFileUrl, directoryOnly: Boolean, entity: WorkspaceEntity) {
+    registerExcludedRoot(excludedRoot, entity)
   }
 
   override fun registerExclusionPatterns(root: VirtualFileUrl, patterns: List<String>, entity: WorkspaceEntity) {
@@ -759,7 +859,7 @@ private class RemoveFileSetsRegistrarImpl(
       nonExistingFilesRegistry.unregisterUrl(root, entity, storageKind)
     }
     else {
-      removeAndTrackValue(rootFile) { it is ExcludedFileSet.ByPattern && it.entityPointer.isPointerTo(entity) }
+      removeLater(rootFile, ExcludedFileSet.ByPattern::class.java, entity)
     }
   }
 
@@ -769,20 +869,28 @@ private class RemoveFileSetsRegistrarImpl(
       nonExistingFilesRegistry.unregisterUrl(root, entity, storageKind)
     }
     else {
-      removeAndTrackValue(rootFile) { it is ExcludedFileSet.ByCondition && it.entityPointer.isPointerTo(entity) }
+      removeLater(rootFile, ExcludedFileSet.ByCondition::class.java, entity)
+    }
+  }
 
+  override fun registerUnscopedExclusionCondition(root: VirtualFileUrl, condition: WorkspaceFileSetExclusionCondition, entity: WorkspaceEntity) {
+    val rootFile = root.virtualFile
+    if (rootFile == null) {
+      nonExistingFilesRegistry.unregisterUrl(root, entity, storageKind)
+    }
+    else {
+      removeLater(rootFile, ExcludedFileSet.ByUnscopedCondition::class.java, entity)
     }
   }
 
   private fun removeAndTrackValue(rootFile: VirtualFile, valuePredicate: (StoredFileSet) -> Boolean) {
-    val fileSetToRemove = fileSets[rootFile]
-    fileSetToRemove?.forEach { fileSet ->
-      if (valuePredicate(fileSet)) {
+    fileSets.removeValueIf(rootFile) { fileSet ->
+      val remove = valuePredicate(fileSet)
+      if (remove) {
         removedFileSets.add(fileSet)
       }
+      remove
     }
-
-    fileSets.removeValueIf(rootFile, valuePredicate)
   }
 }
 
@@ -807,6 +915,26 @@ private class StoreFileSetsRegistrarImpl(
 
   val registeredFileSets = CollectionFactory.createCustomHashingStrategySet(StoredFileSetHashingStrategy)
 
+  private val pendingAdditions = HashMap<VirtualFile, MutableList<StoredFileSet>>()
+
+  private fun store(root: VirtualFile, fileSet: StoredFileSet) {
+    pendingAdditions.computeIfAbsent(root) { SmartList() }.add(fileSet)
+    registeredFileSets.add(fileSet)
+  }
+
+  fun flush() {
+    if (pendingAdditions.isEmpty()) return
+    try {
+      for ((root, added) in pendingAdditions) {
+        val old = fileSets[root]
+        fileSets[root] = old?.addAll(added) ?: added[0].addAll(added.subList(1, added.size))
+      }
+    }
+    finally {
+      pendingAdditions.clear()
+    }
+  }
+
   override fun registerFileSet(
     root: VirtualFileUrl,
     kind: WorkspaceFileKind,
@@ -823,16 +951,14 @@ private class StoreFileSetsRegistrarImpl(
     customData: WorkspaceFileSetData?,
     recursive: Boolean,
   ) {
-    val rootFile = if (root is VirtualFilePointer) root.file else VirtualFileManager.getInstance().findFileByUrl(root.url)
+    val rootFile = root.virtualFile
     if (rootFile != null) {
       registerFileSet(rootFile, kind, entity, customData, recursive)
     }
     else {
       nonExistingFilesRegistry.registerUrl(
-        root = root,
-        entity = entity,
-        storageKind = storageKind,
-        fileSetKind = if (kind.isContent) NonExistingFileSetKind.INCLUDED_CONTENT else NonExistingFileSetKind.INCLUDED_OTHER,
+        root,
+        NonExistingWorkspaceFileSet(entity.createPointer(), storageKind, kind, recursive),
       )
     }
   }
@@ -848,16 +974,8 @@ private class StoreFileSetsRegistrarImpl(
     customData: WorkspaceFileSetData?,
     recursive: Boolean,
   ) {
-    val fileSet = WorkspaceFileSetImpl(
-      root = root,
-      kind = kind,
-      entityPointer = entity.createPointer(),
-      entityStorageKind = storageKind,
-      data = customData ?: DummyWorkspaceFileSetData,
-      recursive = recursive,
-    )
-    fileSets.putValue(root, fileSet)
-    registeredFileSets.add(fileSet)
+    val fileSet = WorkspaceFileSetImpl(root, kind, entity.createPointer(), storageKind, customData ?: DummyWorkspaceFileSetData, recursive)
+    store(root, fileSet)
     if (customData is JvmPackageRootDataInternal) {
       fileSetsByPackagePrefix.addFileSet(customData.packagePrefix, fileSet)
     }
@@ -869,40 +987,50 @@ private class StoreFileSetsRegistrarImpl(
     entity: WorkspaceEntity,
     customData: WorkspaceFileSetData?,
   ) {
-    registerFileSet(root = file, kind = kind, entity = entity, customData = customData, recursive = false)
+    registerFileSet(root = file, kind, entity, customData, recursive = false)
   }
 
   override fun registerExcludedRoot(excludedRoot: VirtualFileUrl, entity: WorkspaceEntity) {
     val excludedRootFile = excludedRoot.virtualFile
     if (excludedRootFile == null) {
-      nonExistingFilesRegistry.registerUrl(excludedRoot, entity, storageKind, NonExistingFileSetKind.EXCLUDED_FROM_CONTENT)
+      nonExistingFilesRegistry.registerUrl(
+        excludedRoot,
+        NonExistingWorkspaceExclude.ByFileKind(entity.createPointer(), storageKind, WorkspaceFileKindMask.ALL),
+      )
     }
     else {
       val fileSet = ExcludedFileSet.ByFileKind(excludedRootFile, WorkspaceFileKindMask.ALL, entity.createPointer(), storageKind)
-      fileSets.putValue(excludedRootFile, fileSet)
-      registeredFileSets.add(fileSet)
+      store(excludedRootFile, fileSet)
     }
   }
 
   override fun registerExcludedRoot(excludedRoot: VirtualFileUrl, excludedFrom: WorkspaceFileKind, entity: WorkspaceEntity) {
     val file = excludedRoot.virtualFile
+    val mask = when (excludedFrom) {
+      WorkspaceFileKind.EXTERNAL -> WorkspaceFileKindMask.EXTERNAL or WorkspaceFileKindMask.EXTERNAL_NON_INDEXABLE
+      WorkspaceFileKind.CONTENT ->  WorkspaceFileKindMask.CONTENT or WorkspaceFileKindMask.CONTENT_NON_INDEXABLE
+      else -> excludedFrom.toMask()
+    }
     if (file == null) {
-      nonExistingFilesRegistry.registerUrl(
-        root = excludedRoot,
-        entity = entity,
-        storageKind = storageKind,
-        fileSetKind = if (excludedFrom.isContent) NonExistingFileSetKind.EXCLUDED_FROM_CONTENT else NonExistingFileSetKind.EXCLUDED_OTHER,
-      )
+      nonExistingFilesRegistry.registerUrl(excludedRoot, NonExistingWorkspaceExclude.ByFileKind(entity.createPointer(), storageKind, mask))
     }
     else {
-      val mask = when (excludedFrom) {
-        WorkspaceFileKind.EXTERNAL -> WorkspaceFileKindMask.EXTERNAL or WorkspaceFileKindMask.EXTERNAL_NON_INDEXABLE
-        WorkspaceFileKind.CONTENT ->  WorkspaceFileKindMask.CONTENT or WorkspaceFileKindMask.CONTENT_NON_INDEXABLE
-        else -> excludedFrom.toMask()
-      }
       val fileSet = ExcludedFileSet.ByFileKind(file, mask, entity.createPointer(), storageKind)
-      fileSets.putValue(file, fileSet)
-      registeredFileSets.add(fileSet)
+      store(file, fileSet)
+    }
+  }
+
+  override fun registerExcludedRoot(excludedRoot: VirtualFileUrl, directoryOnly: Boolean, entity: WorkspaceEntity) {
+    if (!directoryOnly) {
+      registerExcludedRoot(excludedRoot, entity)
+      return
+    }
+    val excludedRootFile = excludedRoot.virtualFile
+    if (excludedRootFile == null) {
+      nonExistingFilesRegistry.registerUrl(excludedRoot, NonExistingWorkspaceExclude.DirectoryRoot(entity.createPointer(), storageKind))
+    }
+    else {
+      store(excludedRootFile, ExcludedFileSet.DirectoryRoot(excludedRootFile, entity.createPointer(), storageKind))
     }
   }
 
@@ -910,12 +1038,11 @@ private class StoreFileSetsRegistrarImpl(
     val rootFile = root.virtualFile
     if (!patterns.isEmpty()) {
       if (rootFile == null) {
-        nonExistingFilesRegistry.registerUrl(root, entity, storageKind, NonExistingFileSetKind.EXCLUDED_OTHER)
+        nonExistingFilesRegistry.registerUrl(root, NonExistingWorkspaceExclude.ByPattern(entity.createPointer(), storageKind, patterns))
       }
       else {
         val fileSet = ExcludedFileSet.ByPattern(rootFile, patterns, entity.createPointer(), storageKind)
-        fileSets.putValue(rootFile, fileSet)
-        registeredFileSets.add(fileSet)
+        store(rootFile, fileSet)
       }
     }
   }
@@ -923,25 +1050,33 @@ private class StoreFileSetsRegistrarImpl(
   override fun registerExclusionCondition(root: VirtualFileUrl, condition: WorkspaceFileSetExclusionCondition, entity: WorkspaceEntity) {
     val rootFile = root.virtualFile
     if (rootFile == null) {
-      nonExistingFilesRegistry.registerUrl(root, entity, storageKind, NonExistingFileSetKind.EXCLUDED_OTHER)
+      nonExistingFilesRegistry.registerUrl(root, NonExistingWorkspaceExclude.ByCondition(entity.createPointer(), storageKind, condition))
     }
     else {
       val fileSet = ExcludedFileSet.ByCondition(rootFile, condition, entity.createPointer(), storageKind)
-      fileSets.putValue(rootFile, fileSet)
-      registeredFileSets.add(fileSet)
+      store(rootFile, fileSet)
     }
   }
+
+  override fun registerUnscopedExclusionCondition(root: VirtualFileUrl, condition: WorkspaceFileSetExclusionCondition, entity: WorkspaceEntity) {
+    val rootFile = root.virtualFile
+    if (rootFile == null) {
+      nonExistingFilesRegistry.registerUrl(
+        root,
+        NonExistingWorkspaceExclude.ByUnscopedCondition(entity.createPointer(), storageKind, condition),
+      )
+    }
+    else {
+      val fileSet = ExcludedFileSet.ByUnscopedCondition(rootFile, condition, entity.createPointer(), storageKind)
+      store(rootFile, fileSet)
+    }
+  }
+
 }
 
 private object StoredFileSetHashingStrategy: HashingStrategy<StoredFileSet> {
+  override fun hashCode(set: StoredFileSet?): Int = set?.hashcodeOfProperties() ?: 0
 
-  override fun hashCode(set: StoredFileSet?): Int {
-    return set?.hashcodeOfProperties() ?: 0
-  }
-
-  override fun equals(set1: StoredFileSet?, set2: StoredFileSet?): Boolean {
-    if (set1 === set2) return true
-    if (set1 == null || set2 == null) return false
-    return set1.hasSameProperties(set2)
-  }
+  override fun equals(set1: StoredFileSet?, set2: StoredFileSet?): Boolean =
+    set1 === set2 || set1 != null && set2 != null && set1.hasSameProperties(set2)
 }

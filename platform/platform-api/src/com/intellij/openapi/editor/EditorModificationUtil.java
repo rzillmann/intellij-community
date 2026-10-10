@@ -33,7 +33,7 @@ public final class EditorModificationUtil extends EditorModificationUtilEx {
 
 
   public static void deleteSelectedTextForAllCarets(@NotNull Editor editor) {
-    editor.getCaretModel().runForEachCaret(__ -> deleteSelectedText(editor));
+    editor.getCaretModel().runForEachCaret(_ -> deleteSelectedText(editor));
   }
 
   public static void zeroWidthBlockSelectionAtCaretColumn(@NotNull Editor editor, int startLine, int endLine) {
@@ -86,7 +86,7 @@ public final class EditorModificationUtil extends EditorModificationUtilEx {
    */
   public static void typeInStringAtCaretHonorMultipleCarets(@NotNull Editor editor, @NotNull String str, boolean toProcessOverwriteMode, int caretShift)
     throws ReadOnlyFragmentModificationException {
-    editor.getCaretModel().runForEachCaret(__ -> insertStringAtCaretNoScrolling(editor, str, toProcessOverwriteMode, true, caretShift));
+    editor.getCaretModel().runForEachCaret(_ -> insertStringAtCaretNoScrolling(editor, str, toProcessOverwriteMode, true, caretShift));
     editor.getScrollingModel().scrollToCaret(ScrollType.RELATIVE);
   }
 
@@ -101,7 +101,7 @@ public final class EditorModificationUtil extends EditorModificationUtilEx {
 
   public static @NotNull List<CaretState> calcBlockSelectionState(@NotNull Editor editor,
                                                                   @NotNull LogicalPosition blockStart, @NotNull LogicalPosition blockEnd) {
-    Document document = editor.getElfDocument();
+    Document document = editor.getDocument();
     int startLine = Math.max(Math.min(blockStart.line, document.getLineCount() - 1), 0);
     int endLine = Math.max(Math.min(blockEnd.line, document.getLineCount() - 1), 0);
     int step = endLine < startLine ? -1 : 1;

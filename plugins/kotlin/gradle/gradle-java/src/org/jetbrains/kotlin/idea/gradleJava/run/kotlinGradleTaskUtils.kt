@@ -11,17 +11,25 @@ import com.intellij.psi.impl.source.tree.LeafPsiElement
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
-import org.jetbrains.kotlin.analysis.api.resolution.KaCallableMemberCall
-import org.jetbrains.kotlin.analysis.api.resolution.singleCallOrNull
-import org.jetbrains.kotlin.analysis.api.resolution.singleFunctionCallOrNull
+import org.jetbrains.kotlin.analysis.api.evaluation.evaluate
+import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleCall
+import org.jetbrains.kotlin.analysis.api.resolution.function
+import org.jetbrains.kotlin.analysis.api.resolution.simple
+import org.jetbrains.kotlin.analysis.api.resolution.single
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
+import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.signatures.KaVariableSignature
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
+import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.analysis.api.types.symbol
+import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.fileClasses.javaFileFacadeFqName
 import org.jetbrains.kotlin.idea.base.util.module
+import org.jetbrains.kotlin.idea.util.tryResolveExpressionCall
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -85,10 +93,9 @@ private fun findTaskNameInSurroundingCallExpression(element: PsiElement): String
     val callExpression = element.getParentOfType<KtCallExpression>(false, KtScriptInitializer::class.java) ?: return null
     if (!hasNameRelatedToTasks(callExpression)) return null
     return analyze(callExpression) {
-        val resolvedCall = callExpression.resolveToCall() ?: return null
-        val functionCall = resolvedCall.singleFunctionCallOrNull() ?: return null
+        val functionCall = callExpression.tryResolveCall()?.single?.function ?: return null
         if (!doesCustomizeTask(functionCall)) return null
-        val nameArgument = functionCall.argumentMapping
+        val nameArgument = functionCall.valueArgumentMapping
             .filterValues { isStringParameterSignature(it) }
             // IDEA-380456: uncomment, when parameter names in .class files are fixed. Now, the parameter is named as "var1", not "name".
             //.filterValues { it.name.identifier == "name" }
@@ -115,16 +122,15 @@ private fun findTaskNameInSurroundingProperty(element: PsiElement): String? {
     // `tasks.registering{}` would be a delegateExpression for the example above
     val delegateExpression = property.delegateExpression ?: return null
     return analyze(delegateExpression) {
-        val resolvedCall = delegateExpression.resolveToCall() ?: return null
-        val singleCall = resolvedCall.singleCallOrNull<KaCallableMemberCall<*, *>>() ?: return null
+        val singleCall = delegateExpression.tryResolveExpressionCall()?.single?.simple ?: return null
         if (!doesCustomizeTask(singleCall)) return null
         val taskName = property.symbol.name.identifier
         taskName
     }
 }
 
-private fun doesCustomizeTask(functionCall: KaCallableMemberCall<*, *>): Boolean {
-    val callableId = functionCall.partiallyAppliedSymbol.symbol.callableId ?: return false
+private fun doesCustomizeTask(functionCall: KaSimpleCall<*, *>): Boolean {
+    val callableId = functionCall.symbol.callableId ?: return false
     val methodName = callableId.callableName.identifier
     val classFqName = getReceiverClassFqName(functionCall)
         ?: callableId.classId?.asSingleFqName()
@@ -133,9 +139,9 @@ private fun doesCustomizeTask(functionCall: KaCallableMemberCall<*, *>): Boolean
             || isMethodOfProject(methodName, classFqName)
 }
 
-private fun getReceiverClassFqName(functionCall: KaCallableMemberCall<*, *>): FqName? {
-    val type = functionCall.partiallyAppliedSymbol.extensionReceiver?.type
-        ?: functionCall.partiallyAppliedSymbol.dispatchReceiver?.type
+private fun getReceiverClassFqName(functionCall: KaSimpleCall<*, *>): FqName? {
+    val type = functionCall.extensionReceiver?.type
+        ?: functionCall.dispatchReceiver?.type
     val unwrappedType = if (type is KaFlexibleType) type.lowerBound else type
 
     return unwrappedType?.symbol?.classId?.asSingleFqName()
@@ -153,36 +159,44 @@ private fun isMethodOfProject(methodName: String, fqClassName: FqName) =
             || fqClassName == FqName(GRADLE_KOTLIN_PROJECT_DELEGATE)
             || fqClassName == FqName("Build_gradle")) // Could be resolved instead of ProjectDelegate on Gradle 6.0
 
-private fun KaSession.isStringParameterSignature(signature: KaVariableSignature<KaValueParameterSymbol>): Boolean {
+context(session: KaSession)
+private fun isStringParameterSignature(signature: KaVariableSignature<KaValueParameterSymbol>): Boolean {
     return signature.symbol.returnType
-        .withNullability(false)
-        .isStringType
+        .withNullability(false).classId == KaStandardTypeClassIds.STRING
 }
 
 fun KtNamedFunction.getKMPGradleConfigurationName(runTask: KotlinJvmRunTaskData): String =
     "${getConfigurationName()} [${runTask.targetName}]"
 
-fun KtNamedFunction.getConfigurationName(): String? {
-    val gradleSubprojectName = ReadAction.compute<Module?, Throwable> { module }?.getSubprojectNameOfGradleRoot() ?: return name
-    val fileName =
-        ReadAction.compute<String?, Throwable> { containingKtFile.virtualFile?.nameWithoutExtension } ?: return gradleSubprojectName
+fun KtNamedFunction.getConfigurationName(): String {
+    val module = ReadAction.computeBlocking<Module?, Throwable> { module }
+    val gradleBasedConfigurationName = module?.getSubprojectNameOfGradleRoot() ?: module?.getGradleRootProjectName()
 
-    return when (fileName.equals("main", ignoreCase = true)) {
-        true -> gradleSubprojectName
-        false -> "$gradleSubprojectName.$fileName"
-    }
+    val fileName = ReadAction
+        .computeBlocking<String?, Throwable> { containingKtFile.virtualFile?.nameWithoutExtension }
+        ?.takeUnless { it.equals("main", ignoreCase = true) }
+
+    val functionName = ReadAction
+        .computeBlocking<String?, Throwable> { name }
+        ?.takeUnless { it.equals("main", ignoreCase = true) }
+
+    return listOfNotNull(gradleBasedConfigurationName, fileName, functionName).joinToString(".")
 }
 
-@RequiresReadLock
+@RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
 internal fun mainClassScriptParameter(function: KtFunction): String = "-DmainClass=${function.containingKtFile.javaFileFacadeFqName}"
 
 /**
- * Returns the name of the direct subproject of the Gradle root project in which this module is located in.
+ * Returns the qualified name of the direct subproject of the Gradle root project in which this module is located in.
  *
  * For example, for both modules "SomeKMPProject.composeApp.desktopMain" and "SomeKMPProject.composeApp.wasmJsMain"
- * the return value would be "composeApp".
+ * the return value would be "composeApp". Analogously, for "SomeKMPProject.app.desktopApp.desktopMain" the return
+ * value would be "app.desktopApp".
  */
-private fun Module.getSubprojectNameOfGradleRoot(): String? = name.split(".").getOrNull(1)
+private fun Module.getSubprojectNameOfGradleRoot(): String? =
+    name.split(".").takeIf { it.size >= 3 }?.run { subList(1, lastIndex) }?.joinToString(".")
+
+private fun Module.getGradleRootProjectName(): String = this.name.split(".").first()
 
 fun configureKmpJvmRunConfigurationFromMainFunction(
     configuration: GradleRunConfiguration,
@@ -197,13 +211,13 @@ fun configureKmpJvmRunConfigurationFromMainFunction(
     configuration.isComposeGradlePluginConfigured = runTask.isComposeGradlePluginConfigured
     val scriptParameterList = when {
         runTask.isComposeGradlePluginConfigured -> {
-            val mainFunctionClassFqn = ReadAction.compute<String, Throwable> { function.containingKtFile.javaFileFacadeFqName.asString() }
+            val mainFunctionClassFqn = ReadAction.computeBlocking<String, Throwable> { function.containingKtFile.javaFileFacadeFqName.asString() }
             configuration.mainFunctionClassFqn = mainFunctionClassFqn
             listOf(quietParameter)
         }
 
         else -> {
-            val mainClassParameter = ReadAction.compute<String, Throwable> { mainClassScriptParameter(function) }
+            val mainClassParameter = ReadAction.computeBlocking<String, Throwable> { mainClassScriptParameter(function) }
             listOf(mainClassParameter, quietParameter)
         }
     }

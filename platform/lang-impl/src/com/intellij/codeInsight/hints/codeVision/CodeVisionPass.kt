@@ -13,6 +13,8 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.rd.createLifetime
 import com.intellij.openapi.util.TextRange
@@ -39,14 +41,18 @@ import kotlin.system.measureTimeMillis
 class CodeVisionPass(
   rootElement: PsiElement,
   private val editor: Editor
-) : EditorBoundHighlightingPass(editor, rootElement.containingFile, true) {
+) : EditorBoundHighlightingPass(editor, rootElement.containingFile, true), DumbAware {
   companion object {
     private val tracer by lazy { TelemetryManager.getTracer(CodeVision) }
 
     @Internal
     fun collectData(editor: Editor, file: PsiFile, providers: List<DaemonBoundCodeVisionProvider>): CodeVisionData {
       val providerIdToLenses = ConcurrentHashMap<String, DaemonBoundCodeVisionCacheService.CodeVisionWithStamp>()
-      collect(EmptyProgressIndicator(), editor, file, providerIdToLenses, providers)
+      val indicator = EmptyProgressIndicator()
+      ProgressManager.getInstance().runProcess({
+         collect(editor, file, providerIdToLenses, providers)
+      }, indicator)
+
       val allProviders = CodeVisionProviderFactory.createAllProviders(file.project)
       val dataForAllProviders = HashMap<String, DaemonBoundCodeVisionCacheService.CodeVisionWithStamp>()
       val modificationStamp = file.modificationStamp
@@ -59,15 +65,14 @@ class CodeVisionPass(
       return CodeVisionData(dataForAllProviders)
     }
 
-    private fun collect(progress: ProgressIndicator,
-                        editor: Editor,
+    private fun collect(editor: Editor,
                         file: PsiFile,
                         providerIdToLenses: ConcurrentHashMap<String, DaemonBoundCodeVisionCacheService.CodeVisionWithStamp>,
                         providers: List<DaemonBoundCodeVisionProvider>) {
       val modificationTracker = PsiModificationTracker.getInstance(editor.project)
       tracer.spanBuilder("codeVision").use { span ->
         span.setAttribute("file", file.name)
-        JobLauncher.getInstance().invokeConcurrentlyUnderProgress(providers, progress, Processor { provider ->
+        JobLauncher.getInstance().invokeConcurrentlyUnderContextProgress(providers, Processor { provider ->
           tracer.spanBuilder(provider.javaClass.simpleName).use {
             val results: List<Pair<TextRange, CodeVisionEntry>>
             val duration = measureTimeMillis {
@@ -103,12 +108,14 @@ class CodeVisionPass(
   private val currentIndicator = ProgressManager.getGlobalProgressIndicator()
 
   override fun doCollectInformation(progress: ProgressIndicator) {
+    val project = editor.project ?: return
+    if (DumbService.isDumb(project)) return
     val settings = CodeVisionSettings.getInstance()
     if (!settings.codeVisionEnabled) return
     if (!CodeVisionProjectSettings.getInstance(myProject).isEnabledForProject()) return
     val providers = DaemonBoundCodeVisionProvider.extensionPoint.extensionList
       .filter {  settings.isProviderEnabled(it.groupId) }
-    collect(progress, editor, myFile, providerIdToLenses, providers)
+    collect(editor, myFile, providerIdToLenses, providers)
   }
 
   override fun doApplyInformationToEditor() {

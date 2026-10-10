@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.refactoring.introduceVariable;
 
 import com.intellij.codeInsight.template.impl.TemplateManagerImpl;
@@ -8,7 +8,6 @@ import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.editor.RangeMarker;
 import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.ui.popup.JBPopup;
@@ -41,8 +40,9 @@ import com.intellij.psi.search.searches.ReferencesSearch;
 import com.intellij.psi.util.PsiUtil;
 import com.intellij.psi.util.TypeConversionUtil;
 import com.intellij.refactoring.rename.inplace.InplaceRefactoring;
-import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.awt.RelativePoint;
+import com.intellij.ui.dsl.listCellRenderer.LcrJavaHelper;
+import com.intellij.ui.dsl.listCellRenderer.RendererPresentation;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -54,7 +54,6 @@ import java.util.List;
 
 public final class ReassignVariableUtil {
   static final Key<SmartPsiElementPointer<PsiDeclarationStatement>> DECLARATION_KEY = Key.create("var.type");
-  static final Key<RangeMarker[]> OCCURRENCES_KEY = Key.create("occurrences");
 
   private ReassignVariableUtil() {
   }
@@ -99,12 +98,10 @@ public final class ReassignVariableUtil {
           .createPopupChooserBuilder(vars)
           .setTitle(JavaRefactoringBundle.message("introduce.local.variable.to.reassign.title"))
           .setRequestFocus(true)
-          .setRenderer(SimpleListCellRenderer.create((label, value, index) -> {
-            if (value != null) {
-              label.setText(value.getName());
-              label.setIcon(value.getIcon(0));
-            }
-          }))
+          .setRenderer(LcrJavaHelper.create(
+            "",
+            value -> new RendererPresentation(value.getIcon(0), value.getName())
+          ))
           .setItemChosenCallback((selectedValue) -> replaceWithAssignment(declaration, selectedValue, editor))
           .createPopup();
         if (ApplicationManager.getApplication().isHeadlessEnvironment()) {

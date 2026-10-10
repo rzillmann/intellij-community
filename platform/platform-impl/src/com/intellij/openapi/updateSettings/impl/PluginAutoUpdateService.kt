@@ -8,6 +8,7 @@ import com.intellij.ide.plugins.IdeaPluginDependency
 import com.intellij.ide.plugins.PluginManagementPolicy
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.plugins.contentModuleName
+import com.intellij.ide.plugins.marketplace.MarketplacePluginDownloadService
 import com.intellij.ide.ui.OptionsSearchTopHitProvider
 import com.intellij.ide.ui.search.BooleanOptionDescription
 import com.intellij.openapi.application.ApplicationManager
@@ -18,6 +19,7 @@ import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.coroutineToIndicator
 import com.intellij.platform.ide.progress.withBackgroundProgress
@@ -38,6 +40,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
+import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
@@ -104,12 +107,14 @@ class PluginAutoUpdateService(private val coroutineScope: CoroutineScope) {
         if (downloadedList.isNotEmpty()) {
           LOG.debug { "adding downloaded updates to the repository: ${downloadedList.joinToString { it.pluginName }}" }
           withContext(Dispatchers.IO) {
-            PluginAutoUpdateRepository.addUpdates(updatesState.mapValues {
-              PluginAutoUpdateRepository.PluginUpdateInfo(
-                pluginPath = PluginManagerCore.getPlugin(it.key)!!.pluginPath.absolutePathString(),
+            val updates = updatesState.mapNotNull {
+              val plugin = PluginManagerCore.getPlugin(it.key) ?: return@mapNotNull null
+              it.key to PluginAutoUpdateRepository.PluginUpdateInfo(
+                pluginPath = plugin.pluginPath.absolutePathString(),
                 updateFilename = it.value.updatePath.name
               )
-            })
+            }.toMap()
+            PluginAutoUpdateRepository.addUpdates(updates)
           }
           notifyUpdatesDownloaded(downloadedList)
         }
@@ -146,24 +151,26 @@ class PluginAutoUpdateService(private val coroutineScope: CoroutineScope) {
       return@filter true
     }
     reportProgress(downloaders.size) { reporter ->
-      for (downloader in downloaders) {
+      for (initialDownloader in downloaders) {
         currentCoroutineContext().ensureActive()
         if (!isAutoUpdateEnabled()) {
           throw CancellationException("auto-update disabled")
         }
-        reporter.itemStep(IdeBundle.message("progress.downloading.plugin", downloader.pluginName)) {
-          LOG.debug { "downloading ${downloader.pluginName}" }
-          val plugin = PluginManagerCore.getPlugin(downloader.id)
+        reporter.itemStep(IdeBundle.message("progress.downloading.plugin", initialDownloader.pluginName)) {
+          LOG.debug { "downloading ${initialDownloader.pluginName}" }
+          val plugin = PluginManagerCore.getPlugin(initialDownloader.id)
                        ?: return@itemStep
+          val autoUpdateDir = PluginAutoUpdateRepository.getAutoUpdateDirPath()
+          val downloader = initialDownloader.withDownloadService(MarketplacePluginDownloadService(autoUpdateDir))
           if (!plugin.isBundled) {
             downloader.setOldFile(plugin.pluginPath)
           }
+          val updateFile = downloadPluginUpdateToTempFile(downloader) ?: return@itemStep
           val updatePathInAutoUpdateDir = withContext(Dispatchers.IO) {
-            val updateFile = coroutineToIndicator {
-              downloader.tryDownloadPlugin(ProgressManager.getInstanceOrNull()?.progressIndicator)
-            }
-            val autoUpdateDir = PluginAutoUpdateRepository.getAutoUpdateDirPath()
             val updatePathInAutoUpdatesDir = autoUpdateDir.resolve(updateFile.fileName)
+            if (updateFile == updatePathInAutoUpdatesDir) {
+              return@withContext updatePathInAutoUpdatesDir
+            }
             if (!autoUpdateDir.exists()) {
               autoUpdateDir.createDirectories()
             }
@@ -175,7 +182,7 @@ class PluginAutoUpdateService(private val coroutineScope: CoroutineScope) {
             updateFile.move(updatePathInAutoUpdatesDir)
             updatePathInAutoUpdatesDir
           }
-          updatesState[downloader.id] = DownloadedUpdate(downloader.id, downloader.pluginVersion, updatePathInAutoUpdateDir)
+          updatesState[downloader.id] = DownloadedUpdate(downloader.id, requireNotNull(downloader.pluginVersion), updatePathInAutoUpdateDir)
           downloadedList.add(downloader)
         }
       }
@@ -228,6 +235,26 @@ class PluginAutoUpdateService(private val coroutineScope: CoroutineScope) {
         serviceIfCreated<PluginAutoUpdateService>()?.dropDownloadedUpdates()
       }
     }
+  }
+}
+
+internal suspend fun downloadPluginUpdateToTempFile(downloader: PluginDownloader): Path? {
+  return try {
+    withContext(Dispatchers.IO) {
+      coroutineToIndicator {
+        downloader.tryDownloadPlugin(ProgressManager.getInstanceOrNull()?.progressIndicator)
+      }
+    }
+  }
+  catch (e: ProcessCanceledException) {
+    throw e
+  }
+  catch (e: CancellationException) {
+    throw e
+  }
+  catch (e: IOException) {
+    LOG.info("Failed to download update for plugin ${downloader.pluginName}", e)
+    null
   }
 }
 

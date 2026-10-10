@@ -349,34 +349,6 @@ object GithubApiRequests {
           .withOperationName("get diff between refs")
     }
 
-    object Forks : Entity("/forks") {
-
-      @JvmStatic
-      fun create(server: GithubServerPath, username: String, repoName: String): GithubApiRequest<GithubRepo> =
-        Post.json<GithubRepo>(getUrl(server, Repos.urlSuffix, "/$username/$repoName", urlSuffix), Any())
-          .withOperation(GithubApiRequestOperation.RestCreateFork)
-          .withOperationName("fork repository $username/$repoName for current user")
-
-      @JvmStatic
-      fun pages(server: GithubServerPath, username: String, repoName: String): GithubApiPagesLoader.Request<GithubRepo> =
-        GithubApiPagesLoader.Request(get(server, username, repoName), ::get)
-
-      @JvmOverloads
-      @JvmStatic
-      fun get(
-        server: GithubServerPath,
-        username: String,
-        repoName: String,
-        pagination: GithubRequestPagination? = null,
-      ): GithubApiRequest<GithubResponsePage<GithubRepo>> =
-        get(getUrl(server, Repos.urlSuffix, "/$username/$repoName", urlSuffix, paginationQuery(pagination)))
-
-      @JvmStatic
-      fun get(url: String): GithubApiRequest<GithubResponsePage<GithubRepo>> = Get.jsonPage<GithubRepo>(url)
-        .withOperation(GithubApiRequestOperation.RestGetForks)
-        .withOperationName("get forks")
-    }
-
     object Assignees : Entity("/assignees") {
 
       @JvmStatic
@@ -447,6 +419,27 @@ object GithubApiRequests {
         Put.json<Unit>(getUrl(server, Repos.urlSuffix, "/$username/$repoName", urlSuffix, "/", collaborator))
           .withOperation(GithubApiRequestOperation.RestAddCollaboratorToRepository)
           .withOperationName("add collaborator")
+    }
+
+    object Contributors : Entity("/contributors") {
+      @JvmStatic
+      fun pages(server: GithubServerPath, username: String, repoName: String): GithubApiPagesLoader.Request<GithubUser> =
+        GithubApiPagesLoader.Request(get(server, username, repoName), ::get)
+
+      @JvmStatic
+      fun get(
+        server: GithubServerPath,
+        username: String,
+        repoName: String,
+        pagination: GithubRequestPagination? = null,
+      ): GithubApiRequest<GithubResponsePage<GithubUser>> =
+        get(getUrl(server, Repos.urlSuffix, "/$username/$repoName", urlSuffix, paginationQuery(pagination)))
+
+      @JvmStatic
+      private fun get(url: String): GithubApiRequest<GithubResponsePage<GithubUser>> =
+        Get.jsonPage<GithubUser>(url)
+          .withOperation(GithubApiRequestOperation.RestGetRepositoryContributors)
+          .withOperationName("get contributors")
     }
 
     object Issues : Entity("/issues") {
@@ -594,11 +587,13 @@ object GithubApiRequests {
         state: GithubIssueState? = null,
         baseRef: String? = null,
         headRef: String? = null,
+        pagination: GithubRequestPagination? = null,
       ): GithubApiRequest<GithubResponsePage<GHPullRequestRestIdOnly>> =
         Get.jsonPage<GHPullRequestRestIdOnly>(getUrl(repository, urlSuffix, urlQuery {
           param("state", state?.toString())
           param("base", baseRef)
           param("head", headRef)
+          param(pagination)
         }))
           .withOperation(GithubApiRequestOperation.RestGetPullRequests)
           .withOperationName("find pull requests")
@@ -646,15 +641,6 @@ object GithubApiRequests {
                        GithubPullRequestMergeRebaseRequest(headSha))
           .withOperation(GithubApiRequestOperation.RestRebaseMergePullRequest)
           .withOperationName("rebase and merge pull request ${number}")
-
-      @JvmStatic
-      fun getListETag(server: GithubServerPath, repoPath: GHRepositoryPath): GithubApiRequest<String?> =
-        object : Get<String?>(getUrl(server, Repos.urlSuffix, "/$repoPath", urlSuffix,
-                                     urlQuery { param(GithubRequestPagination(pageSize = 1)) })) {
-          override fun extractResult(response: GithubApiResponse) = response.findHeader("ETag")
-        }
-          .withOperation(GithubApiRequestOperation.RestGetPullRequestListETag)
-          .withOperationName("get pull request list ETag")
 
       @JvmStatic
       fun getDiffFiles(repository: GHRepositoryCoordinates, id: GHPRIdentifier): GithubApiRequest<GithubResponsePage<GHCommitFile>> =

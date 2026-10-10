@@ -12,6 +12,10 @@ import com.intellij.refactoring.util.CommonRefactoringUtil
 import com.intellij.usageView.UsageInfo
 import com.intellij.util.containers.MultiMap
 import org.jetbrains.annotations.Nls
+import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisFromWriteAction
+import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
+import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisFromWriteAction
+import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.base.searching.usages.ReferencesSearchScopeHelper
 import org.jetbrains.kotlin.idea.refactoring.inline.codeInliner.AbstractCodeToInlineBuilder
@@ -29,7 +33,6 @@ import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.psiUtil.getAssignmentByLHS
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 import org.jetbrains.kotlin.resolve.references.ReferenceAccess
-import org.jetbrains.kotlin.utils.addToStdlib.safeAs
 
 abstract class AbstractKotlinInlinePropertyProcessor(declaration: KtProperty,
                                                      reference: PsiReference?,
@@ -114,15 +117,20 @@ abstract class AbstractKotlinInlinePropertyProcessor(declaration: KtProperty,
     }
 
     companion object {
+        @OptIn(KaAllowAnalysisOnEdt::class, KaAllowAnalysisFromWriteAction::class) //KTIJ-31892
         fun extractInitialization(property: KtProperty): Initialization {
             val definitionScope = property.parent ?: kotlin.run {
                 return createInitializationWithError(property.name!!, emptyList())
             }
 
             val writeUsages = mutableListOf<KtExpression>()
-            ReferencesSearchScopeHelper.search(property, LocalSearchScope(definitionScope)).asIterable().forEach {
-                val expression = it.element.writeOrReadWriteExpression ?: return@forEach
-                writeUsages += expression
+            allowAnalysisFromWriteAction {
+                allowAnalysisOnEdt {
+                    ReferencesSearchScopeHelper.search(property, LocalSearchScope(definitionScope)).asIterable().forEach {
+                        val expression = it.element.writeOrReadWriteExpression ?: return@forEach
+                        writeUsages += expression
+                    }
+                }
             }
 
             val initializerInDeclaration = property.initializer
@@ -203,6 +211,6 @@ fun createReplacementStrategyForProperty(
 }
 
 private val PsiElement.writeOrReadWriteExpression: KtExpression?
-    get() = this.safeAs<KtExpression>()
+    get() = (this as? KtExpression)
         ?.getQualifiedExpressionForSelectorOrThis()
         ?.takeIf { it.readWriteAccess(useResolveForReadWrite = true) != ReferenceAccess.READ }

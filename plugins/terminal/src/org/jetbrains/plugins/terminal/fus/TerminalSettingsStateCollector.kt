@@ -22,7 +22,7 @@ import org.jetbrains.plugins.terminal.block.prompt.TerminalPromptStyle
 import org.jetbrains.plugins.terminal.settings.TerminalLocalOptions
 
 internal class TerminalSettingsStateCollector : ApplicationUsagesCollector() {
-  private val GROUP = EventLogGroup("terminalShell.settings", 6)
+  private val GROUP = EventLogGroup("terminalShell.settings", 8)
 
   private val NON_DEFAULT_OPTIONS = GROUP.registerEvent(
     "non.default.options",
@@ -60,7 +60,7 @@ internal class TerminalSettingsStateCollector : ApplicationUsagesCollector() {
     EventFields.Float("line_spacing"),
   )
   private val NON_DEFAULT_COLUMN_SPACING = GROUP.registerEvent(
-    "non.default.column.spacing", 
+    "non.default.column.spacing",
     EventFields.Float("column_spacing"),
   )
 

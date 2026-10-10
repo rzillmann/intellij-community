@@ -3,7 +3,7 @@ package com.intellij.workspaceModel.ide.impl.legacyBridge.library
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
@@ -69,12 +69,6 @@ open class ProjectLibraryTableBridgeImpl(
   private val entityStorage: VersionedEntityStorage = (WorkspaceModel.getInstance(parentProject) as WorkspaceModelInternal).entityStorage
 
   private val dispatcher = EventDispatcher.create(LibraryTable.Listener::class.java)
-
-  private val libraryArrayValue = CachedValue<Array<Library>> { storage ->
-    storage.entities(LibraryEntity::class.java).filter { it.tableId == LibraryTableId.ProjectLibraryTableId }
-      .mapNotNull { storage.libraryMap.getDataByEntity(it) }
-      .toList().toTypedArray()
-  }
 
   init {
     project.messageBus.connect(this).subscribe(WorkspaceModelTopics.CHANGED, object : WorkspaceModelChangeListener {
@@ -173,7 +167,7 @@ open class ProjectLibraryTableBridgeImpl(
             it.mutableLibraryMap.addIfAbsent(entity, library)
           }
         }
-        edtWriteAction {
+        backgroundWriteAction {
           for ((_, library) in libraries) {
             dispatcher.multicaster.afterLibraryAdded(library)
           }
@@ -198,7 +192,7 @@ open class ProjectLibraryTableBridgeImpl(
     if (name == null) error("Creating unnamed project libraries is unsupported")
 
     if (getLibraryByName(name) != null) {
-      error("Project library named $name already exists")
+      error("Project library named `$name` already exists")
     }
 
     val modifiableModel = modifiableModel
@@ -207,7 +201,7 @@ open class ProjectLibraryTableBridgeImpl(
 
     val newLibrary = getLibraryByName(name)
     if (newLibrary == null) {
-      error("Library $name was not created")
+      error("Library `$name` was not created")
     }
 
     return newLibrary
@@ -264,6 +258,14 @@ open class ProjectLibraryTableBridgeImpl(
   }
 
   companion object {
+    // The key stays in the companion object on purpose. A CachedValue is compared by identity, so a key in an
+    // instance field gives a new key for each ProjectLibraryTableBridgeImpl and never hits the cache.
+    private val libraryArrayValue = CachedValue<Array<Library>> { storage ->
+      storage.entities(LibraryEntity::class.java).filter { it.tableId == LibraryTableId.ProjectLibraryTableId }
+        .mapNotNull { storage.libraryMap.getDataByEntity(it) }
+        .toList().toTypedArray()
+    }
+
     internal val PROJECT_LIBRARY_TABLE_PRESENTATION = object : LibraryTablePresentation() {
       override fun getDisplayName(plural: Boolean) = ProjectModelBundle.message("project.library.display.name", if (plural) 2 else 1)
 

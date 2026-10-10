@@ -20,6 +20,7 @@ import com.sun.jdi.Method;
 import com.sun.jdi.VMDisconnectedException;
 import com.sun.jdi.request.StepRequest;
 import org.intellij.lang.annotations.MagicConstant;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -109,6 +110,11 @@ public class RequestHint {
     return mySize;
   }
 
+  @ApiStatus.Internal
+  public int getExplicitSuspendPolicy() {
+    return -1;
+  }
+
   @MagicConstant(intValues = {StepRequest.STEP_INTO, StepRequest.STEP_OVER, StepRequest.STEP_OUT})
   public int getDepth() {
     return myDepth;
@@ -163,7 +169,9 @@ public class RequestHint {
   }
 
   static boolean isProxyMethod(Method method) {
-    return method.isBridge() || DebuggerUtilsEx.isProxyClass(method.declaringType());
+    return method.isBridge() ||
+           DebuggerUtilsEx.isProxyClass(method.declaringType()) ||
+           DebuggerUtilsEx.isLambdaClassName(method.declaringType().name());
   }
 
   protected final @Nullable Integer processSteppingFilters(@NotNull SuspendContextImpl context, @Nullable Location location) {
@@ -227,7 +235,7 @@ public class RequestHint {
           return StepRequest.STEP_INTO;
         }
         boolean proxyMatch =
-          (myMethodFilter instanceof BasicStepMethodFilter && ((BasicStepMethodFilter)myMethodFilter).proxyCheck(location, context, this));
+          (myMethodFilter instanceof BasicStepMethodFilter filter && filter.proxyCheck(location, context, this));
         if (proxyMatch || myMethodFilter.locationMatches(context.getDebugProcess(), location, context.getFrameProxy())) {
           if (myMethodFilter.getSkipCount() <= myFilterMatchedCount++) {
             myTargetMethodMatched = true;
@@ -263,7 +271,7 @@ public class RequestHint {
   }
 
   protected void doStep(@NotNull DebugProcessImpl debugProcess, SuspendContextImpl suspendContext, ThreadReferenceProxyImpl stepThread, int size, int depth, Object commandToken) {
-    debugProcess.doStep(suspendContext, stepThread, size, depth, this, commandToken);
+    debugProcess.doStep(suspendContext, stepThread, size, depth, this, commandToken, getExplicitSuspendPolicy(), null);
   }
 
   final @Nullable RequestHint getParentHint() {

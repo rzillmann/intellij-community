@@ -4,11 +4,10 @@ package com.intellij.openapi.updateSettings.impl;
 import com.intellij.ide.AppLifecycleListener;
 import com.intellij.ide.BrowserUtil;
 import com.intellij.ide.IdeBundle;
-import com.intellij.ide.actions.WhatsNewAction;
-import com.intellij.ide.actions.WhatsNewUtil;
 import com.intellij.ide.plugins.InstalledPluginsState;
 import com.intellij.ide.plugins.PluginManagerConfigurable;
 import com.intellij.ide.plugins.PluginManagerCore;
+import com.intellij.ide.plugins.marketplace.statistics.enums.PluginManagerOpenSourceEnum;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.idea.AppMode;
 import com.intellij.notification.NotificationAction;
@@ -19,6 +18,7 @@ import com.intellij.openapi.application.ApplicationNamesInfo;
 import com.intellij.openapi.application.InitialConfigImportState;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.application.ex.ApplicationInfoEx;
+import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.project.Project;
@@ -28,7 +28,6 @@ import com.intellij.openapi.util.io.NioFiles;
 import com.intellij.openapi.util.text.HtmlBuilder;
 import com.intellij.openapi.util.text.HtmlChunk;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.platform.ide.customization.ExternalProductResourceUrls;
 import com.intellij.ui.ExperimentalUI;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import org.jetbrains.annotations.ApiStatus;
@@ -92,7 +91,7 @@ public class UpdateCheckerService {
     var settings = UpdateSettings.getInstance();
     updateDefaultChannel(settings);
     if (settings.isCheckNeeded() || settings.isPluginsCheckNeeded()) {
-      scheduleFirstCheck(settings);
+      UpdateCheckFirstRunDeferralRunner.getInstance().runWhenLifted(() -> scheduleFirstCheck(settings));
     }
   }
 
@@ -113,7 +112,9 @@ public class UpdateCheckerService {
     if (appInfo.isMajorEAP() && current != ChannelStatus.EAP && customization.forceEapUpdateChannelForEapBuilds()) {
       settings.setSelectedChannelStatus(ChannelStatus.EAP);
       LOG.info("channel forced to 'eap'");
-      if (!InitialConfigImportState.isFirstSession()) {
+
+      if (!InitialConfigImportState.isFirstSession()
+          && !ApplicationManagerEx.isInIntegrationTest()) { // do not show sporadically in integration tests
         var title = IdeBundle.message("updates.notification.title", ApplicationNamesInfo.getInstance().getFullProductName());
         var message = IdeBundle.message("update.channel.enforced", ChannelStatus.EAP);
         UpdateChecker.getNotificationGroup()
@@ -165,21 +166,6 @@ public class UpdateCheckerService {
       LOG.info("The previous IDE update failed");
     }
     properties.unsetValue(SELF_UPDATE_STARTED_FOR_BUILD_PROPERTY);
-  }
-
-  static void showWhatsNew(Project project, BuildNumber current) {
-    var url = ExternalProductResourceUrls.getInstance().getWhatIsNewPageUrl();
-    if (url != null && WhatsNewUtil.isWhatsNewAvailable() && shouldShowWhatsNew(current, ApplicationInfoEx.getInstanceEx().isMajorEAP())) {
-      if (UpdateSettings.getInstance().isShowWhatsNewEditor()) {
-        ApplicationManager.getApplication().invokeLater(
-          () -> WhatsNewAction.openWhatsNewPage(project, url.toExternalForm(), true),
-          project.getDisposed());
-        IdeUpdateUsageTriggerCollector.majorUpdateHappened(true);
-      }
-      else {
-        IdeUpdateUsageTriggerCollector.majorUpdateHappened(false);
-      }
-    }
   }
 
   @VisibleForTesting
@@ -289,7 +275,7 @@ public class UpdateCheckerService {
     //noinspection deprecation
     UpdateChecker.getNotificationGroupForPluginUpdateResults()
       .createNotification(title, text, NotificationType.INFORMATION)
-      .setListener((__, e) -> showPluginConfigurable(e, project))  // benign leak - notifications are disposed of on project close
+      .setListener((_, e) -> showPluginConfigurable(e, project))  // benign leak - notifications are disposed of on project close
       .setDisplayId("plugins.updated.after.restart")
       .notify(project);
   }
@@ -298,7 +284,7 @@ public class UpdateCheckerService {
     var id = event.getDescription();
     if (id != null) {
       var pluginId = PluginId.getId(id);
-      PluginManagerConfigurable.showPluginConfigurable(project, List.of(pluginId));
+      PluginManagerConfigurable.showPluginConfigurable(project, List.of(pluginId), PluginManagerOpenSourceEnum.NOTIFICATION);
     }
   }
 

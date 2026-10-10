@@ -4,12 +4,13 @@ package org.jetbrains.kotlin.idea.k2.codeinsight.fixes
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.psi.createSmartPointer
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.analyzeInModalWindow
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.shortenReferences
+import org.jetbrains.kotlin.idea.base.psi.addMemberDeclaration
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.codeinsight.api.applicators.fixes.KotlinQuickFixFactory
 import org.jetbrains.kotlin.idea.codeinsight.api.classic.quickfixes.KotlinQuickFixAction
@@ -24,12 +25,22 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtTypeAlias
 
 internal object NoActualClassMemberForExpectedClassFactory {
 
     val fixFactory = KotlinQuickFixFactory.IntentionBased { diagnostic: KaFirDiagnostic.NoActualClassMemberForExpectedClass ->
         val actualClassOrObject = diagnostic.psi as? KtClassOrObject ?: return@IntentionBased emptyList()
-        listOf(AddActualFix(actualClassOrObject, diagnostic.members.mapNotNull { it.first.psi as? KtDeclaration }))
+        val missedDeclarations = diagnostic.members
+            .mapNotNull { it.first.psi as? KtDeclaration }
+            .filterNot {
+                // KT-85656: Exclude type aliases — expect/actual nested type aliases are forbidden, so
+                //  reporting them as missing actual members is a false positive. Until this is fixed in
+                //  the compiler, we should not offer a quick fix for them.
+                it is KtTypeAlias
+            }
+        if (missedDeclarations.isEmpty()) return@IntentionBased emptyList()
+        listOf(AddActualFix(actualClassOrObject, missedDeclarations))
     }
 }
 
@@ -45,7 +56,6 @@ private class AddActualFix(
 
     override fun startInWriteAction(): Boolean = false
 
-    @OptIn(KaExperimentalApi::class)
     override fun invoke(project: Project, editor: Editor?, file: KtFile) {
         val element = element ?: return
         val generatedDeclarations = analyzeInModalWindow(element, KotlinBundle.message("fix.change.signature.prepare")) {
@@ -53,7 +63,7 @@ private class AddActualFix(
                 val declarationSymbol = missedDeclaration.symbol
                 when (missedDeclaration) {
                     is KtClassOrObject ->
-                        generateClassWithMembers(project, null, declarationSymbol as KaClassSymbol, element, MemberGenerateMode.ACTUAL)
+                        generateClassWithMembers(project, declarationSymbol as KaClassSymbol, element, MemberGenerateMode.ACTUAL)
 
                     is KtFunction, is KtProperty ->
                         generateMember(project, null, declarationSymbol as KaCallableSymbol, element, false, MemberGenerateMode.ACTUAL)
@@ -69,7 +79,7 @@ private class AddActualFix(
                     if (element.primaryConstructor == null)
                         shortenReferences(element.addAfter(actualDeclaration, element.nameIdentifier) as KtElement)
                 } else {
-                    shortenReferences(element.addDeclaration(actualDeclaration) as KtElement)
+                    shortenReferences(element.addMemberDeclaration(actualDeclaration) as KtElement)
                 }
             }
         }

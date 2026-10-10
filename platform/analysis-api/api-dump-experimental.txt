@@ -4,7 +4,8 @@
 - s:dotType():com.intellij.codeInsight.ModNavigatorTailType
 - s:humbleSpaceBeforeWordType():com.intellij.codeInsight.ModNavigatorTailType
 - s:insertSpaceType():com.intellij.codeInsight.ModNavigatorTailType
-- isApplicable(com.intellij.codeInsight.completion.InsertionContext):Z
+- f:isApplicable(com.intellij.codeInsight.completion.InsertionContext):Z
+- isApplicableForCompletionCharacter(C):Z
 - s:noneType():com.intellij.codeInsight.ModNavigatorTailType
 - processTail(com.intellij.openapi.editor.Editor,I):I
 - a:processTail(com.intellij.openapi.editor.ModNavigator,I):I
@@ -13,15 +14,12 @@
 a:com.intellij.codeInsight.completion.CompletionService
 - *p:getVariantsFromGroupContributors(com.intellij.codeInsight.completion.CompletionParameters,com.intellij.codeInsight.completion.PrefixMatcher,com.intellij.util.Consumer):V
 *:com.intellij.codeInsight.completion.command.CommandCompletionFactory
+- com.intellij.codeInsight.completion.command.CommandCompletionSuffixProvider
 - com.intellij.openapi.project.PossiblyDumbAware
-- adjustCaret(com.intellij.psi.PsiFile,I):java.lang.Integer
 - commandProviders(com.intellij.openapi.project.Project,com.intellij.lang.Language):java.util.List
 - createFile(com.intellij.psi.PsiFile,java.lang.String):com.intellij.psi.PsiFile
-- filterSuffix():java.lang.Character
 - isApplicable(com.intellij.psi.PsiFile,I):Z
 - isApplicableForHost(com.intellij.psi.PsiFile,I):Z
-- suffix():C
-- supportFiltersWithDoublePrefix():Z
 *f:com.intellij.codeInsight.completion.command.CommandCompletionProviderContext
 - <init>(com.intellij.openapi.project.Project,com.intellij.openapi.editor.Editor,I,com.intellij.psi.PsiFile,com.intellij.openapi.editor.Editor,I,com.intellij.psi.PsiFile,Z,Z):V
 - f:component1():com.intellij.openapi.project.Project
@@ -46,6 +44,10 @@ a:com.intellij.codeInsight.completion.CompletionService
 - hashCode():I
 - f:isInjected():Z
 - f:isReadOnly():Z
+*:com.intellij.codeInsight.completion.command.CommandCompletionSuffixProvider
+- filterSuffix():java.lang.Character
+- suffix():C
+- supportFiltersWithDoublePrefix():Z
 *:com.intellij.codeInsight.completion.command.CommandProvider
 - com.intellij.openapi.project.PossiblyDumbAware
 - a:getCommands(com.intellij.codeInsight.completion.command.CommandCompletionProviderContext):java.util.List
@@ -97,6 +99,11 @@ a:com.intellij.codeInsight.completion.CompletionService
 - highlightMessage():java.lang.String
 - highlightReference(com.intellij.lang.annotation.AnnotationBuilder):com.intellij.lang.annotation.AnnotationBuilder
 - highlightSeverity():com.intellij.lang.annotation.HighlightSeverity
+*:com.intellij.codeInsight.intention.IntentionActionWithModCommandFallback
+- com.intellij.codeInsight.intention.IntentionAction
+- generatePreview(com.intellij.openapi.project.Project,com.intellij.openapi.editor.Editor,com.intellij.psi.PsiFile):com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
+- a:getFallbackModCommandAction():com.intellij.modcommand.ModCommandAction
+- s:getFallbackModCommandActionFor(com.intellij.codeInsight.intention.IntentionAction):com.intellij.modcommand.ModCommandAction
 com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 - *s:snippet(com.intellij.psi.NavigatablePsiElement):com.intellij.codeInsight.intention.preview.IntentionPreviewInfo$Snippet
 *f:com.intellij.codeInsight.intention.preview.IntentionPreviewInfo$Snippet
@@ -110,6 +117,9 @@ com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 - text():java.lang.String
 f:com.intellij.codeInsight.intention.preview.IntentionPreviewUtils
 - *s:getModCommandPreview(com.intellij.modcommand.ModCommand,com.intellij.modcommand.ActionContext):com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
+*:com.intellij.codeInsight.lookup.LookupElementCustomPreviewHolder
+- hasPreview():Z
+- a:preview(com.intellij.modcommand.ActionContext):com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 com.intellij.codeInsight.lookup.LookupEx
 - com.intellij.codeInsight.lookup.Lookup
 - *a:setPresentation(com.intellij.codeInsight.lookup.LookupPresentation):V
@@ -175,7 +185,7 @@ com.intellij.codeInsight.template.TemplateBuilder
 - s:setOption(com.intellij.psi.PsiElement,java.lang.String,java.lang.Object):V
 *:com.intellij.formatting.CaretRestorationDecider
 - *sf:Companion:com.intellij.formatting.CaretRestorationDecider$Companion
-- s:forLanguage(com.intellij.lang.Language):com.intellij.formatting.CaretRestorationDecider
+- *s:forLanguage(com.intellij.lang.Language):com.intellij.formatting.CaretRestorationDecider
 - a:shouldRestoreCaret(com.intellij.openapi.editor.Document,com.intellij.openapi.editor.Editor,I):Z
 *f:com.intellij.formatting.CaretRestorationDecider$Companion
 - f:forLanguage(com.intellij.lang.Language):com.intellij.formatting.CaretRestorationDecider
@@ -211,6 +221,10 @@ com.intellij.lang.annotation.AnnotationBuilder
 - <init>(com.intellij.openapi.vfs.VirtualFile,java.lang.String,com.intellij.openapi.fileTypes.FileType):V
 - getParent():com.intellij.openapi.vfs.VirtualFile
 - isDirectory():Z
+*:com.intellij.modcommand.LocalQuickFixWithModCommandFallback
+- com.intellij.codeInspection.LocalQuickFix
+- a:getFallbackModCommandAction():com.intellij.modcommand.ModCommandAction
+- s:getFallbackModCommandActionFor(com.intellij.codeInspection.LocalQuickFix):com.intellij.modcommand.ModCommandAction
 com.intellij.modcommand.ModCommand
 - *s:chooseMultipleMembers(java.lang.String,java.util.List,java.util.List,java.util.function.Function):com.intellij.modcommand.ModCommand
 - *s:chooseMultipleMembers(java.lang.String,java.util.List,java.util.function.Function):com.intellij.modcommand.ModCommand
@@ -238,6 +252,9 @@ com.intellij.modcommand.ModPsiUpdater
 - com.intellij.openapi.editor.ModNavigator
 - *a:editorAction(java.lang.String,Z):V
 - *a:trackDeclaration(com.intellij.psi.PsiElement):V
+com.intellij.modcommand.ModTemplateBuilder
+- *a:field(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange,java.lang.String,java.lang.String,java.lang.String):com.intellij.modcommand.ModTemplateBuilder
+- *a:field(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange,java.lang.String,java.lang.String,Z):com.intellij.modcommand.ModTemplateBuilder
 *f:com.intellij.modcommand.ModUpdateReferences
 - java.lang.Record
 - com.intellij.modcommand.ModCommand
@@ -270,6 +287,7 @@ com.intellij.modcommand.ModPsiUpdater
 - com.intellij.modcompletion.PsiUpdateCompletionItem
 - <init>(java.lang.String):V
 - addLookupString(java.lang.String):com.intellij.modcompletion.CommonCompletionItem
+- additionalLookupStrings():java.util.Set
 - adjustIndent():com.intellij.modcompletion.CommonCompletionItem
 - autoCompletionPolicy():com.intellij.codeInsight.lookup.AutoCompletionPolicy
 - isValid():Z
@@ -280,6 +298,7 @@ com.intellij.modcommand.ModPsiUpdater
 - withAdditionalUpdater(com.intellij.modcompletion.CommonCompletionItem$UpdateHandler):com.intellij.modcompletion.CommonCompletionItem
 - withAutoCompletionPolicy(com.intellij.codeInsight.lookup.AutoCompletionPolicy):com.intellij.modcompletion.CommonCompletionItem
 - withInsertCharacterSuppressed(java.util.function.Predicate):com.intellij.modcompletion.CommonCompletionItem
+- withInsertCharacterSuppressed(C[]):com.intellij.modcompletion.CommonCompletionItem
 - withObject(java.lang.Object):com.intellij.modcompletion.CommonCompletionItem
 - withPresentation(com.intellij.modcompletion.ModCompletionItemPresentation):com.intellij.modcompletion.CommonCompletionItem
 - withPresentation(com.intellij.openapi.util.text.MarkupText):com.intellij.modcompletion.CommonCompletionItem
@@ -340,7 +359,8 @@ com.intellij.modcommand.ModPsiUpdater
 *f:com.intellij.modcompletion.ModCompletionItemProvider$CompletionContext
 - java.lang.Record
 - com.intellij.codeInsight.completion.BaseCompletionParameters
-- <init>(com.intellij.psi.PsiFile,I,com.intellij.psi.PsiElement,com.intellij.psi.PsiElement,com.intellij.codeInsight.completion.PrefixMatcher,I,com.intellij.codeInsight.completion.CompletionType):V
+- <init>(com.intellij.codeInsight.completion.CompletionProcess,com.intellij.psi.PsiFile,I,com.intellij.psi.PsiElement,com.intellij.psi.PsiElement,com.intellij.codeInsight.completion.PrefixMatcher,I,com.intellij.codeInsight.completion.CompletionType,com.intellij.codeInsight.completion.CompletionParameters):V
+- asCompletionParameters():com.intellij.codeInsight.completion.CompletionParameters
 - element():com.intellij.psi.PsiElement
 - f:equals(java.lang.Object):Z
 - getCompletionType():com.intellij.codeInsight.completion.CompletionType
@@ -349,6 +369,7 @@ com.intellij.modcommand.ModPsiUpdater
 - getOriginalFile():com.intellij.psi.PsiFile
 - getOriginalPosition():com.intellij.psi.PsiElement
 - getPosition():com.intellij.psi.PsiElement
+- getProcess():com.intellij.codeInsight.completion.CompletionProcess
 - getProject():com.intellij.openapi.project.Project
 - f:hashCode():I
 - invocationCount():I
@@ -356,16 +377,17 @@ com.intellij.modcommand.ModPsiUpdater
 - isSmart():Z
 - matcher():com.intellij.codeInsight.completion.PrefixMatcher
 - offset():I
+- oldParameters():com.intellij.codeInsight.completion.CompletionParameters
 - original():com.intellij.psi.PsiElement
 - originalFile():com.intellij.psi.PsiFile
 - prefix():java.lang.String
+- process():com.intellij.codeInsight.completion.CompletionProcess
 - type():com.intellij.codeInsight.completion.CompletionType
 *:com.intellij.modcompletion.ModCompletionResult
 - java.util.function.Consumer
 *a:com.intellij.modcompletion.PsiUpdateCompletionItem
 - com.intellij.modcompletion.ModCompletionItem
 - p:<init>(java.lang.String,java.lang.Object):V
-- p:addCompletionChar(com.intellij.modcommand.ModPsiUpdater,com.intellij.modcompletion.ModCompletionItem$InsertionContext):V
 - p:calculateEndOffsetForOverwrite(com.intellij.openapi.editor.Document,I):I
 - contextObject():java.lang.Object
 - mainLookupString():java.lang.String
@@ -428,7 +450,8 @@ com.intellij.modcommand.ModPsiUpdater
 - getTimestamp():I
 - setState(com.intellij.openapi.command.undo.ImmutableActionChangeRange):V
 - toImmutable(Z):com.intellij.openapi.command.undo.ImmutableActionChangeRange
-a:com.intellij.openapi.fileEditor.FileEditorManager
+Fa:com.intellij.openapi.fileEditor.FileEditorManager
+- *a:awaitLoaded(com.intellij.openapi.editor.Editor,kotlin.coroutines.Continuation):java.lang.Object
 - *a:canOpenFile(com.intellij.openapi.vfs.VirtualFile):Z
 - *a:getCurrentFile():com.intellij.openapi.vfs.VirtualFile
 - *a:getOpenFilesWithRemotes():java.util.List
@@ -437,11 +460,62 @@ a:com.intellij.openapi.fileEditor.FileEditorManager
 - *:getSelectedTextEditor(Z):com.intellij.openapi.editor.Editor
 - *:getSelectedTextEditorWithRemotes():com.intellij.openapi.editor.Editor[]
 - *:isFileOpenWithRemotes(com.intellij.openapi.vfs.VirtualFile):Z
-- *:requestOpenFile(com.intellij.openapi.vfs.VirtualFile):V
+- *:openEditor(com.intellij.openapi.fileEditor.FileEditorNavigatable,com.intellij.openapi.fileEditor.FileEditorOpenRequest,kotlin.coroutines.Continuation):java.lang.Object
+- *:openFile(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorOpenRequest,kotlin.coroutines.Continuation):java.lang.Object
+- *bs:openFile$default(com.intellij.openapi.fileEditor.FileEditorManager,com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorOpenRequest,kotlin.coroutines.Continuation,I,java.lang.Object):java.lang.Object
+- *:openTextEditor(com.intellij.openapi.fileEditor.OpenFileDescriptor,com.intellij.openapi.fileEditor.FileEditorOpenRequest,kotlin.coroutines.Continuation):java.lang.Object
+- *:requestOpenEditor(com.intellij.openapi.fileEditor.FileEditorNavigatable,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
+- *:requestOpenFile(com.intellij.openapi.vfs.VirtualFile):java.util.concurrent.CompletableFuture
+- *:requestOpenFile(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
+- *:requestOpenTextEditor(com.intellij.openapi.fileEditor.OpenFileDescriptor,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
+*e:com.intellij.openapi.fileEditor.FileEditorOpenMode
+- java.lang.Enum
+- sf:DEFAULT:com.intellij.openapi.fileEditor.FileEditorOpenMode
+- sf:MANAGED:com.intellij.openapi.fileEditor.FileEditorOpenMode
+- sf:NEW_WINDOW:com.intellij.openapi.fileEditor.FileEditorOpenMode
+- sf:RIGHT_SPLIT:com.intellij.openapi.fileEditor.FileEditorOpenMode
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.openapi.fileEditor.FileEditorOpenMode
+- s:values():com.intellij.openapi.fileEditor.FileEditorOpenMode[]
+*f:com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- *sf:Companion:com.intellij.openapi.fileEditor.FileEditorOpenRequest$Companion
+- *sf:defaults():com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- *sf:fromDescriptor(com.intellij.openapi.fileEditor.FileEditorNavigatable):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:getOpenMode():com.intellij.openapi.fileEditor.FileEditorOpenMode
+- f:getPin():Z
+- f:getRequestFocus():Z
+- f:getReuseOpen():Z
+- f:getSelectAsCurrent():Z
+- f:getUsePreviewTab():Z
+- *sf:withFocus(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withOpenMode(com.intellij.openapi.fileEditor.FileEditorOpenMode):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withPin(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withRequestFocus(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withReuseOpen(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withSelectAsCurrent(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withUsePreviewTab(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+*f:com.intellij.openapi.fileEditor.FileEditorOpenRequest$Companion
+- f:defaults():com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:fromDescriptor(com.intellij.openapi.fileEditor.FileEditorNavigatable):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+- f:withFocus(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
+com.intellij.openapi.fileEditor.FileNavigator
+- *:navigate(com.intellij.openapi.fileEditor.OpenFileDescriptor,Z,com.intellij.openapi.editor.Editor):V
 c:com.intellij.openapi.fileEditor.OpenFileDescriptor
 - com.intellij.openapi.fileEditor.FileEditorNavigatable
 - java.lang.Comparable
 - *:<init>(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,com.intellij.codeInsight.multiverse.CodeInsightContext,I):V
+f:com.intellij.openapi.vfs.VfsUtil
+- com.intellij.openapi.vfs.VfsUtilCore
+- *s:findFileByUrlIfCached(java.lang.String):com.intellij.openapi.vfs.VirtualFile
+*:com.intellij.openapi.vfs.WatchRoots
+- batch(java.lang.Runnable):V
+- s:getInstance():com.intellij.openapi.vfs.WatchRoots
+- a:watch(java.lang.String,Z):com.intellij.openapi.vfs.WatchRoots$Token
+- watch(java.lang.String,Z,com.intellij.openapi.Disposable):V
+- watch(java.nio.file.Path,Z):com.intellij.openapi.vfs.WatchRoots$Token
+*:com.intellij.openapi.vfs.WatchRoots$Token
+- java.lang.AutoCloseable
+- a:close():V
 *f:com.intellij.openapi.vfs.newvfs.AttributeInputStream
 - java.io.DataInputStream
 - readEnumeratedString():java.lang.String
@@ -454,6 +528,11 @@ c:com.intellij.openapi.fileEditor.OpenFileDescriptor
 *f:com.intellij.openapi.vfs.newvfs.AttributeOutputStreamImpl
 - com.intellij.openapi.vfs.newvfs.AttributeOutputStream
 - writeEnumeratedString(java.lang.String):V
+a:com.intellij.openapi.vfs.newvfs.ManagingFS
+- com.intellij.openapi.vfs.newvfs.FileSystemInterface
+- *a:flushPendingUpdates():V
+- *a:flushPendingUpdates(com.intellij.openapi.vfs.VirtualFile):V
+- *a:flushPendingUpdatesOrNotify():V
 a:com.intellij.openapi.vfs.newvfs.NewVirtualFile
 - com.intellij.openapi.vfs.VirtualFile
 - com.intellij.openapi.vfs.VirtualFileWithId

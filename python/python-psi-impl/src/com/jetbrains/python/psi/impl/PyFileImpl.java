@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl;
 
 import com.google.common.collect.Maps;
@@ -26,7 +26,6 @@ import com.intellij.psi.scope.DelegatingScopeProcessor;
 import com.intellij.psi.scope.PsiScopeProcessor;
 import com.intellij.psi.stubs.StubElement;
 import com.intellij.psi.util.PsiModificationTracker;
-import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.Processor;
@@ -97,7 +96,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
-public class PyFileImpl extends PsiFileBase implements PyFile, PyExpression {
+public class PyFileImpl extends PsiFileBase implements PyFile {
   protected volatile @Nullable PyType myType;
 
   //private volatile Boolean myAbsoluteImportEnabled;
@@ -123,7 +122,7 @@ public class PyFileImpl extends PsiFileBase implements PyFile, PyExpression {
         if (element instanceof PsiNamedElement namedElement &&
             !(element instanceof PyKeywordArgument) &&
             !(stub == null && element.getParent() instanceof PyImportElement)) {
-          myNamedElements.computeIfAbsent(namedElement.getName(), __ -> new ArrayList<>()).add(namedElement);
+          myNamedElements.computeIfAbsent(namedElement.getName(), _ -> new ArrayList<>()).add(namedElement);
         }
         if (element instanceof PyImportedNameDefiner) {
           myImportedNameDefiners.add((PyImportedNameDefiner)element);

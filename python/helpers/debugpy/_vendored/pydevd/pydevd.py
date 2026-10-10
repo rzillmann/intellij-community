@@ -93,6 +93,7 @@ from _pydevd_bundle.pydevd_constants import (
     PYDEVD_IPYTHON_COMPATIBLE_DEBUGGING,
     PYDEVD_IPYTHON_CONTEXT,
     PYDEVD_USE_SYS_MONITORING,
+    IS_PY314_OR_GREATER,
 )
 from _pydevd_bundle.pydevd_defaults import PydevdCustomization  # Note: import alias used on pydev_monkey.
 from _pydevd_bundle.pydevd_custom_frames import CustomFramesContainer, custom_frames_container_init
@@ -151,8 +152,8 @@ from _pydevd_bundle.pydevd_collect_bytecode_info import collect_try_except_info,
 from _pydevd_bundle.pydevd_suspended_frames import SuspendedFramesManager
 from socket import SHUT_RDWR
 from _pydevd_bundle.pydevd_api import PyDevdAPI
-from _pydevd_bundle.pydevd_timeout import TimeoutTracker
-from _pydevd_bundle.pydevd_thread_lifecycle import suspend_all_threads, mark_thread_suspended
+from _pydevd_bundle.pydevd_timeout import TimeoutTracker, cancel_pending_interrupt_on_this_thread
+from _pydevd_bundle.pydevd_thread_lifecycle import suspend_all_threads, mark_thread_suspended, suspend_threads_lock
 
 if PYDEVD_USE_SYS_MONITORING:
     from _pydevd_sys_monitoring import pydevd_sys_monitoring
@@ -173,7 +174,7 @@ if SUPPORT_GEVENT:
 if USE_CUSTOM_SYS_CURRENT_FRAMES_MAP:
     from _pydevd_bundle.pydevd_constants import constructed_tid_to_last_frame
 
-__version_info__ = (3, 2, 3)
+__version_info__ = (3, 4, 1)
 __version_info_str__ = []
 for v in __version_info__:
     __version_info_str__.append(str(v))
@@ -420,6 +421,22 @@ class AbstractSingleNotificationBehavior(object):
                     pydev_log.info("Sending suspend notification after timeout.")
                     thread_id, thread = next(iter(self._suspended_thread_id_to_thread.items()))
                     self.send_suspend_notification(thread_id, thread, CMD_THREAD_SUSPEND)
+            elif self._pause_requested:
+                # No thread reached a trace callback within the timeout: it is likely
+                # blocked in a native or I/O call (e.g. a blocking read) that pydevd
+                # cannot interrupt. Warn the user instead of leaving the pause request
+                # looking like it silently did nothing.
+                pydev_log.info("Pause requested but no thread suspended after timeout.")
+                py_db = self._py_db()
+                if py_db is not None:
+                    py_db.writer.add_command(
+                        py_db.cmd_factory.make_warning_message(
+                            "\nPause did not stop the process: it may be blocked in a native or "
+                            "I/O call (e.g. a blocking read) that the debugger cannot interrupt. "
+                            "It will stop the next time it executes Python code.\n",
+                            data={"pauseIgnored": True},
+                        )
+                    )
 
     def on_thread_suspend(self, thread_id, thread, stop_reason):
         with self._lock:
@@ -610,6 +627,18 @@ class PyDB(object):
         # Set to True after a keyboard interrupt is requested the first time.
         self.keyboard_interrupt_requested = False
 
+        # Callback used to interrupt an in-progress debug console evaluation on request
+        # (e.g. Ctrl+C in the debug console). It is set while a repl evaluate runs on the
+        # thread executing it and cleared afterwards. Calling it raises a KeyboardInterrupt
+        # in that thread (see
+        # pydevd_timeout.create_interrupt_this_thread_by_ident_callback). This is the DAP
+        # counterpart of the old CMD_INTERRUPT_DEBUG_CONSOLE command.
+        # The lock guards the slot only. A requester calls the callback outside the lock,
+        # because the callback raises a KeyboardInterrupt on the thread which runs the
+        # evaluation, and that thread takes this lock to clear the callback.
+        self._console_interrupt_callback = None
+        self._console_interrupt_lock = thread.allocate_lock()
+
         # These are the breakpoints received by the PyDevdAPI. They are meant to store
         # the breakpoints in the api -- its actual contents are managed by the api.
         self.api_received_breakpoints = {}
@@ -710,6 +739,7 @@ class PyDB(object):
         self.is_files_filter_enabled = self._exclude_filters_enabled or self._is_libraries_filter_enabled
         self.show_return_values = False
         self.remove_return_values_flag = False
+        self.stop_on_failed_tests = False
         self.redirect_output = False
         # Note that besides the `redirect_output` flag, we also need to consider that someone
         # else is already redirecting (i.e.: debugpy).
@@ -773,6 +803,7 @@ class PyDB(object):
         self._exclude_by_filter_cache = {}
         self._apply_filter_cache = {}
         self._ignore_system_exit_codes = set()
+        self._break_on_system_exit = None  # None = default behavior, tuple = (codes_set, ranges_list)
 
         # DAP related
         self._dap_messages_listeners = []
@@ -925,11 +956,45 @@ class PyDB(object):
         assert isinstance(ignore_system_exit_codes, (list, tuple, set))
         self._ignore_system_exit_codes = set(ignore_system_exit_codes)
 
+    def set_break_on_system_exit(self, codes, ranges):
+        """Set explicit list of SystemExit codes to break on.
+
+        :param set codes:
+            Set of specific exit codes (ints, None) to break on.
+        :param list ranges:
+            List of (from_code, to_code) tuples (inclusive) to break on.
+        """
+        self._break_on_system_exit = (codes, ranges)
+        self._ignore_system_exit_codes = set()  # Clear legacy state to prevent conflicts
+
     def ignore_system_exit_code(self, system_exit_exc):
-        if hasattr(system_exit_exc, "code"):
-            return system_exit_exc.code in self._ignore_system_exit_codes
-        else:
-            return system_exit_exc in self._ignore_system_exit_codes
+        """Determine whether to ignore (not break on) a SystemExit exception.
+
+        Returns True to ignore (skip the break), False to break.
+
+        When ``_break_on_system_exit`` is set, the semantics are inverted:
+        the configuration specifies which codes TO BREAK ON, and this method
+        returns False (don't ignore) if the code matches.  Non-int, non-None
+        codes (e.g. strings passed to ``sys.exit("error")``) are treated as
+        "always break" to avoid silently suppressing unexpected exits.
+        """
+        code = system_exit_exc.code if hasattr(system_exit_exc, "code") else system_exit_exc
+
+        if self._break_on_system_exit is not None:
+            codes_set, ranges_list = self._break_on_system_exit
+            if code in codes_set:
+                return False
+            if isinstance(code, int):
+                for range_from, range_to in ranges_list:
+                    if range_from <= code <= range_to:
+                        return False
+                return True
+            if code is None:
+                return True
+            # Non-int, non-None codes (e.g. strings): always break.
+            return False
+
+        return code in self._ignore_system_exit_codes
 
     def block_until_configuration_done(self, cancel=None):
         if cancel is None:
@@ -1254,6 +1319,14 @@ class PyDB(object):
             self.plugin = PluginManager(self)
         return self.plugin
 
+    def set_unit_tests_debugging_mode(self):
+        self.stop_on_failed_tests = True
+
+    def is_test_item_or_set_up_caller(self, trace):
+        from _pydevd_bundle.pydevd_utils import is_test_item_or_set_up_caller
+
+        return is_test_item_or_set_up_caller(self, trace)
+
     def in_project_scope(self, frame, absolute_filename=None):
         """
         Note: in general this method should not be used (apply_files_filter should be used
@@ -1290,6 +1363,16 @@ class PyDB(object):
             # pydevd files are never considered to be in the project scope.
             file_type = self.get_file_type(frame, abs_real_path_and_basename)
             if file_type == self.PYDEV_FILE:
+                cache[cache_key] = False
+
+            elif IS_PY314_OR_GREATER and frame.f_code.co_name == "__annotate__":
+                # Special handling for __annotate__ functions (PEP 649 in Python 3.14+).
+                # These are compiler-generated functions that can raise NotImplementedError
+                # when called with unsupported format arguments by inspect.call_annotate_function.
+                # They should be treated as library code to avoid false positives in exception handling.
+                # Note: PEP 649 reserves the __annotate__ name for compiler-generated functions,
+                # so user-defined functions with this name are discouraged and will also be treated
+                # as library code to maintain consistency with the language design.
                 cache[cache_key] = False
 
             elif absolute_filename == "<string>":
@@ -1765,6 +1848,54 @@ class PyDB(object):
                     # (so, clear the cache related to that).
                     self._running_thread_ids = {}
 
+    def set_console_interrupt_callback(self, callback):
+        """
+        Registers the callback used to interrupt the debug console evaluation that is
+        currently running. Must be created on the thread that runs the evaluation so it can
+        target it (see pydevd_timeout.create_interrupt_this_thread_by_ident_callback). Call
+        clear_console_interrupt_callback when the evaluation ends.
+        """
+        with self._console_interrupt_lock:
+            self._console_interrupt_callback = callback
+
+    def clear_console_interrupt_callback(self):
+        """
+        Unregisters the console interrupt callback and drops an interrupt which was requested
+        but not delivered yet. Must be called on the thread that ran the evaluation.
+        """
+        with self._console_interrupt_lock:
+            self._console_interrupt_callback = None
+        cancel_pending_interrupt_on_this_thread()
+
+    def interrupt_console_evaluation(self):
+        """
+        Interrupts the debug console evaluation currently running (if any) by raising a
+        KeyboardInterrupt in the thread executing it. Returns True if an evaluation was
+        interrupted, False if nothing was running.
+        """
+        with self._console_interrupt_lock:
+            callback = self._console_interrupt_callback
+        if callback is None:
+            return False
+
+        # Outside the lock, because this raises a KeyboardInterrupt on the thread which runs the
+        # evaluation, and that thread takes the lock to clear the callback.
+        callback()
+
+        with self._console_interrupt_lock:
+            evaluation_ended = self._console_interrupt_callback is None
+
+        if evaluation_ended:
+            # The evaluation ended while this interrupt was delivered, so nothing will raise the
+            # KeyboardInterrupt that was just scheduled. Drop it: left pending, it lands on a
+            # later frame of that thread and takes the debug session down. Every order of the two
+            # threads is covered, because the evaluation clears the callback before it drops a
+            # pending interrupt of its own.
+            callback.cancel()
+            return False
+
+        return True
+
     def process_internal_commands(self, process_thread_ids: Optional[tuple]=None):
         """
         This function processes internal commands.
@@ -1956,7 +2087,16 @@ class PyDB(object):
         if is_pause:
             self._threads_suspended_single_notification.on_pause()
 
-        info = mark_thread_suspended(thread, stop_reason, original_step_cmd=original_step_cmd)
+        with suspend_threads_lock:
+            info = mark_thread_suspended(thread, stop_reason, original_step_cmd=original_step_cmd)
+            if not suspend_other_threads and self.multi_threads_single_notification:
+                # In the mode which gives a single notification when all threads are
+                # stopped, stop all threads whenever a set_suspend is issued.
+                suspend_other_threads = True
+
+            if suspend_other_threads:
+                # Suspend all except the current one (which we're currently suspending already).
+                suspend_all_threads(self, except_thread=thread)
 
         if (suspend_requested or is_pause) and PYDEVD_USE_SYS_MONITORING:
             pydevd_sys_monitoring.update_monitor_events(suspend_requested=True)
@@ -1977,15 +2117,6 @@ class PyDB(object):
             conditional_breakpoint_exception_tuple = info.conditional_breakpoint_exception
             info.conditional_breakpoint_exception = None
             self._send_breakpoint_condition_exception(thread, conditional_breakpoint_exception_tuple)
-
-        if not suspend_other_threads and self.multi_threads_single_notification:
-            # In the mode which gives a single notification when all threads are
-            # stopped, stop all threads whenever a set_suspend is issued.
-            suspend_other_threads = True
-
-        if suspend_other_threads:
-            # Suspend all except the current one (which we're currently suspending already).
-            suspend_all_threads(self, except_thread=thread)
 
         if PYDEVD_USE_SYS_MONITORING:
             pydevd_sys_monitoring.restart_events()

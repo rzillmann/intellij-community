@@ -67,7 +67,7 @@ The default implementation
 is [ErrorReporterToCI](https://github.com/JetBrains/intellij-ide-starter/blob/8c19f61989510def61e864515014d6e0df358342/intellij.tools.ide.starter/src/com/intellij/ide/starter/report/ErrorReporterToCI.kt#L15).
 
 If you want to customize head of the error message you can do that via your own implementation
-of [FailureDetailsOnCi](https://github.com/JetBrains/intellij-ide-starter/blob/8c19f61989510def61e864515014d6e0df358342/intellij.tools.ide.starter/src/com/intellij/ide/starter/report/FailureDetailsOnCI.kt#L10),
+of [DetailsOnCi](https://github.com/JetBrains/intellij-ide-starter/blob/8c19f61989510def61e864515014d6e0df358342/intellij.tools.ide.starter/src/com/intellij/ide/starter/report/DetailsOnCI.kt#L10),
 which is also registered via DI.
 
 ### Debugging the test
@@ -130,7 +130,7 @@ init {
 ```kotlin
 Starter.newContext(
   CurrentTestMethod.hyphenateWithClass(), TestCase(
-  IdeProductProvider.IU.copy(downloadURI = URI("www.example.com")), GitHubProject.fromGithub(
+  IdeInfo.IdeaUltimate.copy(downloadURI = URI("www.example.com")), GitHubProject.fromGithub(
   branchName = "master",
   repoRelativeUrl = "jitpack/gradle-simple.git"
 )
@@ -138,8 +138,11 @@ Starter.newContext(
 )
 ```
 
-`IdeProductProvider.IU.copy(downloadURI = URI("[www.example.com](http://www.example.com)"))` - this is the main part, we say that we will
-use `IU` (Idea Ultimate) so we copy all the properties except that we also provide URL from which it should be dowloaded.
+`IdeInfo.IdeaUltimate.copy(downloadURI = URI("[www.example.com](http://www.example.com)"))` - this is the main part, we say that we will
+use `IdeaUltimate` (Idea Ultimate) so we copy all the properties except that we also provide URL from which it should be downloaded.
+
+Note: To use `IdeInfo.IdeaUltimate`, you must add a dependency on `intellij.tools.ide.starter.build.server.idea.ultimate` module.
+This compile-time dependency ensures the IDE build server knows which IDEs your tests require.
 
 ### Modifying VM Options
 

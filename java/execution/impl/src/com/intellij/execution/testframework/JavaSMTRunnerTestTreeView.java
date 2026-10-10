@@ -1,14 +1,14 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.testframework;
 
 import com.intellij.execution.testframework.actions.TestFrameworkActions;
 import com.intellij.execution.testframework.sm.runner.SMTestProxy;
 import com.intellij.execution.testframework.sm.runner.events.TestDurationStrategy;
 import com.intellij.execution.testframework.sm.runner.ui.SMTRunnerTestTreeView;
-import com.intellij.execution.testframework.sm.runner.ui.SMTRunnerTestTreeViewProvider;
 import com.intellij.execution.testframework.sm.runner.ui.SMTestRunnerResultsForm;
 import com.intellij.execution.testframework.sm.runner.ui.TestResultsViewer;
 import com.intellij.execution.testframework.sm.runner.ui.TestTreeRenderer;
+import com.intellij.execution.testframework.ui.AbstractTestTreeBuilderBase;
 import com.intellij.ide.nls.NlsMessages;
 import com.intellij.java.JavaBundle;
 import com.intellij.openapi.util.Key;
@@ -25,14 +25,8 @@ import java.util.concurrent.TimeUnit;
 
 @ApiStatus.Experimental
 @ApiStatus.Internal
-public class JavaSMTRunnerTestTreeView extends SMTRunnerTestTreeView implements SMTRunnerTestTreeViewProvider.CustomizedDurationProvider {
+public class JavaSMTRunnerTestTreeView extends SMTRunnerTestTreeView {
   private static final Key<Long> FIRST_CHILD_START = Key.create("JavaSMTRunnerTestTreeView.FIRST_CHILD_START");
-
-  private final @NotNull TestConsoleProperties myTestConsoleProperties;
-
-  public JavaSMTRunnerTestTreeView(@NotNull TestConsoleProperties testConsoleProperties) {
-    myTestConsoleProperties = testConsoleProperties;
-  }
 
   @Override
   public void setTestResultsViewer(TestResultsViewer resultsViewer) {
@@ -43,6 +37,10 @@ public class JavaSMTRunnerTestTreeView extends SMTRunnerTestTreeView implements 
                                                  @Override
                                                  public void onChanged(Boolean ignore) {
                                                    testFrameworkRunningModel.redrawStatusLabel();
+                                                   AbstractTestTreeBuilderBase<?> builder = testFrameworkRunningModel.getTreeBuilder();
+                                                   if (builder != null) {
+                                                     builder.setTestsComparator(testFrameworkRunningModel);
+                                                   }
                                                  }
                                                }
         , testFrameworkRunningModel, true);
@@ -57,9 +55,6 @@ public class JavaSMTRunnerTestTreeView extends SMTRunnerTestTreeView implements 
       @Override
       public @Nullable String getDurationText(@NotNull SMTestProxy testProxy,
                                               @NotNull TestConsoleProperties consoleProperties) {
-        if (testProxy.getDurationStrategy() != TestDurationStrategy.AUTOMATIC) {
-          return testProxy.getDurationString(consoleProperties);
-        }
         if (testProxy.isInProgress() && !testProxy.isSubjectToHide(consoleProperties)) {
           Long startedAt;
           if (testProxy.isSuite() && !JavaAwareTestConsoleProperties.USE_WALL_TIME.value(consoleProperties)) {
@@ -155,20 +150,4 @@ public class JavaSMTRunnerTestTreeView extends SMTRunnerTestTreeView implements 
     return null;
   }
 
-  @Override
-  public Long getCustomizedDuration(@NotNull SMTestProxy proxy) {
-    if (!proxy.isSuite() || proxy.getDurationStrategy() != TestDurationStrategy.AUTOMATIC ||
-        !JavaAwareTestConsoleProperties.USE_WALL_TIME.value(myTestConsoleProperties)) {
-      return proxy.getDuration();
-    }
-    Long startTime = proxy.getStartTimeMillis();
-    Long endTime = proxy.getEndTimeMillis();
-    if (endTime == null && proxy.isInProgress()) {
-      endTime = System.currentTimeMillis();
-    }
-    if (startTime == null || endTime == null || startTime >= endTime) {
-      return null;
-    }
-    return endTime - startTime;
-  }
 }

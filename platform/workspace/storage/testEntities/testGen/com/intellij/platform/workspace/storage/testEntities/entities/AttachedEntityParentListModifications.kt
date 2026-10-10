@@ -6,10 +6,11 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.annotations.Parent
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.AttachedEntityParentListImpl
 
 @GeneratedCodeApiVersion(3)
 interface AttachedEntityParentListBuilder : WorkspaceEntityBuilder<AttachedEntityParentList> {
@@ -18,7 +19,8 @@ interface AttachedEntityParentListBuilder : WorkspaceEntityBuilder<AttachedEntit
 }
 
 internal object AttachedEntityParentListType : EntityType<AttachedEntityParentList, AttachedEntityParentListBuilder>() {
-  override val entityClass: Class<AttachedEntityParentList> get() = AttachedEntityParentList::class.java
+  override val entityImplClass: Class<*> get() = AttachedEntityParentListImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = AttachedEntityParentListImpl.Builder::class.java
   operator fun invoke(
     data: String,
     entitySource: EntitySource,
@@ -40,7 +42,6 @@ fun MutableEntityStorage.modifyAttachedEntityParentList(
 @Parent
 var AttachedEntityParentListBuilder.ref: MainEntityParentListBuilder?
   by WorkspaceEntity.extensionBuilder(MainEntityParentList::class.java)
-
 
 @JvmOverloads
 @JvmName("createAttachedEntityParentList")

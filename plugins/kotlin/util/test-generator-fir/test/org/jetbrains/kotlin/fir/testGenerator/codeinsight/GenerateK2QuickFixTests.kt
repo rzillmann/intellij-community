@@ -70,6 +70,7 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/changeSuperTypeListEntryTypeArgument", pattern = pattern)
             model("$idea/quickfix/changeToLabeledReturn", pattern = pattern)
             model("$idea/quickfix/changeToUseSpreadOperator", pattern = pattern)
+            model("$idea/quickfix/companionBlocksAndObjects", pattern = pattern)
             model("$idea/quickfix/conflictingImports", pattern = pattern)
             model("$idea/quickfix/compilerError", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/convertCollectionLiteralToIntArrayOf", pattern = pattern)
@@ -77,14 +78,17 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/convertJavaInterfaceToClass", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/convertLateinitPropertyToNotNullDelegate", pattern = pattern)
             model("$idea/quickfix/convertPropertyInitializerToGetter", pattern = pattern)
-            model("$idea/quickfix/convertToAnonymousObject", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/convertToAnonymousObject", pattern = pattern)
             model("$idea/quickfix/convertToBlockBody", pattern = pattern)
             model("$idea/quickfix/convertToIsArrayOfCall", pattern = pattern)
             model("$idea/quickfix/contextParameterWithoutName", pattern = pattern)
+            model("$idea/quickfix/contextParameter", pattern = pattern)
+            model("$idea/quickfix/createContextParameterFromNamedArugment", pattern = pattern)
             model("$idea/quickfix/createFromUsage/createClass", pattern = pattern, excludedDirectories = listOf("importDirective/kt21515", "callExpression/typeArguments"))
             model("$idea/quickfix/createFromUsage/createSecondaryConstructor", pattern = pattern)
+            model("$idea/quickfix/createFromUsage/createFunction/binaryOperations", pattern = pattern)
             model("$idea/quickfix/createFromUsage/createFunction/call", pattern = pattern,
-                  excludedDirectories = listOf("extensionByExtensionReceiver", "typeArguments"))
+                  excludedDirectories = listOf("extensionByExtensionReceiver"))
             model("$idea/quickfix/createFromUsage/createVariable", pattern = pattern)
             model("$idea/quickfix/createLabel", pattern = pattern)
             model("$idea/quickfix/dataClassConstructorVsCopyVisibility", pattern = pattern)
@@ -95,6 +99,9 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/deprecatedSymbolUsage", pattern = pattern, isIgnored = false)
             model("$idea/quickfix/equalityNotApplicable", pattern = pattern)
             model("$idea/quickfix/destructingShortForm", pattern = pattern)
+            model("$idea/quickfix/destructingShortFormNameMismatchDiagnostic", pattern = pattern)
+            model("$idea/quickfix/destructuringShortFormNonDataClassDiagnostics", pattern = pattern)
+            model("$idea/quickfix/destructuringShortFormUnderscoreDiagnostics", pattern = pattern)
             model("$idea/quickfix/destructingNameMismatch", pattern = pattern)
             model("$idea/quickfix/explicitlyIgnoreReturnValue", pattern = pattern)
             model("$idea/quickfix/expressions", pattern = pattern)
@@ -110,7 +117,9 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/insertDelegationCall", pattern = pattern)
             model("$idea/quickfix/isEnumEntry", pattern = pattern)
             model("$idea/quickfix/javaClassOnCompanion", pattern = pattern)
+            model("$idea/quickfix/jvmExposeBoxed", pattern = pattern)
             model("$idea/quickfix/kdocMissingDocumentation", pattern = pattern)
+            model("$idea/quickfix/kotlinTimeToJavaInstant", pattern = pattern)
             model("$idea/quickfix/lateinit", pattern = pattern)
             model("$idea/quickfix/leakingThis", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/libraries", pattern = pattern)
@@ -118,7 +127,7 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/makeConstructorParameterProperty", pattern = pattern)
             model("$idea/quickfix/makePrivateAndOverrideMember", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/makeTypeParameterReified", pattern = pattern)
-            model("$idea/quickfix/makeUpperBoundNonNullable", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/makeUpperBoundNonNullable", pattern = pattern)
             model("$idea/quickfix/memberVisibilityCanBePrivate", pattern = pattern)
             model("$idea/quickfix/migration/commasInWhenWithoutArgument", pattern = pattern)
             model("$idea/quickfix/migration/missingConstructorKeyword", pattern = pattern)
@@ -126,18 +135,18 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/migration/typeParameterList", pattern = pattern)
             model("$idea/quickfix/missingConstructorBrackets", pattern = pattern)
             model("$idea/quickfix/modifiers", pattern = pattern)
-            model("$idea/quickfix/moveMemberToCompanionObject", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/moveMemberToCompanionObject", pattern = pattern)
             model("$idea/quickfix/moveReceiverAnnotation", pattern = pattern)
             model("$idea/quickfix/moveToConstructorParameters", pattern = pattern)
-            model("$idea/quickfix/moveToSealedParent", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/moveTypeAliasToTopLevel", pattern = pattern)
             model("$idea/quickfix/namedLambdaContextParameter", pattern = pattern)
             model("$idea/quickfix/navigateToConflictingDeclaration", pattern = pattern)
+            model("$idea/quickfix/migration/conflictingExtension", pattern = pattern)
             model("$idea/quickfix/nullables", pattern = pattern)
             model("$idea/quickfix/obsoleteKotlinJsPackages", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/optimizeImports", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/override", pattern = pattern)
-            model("$idea/quickfix/platformClasses", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/platformClasses", pattern = pattern)
             model("$idea/quickfix/platformTypesInspection", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/primitiveCastToConversion", pattern = pattern)
             model("$idea/quickfix/properties", pattern = pattern)
@@ -157,13 +166,14 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/removeArgument", pattern = pattern)
             model("$idea/quickfix/removeAtFromAnnotationArgument", pattern = pattern)
             model("$idea/quickfix/removeDefaultParameterValue", pattern = pattern)
+            model("$idea/quickfix/removeDestructuringEntry", pattern = pattern)
             model("$idea/quickfix/removeFinalUpperBound", pattern = pattern)
             model("$idea/quickfix/removeNoConstructor", pattern = pattern)
             model("$idea/quickfix/removeRedundantAssignment", pattern = pattern)
             model("$idea/quickfix/removeRedundantInitializer", pattern = pattern)
             model("$idea/quickfix/removeRedundantLabel", pattern = pattern)
             model("$idea/quickfix/removeRedundantSpreadOperator", pattern = pattern)
-            model("$idea/quickfix/removeSingleLambdaParameter", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/removeSingleLambdaParameter", pattern = pattern)
             model("$idea/quickfix/removeSuspend", pattern = pattern)
             model("$idea/quickfix/removeToStringInStringTemplate", pattern = pattern)
             model("$idea/quickfix/removeTypeVariance", pattern = pattern)
@@ -171,7 +181,7 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/removeUnusedParameter", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/removeUnusedReceiver", pattern = pattern)
             model("$idea/quickfix/removeUseSiteTarget", pattern = pattern)
-            model("$idea/quickfix/renameToUnderscore", pattern = pattern, isIgnored = true)
+            model("$idea/quickfix/renameToUnderscore", pattern = pattern)
             model("$idea/quickfix/renameUnresolvedReference", pattern = pattern)
             model("$idea/quickfix/reorderParameters", pattern = pattern)
             model("$idea/quickfix/replaceAndWithWhenGuard", pattern = pattern)
@@ -180,6 +190,7 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/replaceWithArrayCallInAnnotation", pattern = pattern)
             model("$idea/quickfix/replaceWithDotCall", pattern = pattern)
             model("$idea/quickfix/replaceWithSafeCall", pattern = pattern)
+            model("$idea/quickfix/replaceWithSafeCallForScopeFunction", pattern = pattern)
             model("$idea/quickfix/returnInExpressionBody", pattern = pattern)
             model("$idea/quickfix/restrictedRetentionForExpressionAnnotation", pattern = pattern)
             model("$idea/quickfix/runBlockingInSuspendFunction", pattern = pattern)
@@ -218,7 +229,6 @@ internal fun MutableTWorkspace.generateK2FixTests() {
             model("$idea/quickfix/wrapWhenExpressionInParentheses", pattern = pattern)
             model("$idea/quickfix/wrapWithSafeLetCall", pattern = pattern)
             model("$idea/quickfix/wrongLongSuffix", pattern = pattern)
-            model("$idea/quickfix/yieldUnsupported", pattern = pattern, isIgnored = true)
             model("$idea/quickfix/overridingIgnorableWithMustUse", pattern = pattern)
             model("$idea/quickfix/replaceArrayEqualityOpWithArraysEquals", pattern = pattern)
         }
@@ -232,7 +242,47 @@ internal fun MutableTWorkspace.generateK2FixTests() {
                 testMethodName = testMethodName,
             )
             model(
+                "$idea/quickfix/typeMismatch",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/addSpreadOperatorForArrayAsVarargAfterSam",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/when",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/specifySuperExplicitly",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/migration/conflictingExtension",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/moveToSealedParent",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/makeUpperBoundNonNullable",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
                 "$idea/quickfix/surroundWithNullCheck",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/replaceWithSafeCallForScopeFunction",
                 pattern = pattern,
                 testMethodName = testMethodName,
             )
@@ -302,6 +352,31 @@ internal fun MutableTWorkspace.generateK2FixTests() {
                 "$idea/quickfix/addTypeAnnotationToValueParameter",
                 pattern = pattern,
                 testMethodName = testMethodName
+            )
+            model(
+                "$idea/quickfix/wrapWithSafeLetCall",
+                pattern = pattern,
+                testMethodName = testMethodName
+            )
+            model(
+                "$idea/quickfix/override",
+                pattern = pattern,
+                testMethodName = testMethodName
+            )
+            model(
+                "$idea/quickfix/createContextParameterFromNamedArugment/multiFile",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/contextParameter/addContextMultiFile",
+                pattern = pattern,
+                testMethodName = testMethodName,
+            )
+            model(
+                "$idea/quickfix/convertToAnonymousObject",
+                pattern = pattern,
+                testMethodName = testMethodName,
             )
         }
 

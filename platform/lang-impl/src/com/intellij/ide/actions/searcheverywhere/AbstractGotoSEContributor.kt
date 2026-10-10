@@ -29,6 +29,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DataProvider
+import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
@@ -47,12 +48,14 @@ import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.SearchScope
+import com.intellij.psi.util.PsiAwareObject
 import com.intellij.util.Processor
 import com.intellij.util.containers.map2Array
 import com.intellij.util.indexing.FindSymbolParameters
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import org.jetbrains.annotations.ApiStatus
 import java.util.EnumSet
+import java.util.function.BiConsumer
 import java.util.regex.Pattern
 import javax.swing.ListCellRenderer
 
@@ -68,6 +71,7 @@ private val ourPatternToDetectLinesAndColumns: Pattern = Pattern.compile(
 
 internal val patternToDetectAnonymousClasses: Pattern = Pattern.compile("([.\\w]+)((\\$\\d+)*(\\$)?)")
 
+@Deprecated("The old Search Everywhere is being sunset in favor of the new (Split) Search Everywhere (com.intellij.platform.searchEverywhere).")
 abstract class AbstractGotoSEContributor @ApiStatus.Internal protected constructor(
   event: AnActionEvent,
   @ApiStatus.Internal val contributorModules: List<SearchEverywhereContributorModule>?
@@ -120,6 +124,7 @@ abstract class AbstractGotoSEContributor @ApiStatus.Internal protected construct
   protected val project: Project
     get() = myProject
 
+  @ApiStatus.Internal
   companion object {
     @JvmStatic
     fun createContext(project: Project?, psiContext: SmartPsiElementPointer<PsiElement?>?): DataContext {
@@ -317,6 +322,7 @@ abstract class AbstractGotoSEContributor @ApiStatus.Internal protected construct
       return
     }
 
+    val limit = SearchEverywhereElementsLimit.of(progressIndicator)
     val fetchRunnable = Runnable {
       if (!isDumbAware && isDumb(myProject)) {
         return@Runnable
@@ -344,25 +350,52 @@ abstract class AbstractGotoSEContributor @ApiStatus.Internal protected construct
         })
       }
 
+      val diagEmittedCount = java.util.concurrent.atomic.AtomicInteger(0)
       when (provider) {
         is ChooseByNameInScopeItemProvider -> {
           val parameters = FindSymbolParameters.wrap(pattern, scope)
-          provider.filterElementsWithWeights(viewModel, parameters, progressIndicator
-          ) { item: FoundItemDescriptor<*> ->
-            processElement(progressIndicator, consumer, model, item.item, item.weight)
+          if (limit <= 0) {
+            provider.filterElementsWithWeights(viewModel, parameters, progressIndicator
+            ) { item: FoundItemDescriptor<*> ->
+              diagEmittedCount.incrementAndGet()
+              processElement(progressIndicator, consumer, model, item.item, item.weight)
+            }
+          }
+          else {
+            // The limit goes only with the cut sink: the filters may thin a cut answer below the section limit, and then the
+            // search runs again with a bigger limit while the section takes every item. The other providers search without a limit.
+            val runs = GotoLimitedRuns(limit)
+            runs.collect { runLimit ->
+              var accepted = true
+              provider.filterElementsWithWeights(viewModel, parameters.withLimit(runLimit, runs::markCut), progressIndicator
+              ) { item: FoundItemDescriptor<*> ->
+                if (!runs.accept(item.item, item.weight)) return@filterElementsWithWeights true
+                diagEmittedCount.incrementAndGet()
+                processElement(progressIndicator, consumer, model, item.item, item.weight).also { accepted = it }
+              }
+              accepted
+            }
           }
         }
         is ChooseByNameWeightedItemProvider -> {
           provider.filterElementsWithWeights(viewModel, pattern, everywhere, progressIndicator
           ) { item: FoundItemDescriptor<*> ->
+            diagEmittedCount.incrementAndGet()
             processElement(progressIndicator, consumer, model, item.item, item.weight)
           }
         }
         else -> {
           provider.filterElements(viewModel, pattern, everywhere, progressIndicator) { element: Any ->
+            diagEmittedCount.incrementAndGet()
             processElement(progressIndicator, consumer, model, element, getElementPriority(element, pattern))
           }
         }
+      }
+      if (LOG.isDebugEnabled) {
+        LOG.debug(
+          "[symbol-se-diag] $searchProviderId finished: pattern='$pattern'," +
+          " scope='${scope.displayName}', everywhere=$everywhere, elementsFromModel=${diagEmittedCount.get()}"
+        )
       }
     }
 
@@ -480,15 +513,16 @@ abstract class AbstractGotoSEContributor @ApiStatus.Internal protected construct
     return true
   }
 
-  override fun getDataForItem(element: Any, dataId: String): Any? {
-    if (CommonDataKeys.PSI_ELEMENT.`is`(dataId)) {
+  override fun getDataProviders(): List<BiConsumer<Any, DataSink>> = super.getDataProviders() + BiConsumer { element, sink ->
+    sink.lazy(CommonDataKeys.PSI_ELEMENT) {
       when (element) {
-        is PsiElement -> return element
-        is DataProvider -> return element.getData(dataId)
-        is PsiElementNavigationItem -> return element.targetElement
+        is PsiElement -> element
+        is DataProvider -> element.getData(CommonDataKeys.PSI_ELEMENT.name) as? PsiElement
+        is PsiElementNavigationItem -> element.targetElement
+        is PsiAwareObject -> element.findElement(myProject)
+        else -> null
       }
     }
-    return null
   }
 
   override fun getItemDescription(element: Any): String? {
@@ -548,4 +582,3 @@ private fun getSelectedScopes(project: Project): MutableMap<String, String?> {
   }
   return map
 }
-

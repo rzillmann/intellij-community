@@ -672,7 +672,13 @@ public class ListPopupImpl extends WizardPopup implements ListPopup, NextStepHan
       var childLocation = new Point(container.getLocationOnScreen().x + container.getWidth() - STEP_X_PADDING, y);
       if (ClientSystemInfo.isWaylandToolkit()) {
         SwingUtilities.convertPointFromScreen(childLocation, container);
-        var childBounds = new Rectangle(childLocation, myChild.getPreferredContentSize());
+        var childSize = myChild.getPreferredContentSize();
+        var minChildSize = myChild.getMinimumSize();
+        if (minChildSize != null) {
+          childSize.width = Math.max(childSize.width, minChildSize.width);
+          childSize.height = Math.max(childSize.height, minChildSize.height);
+        }
+        var childBounds = new Rectangle(childLocation, childSize);
         WaylandUtilKt.moveToFitChildPopupX(childBounds, container);
         childLocation = childBounds.getLocation();
         SwingUtilities.convertPointToScreen(childLocation, container);
@@ -794,9 +800,12 @@ public class ListPopupImpl extends WizardPopup implements ListPopup, NextStepHan
     }
 
     private boolean isMovingToSubmenu(MouseEvent e) {
-      if (myChild == null || myChild.isDisposed()) return false;
+      // A child that is not showing has no location on screen, and asking a child that failed to show for its
+      // bounds would throw IllegalComponentStateException from every mouse move over the parent.
+      if (myChild == null || myChild.isDisposed() || !myChild.isVisible()) return false;
 
       Rectangle childBounds = myChild.getBounds();
+      if (childBounds == null) return false;
       childBounds.setLocation(myChild.getLocationOnScreen());
 
       return myMouseMovementTracker.isMovingTowards(e, childBounds);

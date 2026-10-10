@@ -13,9 +13,9 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.writeText
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.ide.progress.withBackgroundProgress
@@ -53,8 +53,8 @@ class WorkspaceModelJsonDumpService(private val project: Project, private val co
 
   suspend fun getWorkspaceEntitiesAsJsonArray(snapshot: EntityStorage? = null): JsonArray {
     val snapshot = snapshot ?: project.workspaceModel.currentSnapshot
-    val wsmSerializers = WorkspaceModelSerializers()
-    val rootEntities = snapshot.allUniqueEntities().rootEntitiesClasses().toList().sortedBy { it.simpleName }
+    val wsmSerializer = WorkspaceModelJsonDumpSerializer()
+    val rootEntities = snapshot.rootEntitiesClassesList()
 
     return withBackgroundProgress(project, WorkspaceModelIdeBundle.message("progress.title.dumping.workspace.entities.json.to.clipboard")) {
       reportSequentialProgress(rootEntities.size) { reporter ->
@@ -68,7 +68,7 @@ class WorkspaceModelJsonDumpService(private val project: Project, private val co
               putJsonArray("entities") {
                 for ((i, entity) in entities.withIndex()) {
                   if (i % 100 == 0) ensureActive()
-                  val jsonEntity = json.encodeToJsonElement(wsmSerializers[entity], entity)
+                  val jsonEntity = wsmSerializer.entityAsJson(entity)
                   add(jsonEntity)
                 }
               }
@@ -102,7 +102,7 @@ class WorkspaceModelJsonDumpService(private val project: Project, private val co
     val fileName = "$name.json"
     coroutineScope.launch(Dispatchers.IO) {
       val logDirectory2 = LoggerFactory.getLogFilePath().parent?.let {
-        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it)
+        VirtualFileManager.getInstance().refreshAndFindFileByNioPath(it)
       }?.takeIf { it.isDirectory }
       if (logDirectory2 == null) {
         val groupAndTitle = WorkspaceModelIdeBundle.message("notification.title.cannot.find.log.directory")

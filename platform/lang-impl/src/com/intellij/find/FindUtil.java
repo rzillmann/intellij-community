@@ -5,6 +5,7 @@ import com.intellij.codeInsight.hint.HintManager;
 import com.intellij.codeInsight.hint.HintManager.PositionFlags;
 import com.intellij.codeInsight.hint.HintManagerImpl;
 import com.intellij.codeInsight.hint.HintUtil;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.find.findUsages.PsiElement2UsageTargetAdapter;
 import com.intellij.find.impl.FindInProjectUtil;
 import com.intellij.find.impl.livePreview.SearchResults;
@@ -14,6 +15,7 @@ import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.DataContext;
 import com.intellij.openapi.actionSystem.IdeActions;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.CaretModel;
@@ -96,7 +98,7 @@ public final class FindUtil {
 
   private static @Nullable VirtualFile getVirtualFile(@NotNull Editor myEditor) {
     Project project = myEditor.getProject();
-    PsiFile file = project != null ? PsiDocumentManager.getInstance(project).getPsiFile(myEditor.getDocument()) : null;
+    PsiFile file = project != null ? EditorContextManager.getPsiFileForEditor(myEditor, project) : null;
     return file != null ? file.getVirtualFile() : null;
   }
 
@@ -273,7 +275,7 @@ public final class FindUtil {
     }
 
     model.setReplaceState(false);
-    PsiFile psiFile = PsiDocumentManager.getInstance(project).getPsiFile(editor.getDocument());
+    PsiFile psiFile = EditorContextManager.getPsiFileForEditor(editor, project);
     model.setFindAllEnabled(psiFile != null);
 
     findManager.showFindDialog(model, () -> {
@@ -529,6 +531,7 @@ public final class FindUtil {
     return replace(project, editor, offset, model, (range, replace) -> true);
   }
 
+  @ApiStatus.Internal
   public static boolean replace(@NotNull Project project, @NotNull Editor editor, int offset, @NotNull FindModel model, ReplaceDelegate delegate) {
     Document document = editor.getDocument();
 
@@ -939,6 +942,7 @@ public final class FindUtil {
     editor.getScrollingModel().scrollToCaret(scrollType);
   }
 
+  @ApiStatus.Internal
   @FunctionalInterface
   public interface ReplaceDelegate {
     boolean shouldReplace(TextRange range, String replace);
@@ -968,7 +972,7 @@ public final class FindUtil {
         UsageViewImpl impl = (view instanceof UsageViewImpl) ? (UsageViewImpl)view : null;
         for (T pointer : targets) {
           if (impl != null && impl.isDisposed()) break;
-          ApplicationManager.getApplication().runReadAction(() -> {
+          ReadAction.runBlocking(() -> {
             Usage usage = usageConverter.fun(pointer);
             if (usage != null) {
               view.appendUsage(usage);

@@ -2,6 +2,7 @@
 package com.intellij.openapi.fileChooser.impl;
 
 import com.intellij.ide.impl.ProjectUtil;
+import com.intellij.idea.AppMode;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileChooser.ClientFileChooserFactory;
@@ -39,8 +40,10 @@ public class LocalFileChooserFactory implements ClientFileChooserFactory {
     @Nullable Component parent
   ) {
     var chooser = createNativePathChooserIfEnabled(descriptor, project, parent);
+    var universal = getUniversalFactory(project);
     return chooser != null ? (FileChooserDialog)chooser :
            useNewChooser(descriptor) ? new NewFileChooserDialogImpl(descriptor, parent, project) :
+           universal != null ? universal.createFileChooser(project, parent, descriptor) :
            parent != null ? new FileChooserDialogImpl(descriptor, parent, project) :
            new FileChooserDialogImpl(descriptor, project);
   }
@@ -52,8 +55,10 @@ public class LocalFileChooserFactory implements ClientFileChooserFactory {
     @Nullable Component parent
   ) {
     var chooser = createNativePathChooserIfEnabled(descriptor, project, parent);
+    var universal = getUniversalFactory(project);
     return chooser != null ? chooser :
            useNewChooser(descriptor) ? new NewFileChooserDialogImpl(descriptor, parent, project) :
+           universal != null ? universal.createPathChooser(project, parent, descriptor) :
            parent != null ? new FileChooserDialogImpl(descriptor, parent, project) :
            new FileChooserDialogImpl(descriptor, project);
   }
@@ -80,12 +85,23 @@ public class LocalFileChooserFactory implements ClientFileChooserFactory {
 
   @Override
   public @NotNull FileSaverDialog createSaveFileDialog(@NotNull FileSaverDescriptor descriptor, @Nullable Project project) {
-    return canUseNativeDialog(descriptor, project) ? new NativeFileSaverDialogImpl(descriptor, project) : new FileSaverDialogImpl(descriptor, project);
+    var universal = getUniversalFactory(project);
+    return canUseNativeDialog(descriptor, project) ? new NativeFileSaverDialogImpl(descriptor, project) :
+           universal != null ? universal.createFileSaver(project, null, descriptor) :
+           new FileSaverDialogImpl(descriptor, project);
   }
 
   @Override
   public @NotNull FileSaverDialog createSaveFileDialog(@NotNull FileSaverDescriptor descriptor, @NotNull Component parent) {
-    return canUseNativeDialog(descriptor, null) ? new NativeFileSaverDialogImpl(descriptor, parent) : new FileSaverDialogImpl(descriptor, parent);
+    var universal = getUniversalFactory(null);
+    return canUseNativeDialog(descriptor, null) ? new NativeFileSaverDialogImpl(descriptor, parent) :
+           universal != null ? universal.createFileSaver(null, parent, descriptor) :
+           new FileSaverDialogImpl(descriptor, parent);
+  }
+
+  private static @Nullable UniversalFileChooserFactory getUniversalFactory(@Nullable Project project) {
+    var factory = UniversalFileChooserFactory.getInstanceOrNull();
+    return factory != null && factory.canUseIn(project) ? factory : null;
   }
 
   static @Nullable PathChooserDialog createNativePathChooserIfEnabled(
@@ -107,6 +123,7 @@ public class LocalFileChooserFactory implements ClientFileChooserFactory {
     }
 
     return !descriptor.isForcedToUseIdeaFileChooser() &&
+           !AppMode.isRemoteDevHost() && // The toolkit of a remote-dev host has no native file dialog, see `IdeToolkit.createFileDialog`.
            SystemInfo.isJetBrainsJvm &&
            (SystemInfo.isWindows || SystemInfo.isMac) &&
            (ApplicationManager.getApplication() == null || AdvancedSettings.getBoolean("ide.ui.native.file.chooser"));

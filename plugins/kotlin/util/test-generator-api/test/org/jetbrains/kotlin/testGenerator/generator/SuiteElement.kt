@@ -1,12 +1,10 @@
 // Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package org.jetbrains.kotlin.testGenerator.generator
 
-import org.jetbrains.kotlin.idea.artifacts.TestKotlinArtifacts
 import org.jetbrains.kotlin.idea.base.test.TestIndexingMode
 import org.jetbrains.kotlin.idea.test.kmp.KMPTestPlatform
 import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.testGenerator.generator.methods.GetTestPlatformMethod
-import org.jetbrains.kotlin.testGenerator.generator.methods.KotlinPluginModeMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.RunTestMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.SetUpMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.TestCaseMethod
@@ -21,7 +19,6 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.EnumSet
 import javax.lang.model.element.Modifier
-import kotlin.io.path.name
 
 fun File.toRelativeStringSystemIndependent(base: File): String = toRelativeString(base).toStringSystemIndependent()
 
@@ -87,12 +84,10 @@ class SuiteElement private constructor(
                     methodNameBase,
                     if (file.isDirectory) "$path/" else path,
                     file.toRelativeStringSystemIndependent(rootFile),
-                    group.isCompilerTestData,
                     model.passTestDataPath,
                     file,
                     model.ignored,
-                    model.
-                    methodAnnotations
+                    model.methodAnnotations + model.methodAnnotationsByTestDataPath[path].orEmpty()
                 )
             }
 
@@ -106,8 +101,6 @@ class SuiteElement private constructor(
                 allMethods += testCaseMethods
 
                 if (testCaseMethods.isNotEmpty()) {
-                    allMethods += KotlinPluginModeMethod(group.pluginMode)
-
                     if (platform.isSpecified) {
                         allMethods += GetTestPlatformMethod(platform)
                     }
@@ -116,8 +109,10 @@ class SuiteElement private constructor(
                         allMethods += RunTestMethod(model)
                     }
 
-                    if (group.isCompilerTestData || model.setUpStatements.isNotEmpty()) {
-                        allMethods += SetUpMethod(createStatements(group, model))
+                    if (model.setUpStatements.isNotEmpty()) {
+                        allMethods += SetUpMethod(buildList {
+                            addAll(model.setUpStatements)
+                        })
                     }
                 }
 
@@ -161,24 +156,6 @@ class SuiteElement private constructor(
                 }
             }
             return false
-        }
-
-        private fun createStatements(
-            group: TGroup,
-            model: TModel,
-        ): List<String> = buildList {
-            if (group.isCompilerTestData) {
-                add(
-                    "${TestKotlinArtifacts::compilerTestData.name}(\"${
-                        File(
-                            group.testDataRoot,
-                            model.path
-                        ).toRelativeStringSystemIndependent(group.moduleRoot)
-                            .substringAfter(TestKotlinArtifacts.compilerTestDataDir.name + "/")
-                    }\");"
-                )
-            }
-            addAll(model.setUpStatements)
         }
 
         private fun flatten(element: SuiteElement): List<TestMethod> {
@@ -240,6 +217,36 @@ class SuiteElement private constructor(
         appendModifiers(modifiers)
         appendBlock("class $className extends ${suite.abstractTestClass.simpleName}") {
             appendList(methods + nestedSuites, separator = "\n\n")
+        }
+    }
+
+    /**
+     * Renders this suite as a single top-level JUnit 5 Kotlin class (see `Junit5Suite`). Unlike [render], the generated
+     * class has no `@RunWith` and no nested classes; the `runTest` bridge lives on the hand-written abstract base.
+     */
+    fun Code.renderKotlin() {
+        if (model.ignored) return
+        check(nestedSuites.isEmpty()) { "JUnit 5 generation does not support nested suites (class $className)" }
+
+        val junit5 = suite.junit5!!
+        val testDataPath = testDataPath().toRelativeStringSystemIndependent(group.moduleRoot)
+
+        appendLine("@TestApplication")
+        junit5.classAnnotations.forEach { appendLine("@$it") }
+        appendLine("@TestRoot(\"${group.modulePath}\")")
+        appendLine("@TestDataPath(\"\\\$CONTENT_ROOT\")")
+        appendLine("@TestMetadata(\"$testDataPath\")")
+
+        val header = buildString {
+            append("class ").append(className)
+            if (junit5.constructorParams.isNotEmpty()) {
+                append("(").append(junit5.constructorParams).append(")")
+            }
+            append(" : ").append(suite.abstractTestClass.simpleName).append("(").append(junit5.superConstructorArgs).append(")")
+        }
+
+        appendBlock(header) {
+            appendList(methods.filterIsInstance<TestCaseMethod>(), separator = "\n\n") { with(it) { renderKotlin() } }
         }
     }
 }

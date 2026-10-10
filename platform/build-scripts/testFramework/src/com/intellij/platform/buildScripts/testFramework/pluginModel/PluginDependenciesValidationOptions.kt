@@ -1,27 +1,40 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.buildScripts.testFramework.pluginModel
 
+import com.intellij.ide.plugins.ContentModuleDescriptor
+import com.intellij.ide.plugins.DependsSubDescriptor
+import com.intellij.ide.plugins.IdeaPluginDescriptorImpl
+import com.intellij.ide.plugins.PluginMainDescriptor
+import com.intellij.ide.plugins.shortLogDescription
 import com.intellij.openapi.extensions.PluginId
 
 /**
  * Options for [PluginDependenciesValidator].
  */
-class PluginDependenciesValidationOptions(
+data class PluginDependenciesValidationOptions(
   /**
-   * List of a module name and a name of a missing dependency in this module which shouldn't be reported by the validator.
-   * This can be used to temporarily suppress some errors while they are being fixed in plugins or while a false-positive is being fixed in the validator. 
+   * List of dependencies to temporarily ignore during validation.
+   * Each entry suppresses the check that [MissingCompileDep.toModule] is reachable from
+   * [MissingCompileDep.fromModule]'s classloader at runtime.
+   * Wildcards are supported: `*` matches any name; a trailing `*` matches any suffix.
+   *
+   * **This list is a temporary solution.** Every entry MUST reference a YouTrack issue via [MissingCompileDep.issueId].
+   * The team is working on auto-generating XML descriptor dependencies from `.iml` files; each item
+   * here represents tracked debt that must be resolved before that migration is complete.
    */
-  val missingDependenciesToIgnore: List<Pair<String, String>>,
+  val missingCompileDeps: List<MissingCompileDep> = emptyList(),
 
   /**
-   * Prefixes of plugin loading error messages which shouldn't be reported by the validator.
+   * Stub plugins to temporarily inject into the plugin set to satisfy runtime dependency declarations absent from the distribution.
+   *
+   * Use an empty list to satisfy a `<plugin id="…"/>` dependency.
+   * Use a non-empty list to also satisfy `<module name="…"/>` dependencies.
+   *
+   * **This list is a temporary solution.** Every entry MUST reference a YouTrack issue via [MissingRuntimeDep.issueId].
+   * Use this only when the real plugin is intentionally absent from the distribution and there is
+   * a tracked plan to either include it or remove the dependency.
    */
-  val pluginErrorPrefixesToIgnore: List<String>,
-
-  /**
-   * Relative paths to XML files which are located in libraries and included in plugin descriptors via `<xi:include>`.
-   */
-  val pathsIncludedFromLibrariesViaXiInclude: Set<String>,
+  val missingRuntimeDeps: List<MissingRuntimeDep> = emptyList(),
 
   /**
    * Specifies the minimum number of modules which should be checked by the validator.
@@ -49,7 +62,33 @@ class PluginDependenciesValidationOptions(
   /**
    * Specifies plugin ids which should be excluded from the validation.
    */
-  val pluginsToIgnore: List<PluginId> = emptyList(),
+  val pluginsToIgnore: Set<String> = emptySet(),
+
+  /**
+   * Names the content modules that the product must load.
+   * The validator reports such a module when the plugin set leaves it out because one of its own dependencies is absent.
+   * A module excluded after an excluded plugin, or after an excluded module in this set, is reported at that plugin or module.
+   * A module excluded after an excluded module outside this set is reported at itself.
+   * Any other content module may stay out silently, which is the normal fate of an optional content module.
+   */
+  val contentModulesThatMustLoad: (contentModuleName: String) -> Boolean = { false },
+
+  /**
+   * Names the content modules whose own exclusion the validator accepts as the root of an exclusion chain.
+   * A module from [contentModulesThatMustLoad] that is excluded after such a root is not reported.
+   * Use it for a root that the product supplies at runtime in a way the static plugin model does not see.
+   */
+  val toleratedExclusionRoots: Set<String> = emptySet(),
+
+  /**
+   * Checks that each used extension point is declared in the same runtime dependency tree.
+   */
+  val checkExtensionPointDependencies: Boolean = true,
+
+  /**
+   * Please don't add new suppressions without a good reason
+   */
+  val extensionPointDependencyViolationsToIgnore: Set<ExtensionPointDependencyViolation> = emptySet(),
 )
 
 /**
@@ -60,3 +99,53 @@ class PluginVariantWithDynamicIncludes(
   val systemPropertyKey: String,
   val systemPropertyValue: Boolean,
 )
+
+/**
+ * A suppressed missing compile-time dependency. Every instance MUST reference a YouTrack issue.
+ *
+ * @param fromModule the module that has the compile dependency (wildcards `*` supported).
+ * @param toModule the dependency module absent from the distribution (wildcards `*` supported).
+ * @param issueId the YouTrack issue tracking the root cause and the planned fix, e.g. `"IDEA-123456"`.
+ */
+data class MissingCompileDep(
+  val fromModule: String,
+  val toModule: String,
+  val issueId: String,
+)
+
+/**
+ * An injected stub plugin to satisfy a runtime dependency absent from the distribution.
+ * Every instance MUST reference a YouTrack issue.
+ *
+ * @param pluginId the plugin ID of the stub to inject.
+ * @param moduleIds content module IDs hosted by the stub; use an empty list to satisfy only `<plugin id="…"/>` deps.
+ * @param issueId the YouTrack issue tracking the root cause and the planned fix, e.g. `"IDEA-123456"`.
+ */
+data class MissingRuntimeDep(
+  val pluginId: String,
+  val moduleIds: List<String> = emptyList(),
+  val issueId: String,
+)
+
+/**
+ * @param moduleName the name of the JPS module that contains a descriptor with a violation
+ * @param extensionPointName fully-qualified name of the extension point
+ */
+data class ExtensionPointDependencyViolation(
+  val moduleName: String,
+  val extensionPointName: String,
+) {
+  constructor(
+    descriptor: IdeaPluginDescriptorImpl,
+    extensionPointName: String,
+  ) : this(
+    when (descriptor) {
+      is PluginMainDescriptor -> descriptor.pluginId.idString
+      is ContentModuleDescriptor -> descriptor.moduleId.name
+      is DependsSubDescriptor -> descriptor.shortLogDescription
+    },
+    extensionPointName,
+  )
+
+  override fun toString(): String = """ExtensionPointDependencyViolation("$moduleName", "$extensionPointName")""" // for easy copy-paste
+}

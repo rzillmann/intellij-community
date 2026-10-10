@@ -11,7 +11,6 @@ import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisFromWriteAction
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
 import org.jetbrains.kotlin.idea.KotlinLanguage
-import org.jetbrains.kotlin.idea.refactoring.KotlinCommonRefactoringSettings
 import org.jetbrains.kotlin.idea.refactoring.introduce.KotlinIntroduceVariableHandler
 import org.jetbrains.kotlin.psi.KtExpression
 
@@ -37,10 +36,10 @@ internal abstract class KotlinIntroduceVariablePostfixTemplate(
                     project = expression.project,
                     editor = editor,
                     expressionToExtract = expression as KtExpression,
-                    isVar = isVar
+                    isVar = isVar,
+                    showVarOption = false,
                 )
             }
-            KotlinCommonRefactoringSettings.getInstance().INTRODUCE_DECLARE_WITH_VAR = isVar
         }
     }
 }

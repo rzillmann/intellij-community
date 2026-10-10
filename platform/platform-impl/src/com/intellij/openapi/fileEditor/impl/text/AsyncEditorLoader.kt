@@ -24,6 +24,7 @@ import com.intellij.openapi.fileEditor.FileEditorStateLevel
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.ui.EditorNotifications
 import com.intellij.util.ArrayUtil
 import com.intellij.util.AwaitCancellationAndInvoke
@@ -33,6 +34,8 @@ import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.ui.AnimatedIcon
 import com.intellij.util.ui.AsyncProcessIcon
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +58,7 @@ import kotlin.time.Duration.Companion.milliseconds
 private val LOG: Logger = logger<AsyncEditorLoader>()
 
 @Internal
-class  AsyncEditorLoader internal constructor(
+class AsyncEditorLoader internal constructor(
   private val project: Project,
   private val provider: TextEditorProvider,
   @JvmField val coroutineScope: CoroutineScope,
@@ -69,6 +72,7 @@ class  AsyncEditorLoader internal constructor(
    */
   private val delayedActions: AtomicReference<Array<Runnable>> = AtomicReference(ArrayUtil.EMPTY_RUNNABLE_ARRAY)
   private val delayedScrollState = AtomicReference<DelayedScrollState?>()
+  private val loaded = CompletableDeferred<Unit>(coroutineScope.coroutineContext.job)
 
   companion object {
     @JvmField
@@ -77,14 +81,14 @@ class  AsyncEditorLoader internal constructor(
     /**
      * Invoke callback when the editor is successfully loaded. The callback will not be called if the loading was canceled.
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun performWhenLoaded(editor: Editor, runnable: Runnable) {
       val asyncLoader = editor.getUserData(ASYNC_LOADER)
       performWhenLoaded(asyncLoader, runnable)
     }
 
     @Internal
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun performWhenLoaded(asyncLoader: AsyncEditorLoader?, runnable: Runnable) {
       if (asyncLoader == null || asyncLoader.isLoaded()) {
         runnable.run()
@@ -120,9 +124,20 @@ class  AsyncEditorLoader internal constructor(
       val asyncLoader = editor.getUserData(ASYNC_LOADER)
       return asyncLoader == null || asyncLoader.isLoaded()
     }
+
+    suspend fun awaitLoaded(editor: Editor) {
+      val loader = withContext(Dispatchers.EDT) {
+        if (editor.isDisposed) throw CancellationException("The editor is disposed")
+        editor.getUserData(ASYNC_LOADER)
+      }
+      loader?.loaded?.await()
+      withContext(Dispatchers.EDT) {
+        if (editor.isDisposed) throw CancellationException("The editor is disposed")
+      }
+    }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun performWhenLoaded(runnable: Runnable) {
     val toRunLater = captureThreadContext(runnable)
     val newActions = delayedActions.updateAndGet { oldActions ->
@@ -135,7 +150,7 @@ class  AsyncEditorLoader internal constructor(
 
   // executed in the same EDT task where TextEditorImpl is created
   @Internal
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun start(textEditor: TextEditorImpl, task: Deferred<*>) {
     if (ApplicationManager.getApplication().isUnitTestMode) {
       startInTests(task = task)
@@ -153,14 +168,16 @@ class  AsyncEditorLoader internal constructor(
       )
       // await instead of join to get errors here
       try {
-        task.await()
+        span("editor: doc load await") {
+          task.await()
+        }
         LOG.trace { "async editor task finished for $editorFileName" }
       }
       finally {
         indicatorJob.cancel()
       }
 
-      withContext(Dispatchers.EDT + CoroutineName("execute delayed actions")) {
+      span("async editor delayed actions", Dispatchers.EDT) {
         // mark as loaded before daemonCodeAnalyzer restart,
         // does it from EDT to avoid execution of any following scroll requests before already scheduled delayedActions
         textEditor.editor.putUserData(ASYNC_LOADER, null)
@@ -173,10 +190,16 @@ class  AsyncEditorLoader internal constructor(
         finally {
           scrollingModel.enableAnimation()
         }
+        loaded.complete(Unit)
       }
-      project.serviceAsync<EditorNotifications>().scheduleUpdateNotifications(textEditor)
+      span("editor notifications schedule") {
+        project.serviceAsync<EditorNotifications>().scheduleUpdateNotifications(textEditor)
+      }
     }
-      .invokeOnCompletion {
+      .invokeOnCompletion { cause ->
+        if (cause != null) {
+          loaded.completeExceptionally(cause)
+        }
         // make sure that async loaded marked as completed
         delayedActions.set(null)
 
@@ -199,14 +222,15 @@ class  AsyncEditorLoader internal constructor(
       task.await()
     }
     executeDelayedActions(delayedActions.getAndSet(null))
+    loaded.complete(Unit)
   }
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   fun getEditorState(level: FileEditorStateLevel, editor: Editor): TextEditorState {
     return provider.getStateImpl(project, editor, level)
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun setEditorState(state: TextEditorState, exactState: Boolean, editor: EditorEx) {
     provider.setStateImpl(project = project, editor = editor, state = state, exactState = exactState)
 
@@ -228,7 +252,7 @@ class  AsyncEditorLoader internal constructor(
 
 private class DelayedScrollState(@JvmField val relativeCaretPosition: Int, @JvmField val exactState: Boolean)
 
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 private fun restoreCaretPosition(editor: EditorEx, delayedScrollState: DelayedScrollState, coroutineScope: CoroutineScope) {
   EditorUtil.runWhenViewportReady(editor, coroutineScope) {
     scrollToCaret(

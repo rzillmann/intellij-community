@@ -3,96 +3,98 @@
 
 package org.jetbrains.intellij.build
 
-import com.intellij.util.xml.dom.XmlElement
 import com.intellij.util.xml.dom.readXmlAsModel
 import org.jetbrains.intellij.build.impl.ModuleItem
 import org.jetbrains.intellij.build.impl.PluginLayout
+import org.jetbrains.intellij.build.impl.hasOwnModuleLibraries
 import org.jetbrains.intellij.build.productLayout.util.getProductionModuleDependencies
 import org.jetbrains.intellij.build.productLayout.util.isProductionRuntimeDependency
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.module.JpsLibraryDependency
 import org.jetbrains.jps.model.module.JpsModule
-import org.jetbrains.jps.model.module.JpsModuleReference
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Whether the plugin's content module [module] is packed into a jar of its own, which is what makes the embedded
+ * descriptor take `separate-jar="true"`.
+ *
+ * Public, and taking the library dependencies as an argument, because two callers need one body: the assembly asks
+ * through [JarPackagerDependencyHelper], which caches the dependency list, and the dev-distribution descriptor plan
+ * asks during generation so that a produced descriptor needs no project model. A reproduction in the generator would
+ * be a second spelling of two branches, and a drift between the two is a wrong attribute in a shipped descriptor.
+ */
+fun isPluginModulePackedIntoSeparateJar(
+  module: JpsModule,
+  layout: PluginLayout,
+  frontendModuleFilter: FrontendModuleFilter,
+  productionLibraryDependencies: List<JpsLibraryDependency>,
+): Boolean {
+  if (hasOwnModuleLibraries(productionLibraryDependencies, librariesKeptOut = layout.getModulesWithExcludedModuleLibraries().contains(module.name))) {
+    return true
+  }
+  if (!frontendModuleFilter.isModuleCompatibleWithFrontend(layout.mainModule) && frontendModuleFilter.isModuleCompatibleWithFrontend(module.name)) {
+    return true
+  }
+  return false
+}
+
+/** [isPluginModulePackedIntoSeparateJar]'s dependency argument, for a caller with no [JarPackagerDependencyHelper]. */
+fun getProductionLibraryDependencies(module: JpsModule): List<JpsLibraryDependency> {
+  val javaExtensionService = JpsJavaExtensionService.getInstance()
+  return module.dependenciesList.dependencies.filterIsInstance<JpsLibraryDependency>().filter {
+    isProductionRuntimeDependency(element = it, javaExtensionService = javaExtensionService, withTests = false)
+  }
+}
 
 // production-only - JpsJavaClasspathKind.PRODUCTION_RUNTIME
 internal class JarPackagerDependencyHelper(private val outputProvider: ModuleOutputProvider) {
-  private val libraryCache = ConcurrentHashMap<JpsModule, List<JpsLibraryDependency>>()
+  private val productionLibraryCache = ConcurrentHashMap<JpsModule, List<JpsLibraryDependency>>()
+  private val testRuntimeLibraryCache = ConcurrentHashMap<JpsModule, List<JpsLibraryDependency>>()
+  private val separateJarDependencyObserver = ThreadLocal<((JpsModule, PluginLayout, List<JpsLibraryDependency>) -> Unit)?>()
+
+  /** Observes separate-jar dependencies on this thread. Close the lease on the same thread, in reverse registration order. */
+  internal fun observeSeparateJarDependencies(observer: (JpsModule, PluginLayout, List<JpsLibraryDependency>) -> Unit): AutoCloseable {
+    val owner = Thread.currentThread()
+    val previous = separateJarDependencyObserver.get()
+    val current = { module: JpsModule, layout: PluginLayout, dependencies: List<JpsLibraryDependency> -> observer(module, layout, dependencies) }
+    separateJarDependencyObserver.set(current)
+    return AutoCloseable {
+      check(Thread.currentThread() === owner) { "Close the dependency observer on its original thread" }
+      check(separateJarDependencyObserver.get() === current) { "Close dependency observers in LIFO order" }
+      if (previous == null) separateJarDependencyObserver.remove()
+      else separateJarDependencyObserver.set(previous)
+    }
+  }
 
   fun getModuleDependencies(moduleName: String): Sequence<String> {
     return outputProvider.findRequiredModule(moduleName).getProductionModuleDependencies(withTests = false).map { it.moduleReference.moduleName }
   }
 
-  fun isPluginModulePackedIntoSeparateJar(module: JpsModule, layout: PluginLayout?, frontendModuleFilter: FrontendModuleFilter): Boolean {
-    if (layout != null && !frontendModuleFilter.isModuleCompatibleWithFrontend(layout.mainModule) && frontendModuleFilter.isModuleCompatibleWithFrontend(module.name)) {
-      return true
-    }
-
-    val modulesWithExcludedModuleLibraries = layout?.modulesWithExcludedModuleLibraries ?: emptySet()
-    return !modulesWithExcludedModuleLibraries.contains(module.name) &&
-           getLibraryDependencies(module = module, withTests = false).any { it.libraryReference.parentReference is JpsModuleReference }
+  fun isPluginModulePackedIntoSeparateJar(module: JpsModule, layout: PluginLayout, frontendModuleFilter: FrontendModuleFilter): Boolean {
+    val dependencies = getLibraryDependencies(module = module, withTests = false)
+    separateJarDependencyObserver.get()?.invoke(module, layout, dependencies)
+    return isPluginModulePackedIntoSeparateJar(
+      module = module,
+      layout = layout,
+      frontendModuleFilter = frontendModuleFilter,
+      productionLibraryDependencies = dependencies,
+    )
   }
 
   fun isTestPluginModule(moduleName: String, module: JpsModule?): Boolean {
-    if (!outputProvider.useTestCompilationOutput) {
-      return false
-    }
-
-    // todo use some marker
-    if (moduleName == "intellij.rdct.testFramework" ||
-        moduleName == "intellij.platform.split.testFramework" ||
-        moduleName == "intellij.python.junit5Tests" ||
-        moduleName == "intellij.rdct.tests.distributed") {
-      return true
-    }
-
-    // modules containing tests only as per https://youtrack.jetbrains.com/articles/IJPL-A-62
-    if (moduleName.endsWith(".tests")) {
-      return true
-    }
-
-    if (moduleName.contains(".test.")) {
-      if (module?.sourceRoots?.none { it.rootType.isForTests } == true) {
-        return false
-      }
-
-      return moduleName != "intellij.rider.test.framework" &&
-             moduleName != "intellij.rider.test.build.shared" &&
-             moduleName != "intellij.rider.test.framework.core" &&
-             moduleName != "intellij.rider.test.framework.perforator" &&
-             moduleName != "intellij.rider.test.framework.testng" &&
-             moduleName != "intellij.rider.test.framework.junit" &&
-             moduleName != "intellij.rider.test.framework.unit" &&
-             moduleName != "intellij.rider.test.framework.integration.testng" &&
-             moduleName != "intellij.rider.test.framework.integration.junit"
-    }
-    return moduleName.endsWith("._test")
+    return isTestOnlyPluginModule(moduleName = moduleName, module = module, outputProvider = outputProvider)
   }
 
-  suspend fun getPluginIdByModule(pluginModule: JpsModule): String {
+  fun getPluginIdByModule(pluginModule: JpsModule): String {
     // it is ok to read the plugin descriptor with unresolved x-include as the ID should be specified at the root
     val root = readXmlAsModel(getUnprocessedPluginXmlContent(module = pluginModule, outputProvider = outputProvider))
     val element = root.getChild("id") ?: root.getChild("name") ?: throw IllegalStateException("Cannot find attribute id or name (module=$pluginModule)")
     return element.content!!
   }
 
-  // The x-include is not resolved. If the plugin.xml includes any files, the content from these included files will not be considered.
-  fun readPluginIncompleteContentFromDescriptor(pluginModule: JpsModule, contentModuleFilter: ContentModuleFilter): Sequence<String> {
-    val pluginXml = findFileInModuleSources(pluginModule, "META-INF/plugin.xml") ?: return emptySequence()
-    return readPluginContentFromDescriptor(readXmlAsModel(pluginXml)).mapNotNull { (moduleName, loadingRule) ->
-      if (isOptionalLoadingRule(loadingRule) && !contentModuleFilter.isOptionalModuleIncluded(moduleName, pluginModule.name)) {
-        return@mapNotNull null
-      }
-      moduleName
-    }
-  }
-
   fun getLibraryDependencies(module: JpsModule, withTests: Boolean): List<JpsLibraryDependency> {
-    //TODO Please write some sane code here, caching is broken, a proper caching crashes dev build
-    if (module.name == "intellij.python.pyproject" && withTests) {
-      return java.util.List.of()
-    }
-    return libraryCache.computeIfAbsent(module) {
+    val cache = if (withTests) testRuntimeLibraryCache else productionLibraryCache
+    return cache.computeIfAbsent(module) {
       val javaExtensionService = JpsJavaExtensionService.getInstance()
       val result = mutableListOf<JpsLibraryDependency>()
       for (element in module.dependenciesList.dependencies) {
@@ -130,17 +132,3 @@ internal class JarPackagerDependencyHelper(private val outputProvider: ModuleOut
     return false
   }
 }
-
-internal fun readPluginContentFromDescriptor(pluginDescriptor: XmlElement): Sequence<Pair<String, String?>> {
-  return sequence {
-    for (content in pluginDescriptor.children("content")) {
-      for (module in content.children("module")) {
-        val moduleName = module.attributes.get("name")?.takeIf { !it.contains('/') } ?: continue
-        val loadingRuleString = module.attributes.get("loading")
-        yield(moduleName to loadingRuleString)
-      }
-    }
-  }
-}
-
-internal fun isOptionalLoadingRule(loadingRule: String?): Boolean = loadingRule != "required" && loadingRule != "embedded"

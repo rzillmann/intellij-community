@@ -1,4 +1,4 @@
-// Copyright 2000-2017 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.intellij.openapi.util.text.StringUtil;
@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Objects;
 
 
+@SuppressWarnings("deprecation")
 public class PyTupleType extends PyClassTypeImpl implements PyCollectionType {
 
   private final PyUnpackedTupleType myUnpackedTupleType;
@@ -77,7 +78,7 @@ public class PyTupleType extends PyClassTypeImpl implements PyCollectionType {
       return getIteratedItemType();
     }
     List<PyType> elementTypes = myUnpackedTupleType.getElementTypes();
-    return index >= 0 && index < elementTypes.size() ? elementTypes.get(index) : null;
+    return index >= 0 && index < elementTypes.size() ? elementTypes.get(index) : PyAnyType.getUnknown();
   }
 
   public int getElementCount() {
@@ -103,7 +104,7 @@ public class PyTupleType extends PyClassTypeImpl implements PyCollectionType {
   }
 
   @Override
-  public @NotNull List<PyType> getElementTypes() {
+  public @NotNull List<PyType> getTypeArguments() {
     return myUnpackedTupleType.getElementTypes();
   }
 

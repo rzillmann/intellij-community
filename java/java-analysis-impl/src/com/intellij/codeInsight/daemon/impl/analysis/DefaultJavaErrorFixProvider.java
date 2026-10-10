@@ -22,6 +22,7 @@ import com.intellij.codeInsight.daemon.impl.quickfix.MoveMembersIntoClassFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.NormalizeBracketsFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.QualifySuperArgumentFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.QualifyWithThisFix;
+import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceReversedComparingFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceVarWithExplicitTypeFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceWithYieldFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.VariableArrayTypeFix;
@@ -912,7 +913,17 @@ public final class DefaultJavaErrorFixProvider extends AbstractJavaErrorFixProvi
   private void createExpressionFixes() {
     fix(NEW_EXPRESSION_QUALIFIED_MALFORMED, error -> myFactory.createRemoveNewQualifierFix(error.psi(), null));
     fix(NEW_EXPRESSION_QUALIFIED_STATIC_CLASS, 
-        error -> error.context().isEnum() ? null : removeModifierFix(error.context(), PsiModifier.STATIC));
+        error -> {
+          PsiClass context = error.context();
+          if (context.isEnum()) {
+            return null;
+          }
+          PsiClass containingClass = context.getContainingClass();
+          if (containingClass != null && containingClass.isInterface()) {
+            return null;
+          }
+          return removeModifierFix(context, PsiModifier.STATIC);
+        });
     fix(NEW_EXPRESSION_QUALIFIED_STATIC_CLASS, error -> myFactory.createRemoveNewQualifierFix(error.psi(), error.context()));
     fix(NEW_EXPRESSION_QUALIFIED_ANONYMOUS_IMPLEMENTS_INTERFACE, error -> myFactory.createRemoveNewQualifierFix(error.psi(), null));
     fix(NEW_EXPRESSION_QUALIFIED_QUALIFIED_CLASS_REFERENCE,
@@ -1231,6 +1242,7 @@ public final class DefaultJavaErrorFixProvider extends AbstractJavaErrorFixProvi
           myFactory.createReplaceTypeWithWrongImportFixes(classReference).forEach(sink);
         }
       }
+      ReplaceReversedComparingFix.registerFixes(sink, error.psi(), list);
     });
     fix(TYPE_ARGUMENT_PRIMITIVE, error -> {
       PsiTypeElement typeElement = error.psi();
@@ -1515,8 +1527,8 @@ public final class DefaultJavaErrorFixProvider extends AbstractJavaErrorFixProvi
       return myFactory.createExtendsListFix(error.context(), type, false);
     });
     fix(CALL_STATIC_INTERFACE_METHOD_QUALIFIER,
-        error -> error.psi() instanceof PsiReferenceExpression ref ?
-                 myFactory.createAccessStaticViaInstanceFix(ref, ref.advancedResolve(true)) : null);
+        error -> error.psi().getParent() instanceof PsiReferenceExpression ref
+                 ? myFactory.createAccessStaticViaInstanceFix(ref, ref.advancedResolve(true)) : null);
   }
 
   private void createRecordFixes() {

@@ -2,6 +2,7 @@
 package com.intellij.psi.impl.source.tree;
 
 import com.intellij.codeInsight.AnnotationTargetUtil;
+import com.intellij.codeInsight.ExternalAnnotationsManager;
 import com.intellij.lang.ASTFactory;
 import com.intellij.lang.ASTNode;
 import com.intellij.openapi.diagnostic.Logger;
@@ -44,9 +45,11 @@ import com.intellij.psi.impl.source.codeStyle.CodeEditUtil;
 import com.intellij.psi.impl.source.tree.java.AnnotationElement;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.TokenSet;
+import com.intellij.psi.util.JavaPsiPatternUtil;
 import com.intellij.psi.util.PsiUtil;
 import com.intellij.util.CharTable;
 import com.intellij.util.IncorrectOperationException;
+import com.intellij.util.JavaTypeNullabilityUtil;
 import com.intellij.util.SmartList;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.JBIterable;
@@ -82,6 +85,27 @@ public final class JavaSharedImplUtil {
     }
 
     return type;
+  }
+
+  /**
+   * Computes the type of a pattern variable.
+   * <p>
+   * A nullability written on a pattern type is ignored, because the JSpecify spec calls "any component in a pattern" an
+   * unrecognized type-use location. The nullability comes from the context instead. A component of a deconstruction
+   * pattern takes it from the record component that the component binds. Any other pattern variable takes it from the
+   * type of the expression that the pattern is matched against.
+   *
+   * @param variable pattern variable to compute the type for
+   * @return the written type of the variable with the nullability of its context
+   */
+  public static @NotNull PsiType getPatternVariableType(@NotNull PsiPatternVariable variable) {
+    PsiType type = getType(variable.getTypeElement(), variable.getNameIdentifier());
+    PsiPattern pattern = variable.getPattern();
+    PsiType source = JavaPsiPatternUtil.getDeconstructedImplicitPatternType(pattern);
+    if (source == null) {
+      source = JavaPsiPatternUtil.getEffectivePatternType(pattern);
+    }
+    return source == null ? type : JavaTypeNullabilityUtil.withNullabilityFrom(type, source);
   }
 
   /**
@@ -125,10 +149,10 @@ public final class JavaSharedImplUtil {
 
   public static @NotNull PsiType annotate(@NotNull PsiType type,
                                           @NotNull PsiModifierList modifierList,
-                                          PsiAnnotation @NotNull [] annotations) {
+                                          @NotNull TypeAnnotationProvider annotations) {
     TypeAnnotationProvider original =
       modifierList.getParent() instanceof PsiMethod ? type.getAnnotationProvider() : TypeAnnotationProvider.EMPTY;
-    TypeAnnotationProvider provider = new FilteringTypeAnnotationProvider(annotations, original);
+    TypeAnnotationProvider provider = filteringTypeAnnotationProvider(annotations, original);
     return type.annotate(provider);
   }
 
@@ -199,7 +223,7 @@ public final class JavaSharedImplUtil {
           anchor.rawInsertAfterMe(annotations.get(j));
         }
       }
-      newType.acceptTree(new GeneratedMarkerVisitor());
+      newType.acceptTree(new GeneratedMarkerVisitor(newType));
       newType.putUserData(CharTable.CHAR_TABLE_KEY, SharedImplUtil.findCharTableByTree(type));
       CodeEditUtil.replaceChild(variableElement, type, newType);
     }
@@ -286,29 +310,35 @@ public final class JavaSharedImplUtil {
     variable.addAfter(initializer, eq.getPsi());
   }
 
-  public static @NotNull TypeAnnotationProvider filteringTypeAnnotationProvider(@NotNull PsiAnnotation @NotNull [] candidates,
+  public static @NotNull TypeAnnotationProvider filteringTypeAnnotationProvider(@NotNull TypeAnnotationProvider candidatesProvider,
                                                                                 @NotNull TypeAnnotationProvider originalProvider) {
-    if (candidates.length == 0) return originalProvider;
-    return new FilteringTypeAnnotationProvider(candidates, originalProvider);
+    if (candidatesProvider == TypeAnnotationProvider.EMPTY) return originalProvider;
+    return new FilteringTypeAnnotationProvider(candidatesProvider, originalProvider);
   }
 
   private static final class FilteringTypeAnnotationProvider implements TypeAnnotationProvider {
-    private final PsiAnnotation[] myCandidates;
+    private final @NotNull TypeAnnotationProvider myCandidatesProvider;
     private final TypeAnnotationProvider myOriginalProvider;
     private volatile PsiAnnotation[] myCache;
 
-    private FilteringTypeAnnotationProvider(PsiAnnotation @NotNull [] candidates, @NotNull TypeAnnotationProvider originalProvider) {
-      myCandidates = candidates;
+    private FilteringTypeAnnotationProvider(@NotNull TypeAnnotationProvider candidatesProvider, @NotNull TypeAnnotationProvider originalProvider) {
+      myCandidatesProvider = candidatesProvider;
       myOriginalProvider = originalProvider;
+    }
+
+    @Override
+    public boolean isValid() {
+      return myCandidatesProvider.isValid() && myOriginalProvider.isValid();
     }
 
     @Override
     public PsiAnnotation @NotNull [] getAnnotations() {
       PsiAnnotation[] result = myCache;
       if (result == null) {
-        List<PsiAnnotation> filtered = JBIterable.of(myCandidates)
+        List<PsiAnnotation> filtered = JBIterable.of(myCandidatesProvider.getAnnotations())
           .filter(annotation ->
                     !annotation.isValid() || // avoid exceptions in the next line, enable isValid checks at more specific call sites
+                    ExternalAnnotationsManager.isNonCodeTypeAnnotation(annotation) ||
                     AnnotationTargetUtil.isTypeAnnotation(annotation))
           .append(myOriginalProvider.getAnnotations())
           .toList();

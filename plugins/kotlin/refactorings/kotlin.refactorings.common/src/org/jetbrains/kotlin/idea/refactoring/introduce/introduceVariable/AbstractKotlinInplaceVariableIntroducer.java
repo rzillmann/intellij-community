@@ -9,7 +9,7 @@ import com.intellij.codeInsight.template.TemplateEditingListener;
 import com.intellij.codeInsight.template.impl.TemplateManagerImpl;
 import com.intellij.codeInsight.template.impl.TemplateState;
 import com.intellij.lang.ASTNode;
-import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
@@ -37,6 +37,7 @@ import kotlin.jvm.functions.Function1;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.kotlin.idea.base.psi.KotlinPsiModificationUtils;
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle;
 import org.jetbrains.kotlin.idea.references.ReferenceUtilsKt;
 import org.jetbrains.kotlin.lexer.KtTokens;
@@ -72,7 +73,7 @@ public abstract class AbstractKotlinInplaceVariableIntroducer<D extends KtCallab
         }
     };
 
-    private static final Consumer<? super JComponent> DO_NOTHING = __ -> {};
+    private static final Consumer<? super JComponent> DO_NOTHING = _ -> {};
 
     protected static final class ControlWrapper {
         private final @NotNull Function0<JComponent> factory;
@@ -223,9 +224,10 @@ public abstract class AbstractKotlinInplaceVariableIntroducer<D extends KtCallab
                                               () -> {
                                                   if (exprTypeCheckbox.isSelected()) {
                                                       String renderedType = renderType(myExprType);
-                                                      myDeclaration.setTypeReference(new KtPsiFactory(myProject).createType(renderedType));
+                                                      KotlinPsiModificationUtils.setCallableTypeReference(
+                                                          myDeclaration, new KtPsiFactory(myProject).createType(renderedType));
                                                   } else {
-                                                      myDeclaration.setTypeReference(null);
+                                                      KotlinPsiModificationUtils.setCallableTypeReference(myDeclaration, null);
                                                   }
                                               }
                         );
@@ -296,7 +298,7 @@ public abstract class AbstractKotlinInplaceVariableIntroducer<D extends KtCallab
                 templateState.gotoEnd(true);
             }
         });
-        ApplicationManager.getApplication().runReadAction(() -> {
+        ReadAction.runBlocking(() -> {
             ASTNode identifier = myDeclaration.getNode().findChildByType(KtTokens.IDENTIFIER);
             if (identifier != null) {
                 TextRange range = identifier.getTextRange();

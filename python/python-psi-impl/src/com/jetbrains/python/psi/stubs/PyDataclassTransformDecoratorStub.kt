@@ -1,16 +1,18 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.stubs
 
 import com.intellij.psi.stubs.StubInputStream
 import com.intellij.psi.stubs.StubOutputStream
 import com.intellij.psi.util.QualifiedName
 import com.intellij.util.io.DataInputOutputUtil
-import com.jetbrains.python.codeInsight.PyDataclassNames
+import com.jetbrains.python.codeInsight.stdlib.PyDataclassNames
 import com.jetbrains.python.psi.PyDecorator
 import com.jetbrains.python.psi.PyReferenceExpression
 import com.jetbrains.python.psi.PyTupleExpression
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.impl.PyEvaluator
 import com.jetbrains.python.psi.impl.stubs.PyCustomDecoratorStub
+import com.jetbrains.python.psi.impl.stubs.PyDataclassTransformDecoratorStubType
 import com.jetbrains.python.psi.resolve.PyResolveUtil
 import java.io.IOException
 

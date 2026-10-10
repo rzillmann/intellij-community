@@ -29,14 +29,14 @@ import java.util.stream.Stream;
 @ApiStatus.Internal
 public final class InspectionViewSuppressActionHolder {
   private final Map<String, Map<ContextDescriptor, SuppressIntentionAction[]>> mySuppressActions =
-    FactoryMap.create(__ -> new HashMap<>());
+    FactoryMap.create(_ -> new HashMap<>());
   private final Interner<Set<SuppressIntentionAction>> myActionSetInterner = Interner.createInterner();
 
   public synchronized SuppressIntentionAction @NotNull [] getSuppressActions(@NotNull InspectionToolWrapper wrapper, @NotNull PsiElement context) {
     ContextDescriptor descriptor = ContextDescriptor.from(context);
     if (descriptor == null) return SuppressIntentionAction.EMPTY_ARRAY;
-    return mySuppressActions.get(wrapper.getShortName()).computeIfAbsent(descriptor, __ -> {
-      final InspectionProfileEntry tool = wrapper.getTool();
+    return mySuppressActions.get(wrapper.getShortName()).computeIfAbsent(descriptor, _ -> {
+      InspectionProfileEntry tool = wrapper.getTool();
       SuppressIntentionAction[] actions;
       if (tool instanceof CustomSuppressableInspectionTool) {
         actions = ((CustomSuppressableInspectionTool)tool).getSuppressActions(null);

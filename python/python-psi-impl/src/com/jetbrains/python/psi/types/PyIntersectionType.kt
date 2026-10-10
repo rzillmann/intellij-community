@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.util.NlsSafe
@@ -12,8 +13,11 @@ import org.jetbrains.annotations.ApiStatus
 import java.util.Collections
 
 @ApiStatus.Experimental
-class PyIntersectionType private constructor(members: Collection<PyType?>) : PyCompositeType {
-  override val members: Set<PyType?> = Collections.unmodifiableSet<PyType?>(LinkedHashSet(members))
+class PyIntersectionType private constructor(members: Collection<PyType?>) : PyCompositeTypeBase() {
+  override val memberSet: Set<PyType?> = Collections.unmodifiableSet(LinkedHashSet(members))
+
+  override val members: Set<PyType?>
+    get() = memberSet
 
   override fun resolveMember(
     name: String,
@@ -58,34 +62,40 @@ class PyIntersectionType private constructor(members: Collection<PyType?>) : PyC
     return visitor.visitPyType(this)
   }
 
-  override fun equals(other: Any?): Boolean {
-    if (this === other) return true
-    if (javaClass != other?.javaClass) return false
-
-    other as PyIntersectionType
-
-    return members == other.members
-  }
-
-  override fun hashCode(): Int {
-    return members.hashCode()
-  }
-
   override fun toString(): String {
     return "PyIntersectionType: $name"
   }
 
   companion object {
     @JvmStatic
-    fun intersection(vararg types: PyType?): PyType? {
-      return intersection(types.toList())
+    fun intersectionOrTop(vararg types: PyType?): PyType? {
+      return intersectionOrTop(types.toList())
     }
 
+    /**
+     * Constructs an intersection of the given types.
+     *
+     * An intersection of no types constrains nothing, so an empty result collapses to [PyTopType].
+     */
     @JvmStatic
-    fun intersection(types: Collection<PyType?>): PyType? {
+    fun intersectionOrTop(types: Collection<PyType?>): PyType? {
+      return intersectionOrDefault(types, PyTopType)
+    }
+
+    /**
+     * Constructs an intersection of the given types, but collapses an empty result to Unknown instead of [PyTopType].
+     *
+     * Use this when an empty result means "nothing was found", not "nothing constrains the type".
+     */
+    @JvmStatic
+    fun intersectionOrUnknown(types: Collection<PyType?>): PyType? {
+      return intersectionOrDefault(types, PyAnyType.unknown)
+    }
+
+    private fun intersectionOrDefault(types: Collection<PyType?>, defaultResult: PyType?): PyType? {
       val newMembers = buildSet {
         for (member in types) {
-          if (member is PyNeverType) return@intersection member
+          if (member is PyNeverType) return member
           if (member is PyIntersectionType) {
             addAll(member.members)
           }
@@ -94,7 +104,11 @@ class PyIntersectionType private constructor(members: Collection<PyType?>) : PyC
           }
         }
       }
-      return if (newMembers.size > 1) PyIntersectionType(newMembers) else newMembers.firstOrNull()
+      return when {
+        newMembers.size > 1 -> PyIntersectionType(newMembers)
+        newMembers.isEmpty() -> defaultResult
+        else -> newMembers.single()
+      }
     }
   }
 }

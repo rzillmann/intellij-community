@@ -39,8 +39,6 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
    */
   private final List<Segment> deferredFoldRegions = new ArrayList<>();
 
-  // visible for ExperimentalSoftWrapModelImpl#reinitRecalculationManager
-  public final CachingSoftWrapDataMapper myDataMapper;
   private final SoftWrapApplianceManager myApplianceManager;
   private final SoftWrapsStorage myStorage;
   private final @NotNull DocumentEx myDocument;
@@ -71,6 +69,10 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
    */
   private boolean myFoldingUpdateInProgress;
 
+  private boolean myCustomWrapUpdateInProgress;
+  // todo: use IntList
+  private final List<Segment> deferredCustomWraps = new ArrayList<>();
+
   /**
    * There is a possible case that target document is changed while its editor is inactive (e.g., user opens two editors for classes
    * {@code 'Part'} and {@code 'Whole'}; activates editor for the class {@code 'Whole'} and performs 'rename class'
@@ -90,13 +92,13 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
                                                  @NotNull SoftWrapsStorage storage,
                                                  @NotNull SoftWrapPainter painter,
                                                  @NotNull SoftWrapNotifier softWrapNotifier,
+                                                 @NotNull CachingSoftWrapDataMapper dataMapper,
                                                  @NotNull BooleanSupplier bulkDocumentUpdateInProgress) {
     myEditor = editor;
     myDocument = editor.getElfDocument();
     myStorage = storage;
     mySoftWrapChangeNotifier = softWrapNotifier;
-    myDataMapper = new CachingSoftWrapDataMapper(editor, storage, softWrapNotifier);
-    myApplianceManager = new SoftWrapApplianceManager(storage, editor, painter, myDataMapper, softWrapNotifier);
+    myApplianceManager = new SoftWrapApplianceManager(storage, editor, painter, dataMapper, softWrapNotifier);
     myBulkDocumentUpdateInProgress = bulkDocumentUpdateInProgress;
   }
 
@@ -107,7 +109,11 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
    */
   @Override
   public void prepareToMapping() {
-    if (myDocumentUpdateInProgress || myFoldingUpdateInProgress || myBulkDocumentUpdateInProgress.getAsBoolean() || myEditor.isPurePaintingMode()) {
+    if (myDocumentUpdateInProgress ||
+        myFoldingUpdateInProgress ||
+        myCustomWrapUpdateInProgress ||
+        myBulkDocumentUpdateInProgress.getAsBoolean() ||
+        myEditor.isPurePaintingMode()) {
       return;
     }
 
@@ -116,10 +122,11 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
       mySoftWrapChangeNotifier.notifySoftWrapsChanged();
       myApplianceManager.reset();
       deferredFoldRegions.clear();
+      deferredCustomWraps.clear();
       myDirty = false;
     }
 
-    myApplianceManager.recalculateIfNecessary();
+    myApplianceManager.recalculateIfNecessary("prepareToMapping");
   }
 
   @Override
@@ -133,6 +140,7 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
       myDirty = true;
       return;
     }
+    SoftWrapHelper.removeCustomWrapsFromMoveInsertionSource(myEditor.getCustomWrapModel(), myStorage, event);
     myApplianceManager.beforeDocumentChange(event);
   }
 
@@ -142,16 +150,6 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
       return;
     }
     myDocumentUpdateInProgress = false;
-    if (myEditor.getCustomWrapModel().hasWraps() && DocumentEventUtil.isMoveInsertion(event)) {
-      int dstOffset = event.getOffset();
-      int srcOffset = event.getMoveOffset();
-      if (dstOffset < srcOffset) {
-        // offset before the insertion of the moved fragment, which corresponds to current state in storage
-        int srcOffsetBefore = srcOffset - event.getNewLength();
-        // they will be reinserted by recalculation for the following move deletion
-        myStorage.removeCustomWrapsInRange(srcOffsetBefore, srcOffset);
-      }
-    }
     myApplianceManager.documentChanged(event, myAfterLineEndInlayUpdated);
     if (DocumentEventUtil.isMoveInsertion(event)) {
       int dstOffset = event.getOffset();
@@ -159,7 +157,8 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
       int textLength = event.getDocument().getTextLength();
       // adding +1, as inlays at the end of the moved range stick to the following text (and impact its layout)
       myApplianceManager.recalculate(Arrays.asList(new TextRange(srcOffset, Math.min(textLength, srcOffset + event.getNewLength() + 1)),
-                                                   new TextRange(dstOffset, Math.min(textLength, dstOffset + event.getNewLength() + 1))));
+                                                   new TextRange(dstOffset, Math.min(textLength, dstOffset + event.getNewLength() + 1))),
+                                     "move insertion");
     }
   }
 
@@ -169,7 +168,12 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
 
   @Override
   public void onBulkDocumentUpdateFinished() {
-    recalculate();
+    recalculate("bulk document update finished");
+  }
+
+  @Override
+  public void beforeFoldRegionDisposed(@NotNull FoldRegion region) {
+    myApplianceManager.beforeFoldRegionDisposed(region);
   }
 
   @Override
@@ -193,7 +197,7 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
     }
     try {
       if (!myDirty) { // no need to recalculate specific areas if the whole document will be reprocessed
-        myApplianceManager.recalculate(deferredFoldRegions);
+        myApplianceManager.recalculate(deferredFoldRegions, "fold processing end");
       }
     }
     finally {
@@ -227,7 +231,7 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
       if (inlay.getPlacement() == Inlay.Placement.AFTER_LINE_END) {
         offset = DocumentUtil.getLineEndOffset(offset, myDocument);
       }
-      myApplianceManager.recalculate(Collections.singletonList(new TextRange(offset, offset)));
+      myApplianceManager.recalculate(Collections.singletonList(new TextRange(offset, offset)), "inlay updated");
     }
   }
 
@@ -236,7 +240,7 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
     if (myBulkDocumentUpdateInProgress.getAsBoolean()) return;
     if (myInlayChangedInBatchMode) {
       myInlayChangedInBatchMode = false;
-      recalculate();
+      recalculate("inlay batch mode finished");
     }
   }
 
@@ -251,6 +255,7 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
   public void reset() {
     myApplianceManager.reset();
     deferredFoldRegions.clear();
+    deferredCustomWraps.clear();
   }
 
   @Override
@@ -270,10 +275,11 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
   @Override
   public void release() {
     deferredFoldRegions.clear();
+    deferredCustomWraps.clear();
   }
 
   @Override
-  public void recalculate() {
+  public void recalculate(@NotNull String reason) {
     if (myEditor.isPurePaintingMode()) {
       myDirty = true;
       return;
@@ -283,28 +289,28 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
     myStorage.removeAll();
     mySoftWrapChangeNotifier.notifySoftWrapsChanged();
     deferredFoldRegions.clear();
-    myApplianceManager.recalculateIfNecessary();
+    deferredCustomWraps.clear();
+    myApplianceManager.recalculateIfNecessary(reason + " (full recalc)");
   }
 
   public SoftWrapApplianceManager getApplianceManager() {
     return myApplianceManager;
   }
 
-  public void recalculateAll() {
+  public void recalculateAll(@NotNull String reason) {
     myDirty = false;
-    myApplianceManager.recalculateAll();
+    myApplianceManager.recalculateAll(reason);
   }
 
   @Override
   public @NotNull String dumpState() {
     return String.format(
       """
-        document update in progress: %b, folding update in progress: %b, dirty: %b, deferred regions: %s
-        appliance manager state: %s
-        soft wraps mapping info: %s""",
-      myDocumentUpdateInProgress, myFoldingUpdateInProgress, myDirty, deferredFoldRegions,
-      myApplianceManager.dumpState(),
-      myDataMapper.dumpState());
+        document update in progress: %b, folding update in progress: %b, custom wrap update in progress: %b, dirty: %b,
+        deferred fold regions: %s, deferred custom wraps: %s,
+        appliance manager state: %s""",
+      myDocumentUpdateInProgress, myFoldingUpdateInProgress, myCustomWrapUpdateInProgress, myDirty, deferredFoldRegions, deferredCustomWraps,
+      myApplianceManager.dumpState());
   }
 
   @Override
@@ -314,15 +320,42 @@ public final class SoftWrappingEnabledRecalculationManager extends SoftWrapRecal
 
   @Override
   public void customWrapAdded(@NotNull CustomWrap wrap) {
-    myApplianceManager.recalculate(Collections.singletonList(new TextRange(wrap.getOffset(), wrap.getOffset())));
+    if (myBulkDocumentUpdateInProgress.getAsBoolean()) {
+      return;
+    }
+    deferredCustomWraps.add(new TextRange(wrap.getOffset(), wrap.getOffset()));
   }
 
   @Override
   public void customWrapRemoved(@NotNull CustomWrap wrap) {
+    if (myBulkDocumentUpdateInProgress.getAsBoolean()) {
+      return;
+    }
     if (myDocumentUpdateInProgress) {
       // wrap was removed due to a document change, recalculation will be handled in #documentChanged
       return;
     }
-    myApplianceManager.recalculate(Collections.singletonList(new TextRange(wrap.getOffset(), wrap.getOffset())));
+    deferredCustomWraps.add(new TextRange(wrap.getOffset(), wrap.getOffset()));
+  }
+
+  @Override
+  public void customWrapBatchMutationStarted() {
+    myCustomWrapUpdateInProgress = true;
+  }
+
+  @Override
+  public void customWrapBatchMutationFinished() {
+    myCustomWrapUpdateInProgress = false;
+    if (myBulkDocumentUpdateInProgress.getAsBoolean() || myEditor.isPurePaintingMode()) {
+      return;
+    }
+    try {
+      if (!myDirty) { // no need to recalculate specific areas if the whole document will be reprocessed
+        myApplianceManager.recalculate(deferredCustomWraps, "custom wrap batch finished");
+      }
+    }
+    finally {
+      deferredCustomWraps.clear();
+    }
   }
 }

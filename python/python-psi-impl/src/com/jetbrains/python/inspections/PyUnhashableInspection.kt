@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -21,7 +22,6 @@ import com.jetbrains.python.psi.PySubscriptionExpression
 import com.jetbrains.python.psi.PyTypedElement
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.types.PyClassType
-import com.jetbrains.python.psi.types.PyCollectionType
 import com.jetbrains.python.psi.types.PyTupleType
 import com.jetbrains.python.psi.types.PyType
 import com.jetbrains.python.psi.types.PyUnionType
@@ -90,11 +90,11 @@ class PyUnhashableInspection : PyInspection() {
     }
 
     private fun isDict(expression: PyExpression?) = expression?.let {
-      context.getType(expression).asSafely<PyCollectionType>()?.name
+      context.getType(expression).asSafely<PyClassType>()?.takeIf { type -> type.isParameterized }?.name
     } == PyNames.DICT
 
     private fun isSet(expression: PyExpression?) = expression?.let {
-      context.getType(expression).asSafely<PyCollectionType>()?.name
+      context.getType(expression).asSafely<PyClassType>()?.takeIf { type -> type.isParameterized }?.name
     } == PyNames.SET
 
     private fun processDictKey(element: PyExpression) = registerIfUnhashable(element, "INSP.dict.key.not.hashable")
@@ -117,6 +117,8 @@ class PyUnhashableInspection : PyInspection() {
       }
 
     private fun isHashableClass(classType: PyClassType): Boolean {
+      if (classType.isDefinition) return true // class objects are always hashable (type.__hash__)
+
       val dataclassParameters = parseDataclassParameters(classType.pyClass, context)
 
       val definesHash = classType.definesMethod(PyNames.HASH)

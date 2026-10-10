@@ -11,4 +11,10 @@ class TransferredWriteActionServiceImpl : TransferredWriteActionService {
       action.run()
     }
   }
+
+  override fun runOnBackgroundThreadWithTransferredWriteActionAndWait(action: Runnable) {
+    InternalThreading.executeOnPooledThreadWithTransferredWriteAction {
+      action.run()
+    }
+  }
 }

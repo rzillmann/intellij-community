@@ -1,6 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.testFramework.eelJava
 
+import com.intellij.platform.util.annotations.paths.OsPath
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
 
@@ -11,10 +12,10 @@ object EelTestUtil {
 
   fun isLocalRun(): Boolean = getFixtureEngine() == EelFixtureEngine.NONE
 
-  fun getFileSystemMount(): Path {
+  @Deprecated("The variable EEL_FIXTURE_MOUNT is not needed anymore, use a different path in EEL_FIXTURE_ENGINE_JAVA_HOME")
+  fun getFileSystemMount(): @OsPath String {
     val mount = System.getenv("EEL_FIXTURE_MOUNT")
-                ?: throw IllegalArgumentException("The EEL_FIXTURE_MOUNT environment variable is not specified")
-    return Path.of(mount)
+    return mount.orEmpty()
   }
 
   fun getFixtureEngine(): EelFixtureEngine {
@@ -22,10 +23,10 @@ object EelTestUtil {
     return EelFixtureEngine.valueOf(engine.uppercase())
   }
 
-  fun getEelFixtureEngineJavaHome(): Path {
+  fun getEelFixtureEngineJavaHome(): @OsPath String {
     val path = System.getenv("EEL_FIXTURE_ENGINE_JAVA_HOME")
                ?: throw IllegalArgumentException("The system environment variable EEL_FIXTURE_ENGINE_JAVA_HOME should be explicitly specified")
-    return Path.of(path)
+    return path
   }
 
   fun getTeamcityWslJdkDefinition(): Path? {

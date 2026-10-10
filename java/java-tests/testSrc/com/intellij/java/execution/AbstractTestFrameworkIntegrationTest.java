@@ -16,7 +16,7 @@ import com.intellij.execution.junit.TestMethods;
 import com.intellij.execution.process.OSProcessHandler;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessListener;
-import com.intellij.execution.process.ProcessOutputTypes;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.execution.runners.ProgramRunner;
 import com.intellij.execution.target.local.LocalTargetEnvironment;
@@ -34,7 +34,7 @@ import com.intellij.openapi.roots.ModuleRootModificationUtil;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.JarFileSystem;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.platform.testFramework.io.ExternalResourcesChecker;
 import com.intellij.testFramework.IndexingTestUtil;
@@ -131,7 +131,7 @@ public abstract class AbstractTestFrameworkIntegrationTest extends BaseConfigura
         public void onTextAvailable(@NotNull String text, @NotNull Key<?> outputType) {
           if (StringUtil.isEmptyOrSpaces(text)) return;
           try {
-            if (outputType == ProcessOutputTypes.STDOUT) {
+            if (ProcessOutputType.isStdout(outputType)) {
               ServiceMessage serviceMessage = ServiceMessage.parse(text.trim());
               if (serviceMessage == null) {
                 processOutput.out.add(text);
@@ -141,11 +141,11 @@ public abstract class AbstractTestFrameworkIntegrationTest extends BaseConfigura
               }
             }
 
-            if (outputType == ProcessOutputTypes.SYSTEM) {
+            if (ProcessOutputType.isSystem(outputType)) {
               processOutput.sys.add(text);
             }
 
-            if (outputType == ProcessOutputTypes.STDERR) {
+            if (ProcessOutputType.isStderr(outputType)) {
               processOutput.err.add(text);
             }
           }
@@ -195,7 +195,7 @@ public abstract class AbstractTestFrameworkIntegrationTest extends BaseConfigura
     }
     assertFalse("No files retrieved for: " + descriptor.getGroupId(), files.isEmpty());
     for (File artifact : files) {
-      VirtualFile libJarLocal = LocalFileSystem.getInstance().findFileByIoFile(artifact);
+      VirtualFile libJarLocal = StandardFileSystems.local().findFileByPath(artifact.getAbsolutePath());
       assertNotNull(libJarLocal);
       VirtualFile jarRoot = JarFileSystem.getInstance().getJarRootForLocalFile(libJarLocal);
       ModuleRootModificationUtil.addModuleLibrary(module, jarRoot.getUrl());

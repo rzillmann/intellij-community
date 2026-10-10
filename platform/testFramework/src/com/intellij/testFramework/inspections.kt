@@ -1,4 +1,4 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.testFramework
 
 import com.intellij.analysis.AnalysisScope
@@ -28,6 +28,11 @@ import java.util.UUID
 fun configureInspections(tools: Array<InspectionProfileEntry>,
                          project: Project,
                          parentDisposable: Disposable): InspectionProfileImpl {
+  val unregisteredToolNames = tools.map { it.shortName }.filter { HighlightDisplayKey.find(it) == null }
+  // profile initialization registers keys whose display name lambdas hold the tools
+  Disposer.register(parentDisposable, Disposable {
+    unregisteredToolNames.forEach(HighlightDisplayKey::unregister)
+  })
   val toolSupplier = InspectionToolsSupplier.Simple(tools.mapSmart { InspectionWrapperUtil.wrapTool(it) })
   Disposer.register(parentDisposable, toolSupplier)
   val profile = InspectionProfileImpl(UUID.randomUUID().toString(), toolSupplier, null)

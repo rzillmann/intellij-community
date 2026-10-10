@@ -35,6 +35,7 @@ import com.intellij.openapi.actionSystem.Separator;
 import com.intellij.openapi.actionSystem.UiDataProvider;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.CoroutineSupport;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteIntentReadAction;
@@ -51,7 +52,6 @@ import com.intellij.openapi.ui.Splitter;
 import com.intellij.openapi.util.Comparing;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.EmptyRunnable;
-import com.intellij.openapi.util.IntellijInternalApi;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.SystemInfo;
@@ -77,6 +77,7 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanelWithEmptyText;
 import com.intellij.ui.components.JBTabbedPane;
 import com.intellij.ui.content.Content;
+import com.intellij.ui.treeStructure.CachingTreePath;
 import com.intellij.ui.treeStructure.Tree;
 import com.intellij.usageView.UsageInfo;
 import com.intellij.usageView.UsageViewBundle;
@@ -107,12 +108,14 @@ import com.intellij.util.Consumer;
 import com.intellij.util.EditSourceOnDoubleClickHandler;
 import com.intellij.util.EditSourceOnEnterKeyHandler;
 import com.intellij.util.ObjectUtils;
-import com.intellij.util.SingleAlarm;
 import com.intellij.util.SlowOperations;
 import com.intellij.util.concurrency.AppJavaExecutorUtil;
 import com.intellij.util.concurrency.CoroutineDispatcherBackedExecutor;
 import com.intellij.util.concurrency.EdtExecutorService;
 import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.JBIterable;
 import com.intellij.util.containers.MultiMap;
@@ -121,8 +124,12 @@ import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.util.ui.tree.TreeModelAdapter;
 import com.intellij.util.ui.tree.TreeUtil;
+import com.intellij.util.ui.update.DebouncedUpdates;
+import com.intellij.util.ui.update.UpdateQueue;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
+import kotlin.Unit;
+import kotlin.coroutines.CoroutineContext;
 import kotlinx.coroutines.CoroutineScope;
 import kotlinx.coroutines.JobKt;
 import org.jetbrains.annotations.ApiStatus;
@@ -188,11 +195,55 @@ import static com.intellij.openapi.actionSystem.impl.Utils.createAsyncDataContex
 import static com.intellij.usages.impl.UsageFilteringRuleActions.usageFilteringRuleActions;
 
 public class UsageViewImpl implements UsageViewEx {
+  
+  // ========== static stuff ============
+  
   private static final String DUMB_AWARE_KEY = "DumbAware";
-  private final int myUniqueIdentifier;
-  private static final GroupNode.NodeComparator COMPARATOR = new GroupNode.NodeComparator();
+  private static final GroupNode.NodeComparator NODE_COMPARATOR = new GroupNode.NodeComparator();
   private static final Logger LOG = Logger.getInstance(UsageViewImpl.class);
   public static final @NonNls String SHOW_RECENT_FIND_USAGES_ACTION_ID = "UsageView.ShowRecentFindUsages";
+  public static final @NonNls String HELP_ID = "ideaInterface.find";
+  public static final UsageNode NULL_NODE = new UsageNode(null, NullUsage.INSTANCE);
+  public static final Comparator<Usage> USAGE_COMPARATOR_BY_FILE_AND_OFFSET = (o1, o2) -> {
+    if (o1 == o2) return 0;
+    if (o1 == null) return -1;
+    if (o2 == null) return 1;
+    if (o1 == NullUsage.INSTANCE) return -1;
+    if (o2 == NullUsage.INSTANCE) return 1;
+
+    int c = Integer.compare(getUsagePriority(o1), getUsagePriority(o2));
+    if (c != 0) {
+      return c;
+    }
+    c = compareByFileAndOffset(o1, o2);
+    if (c != 0) {
+      return c;
+    }
+    return o1.toString().compareTo(o2.toString());
+  };
+
+  private static int compareByFileAndOffset(@NotNull Usage o1, @NotNull Usage o2) {
+    VirtualFile file1 = o1 instanceof UsageInFile inFile1 ? inFile1.getFile() : null;
+    VirtualFile file2 = o2 instanceof UsageInFile inFile2 ? inFile2.getFile() : null;
+    if (file1 == null) return file2 == null ? 0 : -1;
+    if (file2 == null) return 1;
+    if (file1.equals(file2)) {
+      return Integer.compare(o1.getNavigationOffset(), o2.getNavigationOffset());
+    }
+    return VfsUtilCore.compareByPath(file1, file2);
+  }
+
+  private static int getUsagePriority(@NotNull Usage usage) {
+    return usage instanceof UsageInfo2UsageAdapter usageInfo ? usageInfo.getUsageInfo().getPriority() : 0;
+  }
+
+  // ========== non-static stuff ============
+  
+  // This is a legacy complicated class. Please keep all the fields here to make it easier to reason about the constructor's correctness.
+  // No Swing UI init is allowed here, the constructor can be invoked on a BGT (IJPL-205703).
+  // Swing init goes to initInEDT.
+  
+  private final int myUniqueIdentifier;
 
   private final UsageNodeTreeBuilder myBuilder;
   private final @NotNull CoroutineScope coroutineScope;
@@ -211,57 +262,18 @@ public class UsageViewImpl implements UsageViewEx {
 
   private volatile boolean mySearchInProgress = true;
   private final ExporterToTextFile myTextFileExporter = new ExporterToTextFile(this, getUsageViewSettings());
-  private final SingleAlarm updateAlarm;
+  private final @NotNull UpdateQueue<Object> updateAlarm;
 
   private final ExclusionHandlerEx<DefaultMutableTreeNode> myExclusionHandler;
   private final Map<Usage, UsageNode> myUsageNodes = new ConcurrentHashMap<>();
-  public static final UsageNode NULL_NODE = new UsageNode(null, NullUsage.INSTANCE);
-  private final ButtonPanel myButtonPanel;
+  private ButtonPanel myButtonPanel; // accessed in EDT only, created in initInEDT
   private boolean myNeedUpdateButtons;
-  private final JComponent myAdditionalComponent = new JPanel(new BorderLayout());
+  private JComponent myAdditionalComponent; // accessed in EDT only, created in initInEDT
   private volatile boolean isDisposed;
   private volatile boolean myChangesDetected;
   private @Nullable GroupNode myAutoSelectedGroupNode;
   private final AtomicReference<@NotNull Set<UsageInfo>> myNonDisposableUsageInfos = new AtomicReference<>(Collections.emptySet());
 
-  public static final Comparator<Usage> USAGE_COMPARATOR_BY_FILE_AND_OFFSET = (o1, o2) -> {
-    if (o1 == o2) return 0;
-    if (o1 == null) return -1;
-    if (o2 == null) return 1;
-    if (o1 == NullUsage.INSTANCE) return -1;
-    if (o2 == NullUsage.INSTANCE) return 1;
-
-    int c = compareByFileAndOffset(o1, o2);
-    if (c != 0) {
-      return c;
-    }
-    return o1.toString().compareTo(o2.toString());
-  };
-
-  @ApiStatus.Internal
-  public int getFilteredOutNodeCount() {
-    return myBuilder.getFilteredUsagesCount();
-  }
-
-  @ApiStatus.Internal
-  public void setFilteringRules(UsageFilteringRule @NotNull [] rules) {
-    myFilteringRules = rules;
-    myBuilder.setFilteringRules(rules);
-    rulesChanged();
-  }
-
-  private static int compareByFileAndOffset(@NotNull Usage o1, @NotNull Usage o2) {
-    VirtualFile file1 = o1 instanceof UsageInFile inFile1 ? inFile1.getFile() : null;
-    VirtualFile file2 = o2 instanceof UsageInFile inFile2 ? inFile2.getFile() : null;
-    if (file1 == null) return file2 == null ? 0 : -1;
-    if (file2 == null) return 1;
-    if (file1.equals(file2)) {
-      return Integer.compare(o1.getNavigationOffset(), o2.getNavigationOffset());
-    }
-    return VfsUtilCore.compareByPath(file1, file2);
-  }
-
-  public static final @NonNls String HELP_ID = "ideaInterface.find";
   private UsageContextPanel myCurrentUsageContextPanel; // accessed in EDT only
   private final List<UsageContextPanel> myAllUsageContextPanels = new ArrayList<>(); // accessed in EDT only
   private UsageContextPanel.Provider myCurrentUsageContextProvider; // accessed in EDT only
@@ -273,7 +285,7 @@ public class UsageViewImpl implements UsageViewEx {
   private Splitter myPreviewSplitter; // accessed in EDT only
   private volatile ProgressIndicator associatedProgress; // the progress that current find usages is running under
 
-  private final UsageViewTreeCellRenderer myUsageViewTreeCellRenderer;
+  private UsageViewTreeCellRenderer myUsageViewTreeCellRenderer; // accessed in EDT only, created in initInEDT
   private @Nullable Action myRerunAction;
   private final CoroutineDispatcherBackedExecutor updateRequests;
   private final List<ExcludeListener> myExcludeListeners = ContainerUtil.createConcurrentList();
@@ -281,7 +293,9 @@ public class UsageViewImpl implements UsageViewEx {
     = ConcurrentCollectionFactory.createConcurrentSet();
 
   private Runnable fusRunnable = () -> {
-    if (myTree == null) return;
+    if (myTree == null) {
+      return;
+    }
     DataContext dc = DataManager.getInstance().getDataContext(myTree);
     Navigatable[] navigatables = CommonDataKeys.NAVIGATABLE_ARRAY.getData(dc);
     if (navigatables != null) {
@@ -296,6 +310,65 @@ public class UsageViewImpl implements UsageViewEx {
     }
   };
 
+  // nodes just changed: parent node -> changed child
+  // this collection is needed for firing javax.swing.tree.DefaultTreeModel.nodesChanged() events in batch
+  // has to be linked because events for child nodes should be fired after events for parent nodes
+  private final MultiMap<Node, Node> fireTreeNodesChangedMap = MultiMap.createLinked(); // guarded by fireTreeNodesChangedMap
+
+  private final Consumer<Node> edtFireTreeNodesChangedQueue = node -> {
+    if (!getPresentation().isDetachedMode()) {
+      synchronized (fireTreeNodesChangedMap) {
+        Node parent = (Node)node.getParent();
+        if (parent != null) {
+          fireTreeNodesChangedMap.putValue(parent, node);
+        }
+      }
+    }
+  };
+
+  /**
+   * Set of node changes coming from the model to be applied to the Swing elements
+   */
+  private final Set<NodeChange> modelToSwingNodeChanges = new LinkedHashSet<>(); //guarded by modelToSwingNodeChanges
+
+  private final Consumer<NodeChange> edtModelToSwingNodeChangesQueue = (@NotNull NodeChange parent) -> {
+    if (!getPresentation().isDetachedMode()) {
+      synchronized (modelToSwingNodeChanges) {
+        modelToSwingNodeChanges.add(parent);
+      }
+    }
+  };
+
+  protected final TreeExpander treeExpander = new TreeExpander() {
+    @Override
+    public void expandAll() {
+      UsageViewImpl.this.expandAll();
+      getUsageViewSettings().setExpanded(true);
+    }
+
+    @Override
+    public boolean canExpand() {
+      return true;
+    }
+
+    @Override
+    public void collapseAll() {
+      UsageViewImpl.this.collapseAll(3);
+      getUsageViewSettings().setExpanded(false);
+    }
+
+    @Override
+    public boolean canCollapse() {
+      return true;
+    }
+  };
+
+  private boolean rulesChanged; // accessed in EDT only
+
+  /**
+   * Must not create any Swing components: this constructor can be invoked on a background thread (IJPL-205703).
+   * Swing initialization goes to {@link #initInEDT()}.
+   */
   @ApiStatus.Internal
   public UsageViewImpl(@NotNull Project project,
                        @NotNull CoroutineScope coroutineScope,
@@ -314,8 +387,6 @@ public class UsageViewImpl implements UsageViewEx {
     myUsageSearcherFactory = usageSearcherFactory;
     myProject = project;
 
-    myButtonPanel = new ButtonPanel();
-
     myModel = new UsageViewTreeModelBuilder(myPresentation, targets);
     myRoot = (GroupNode)myModel.getRoot();
 
@@ -323,22 +394,21 @@ public class UsageViewImpl implements UsageViewEx {
     myBuilder = new UsageNodeTreeBuilder(myTargets, myGroupingRules, getActiveFilteringRules(myProject), myRoot, myProject);
     myProject.getMessageBus().connect(this).subscribe(UsageFilteringRuleProvider.RULES_CHANGED, () -> rulesChanged());
 
-    myUsageViewTreeCellRenderer = new UsageViewTreeCellRenderer(this);
-    if (!myPresentation.isDetachedMode()) {
-      UIUtil.invokeLaterIfNeeded(() -> WriteIntentReadAction.run(() -> initInEDT()));
-    }
     myExclusionHandler = new ExclusionHandlerEx<>() {
       @Override
+      @RequiresEdt
       public boolean isNodeExclusionAvailable(@NotNull DefaultMutableTreeNode node) {
         return node instanceof UsageNode;
       }
 
       @Override
+      @RequiresEdt
       public boolean isNodeExcluded(@NotNull DefaultMutableTreeNode node) {
         return ((UsageNode)node).isDataExcluded();
       }
 
       @Override
+      @RequiresEdt
       public void excludeNode(@NotNull DefaultMutableTreeNode node) {
         Set<Node> nodes = new HashSet<>();
         TreeUtil.treeNodeTraverser(node).traverse().filter(Node.class).addAllTo(nodes);
@@ -347,6 +417,7 @@ public class UsageViewImpl implements UsageViewEx {
       }
 
       @Override
+      @RequiresEdt
       public void excludeNodeSilently(@NotNull DefaultMutableTreeNode node) {
         Set<Node> nodes = new HashSet<>();
         TreeUtil.treeNodeTraverser(node).traverse().filter(Node.class).addAllTo(nodes);
@@ -355,11 +426,14 @@ public class UsageViewImpl implements UsageViewEx {
       }
 
       // include the parent if all its children (except the "node" itself) excluded flags are "almostAllChildrenExcluded"
+      @RequiresEdt
       private void collectParentNodes(@NotNull DefaultMutableTreeNode node,
                                       boolean almostAllChildrenExcluded,
                                       @NotNull Set<? super Node> nodes) {
         TreeNode parent = node.getParent();
-        if (parent == myRoot || !(parent instanceof GroupNode parentNode)) return;
+        if (parent == myRoot || !(parent instanceof GroupNode parentNode)) {
+          return;
+        }
         List<Node> otherNodes;
         synchronized (parentNode) {
           otherNodes = ContainerUtil.filter(parentNode.getChildren(), n -> n.isExcluded() != almostAllChildrenExcluded);
@@ -370,6 +444,7 @@ public class UsageViewImpl implements UsageViewEx {
         }
       }
 
+      @RequiresEdt
       private void setExcludeNodes(@NotNull Set<? extends Node> nodes, boolean excluded, boolean updateImmediately) {
         Set<Usage> affectedUsages = new LinkedHashSet<>();
         for (Node node : nodes) {
@@ -390,6 +465,7 @@ public class UsageViewImpl implements UsageViewEx {
       }
 
       @Override
+      @RequiresEdt
       public void includeNode(@NotNull DefaultMutableTreeNode node) {
         Set<Node> nodes = new HashSet<>();
         TreeUtil.treeNodeTraverser(node).traverse().filter(Node.class).addAllTo(nodes);
@@ -398,11 +474,13 @@ public class UsageViewImpl implements UsageViewEx {
       }
 
       @Override
+      @RequiresEdt
       public boolean isActionEnabled(boolean isExcludeAction) {
         return getPresentation().isExcludeAvailable();
       }
 
       @Override
+      @RequiresEdt
       public void onDone(boolean isExcludeAction) {
         ThreadingAssertions.assertEventDispatchThread();
         if (myRootPanel.hasNextOccurence()) {
@@ -412,28 +490,69 @@ public class UsageViewImpl implements UsageViewEx {
     };
     updateRequests = AppJavaExecutorUtil
       .createBoundedTaskExecutor("Usage View Update Requests", coroutineScope, JobSchedulerImpl.getJobPoolParallelism());
-    updateAlarm = SingleAlarm.singleEdtAlarm(300, coroutineScope, () -> {
-      if (!isDisposed()) {
-        updateImmediately();
-      }
+    CoroutineContext edtDispatcher = ApplicationManager.getApplication().getService(CoroutineSupport.class).uiDispatcher(CoroutineSupport.UiDispatcherKind.LEGACY, false);
+    updateAlarm = DebouncedUpdates.forScope(coroutineScope, "Usage View Update Requests", 300)
+      .withContext(edtDispatcher)
+      .runLatest(_ -> {
+        if (!isDisposed()) {
+          updateImmediately();
+        }
+      });
+    scheduleUpdateTargetNodes();
+
+    // Must stay last: when this constructor is invoked on EDT, invokeLaterIfNeeded() runs initInEDT()
+    // synchronously, so everything it may touch has to be assigned by now.
+    if (!myPresentation.isDetachedMode()) {
+      UIUtil.invokeLaterIfNeeded(() -> WriteIntentReadAction.run(() -> initInEDT()));
+    }
+  }
+
+  @ApiStatus.Internal
+  public int getFilteredOutNodeCount() {
+    return myBuilder.getFilteredUsagesCount();
+  }
+
+  @ApiStatus.Internal
+  public void setFilteringRules(UsageFilteringRule @NotNull [] rules) {
+    myFilteringRules = rules;
+    myBuilder.setFilteringRules(rules);
+    rulesChanged();
+  }
+
+  private void scheduleUpdateTargetNodes() {
+    addUpdateRequest(() -> {
+      ReadAction.runBlocking(() -> {
+        myModel.updateTargetNodes(edtFireTreeNodesChangedQueue);
+      });
     });
   }
 
   @Override
   @ApiStatus.Internal
-  @IntellijInternalApi
   public int getId() {
     return myUniqueIdentifier;
   }
 
   @ApiStatus.Internal
+  @RequiresEdt
   public JTree getTree() {
+    ThreadingAssertions.assertEventDispatchThread();
     return myTree;
   }
 
+  @RequiresEdt
   private void initInEDT() {
     ThreadingAssertions.assertEventDispatchThread();
-    if (isDisposed()) return;
+    if (isDisposed()) {
+      return;
+    }
+
+    // These three must be created before myTree is assigned below: callers that only check
+    // "myTree != null" go on to dereference them (see checkNodeValidity, addButtonToLowerPane).
+    myButtonPanel = new ButtonPanel();
+    myAdditionalComponent = new JPanel(new BorderLayout());
+    myUsageViewTreeCellRenderer = new UsageViewTreeCellRenderer(this);
+
     myTree = new MyTree(myModel);
     myTree.setName("UsageViewTree");
     myTree.getAccessibleContext().setAccessibleName(UsageViewBundle.message("usages.tree.accessible.name"));
@@ -477,7 +596,7 @@ public class UsageViewImpl implements UsageViewEx {
       addButtonToLowerPane(() -> close(), UsageViewBundle.message("usage.view.cancel.button"), true);
     }
 
-    myTree.getSelectionModel().addTreeSelectionListener(__ -> {
+    myTree.getSelectionModel().addTreeSelectionListener(_ -> {
       //noinspection SSBasedInspection
       ApplicationManager.getApplication().invokeLater(() -> {
         if (!isDisposed()) {
@@ -505,25 +624,14 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @ApiStatus.Internal
+  public @NotNull Set<String> getActiveFilteringRuleIds() {
+    return myFilteringRulesState.getActiveRuleIds();
+  }
+
+  @ApiStatus.Internal
   public @NotNull UsageViewSettings getUsageViewSettings() {
     return UsageViewSettings.getInstance();
   }
-
-  // nodes just changed: parent node -> changed child
-  // this collection is needed for firing javax.swing.tree.DefaultTreeModel.nodesChanged() events in batch
-  // has to be linked because events for child nodes should be fired after events for parent nodes
-  private final MultiMap<Node, Node> fireTreeNodesChangedMap = MultiMap.createLinked(); // guarded by fireTreeNodesChangedMap
-
-  private final Consumer<Node> edtFireTreeNodesChangedQueue = node -> {
-    if (!getPresentation().isDetachedMode()) {
-      synchronized (fireTreeNodesChangedMap) {
-        Node parent = (Node)node.getParent();
-        if (parent != null) {
-          fireTreeNodesChangedMap.putValue(parent, node);
-        }
-      }
-    }
-  };
 
   /**
    * Type of change that occurs in the GroupNode.myChildren
@@ -537,57 +645,17 @@ public class UsageViewImpl implements UsageViewEx {
    * Collection of info about a change that occurs in the GroupNode.myChildren
    * and has to be applied to the swing children list including affected nodes and the type of the change
    */
-  static class NodeChange {
-    private final @NotNull NodeChangeType nodeChangeType;
-    /**
+  record NodeChange(
+    @NotNull NodeChangeType nodeChangeType,
+    /*
      * The one that was replaced or removed, or a parent for the added node
      */
-    private final @NotNull Node parentNode;
-
-    /**
+    @NotNull Node parentNode,
+    /*
      * The one that was added or the one that replaced the first
      */
-    private final @Nullable Node childNode;
-
-    NodeChange(@NotNull NodeChangeType nodeChangeType, @NotNull Node parentNode, @Nullable Node childNode) {
-      this.nodeChangeType = nodeChangeType;
-      this.parentNode = parentNode;
-      this.childNode = childNode;
-    }
-
-    @NotNull Node getParentNode() {
-      return parentNode;
-    }
-
-    @Override
-    public boolean equals(Object o) {
-      if (this == o) return true;
-      if (o == null || getClass() != o.getClass()) return false;
-      NodeChange that = (NodeChange)o;
-      return nodeChangeType == that.nodeChangeType &&
-             Objects.equals(parentNode, that.parentNode) &&
-             Objects.equals(childNode, that.childNode);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(nodeChangeType, parentNode, childNode);
-    }
-  }
-
-
-  /**
-   * Set of node changes coming from the model to be applied to the Swing elements
-   */
-  private final Set<NodeChange> modelToSwingNodeChanges = new LinkedHashSet<>(); //guarded by modelToSwingNodeChanges
-
-  private final Consumer<NodeChange> edtModelToSwingNodeChangesQueue = (@NotNull NodeChange parent) -> {
-    if (!getPresentation().isDetachedMode()) {
-      synchronized (modelToSwingNodeChanges) {
-        modelToSwingNodeChanges.add(parent);
-      }
-    }
-  };
+    @Nullable Node childNode
+  ) {}
 
 
   /**
@@ -597,10 +665,11 @@ public class UsageViewImpl implements UsageViewEx {
    * (fireTreeNodesInserted/nodesWereRemoved/fireTreeStructureChanged)
    * this method is called regularly every 50ms to fire events in batch
    */
+  @RequiresEdt
   private void fireEvents() {
     ThreadingAssertions.assertEventDispatchThread();
 
-    syncModelWithSwingNodes();
+    ReadAction.runBlocking(() -> syncModelWithSwingNodes());
     fireEventsForChangedNodes();
   }
 
@@ -639,7 +708,11 @@ public class UsageViewImpl implements UsageViewEx {
    * Iterating over all changes that come from the model children list in a GroupNode
    * and applying all those changes to the swing list of children to synchronize those
    */
+  @RequiresEdt
+  @RequiresReadLock
   private void syncModelWithSwingNodes() {
+    ThreadingAssertions.assertEventDispatchThread();
+    ThreadingAssertions.assertReadAccess();
     List<NodeChange> nodeChanges;
     synchronized (modelToSwingNodeChanges) {
       nodeChanges = new ArrayList<>(modelToSwingNodeChanges);
@@ -650,7 +723,7 @@ public class UsageViewImpl implements UsageViewEx {
     List<Node> nodesToFire = new ArrayList<>();
 
     //first grouping changes by parent node
-    Map<Node, List<NodeChange>> groupByParent = nodeChanges.stream().collect(Collectors.groupingBy(change1 -> change1.getParentNode()));
+    Map<Node, List<NodeChange>> groupByParent = nodeChanges.stream().collect(Collectors.groupingBy(change1 -> change1.parentNode()));
     for (Map.Entry<Node, List<NodeChange>> entry : groupByParent.entrySet()) {
       Node parentNode = entry.getKey();
       synchronized (parentNode) {
@@ -692,7 +765,7 @@ public class UsageViewImpl implements UsageViewEx {
                 nodesToFire.add(childNode);
 
                 parentNode.insertNewNode(childNode, 0);
-                swingChildren.sort(COMPARATOR);
+                swingChildren.sort(NODE_COMPARATOR);
                 indicesToFire.add(swingChildren.indexOf(change.childNode));
 
                 if (childNode instanceof UsageNode) {
@@ -732,6 +805,7 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
+  @RequiresEdt
   private void setupCentralPanel() {
     ThreadingAssertions.assertEventDispatchThread();
 
@@ -747,6 +821,7 @@ public class UsageViewImpl implements UsageViewEx {
     myAdditionalComponent.add(myButtonPanel, BorderLayout.SOUTH);
   }
 
+  @RequiresEdt
   private void updateUsagesContextPanels() {
     ThreadingAssertions.assertEventDispatchThread();
     disposeUsageContextPanels();
@@ -783,7 +858,7 @@ public class UsageViewImpl implements UsageViewEx {
         }
         int index = myUsageContextPanelProviders.indexOf(myCurrentUsageContextProvider);
         tabbedPane.setSelectedIndex(index);
-        tabbedPane.addChangeListener(e -> {
+        tabbedPane.addChangeListener(_ -> {
           int currentIndex = tabbedPane.getSelectedIndex();
           UsageContextPanel.Provider selectedProvider = myUsageContextPanelProviders.get(currentIndex);
           if (selectedProvider != myCurrentUsageContextProvider) {
@@ -804,6 +879,7 @@ public class UsageViewImpl implements UsageViewEx {
     myRootPanel.repaint();
   }
 
+  @RequiresEdt
   private void tabSelected(@NotNull UsageContextPanel.Provider provider) {
     ThreadingAssertions.assertEventDispatchThread();
     myCurrentUsageContextProvider = provider;
@@ -811,6 +887,7 @@ public class UsageViewImpl implements UsageViewEx {
     updateOnSelectionChanged(myProject);
   }
 
+  @RequiresEdt
   private void disposeUsageContextPanels() {
     ThreadingAssertions.assertEventDispatchThread();
     if (!myAllUsageContextPanels.isEmpty()) {
@@ -867,6 +944,7 @@ public class UsageViewImpl implements UsageViewEx {
     return list.toArray(UsageGroupingRule.EMPTY_ARRAY);
   }
 
+  @RequiresEdt
   private void initTree() {
     ThreadingAssertions.assertEventDispatchThread();
     myTree.setShowsRootHandles(true);
@@ -907,6 +985,7 @@ public class UsageViewImpl implements UsageViewEx {
     }, true);
   }
 
+  @RequiresEdt
   private @NotNull JComponent createActionsToolbar() {
     ThreadingAssertions.assertEventDispatchThread();
 
@@ -937,6 +1016,7 @@ public class UsageViewImpl implements UsageViewEx {
     return toUsageViewToolbar(group);
   }
 
+  @RequiresEdt
   private @NotNull JComponent toUsageViewToolbar(@NotNull DefaultActionGroup group) {
     ThreadingAssertions.assertEventDispatchThread();
     ActionToolbar actionToolbar = ActionManager.getInstance().createActionToolbar(ActionPlaces.USAGE_VIEW_TOOLBAR, group, false);
@@ -949,6 +1029,7 @@ public class UsageViewImpl implements UsageViewEx {
     return true;
   }
 
+  @RequiresEdt
   public void addFilteringActions(@NotNull DefaultActionGroup group) {
     ThreadingAssertions.assertEventDispatchThread();
     addFilteringActions(group, true);
@@ -989,30 +1070,7 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
-  protected final TreeExpander treeExpander = new TreeExpander() {
-    @Override
-    public void expandAll() {
-      UsageViewImpl.this.expandAll();
-      getUsageViewSettings().setExpanded(true);
-    }
-
-    @Override
-    public boolean canExpand() {
-      return true;
-    }
-
-    @Override
-    public void collapseAll() {
-      UsageViewImpl.this.collapseAll(3);
-      getUsageViewSettings().setExpanded(false);
-    }
-
-    @Override
-    public boolean canCollapse() {
-      return true;
-    }
-  };
-
+  @RequiresEdt
   protected AnAction @NotNull [] createActions() {
     ThreadingAssertions.assertEventDispatchThread();
 
@@ -1061,7 +1119,9 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   protected boolean canShowSettings() {
-    if (myTargets.length == 0) return false;
+    if (myTargets.length == 0) {
+      return false;
+    }
     NavigationItem target = myTargets[0];
     return target instanceof ConfigurableUsageTarget;
   }
@@ -1144,12 +1204,11 @@ public class UsageViewImpl implements UsageViewEx {
     actions.sort((o1, o2) -> Comparing.compare(o1.getTemplateText(), o2.getTemplateText()));
   }
 
+  @RequiresEdt
   private boolean shouldTreeReactNowToRuleChanges() {
     ThreadingAssertions.assertEventDispatchThread();
     return myPresentation.isDetachedMode() || myTree.isShowing();
   }
-
-  private boolean rulesChanged; // accessed in EDT only
 
   private void rulesChanged() {
     try (AccessToken ignore = SlowOperations.knownIssue("IJPL-164976")) {
@@ -1159,6 +1218,7 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
+  @RequiresEdt
   private void rulesChangedImpl() {
     ThreadingAssertions.assertEventDispatchThread();
     if (!shouldTreeReactNowToRuleChanges()) {
@@ -1190,7 +1250,9 @@ public class UsageViewImpl implements UsageViewEx {
       }
     }
     appendUsagesInBulk(allUsages).thenRun(() -> SwingUtilities.invokeLater(() -> {
-      if (isDisposed()) return;
+      if (isDisposed()) {
+        return;
+      }
       if (myTree != null) {
         if (!myPresentation.isDetachedMode()) {
           expandTreeAfterReset();
@@ -1205,6 +1267,7 @@ public class UsageViewImpl implements UsageViewEx {
     }));
   }
 
+  @RequiresEdt
   private void captureUsagesExpandState(@NotNull TreePath pathFrom, @NotNull Collection<? super UsageState> states) {
     ThreadingAssertions.assertEventDispatchThread();
     if (!myTree.isExpanded(pathFrom)) {
@@ -1224,31 +1287,23 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
+  @RequiresEdt
   private void restoreUsageExpandState(@NotNull Collection<? extends UsageState> states) {
     ThreadingAssertions.assertEventDispatchThread();
     //always expand the last level group
     DefaultMutableTreeNode root = (DefaultMutableTreeNode)myTree.getModel().getRoot();
-    try {
-      if (myTree != null) {
-        myTree.suspendExpandCollapseAccessibilityAnnouncements();
-      }
-      for (int i = root.getChildCount() - 1; i >= 0; i--) {
-        DefaultMutableTreeNode child = (DefaultMutableTreeNode)root.getChildAt(i);
-        if (child instanceof GroupNode) {
-          TreePath treePath = new TreePath(child.getPath());
-          myTree.expandPath(treePath);
-        }
-      }
-      myTree.getSelectionModel().clearSelection();
-      for (UsageState usageState : states) {
-        usageState.restore();
+    var treeState = new UsageTreeState(root.getChildCount() + states.size());
+    for (int i = root.getChildCount() - 1; i >= 0; i--) {
+      DefaultMutableTreeNode child = (DefaultMutableTreeNode)root.getChildAt(i);
+      if (child instanceof GroupNode) {
+        TreePath treePath = new CachingTreePath(child.getPath());
+        treeState.addExpandedPath(treePath);
       }
     }
-    finally {
-      if (myTree != null) {
-        myTree.resumeExpandCollapseAccessibilityAnnouncements();
-      }
+    for (UsageState usageState : states) {
+      usageState.restore(this, treeState);
     }
+    treeState.applyTo(myTree);
   }
 
   public void expandAll() {
@@ -1263,8 +1318,11 @@ public class UsageViewImpl implements UsageViewEx {
     expandTree(2);
   }
 
+  @RequiresEdt
   private void doExpandingCollapsing(@NotNull Runnable task) {
-    if (isDisposed()) return;
+    if (isDisposed()) {
+      return;
+    }
     ThreadingAssertions.assertEventDispatchThread();
     fireEvents();  // drain all remaining insertion events in the queue
 
@@ -1288,12 +1346,14 @@ public class UsageViewImpl implements UsageViewEx {
     expandTree(1);
   }
 
+  @RequiresEdt
   @NotNull
   DefaultMutableTreeNode getModelRoot() {
     ThreadingAssertions.assertEventDispatchThread();
     return (DefaultMutableTreeNode)myTree.getModel().getRoot();
   }
 
+  @RequiresEdt
   public void select() {
     ThreadingAssertions.assertEventDispatchThread();
     // can be null during ctr execution
@@ -1387,6 +1447,7 @@ public class UsageViewImpl implements UsageViewEx {
     return doReRun();
   }
 
+  @RequiresEdt
   private void reset() {
     ThreadingAssertions.assertEventDispatchThread();
     myUsageNodes.clear();
@@ -1395,12 +1456,14 @@ public class UsageViewImpl implements UsageViewEx {
     synchronized (modelToSwingNodeChanges) {
       modelToSwingNodeChanges.clear();
     }
+    scheduleUpdateTargetNodes();
   }
 
   @ApiStatus.Internal
   @VisibleForTesting
+  @RequiresBackgroundThread
   public void drainQueuedUsageNodes() {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     UIUtil.invokeAndWaitIfNeeded(() -> fireEvents());
   }
 
@@ -1419,8 +1482,9 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresBackgroundThread
   public void waitForUpdateRequestsCompletion() {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     try {
       updateRequests.waitAllTasksExecuted(10, TimeUnit.MINUTES);
     }
@@ -1447,10 +1511,12 @@ public class UsageViewImpl implements UsageViewEx {
     return result;
   }
 
+  @RequiresBackgroundThread
+  @RequiresReadLock
   public UsageNode doAppendUsage(@NotNull Usage usage) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
     // invoke in ReadAction to be sure that usages are not invalidated while the tree is being built
-    ApplicationManager.getApplication().assertReadAccessAllowed();
+    ThreadingAssertions.assertReadAccess();
     if (!usage.isValid()) {
       // because the view is built incrementally, the usage may be already invalid, so need to filter such cases
       return null;
@@ -1510,6 +1576,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void removeUsagesBulk(@NotNull Collection<? extends Usage> usages) {
     Usage toSelect = getNextToSelect(usages);
     UsageNode nodeToSelect = toSelect != null ? myUsageNodes.get(toSelect) : null;
@@ -1529,7 +1596,9 @@ public class UsageViewImpl implements UsageViewEx {
 
     if (!nodes.isEmpty() && !myPresentation.isDetachedMode()) {
       UIUtil.invokeLaterIfNeeded(() -> {
-        if (isDisposed()) return;
+        if (isDisposed()) {
+          return;
+        }
         DefaultTreeModel treeModel = (DefaultTreeModel)myTree.getModel();
         ((GroupNode)treeModel.getRoot()).removeUsagesBulk(nodes, treeModel);
         if (nodeToSelect != null) {
@@ -1559,6 +1628,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void selectUsages(Usage @NotNull [] usages) {
     ThreadingAssertions.assertEventDispatchThread();
     TreePath[] paths = usagesToNodes(Arrays.stream(usages))
@@ -1570,12 +1640,14 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public @NotNull JComponent getPreferredFocusableComponent() {
     ThreadingAssertions.assertEventDispatchThread();
     return myTree != null ? myTree : getComponent();
   }
 
   @Override
+  @RequiresEdt
   public @NotNull JComponent getComponent() {
     ThreadingAssertions.assertEventDispatchThread();
     return myRootPanel == null ? new JLabel() : myRootPanel;
@@ -1597,9 +1669,12 @@ public class UsageViewImpl implements UsageViewEx {
     content.setDisposer(this);
   }
 
+  @RequiresEdt
   private void updateImmediately() {
     ThreadingAssertions.assertEventDispatchThread();
-    if (isDisposed()) return;
+    if (isDisposed()) {
+      return;
+    }
     TreeNode root = (TreeNode)myTree.getModel().getRoot();
     List<Node> toUpdate = new ArrayList<>();
     checkNodeValidity(root, new TreePath(root), toUpdate);
@@ -1608,7 +1683,9 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   private void queueUpdateBulk(@NotNull List<? extends Node> toUpdate, @NotNull Runnable onCompletedInEdt) {
-    if (toUpdate.isEmpty() || isDisposed()) return;
+    if (toUpdate.isEmpty() || isDisposed()) {
+      return;
+    }
     ReadAction.nonBlocking((Callable<?>)() -> {
         for (Node node : toUpdate) {
           try {
@@ -1620,13 +1697,16 @@ public class UsageViewImpl implements UsageViewEx {
         return null;
       })
       .expireWith(this)
-      .finishOnUiThread(ModalityState.defaultModalityState(), __ -> onCompletedInEdt.run())
+      .finishOnUiThread(ModalityState.defaultModalityState(), _ -> onCompletedInEdt.run())
       .submit(updateRequests);
   }
 
+  @RequiresEdt
   private void updateImmediatelyNodesUpToRoot(@NotNull Collection<? extends Node> nodes) {
     ThreadingAssertions.assertEventDispatchThread();
-    if (isDisposed()) return;
+    if (isDisposed()) {
+      return;
+    }
     TreeNode root = (TreeNode)myTree.getModel().getRoot();
     Set<Node> queued = new HashSet<>();
     List<Node> toUpdate = new ArrayList<>();
@@ -1647,6 +1727,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
 
+  @RequiresEdt
   private void updateOnSelectionChanged(@NotNull Project project) {
     ThreadingAssertions.assertEventDispatchThread();
     if (myCurrentUsageContextPanel != null) {
@@ -1667,6 +1748,7 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
+  @RequiresEdt
   private void checkNodeValidity(@NotNull TreeNode node, @NotNull TreePath path, @NotNull List<? super Node> result) {
     ThreadingAssertions.assertEventDispatchThread();
     boolean shouldCheckChildren = true;
@@ -1696,10 +1778,11 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   void updateLater() {
-    updateAlarm.cancelAndRequest();
+    updateAlarm.queue(Unit.INSTANCE);
   }
 
   @Override
+  @RequiresEdt
   public void close() {
     cancelCurrentSearch();
     if (myContent != null) {
@@ -1707,18 +1790,20 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
+  @RequiresEdt
   private void saveSplitterProportions() {
     ThreadingAssertions.assertEventDispatchThread();
     getUsageViewSettings().setPreviewUsagesSplitterProportion(myPreviewSplitter.getProportion());
   }
 
   @Override
+  @RequiresEdt
   public void dispose() {
     try {
       ThreadingAssertions.assertEventDispatchThread();
       disposeUsageContextPanels();
       isDisposed = true;
-      updateAlarm.cancelAllRequests();
+      updateAlarm.queue(Unit.INSTANCE);
       fusRunnable = null; // Release reference to this
 
       cancelCurrentSearch();
@@ -1784,13 +1869,19 @@ public class UsageViewImpl implements UsageViewEx {
     mySearchInProgress = searchInProgress;
     if (!myPresentation.isDetachedMode()) {
       UIUtil.invokeLaterIfNeeded(() -> {
-        if (isDisposed()) return;
+        if (isDisposed()) {
+          return;
+        }
         if (getUsageViewSettings().isExpanded() && myUsageNodes.size() < 10000) {
           expandAll();
         }
-        if (userHasSelectedNode()) return;
+        if (userHasSelectedNode()) {
+          return;
+        }
         Node nodeToSelect = ObjectUtils.coalesce(myAutoSelectedGroupNode, myModel.getFirstUsageNode());
-        if (nodeToSelect == null) return;
+        if (nodeToSelect == null) {
+          return;
+        }
         showNode(nodeToSelect);
       });
     }
@@ -1811,6 +1902,7 @@ public class UsageViewImpl implements UsageViewEx {
     return isDisposed || myProject.isDisposed();
   }
 
+  @RequiresEdt
   private void showNode(@NotNull Node node) {
     ThreadingAssertions.assertEventDispatchThread();
     if (!isDisposed() && !myPresentation.isDetachedMode()) {
@@ -1827,8 +1919,16 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void addButtonToLowerPane(@NotNull Action action) {
     ThreadingAssertions.assertEventDispatchThread();
+    if (myButtonPanel == null) {
+      // Either detached mode, which has no Swing UI at all, or disposed before initInEDT() had a chance to run.
+      if (!isDisposed()) {
+        LOG.error("addButtonToLowerPane() needs a UI, but the presentation is in detached mode");
+      }
+      return;
+    }
     int index = myButtonPanel.getComponentCount();
     if (!SystemInfo.isMac && index > 0 && myPresentation.isShowCancelButton()) index--;
     myButtonPanel.addButtonAction(index, action);
@@ -1844,6 +1944,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void addButtonToLowerPane(@NotNull Runnable runnable, @NotNull @NlsContexts.Button String text, boolean dumbAware) {
     AbstractAction action = new AbstractAction(UIUtil.replaceMnemonicAmpersand(text)) {
       @Override
@@ -1856,16 +1957,27 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void setAdditionalComponent(@Nullable JComponent comp) {
+    if (myAdditionalComponent == null) {
+      // Either detached mode, which has no Swing UI at all, or disposed before initInEDT() had a chance to run.
+      if (!isDisposed()) {
+        LOG.error("setAdditionalComponent() needs a UI, but the presentation is in detached mode");
+      }
+      return;
+    }
     BorderLayout layout = (BorderLayout)myAdditionalComponent.getLayout();
     Component prev = layout.getLayoutComponent(myAdditionalComponent, BorderLayout.CENTER);
-    if (prev == comp) return;
+    if (prev == comp) {
+      return;
+    }
     if (prev != null) myAdditionalComponent.remove(prev);
     if (comp != null) myAdditionalComponent.add(comp, BorderLayout.CENTER);
     myAdditionalComponent.revalidate();
   }
 
   @Override
+  @RequiresEdt
   public void addPerformOperationAction(@NotNull Runnable processRunnable,
                                         @Nullable @NlsContexts.Command String commandName,
                                         @NotNull @NlsContexts.DialogMessage String cannotMakeString,
@@ -1874,6 +1986,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void addPerformOperationAction(@NotNull Runnable processRunnable,
                                         @Nullable @NlsContexts.Command String commandName,
                                         @NotNull @NlsContexts.DialogMessage String cannotMakeString,
@@ -1883,6 +1996,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
+  @RequiresEdt
   public void addPerformOperationAction(@NotNull Runnable processRunnable,
                                         @Nullable @NlsContexts.Command String commandName,
                                         @NotNull @NlsContexts.DialogMessage String cannotMakeString,
@@ -1910,7 +2024,9 @@ public class UsageViewImpl implements UsageViewEx {
 
   @ApiStatus.Internal
   public boolean canPerformReRun() {
-    if (myRerunAction != null && myRerunAction.isEnabled()) return allTargetsAreValid();
+    if (myRerunAction != null && myRerunAction.isEnabled()) {
+      return allTargetsAreValid();
+    }
     try {
       return myUsageSearcherFactory != null && allTargetsAreValid() && myUsageSearcherFactory.get() != null;
     }
@@ -1978,6 +2094,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
 
+  @RequiresEdt
   private @Nullable Node getSelectedNode() {
     ThreadingAssertions.assertEventDispatchThread();
     TreePath path = myTree.getLeadSelectionPath();
@@ -1989,6 +2106,7 @@ public class UsageViewImpl implements UsageViewEx {
     return selectedNodes(myTree);
   }
 
+  @RequiresEdt
   private static @NotNull List<TreeNode> selectedNodes(@NotNull MyTree tree) {
     ThreadingAssertions.assertEventDispatchThread();
     TreePath[] selectionPaths = tree.getSelectionPaths();
@@ -2002,9 +2120,10 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @Override
-  public @NotNull Set<Usage> getSelectedUsages() {
+  @RequiresEdt
+  public @Unmodifiable @NotNull Set<Usage> getSelectedUsages() {
     ThreadingAssertions.assertEventDispatchThread();
-    return new HashSet<>(allUsagesRecursive(selectedNodes()));
+    return Set.copyOf(allUsagesRecursive(selectedNodes()));
   }
 
   private static @Unmodifiable @NotNull List<@NotNull Usage> allUsagesRecursive(@NotNull List<? extends TreeNode> selection) {
@@ -2063,8 +2182,9 @@ public class UsageViewImpl implements UsageViewEx {
       mySupport = new OccurenceNavigatorSupport(tree) {
         @Override
         protected Navigatable createDescriptorForNode(@NotNull DefaultMutableTreeNode node) {
-          if (node.getChildCount() > 0) return null;
-          if (node instanceof Node n && n.isExcluded()) return null;
+          if (node.getChildCount() > 0 || node instanceof Node n && n.isExcluded()) {
+            return null;
+          }
           return getNavigatableForNode(node, !myPresentation.isReplaceMode());
         }
 
@@ -2288,7 +2408,7 @@ public class UsageViewImpl implements UsageViewEx {
           if (action != null) {
             if (myNeedUpdateButtons) {
               Boolean isDumbAware = (Boolean)action.getValue(DUMB_AWARE_KEY);
-              button.setEnabled(!isSearchInProgress && action.isEnabled() && (!isDumb || isDumbAware));
+              button.setEnabled(!isSearchInProgress && action.isEnabled() && (!isDumb || Boolean.TRUE.equals(isDumbAware)));
             }
             Object name = action.getValue(Action.NAME);
             if (name instanceof String string) {
@@ -2304,29 +2424,46 @@ public class UsageViewImpl implements UsageViewEx {
     }
   }
 
-  private final class UsageState {
-    private final Usage myUsage;
-    private final boolean mySelected;
-
-    private UsageState(@NotNull Usage usage, boolean isSelected) {
-      myUsage = usage;
-      mySelected = isSelected;
-    }
-
-    private void restore() {
+  private record UsageState(@NotNull Usage usage, boolean isSelected) {
+    @RequiresEdt
+    private void restore(@NotNull UsageViewImpl usageView, @NotNull UsageTreeState usageTreeState) {
       ThreadingAssertions.assertEventDispatchThread();
-      UsageNode node = myUsageNodes.get(myUsage);
+      UsageNode node = usageView.myUsageNodes.get(usage);
       if (node == NULL_NODE || node == null) {
         return;
       }
       DefaultMutableTreeNode parentGroupingNode = (DefaultMutableTreeNode)node.getParent();
       if (parentGroupingNode != null) {
-        TreePath treePath = new TreePath(parentGroupingNode.getPath());
-        myTree.expandPath(treePath);
-        if (mySelected) {
-          myTree.addSelectionPath(treePath.pathByAddingChild(node));
+        TreePath treePath = new CachingTreePath(parentGroupingNode.getPath());
+        usageTreeState.addExpandedPath(treePath);
+        if (isSelected) {
+          usageTreeState.addSelectedPath(treePath.pathByAddingChild(node));
         }
       }
+    }
+  }
+  
+  private static class UsageTreeState {
+    private final List<TreePath> expandedPaths;
+    private final List<TreePath> selectedPaths;
+    
+    UsageTreeState(int expandedPathCount) {
+      expandedPaths = new ArrayList<>(expandedPathCount);
+      selectedPaths = new ArrayList<>(1); // typically there's only one or none
+    }
+
+    void addExpandedPath(@NotNull TreePath path) {
+      expandedPaths.add(path);
+    }
+
+    void addSelectedPath(@NotNull TreePath path) {
+      selectedPaths.add(path);
+    }
+    
+    void applyTo(@NotNull Tree tree) {
+      tree.getSelectionModel().clearSelection();
+      tree.expandPaths(expandedPaths);
+      tree.setSelectionPaths(selectedPaths.toArray(new TreePath[0]));
     }
   }
 
@@ -2348,7 +2485,9 @@ public class UsageViewImpl implements UsageViewEx {
 
     @Override
     public void run() {
-      if (myCheckReadOnlyStatus && !checkReadonlyUsages()) return;
+      if (myCheckReadOnlyStatus && !checkReadonlyUsages()) {
+        return;
+      }
       PsiDocumentManager.getInstance(myProject).commitAllDocuments();
       if (myCannotMakeString != null && !myCannotMakeString.isEmpty() && myChangesDetected) {
         String title = UsageViewBundle.message("changes.detected.error.title");
@@ -2416,10 +2555,13 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   @ApiStatus.Internal
+  @RequiresEdt
   public Usage getNextToSelect(@NotNull Usage toDelete) {
     ThreadingAssertions.assertEventDispatchThread();
     UsageNode usageNode = myUsageNodes.get(toDelete);
-    if (usageNode == null || usageNode.getParent().getChildCount() == 0) return null;
+    if (usageNode == null || usageNode.getParent().getChildCount() == 0) {
+      return null;
+    }
 
     DefaultMutableTreeNode node = myRootPanel.mySupport.findNextNodeAfter(myTree, usageNode, true);
     if (node == null) node = myRootPanel.mySupport.findNextNodeAfter(myTree, usageNode, false); // last node
@@ -2427,6 +2569,7 @@ public class UsageViewImpl implements UsageViewEx {
     return node == null ? null : node.getUserObject() instanceof Usage usage ? usage : null;
   }
 
+  @RequiresEdt
   private Usage getNextToSelect(@NotNull Collection<? extends Usage> toDelete) {
     ThreadingAssertions.assertEventDispatchThread();
     Usage toSelect = null;
@@ -2441,6 +2584,7 @@ public class UsageViewImpl implements UsageViewEx {
   }
 
   private interface ExclusionHandlerEx<Node> extends ExclusionHandler<Node> {
+    @RequiresEdt
     void excludeNodeSilently(@NotNull Node node);
   }
 

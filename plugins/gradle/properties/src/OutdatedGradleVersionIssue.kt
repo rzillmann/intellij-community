@@ -8,7 +8,7 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.pom.Navigatable
 import com.intellij.profile.codeInspection.InspectionProjectProfileManager
 import com.intellij.psi.PsiManager
@@ -28,7 +28,7 @@ class OutdatedGradleVersionIssue(
 ) : ConfigurableGradleBuildIssue() {
 
   init {
-    val latestVersion = GradleJvmSupportMatrix.getLatestMinorGradleVersion(currentVersion.majorVersion)
+    val latestVersion = GradleJvmSupportMatrix.suggestLatestMinorGradleVersion(currentVersion.majorVersion)
     setTitle(GradleBundle.message("gradle.build.issue.gradle.outdated.minor.version.title"))
     addDescription(
         GradleBundle.message(
@@ -41,33 +41,35 @@ class OutdatedGradleVersionIssue(
       latestVersion.version
     ))
 
-    addGradleVersionQuickFix(projectPath, latestVersion)
+    addGradleWrapperVersionQuickFix(projectPath, latestVersion)
+
+    setNavigatable(::gradleWrapperPropertiesNavigatable)
   }
 
   /**
    * Try to navigate to the 'gradle-wrapper.properties' file
    * and place the caret after the current Gradle version in the 'distributionUrl' property.
    */
-  override fun getNavigatable(project: Project): Navigatable? {
+  private fun gradleWrapperPropertiesNavigatable(project: Project): Navigatable? {
     val basePath = project.basePath ?: return null
 
-    return ReadAction.compute<Navigatable?, RuntimeException> {
-      val wrapperPropertiesPath = GradleUtil.findDefaultWrapperPropertiesFile(Path.of(basePath)) ?: return@compute null
-      val virtualFile = LocalFileSystem.getInstance().findFileByNioFile(wrapperPropertiesPath) ?: return@compute null
-      val psiFile = PsiManager.getInstance(project).findFile(virtualFile) ?: return@compute null
+    return ReadAction.nonBlocking<Navigatable?> {
+      val wrapperPropertiesPath = GradleUtil.findDefaultWrapperPropertiesFile(Path.of(basePath)) ?: return@nonBlocking null
+      val virtualFile = VirtualFileManager.getInstance().findFileByNioPath(wrapperPropertiesPath) ?: return@nonBlocking null
+      val psiFile = PsiManager.getInstance(project).findFile(virtualFile) ?: return@nonBlocking null
 
-      if (psiFile !is PropertiesFile) return@compute null
+      if (psiFile !is PropertiesFile) return@nonBlocking null
 
-      val distributionUrlProp = psiFile.findPropertyByKey("distributionUrl") ?: return@compute null
+      val distributionUrlProp = psiFile.findPropertyByKey("distributionUrl") ?: return@nonBlocking null
       val versionText = currentVersion.version
       val psiElement = distributionUrlProp.psiElement
       val indexInProperty = psiElement.text.indexOf(versionText)
 
-      if (indexInProperty < 0) return@compute null
+      if (indexInProperty < 0) return@nonBlocking null
 
       val indexInFile = psiElement.startOffsetInParent + indexInProperty + versionText.length
-        OpenFileDescriptor(project, virtualFile, indexInFile)
-    }
+      OpenFileDescriptor(project, virtualFile, indexInFile)
+    }.executeSynchronously()
   }
 
   fun addOpenInspectionSettingsQuickFix(inspectionShortName: String) {

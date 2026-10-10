@@ -1,9 +1,10 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.lang;
 
-import com.intellij.ide.highlighter.HtmlFileType;
+import com.intellij.java.impl.template.JavaTemplatePresentationSupport;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.fileTypes.FileType;
+import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.fileTypes.FileTypeRegistry;
 import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.project.Project;
@@ -16,6 +17,7 @@ import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.VirtualFileMoveEvent;
 import com.intellij.openapi.vfs.VirtualFilePropertyEvent;
 import com.intellij.openapi.vfs.impl.BulkVirtualFileListenerAdapter;
+import com.intellij.openapi.vfs.impl.BulkVirtualFileListenerAdapterBackgroundable;
 import com.intellij.psi.PsiAnnotation;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiClassOwner;
@@ -39,7 +41,6 @@ import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.spi.psi.SPIFile;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.messages.MessageBusConnection;
-import com.intellij.xml.util.JspFileTypeUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -81,7 +82,7 @@ public class OuterModelsModificationTracker extends SimpleModificationTracker {
     );
 
     final MessageBusConnection connection = project.getMessageBus().connect(parent);
-    connection.subscribe(VirtualFileManager.VFS_CHANGES, new BulkVirtualFileListenerAdapter(new MyVirtualFileListener(project)));
+    connection.subscribe(VirtualFileManager.VFS_CHANGES_BG, new BulkVirtualFileListenerAdapterBackgroundable(new MyVirtualFileListener(project)));
   }
 
   private boolean processConfigFileChange(PsiFile psiFile) {
@@ -152,11 +153,10 @@ public class OuterModelsModificationTracker extends SimpleModificationTracker {
       incModificationCount();
     }
 
-    @SuppressWarnings({"removal", "deprecation"})
     private static boolean isIgnoredFileType(@NotNull FileType type) {
-      return type.equals(HtmlFileType.INSTANCE) ||
+      return type.equals(FileTypeManager.getInstance().getFileTypeByExtension("html")) ||
              type instanceof LanguageFileType && "JavaScript".equals(((LanguageFileType)type).getLanguage().getID()) ||
-             JspFileTypeUtil.isJspOrJspX(type);
+             JavaTemplatePresentationSupport.isModificationIgnored(type);
     }
   }
 
@@ -311,11 +311,15 @@ public class OuterModelsModificationTracker extends SimpleModificationTracker {
       }
 
       final var newChild = event.getNewChild();
+      final var oldChild = event.getOldChild();
+
       final var grandParent = parent == null ? null : parent.getParent();
       final var firstSibling = parent != null && parent.isValid() ? parent.getFirstChild() : null;
       PsiElement unsafeGrandChild = getUnsafeGrandChild(child);
 
-      if (isRelevantAnnotation(child, possiblePsiTypes)                                              // removed annotation
+      if (isInstanceOf(child, possiblePsiTypes.forClasses)                                           // added / removed class declaration
+          || isInstanceOf(oldChild, possiblePsiTypes.forClasses)
+          || isRelevantAnnotation(child, possiblePsiTypes)                                           // removed annotation
           || isRelevantAnnotation(unsafeGrandChild, possiblePsiTypes)                                // removed annotation
           || isRelevantAnnotation(newChild, possiblePsiTypes)                                        // added annotation
           || (isInstanceOf(grandParent, possiblePsiTypes.forClasses)                                 // modifier changed (static, public)
@@ -323,8 +327,8 @@ public class OuterModelsModificationTracker extends SimpleModificationTracker {
           || ((isInstanceOf(parent, possiblePsiTypes.forClasses)                                     // added/removed inner class
                || isInstanceOf(grandParent, possiblePsiTypes.forClasses))
               && (isInstanceOf(child, possiblePsiTypes.forClasses)
-                  || isInstanceOf(event.getNewChild(), possiblePsiTypes.forClasses)
-                  || isInstanceOf(event.getOldChild(), possiblePsiTypes.forClasses)))
+                  || isInstanceOf(newChild, possiblePsiTypes.forClasses)
+                  || isInstanceOf(oldChild, possiblePsiTypes.forClasses)))
           || isInstanceOf(firstSibling, possiblePsiTypes.forImports)                                 // added import
           || isInstanceOf(unsafeGrandChild, possiblePsiTypes.forImports)                             // removed import
           || isInstanceOf(child, possiblePsiTypes.forImports)                                        // removed import
@@ -385,7 +389,7 @@ public class OuterModelsModificationTracker extends SimpleModificationTracker {
     }
 
     private @Nullable MyPsiPossibleTypes getPossiblePsiTypesFor(@NotNull String languageId) {
-      return myPsiPossibleTypes.computeIfAbsent(languageId, (_key) ->
+      return myPsiPossibleTypes.computeIfAbsent(languageId, (_) ->
         CachedValuesManager.getManager(myProject).createCachedValue(() -> {
           final var uastLanguagePlugin =
             ContainerUtil.find(UastLanguagePlugin.Companion.getInstances(), it -> languageId.equals(it.getLanguage().getID()));

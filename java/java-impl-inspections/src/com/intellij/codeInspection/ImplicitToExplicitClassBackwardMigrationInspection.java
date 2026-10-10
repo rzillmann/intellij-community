@@ -7,8 +7,8 @@ import com.intellij.modcommand.ActionContext;
 import com.intellij.modcommand.ModCommandAction;
 import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.modcommand.PsiUpdateModCommandAction;
+import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.roots.SingleFileSourcesTracker;
 import com.intellij.openapi.util.Predicates;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.pom.java.JavaFeature;
@@ -22,6 +22,7 @@ import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.JavaRecursiveElementWalkingVisitor;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiDirectory;
+import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiElementFactory;
 import com.intellij.psi.PsiElementVisitor;
@@ -34,16 +35,14 @@ import com.intellij.psi.PsiJavaFile;
 import com.intellij.psi.PsiMember;
 import com.intellij.psi.PsiMethod;
 import com.intellij.psi.PsiMethodCallExpression;
-import com.intellij.psi.PsiModifier;
-import com.intellij.psi.PsiModifierList;
 import com.intellij.psi.PsiPackage;
 import com.intellij.psi.PsiPackageStatement;
 import com.intellij.psi.PsiReferenceExpression;
+import com.intellij.psi.codeStyle.CodeStyleManager;
 import com.intellij.psi.codeStyle.JavaCodeStyleSettings;
 import com.intellij.psi.impl.file.PsiDirectoryFactory;
 import com.intellij.psi.impl.source.codeStyle.ImportHelper;
 import com.intellij.psi.impl.source.tree.java.PsiReferenceExpressionImpl;
-import com.intellij.psi.util.JvmMainMethodSearcher;
 import com.intellij.psi.util.PsiMethodUtil;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.util.containers.ContainerUtil;
@@ -107,17 +106,9 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
     PsiMember member = PsiTreeUtil.getNonStrictParentOfType(psiElement, PsiMember.class);
     if (!(member instanceof PsiMethod)) return null;
     if (!(member.getContainingClass() instanceof PsiImplicitClass implicitClass)) return null;
-    boolean hasMainMethod = new JvmMainMethodSearcher() {
-      @Override
-      public boolean instanceMainMethodsEnabled(@NotNull PsiElement psiElement) {
-        return true;
-      }
-
-      @Override
-      protected boolean inheritedStaticMainEnabled(@NotNull PsiElement psiElement) {
-        return true;
-      }
-    }.hasMainMethod(implicitClass);
+    boolean hasMainMethod = JavaFeature.assumeAvailable(JavaFeature.INSTANCE_MAIN_METHOD, () -> {
+      return PsiMethodUtil.hasMainInClass(implicitClass);
+    });
     if (!hasMainMethod) return null;
     if (PsiTreeUtil.hasErrorElements(implicitClass)) {
       return null;
@@ -142,19 +133,7 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
     @Override
     protected void invoke(@NotNull ActionContext context, @NotNull PsiImplicitClass implicitClass, @NotNull ModPsiUpdater updater) {
       PsiFile originalFile = updater.getOriginalFile(implicitClass.getContainingFile());
-      String text = implicitClass.getText();
-      String qualifiedName = implicitClass.getQualifiedName();
-      if (qualifiedName == null) {
-        return;
-      }
       Project project = implicitClass.getProject();
-      PsiClass newClass = PsiElementFactory.getInstance(project).createClassFromText(text, implicitClass);
-      newClass.setName(qualifiedName);
-      //user probably mostly wants to use it somewhere
-      PsiModifierList modifierList = newClass.getModifierList();
-      if (modifierList != null) {
-        modifierList.setModifierProperty(PsiModifier.PUBLIC, true);
-      }
       PsiFile containingFile = implicitClass.getContainingFile();
       if (!(containingFile instanceof PsiJavaFile psiJavaFile)) {
         return;
@@ -162,7 +141,9 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
       ImplicitlyImportedElement[] elements = psiJavaFile.getImplicitlyImportedElements();
       List<ImplicitlyImportedStaticMember> staticImports = ContainerUtil.filterIsInstance(elements, ImplicitlyImportedStaticMember.class);
       List<ImplicitlyImportedModule> moduleImports = ContainerUtil.filterIsInstance(elements, ImplicitlyImportedModule.class);
-      PsiElement replaced = implicitClass.replace(newClass);
+      PsiElement replaced = appendExplicitClass(implicitClass);
+      if (replaced == null) return;
+      replaced = CodeStyleManager.getInstance(project).reformat(replaced);
       PsiJavaFile newPsiJavaFile = PsiTreeUtil.getParentOfType(replaced, PsiJavaFile.class);
       if (newPsiJavaFile == null) {
         return;
@@ -171,7 +152,7 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
       if (importList == null) {
         return;
       }
-      addImplicitStaticImports(project, staticImports, implicitClass, importList);
+      addImplicitStaticImports(project, staticImports, originalFile, importList);
       addImplicitJavaModuleImports(project, moduleImports, importList);
       addPackageStatement(newPsiJavaFile, originalFile);
       optimizeImport(newPsiJavaFile);
@@ -193,6 +174,20 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
         if (!(parentReference.getParent() instanceof PsiMethodCallExpression methodCallExpression)) continue;
         MigrateFromJavaLangIoInspection.replaceToSystemOut(methodCallExpression);
       }
+    }
+
+    private static @Nullable PsiClass appendExplicitClass(@NotNull PsiImplicitClass implicitClass) {
+      String qualifiedName = implicitClass.getQualifiedName();
+      if (qualifiedName == null) {
+        return null;
+      }
+      PsiFile containingFile = implicitClass.getContainingFile();
+      if (!(containingFile instanceof PsiJavaFile javaFile)) return null;
+      Document document = containingFile.getFileDocument();
+      document.insertString(implicitClass.getTextRange().getEndOffset(), "\n}");
+      document.insertString(implicitClass.getTextRange().getStartOffset(), "public class " + qualifiedName + " {\n");
+      PsiDocumentManager.getInstance(implicitClass.getProject()).commitDocument(document);
+      return javaFile.getClasses()[0];
     }
 
     private static void optimizeImport(@NotNull PsiJavaFile newPsiJavaFile) {
@@ -217,9 +212,6 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
       PsiPackageStatement packageStatement = javaFile.getPackageStatement();
       if (packageStatement != null) return;
       String packageName = dirPackage.getQualifiedName();
-      SingleFileSourcesTracker singleFileSourcesTracker = SingleFileSourcesTracker.getInstance(originalFile.getProject());
-      String singleFileSourcePackageName = singleFileSourcesTracker.getPackageNameForSingleFileSource(originalFile.getVirtualFile());
-      if (singleFileSourcePackageName != null) packageName = singleFileSourcePackageName;
       if (packageName.isEmpty()) return;
       if (!PsiDirectoryFactory.getInstance(javaFile.getProject()).isValidPackageName(packageName)) return;
       AdjustPackageNameFix.applyFix(javaFile, originalFile, originalFile.getContainingDirectory());
@@ -243,11 +235,11 @@ public final class ImplicitToExplicitClassBackwardMigrationInspection extends Ab
 
     private static void addImplicitStaticImports(@NotNull Project project,
                                                  @NotNull List<ImplicitlyImportedStaticMember> staticImports,
-                                                 @NotNull PsiImplicitClass implicitClass,
+                                                 @NotNull PsiFile originalPsiFile,
                                                  @NotNull PsiImportList importList) {
       JavaPsiFacade psiFacade = JavaPsiFacade.getInstance(project);
       for (@NotNull ImplicitlyImportedStaticMember importMember : staticImports) {
-        PsiClass psiClass = psiFacade.findClass(importMember.getContainingClass(), implicitClass.getResolveScope());
+        PsiClass psiClass = psiFacade.findClass(importMember.getContainingClass(), originalPsiFile.getResolveScope());
         if (psiClass == null) {
           continue;
         }

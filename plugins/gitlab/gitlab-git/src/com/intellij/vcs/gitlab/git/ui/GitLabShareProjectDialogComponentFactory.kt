@@ -24,6 +24,7 @@ import com.intellij.ui.dsl.builder.LabelPosition
 import com.intellij.ui.dsl.builder.actionButton
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.builder.selected
+import com.intellij.util.asSafely
 import git4idea.DialogManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,11 +67,14 @@ internal object GitLabShareProjectDialogComponentFactory {
             .align(AlignX.FILL).resizableColumn()
 
           link(GitLabBundle.message("share.dialog.account.addButton")) { event ->
-            val (account, token) = GitLabLoginUtil.logInViaToken(project, event.source as JComponent, loginSource = GitLabLoginSource.SHARE, uniqueAccountPredicate = { server, username ->
-              vm.accounts.value.none { it.server == server && it.name == username }
-            }) as? LoginResult.Success ?: return@link
-
-            vm.updateAccount(account, token)
+            GitLabLoginUtil.loginWithOAuthOrToken(
+              project,
+              event.source as? JComponent,
+              loginSource = GitLabLoginSource.SHARE,
+              uniqueAccountPredicate = { server, username -> vm.accounts.value.none { it.server == server && it.name == username } }
+            ).asSafely<LoginResult.Success>()?.also { (account, credentials) ->
+              vm.updateAccount(account, credentials)
+            }
           }.align(AlignX.RIGHT)
         }
 
@@ -79,11 +83,16 @@ internal object GitLabShareProjectDialogComponentFactory {
 
           link(GitLabBundle.message("share.dialog.tokenExpired.label")) { event ->
             val account = vm.account.value ?: return@link
-            val (_, token) = GitLabLoginUtil.updateToken(project, event.source as JComponent, account, loginSource = GitLabLoginSource.SHARE, uniqueAccountPredicate = { server, username ->
-              vm.accounts.value.none { it.server == server && it.name == username }
-            }) as? LoginResult.Success ?: return@link
-
-            vm.updateAccount(account, token)
+            GitLabLoginUtil.reLogIn(
+              project,
+              event.source as? JComponent,
+              account,
+              null,
+              GitLabLoginSource.SHARE,
+              uniqueAccountPredicate = { server, username -> vm.accounts.value.none { it.server == server && it.name == username } }
+            ).asSafely<LoginResult.Success>()?.also { (account, credentials) ->
+              vm.updateAccount(account, credentials)
+            }
           }
         }.visibleIf(vm.reloginRequired.asObservableIn(cs))
 

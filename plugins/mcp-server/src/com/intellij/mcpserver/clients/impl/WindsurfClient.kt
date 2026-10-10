@@ -7,7 +7,7 @@ import com.intellij.mcpserver.clients.configs.WindsurfNetworkConfig
 import java.nio.file.Path
 
 
-class WindsurfClient(scope: McpClientInfo.Scope, configPath: Path) : McpClient(
+class WindsurfClient(scope: McpClientInfo.McpClientScope, configPath: Path) : McpClient(
   mcpClientInfo = McpClientInfo(McpClientInfo.Name.WINDSURF, scope),
   configPath = configPath
 ) {
@@ -17,7 +17,7 @@ class WindsurfClient(scope: McpClientInfo.Scope, configPath: Path) : McpClient(
     return stdio || network
   }
 
-  override suspend fun getSSEConfig(): ServerConfig = WindsurfNetworkConfig(serverUrl = sseUrl, type = "sse")
+  override suspend fun getSSEConfig(): ServerConfig = WindsurfNetworkConfig(serverUrl = sseUrl, type = "sse", headers = buildScopeHeaders())
 
-  override suspend fun getStreamableHttpConfig(): ServerConfig = WindsurfNetworkConfig(serverUrl = streamableHttpUrl, type = "http")
+  override suspend fun getStreamableHttpConfig(): ServerConfig = WindsurfNetworkConfig(serverUrl = streamableHttpUrl, type = "http", headers = buildScopeHeaders())
 }

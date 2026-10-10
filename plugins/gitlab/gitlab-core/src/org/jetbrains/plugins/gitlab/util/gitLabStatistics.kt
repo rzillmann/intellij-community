@@ -13,6 +13,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.project.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,8 +26,8 @@ import org.jetbrains.plugins.gitlab.api.GitLabGQLQuery
 import org.jetbrains.plugins.gitlab.api.GitLabServerMetadata
 import org.jetbrains.plugins.gitlab.api.GitLabServerPath
 import org.jetbrains.plugins.gitlab.api.GitLabVersion
+import org.jetbrains.plugins.gitlab.api.request.getCurrentUser
 import org.jetbrains.plugins.gitlab.api.request.isProjectForked
-import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccount
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccountManager
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabProjectDefaultAccountHolder
 import org.jetbrains.plugins.gitlab.mergerequest.api.dto.GitLabMergeRequestMetricsDTO
@@ -96,7 +97,7 @@ object GitLabStatistics {
   //endregion
 
   //region Counters
-  private val COUNTERS_GROUP = EventLogGroup("vcs.gitlab.counters", version = 32)
+  private val COUNTERS_GROUP = EventLogGroup("vcs.gitlab.counters", version = 33)
 
   /**
    * Server metadata was fetched
@@ -353,6 +354,8 @@ enum class GitLabApiRequestName {
   REST_GET_PROJECT_IS_FORKED,
   REST_GET_PROJECT_NAMESPACE,
   REST_GET_PROJECT_USERS,
+  REST_GET_PROJECT_SEARCH_USERS,
+  REST_GET_GROUPS,
   REST_CREATE_PROJECT,
   REST_GET_COMMIT,
   REST_GET_COMMIT_DIFF,
@@ -373,6 +376,7 @@ enum class GitLabApiRequestName {
   REST_GET_MERGE_REQUEST_COMMITS,
   REST_GET_MERGE_REQUEST_STATE_EVENTS,
   REST_GET_MERGE_REQUEST_LABEL_EVENTS,
+  REST_GET_MERGE_REQUEST_PARTICIPANTS,
   REST_GET_MERGE_REQUEST_MILESTONE_EVENTS,
   REST_GET_MERGE_REQUEST_DISCUSSIONS,
   REST_CREATE_MERGE_REQUEST_DISCUSSION_NOTE,
@@ -440,15 +444,14 @@ internal class GitLabMetricsLoader(private val project: Project) {
     private val LOG = logger<GitLabMetricsLoader>()
   }
 
-  private suspend fun getApi(serverPath: GitLabServerPath): Pair<GitLabApi, GitLabAccount>? {
+  private suspend fun getApi(serverPath: GitLabServerPath): GitLabApi? {
     val accountManager = serviceAsync<GitLabAccountManager>()
     val defaultAccountManager = project.serviceAsync<GitLabProjectDefaultAccountHolder>()
 
     val account = defaultAccountManager.account.takeIf { it?.server == serverPath }
                   ?: accountManager.accountsState.value.firstOrNull { it.server == serverPath }
                   ?: return null
-    val token = accountManager.findCredentials(account) ?: return null
-    return service<GitLabApiManager>().getClient(serverPath, token) to account
+    return service<GitLabApiManager>().getClient(account)
   }
 
   private suspend fun chooseRepo(): GitLabProjectMapping? {
@@ -462,7 +465,7 @@ internal class GitLabMetricsLoader(private val project: Project) {
 
     val nonFork = withContext(Dispatchers.IO) {
       knownRepos.firstOrNull { repo ->
-        val (api, _) = getApi(repo.repository.serverPath) ?: return@firstOrNull false
+        val api = getApi(repo.repository.serverPath) ?: return@firstOrNull false
         !api.isProjectForked(repo.repository.projectPath)
       }
     }
@@ -476,10 +479,12 @@ internal class GitLabMetricsLoader(private val project: Project) {
     try {
       val chosenRepoMapping = chooseRepo() ?: return null
 
-      val (api, account) = getApi(chosenRepoMapping.repository.serverPath) ?: return null
-      return api.graphQL.getMergeRequestMetrics(chosenRepoMapping.repository.projectPath, account.name).body()
+      val api = getApi(chosenRepoMapping.repository.serverPath) ?: return null
+      val currentUser = api.graphQL.getCurrentUser()
+      return api.graphQL.getMergeRequestMetrics(chosenRepoMapping.repository.projectPath, currentUser.username)
     }
     catch (e: Exception) {
+      rethrowControlFlowException(e)
       LOG.warn("Failed to load metrics", e)
       return null
     }

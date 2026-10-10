@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.configurations;
 
 import com.google.common.base.Strings;
@@ -23,15 +23,17 @@ import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.io.OSAgnosticPathUtil;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.vfs.encoding.EncodingManager;
-import com.intellij.platform.eel.EelApi;
+import com.intellij.platform.eel.EelDescriptor;
 import com.intellij.platform.eel.provider.LocalEelDescriptor;
 import com.intellij.util.EnvironmentRestorer;
 import com.intellij.util.EnvironmentUtil;
+import com.intellij.util.SlowOperations;
 import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.FastUtilHashingStrategies;
 import com.intellij.util.execution.ParametersListUtil;
 import com.intellij.util.io.IdeUtilIoBundle;
+import com.intellij.util.system.OS;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenCustomHashMap;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -41,6 +43,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,9 +54,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
-import static com.intellij.execution.util.ExecUtil.startProcessBlockingUsingEel;
-import static com.intellij.platform.eel.provider.EelProviderUtil.getEelDescriptor;
-import static com.intellij.platform.eel.provider.EelProviderUtil.toEelApiBlocking;
+import static com.intellij.execution.configurations.EelProcessLauncherKt.startProcessBlockingUsingEel;
+import static com.intellij.platform.eel.provider.EelPathDescriptorKt.getEelDescriptor;
 
 /**
  * OS-independent way of executing external processes with complex parameters.
@@ -114,11 +116,13 @@ public class GeneralCommandLine implements UserDataHolder {
   private @Nullable File myInputFile;
   private Map<Object, Object> myUserData;
   /**
+   * Caches the target derived from the executable path and the working directory.
+   * Changing either value clears this cache.
    * `null` means that the ref is not initialized yet
    * `Ref(null)` means that Eel should **not** be used here
    * `Ref(not-null)` means that the Eel **should** be used
    */
-  private @Nullable Ref<@Nullable EelApi> myEelApi = null;
+  private @Nullable Ref<@Nullable EelDescriptor> myEelDescriptor = null;
   private @Nullable Function<ProcessBuilder, Process> myProcessCreator;
 
   public GeneralCommandLine() {
@@ -150,19 +154,37 @@ public class GeneralCommandLine implements UserDataHolder {
     myInputFile = original.myInputFile;
     myUserData = null;  // user data should not be copied over
     myProcessCreator = original.myProcessCreator;
-    myEelApi = original.myEelApi;
+    myEelDescriptor = original.myEelDescriptor;
   }
 
-  private static Charset defaultCharset() {
-    return LoadingState.COMPONENTS_LOADED.isOccurred() ? EncodingManager.getInstance().getDefaultConsoleEncoding() : Charset.defaultCharset();
+  /**
+   * Returns an environment that will be inherited by a child process.
+   *
+   * @see #getEffectiveEnvironment()
+   */
+  public @NotNull Map<String, String> getParentEnvironment() {
+    return switch (myParentEnvironmentType) {
+      case SYSTEM -> System.getenv();
+      case CONSOLE -> EnvironmentUtil.getEnvironmentMap();
+      default -> Collections.emptyMap();
+    };
   }
 
   public @NotNull @NlsSafe String getExePath() {
     return myExePath;
   }
 
+  /**
+   * Sets an executable path or a program name.
+   * For remote EEL execution, accepts an absolute global path, an absolute native path, or a name from the target's PATH.
+   * Executable strings without a remote global path are passed unchanged to EEL.
+   * For remote EEL execution, a native path or a program name requires a working directory that identifies the remote target.
+   * A native path can also be a valid local path when both systems use the same path syntax.
+   * Global executable and working directory paths must identify the same target.
+   */
   public @NotNull GeneralCommandLine withExePath(@NotNull String exePath) {
     myExePath = exePath.trim();
+    myEelDescriptor = null;
     return this;
   }
 
@@ -220,6 +242,7 @@ public class GeneralCommandLine implements UserDataHolder {
 
   public @NotNull GeneralCommandLine withWorkingDirectory(@Nullable Path workDirectory) {
     myWorkingDirectory = workDirectory;
+    myEelDescriptor = null;
     return this;
   }
 
@@ -246,12 +269,6 @@ public class GeneralCommandLine implements UserDataHolder {
     return myParentEnvironmentType != ParentEnvironmentType.NONE;
   }
 
-  /** @deprecated use {@link #withParentEnvironmentType(ParentEnvironmentType)} */
-  @Deprecated(forRemoval = true)
-  public void setPassParentEnvironment(boolean passParentEnvironment) {
-    withParentEnvironmentType(passParentEnvironment ? ParentEnvironmentType.CONSOLE : ParentEnvironmentType.NONE);
-  }
-
   public @NotNull ParentEnvironmentType getParentEnvironmentType() {
     return myParentEnvironmentType;
   }
@@ -261,16 +278,10 @@ public class GeneralCommandLine implements UserDataHolder {
     return this;
   }
 
-  /**
-   * Returns an environment that will be inherited by a child process.
-   * @see #getEffectiveEnvironment()
-   */
-  public @NotNull Map<String, String> getParentEnvironment() {
-    return switch (myParentEnvironmentType) {
-      case SYSTEM -> System.getenv();
-      case CONSOLE -> EnvironmentUtil.getEnvironmentMap();
-      default -> Collections.emptyMap();
-    };
+  protected @NotNull List<String> prepareCommandLine(@NotNull String command,
+                                                     @NotNull List<String> parameters,
+                                                     @NotNull Platform platform) {
+    return CommandLineUtil.toCommandLine(command, parameters, platform);
   }
 
   /**
@@ -397,12 +408,11 @@ public class GeneralCommandLine implements UserDataHolder {
     return String.join("\n", prepareCommandLine(myExePath != null ? myExePath : "", myProgramParams.getList(), platform));
   }
 
-  protected @NotNull List<String> prepareCommandLine(@NotNull String command, @NotNull List<String> parameters, @NotNull Platform platform) {
-    return CommandLineUtil.toCommandLine(command, parameters, platform);
-  }
-
   @ApiStatus.NonExtendable
   public @NotNull Process createProcess() throws ExecutionException {
+    // creating process on Windows may easily block, it may not be performed from EDT
+    SlowOperations.assertNonCancelableSlowOperationsAreAllowed();
+
     if (LOG.isDebugEnabled()) {
       LOG.debug("Executing [" + getCommandLineString() + "]");
       if (myWorkingDirectory != null) {
@@ -430,17 +440,24 @@ public class GeneralCommandLine implements UserDataHolder {
         var mode = System.getProperty("jdk.lang.Process.allowAmbiguousCommands");
         @SuppressWarnings("removal") var sm = System.getSecurityManager();
         if ("false".equalsIgnoreCase(mode) || sm != null) {
-          e.addSuppressed(new IllegalStateException("Suspicious state: allowAmbiguousCommands=" + mode + " SM=" + (sm != null ? sm.getClass() : null)));
+          e.addSuppressed(
+            new IllegalStateException("Suspicious state: allowAmbiguousCommands=" + mode + " SM=" + (sm != null ? sm.getClass() : null)));
         }
       }
       throw new ProcessNotCreatedException(e.getMessage(), e, this);
     }
   }
 
+  private static Charset defaultCharset() {
+    return LoadingState.COMPONENTS_LOADED.isOccurred()
+           ? EncodingManager.getInstance().getDefaultConsoleEncoding()
+           : Charset.defaultCharset();
+  }
+
   @ApiStatus.Internal
   @ApiStatus.OverrideOnly
   protected @NotNull Process startProcess() throws ExecutionException, IOException {
-    var commands = myProcessCreator != null || tryGetEel() != null
+    var commands = myProcessCreator != null || getNonLocalEelDescriptor() != null
                    ? ContainerUtil.concat(List.of(myExePath), myProgramParams.getList())
                    : validateAndPrepareCommandLineForLocalRun();
     var process = startProcess(commands);
@@ -465,21 +482,28 @@ public class GeneralCommandLine implements UserDataHolder {
   }
 
   /**
-   * Tries to get Eel backend for this GeneralCommandLine. If this function returns {@code null}, then the old implementation should be used.
+   * Returns a non-local [EelDescriptor] when this command line should be executed via EEL on a non-local
+   * environment (WSL, Docker, SSH, …); returns {@code null} when the legacy (local) implementation should
+   * be used. Specifically, returns {@code null} for:
+   * <ul>
+   *   <li>local exe + local working directory,</li>
+   *   <li>absolute Windows DOS paths (IJPL-177172),</li>
+   *   <li>{@code ide.general.command.line.use.eel} registry key disabled.</li>
+   * </ul>
    */
   @ApiStatus.Internal
-  public @Nullable EelApi tryGetEel() {
-    Ref<EelApi> eelApiRef = myEelApi;
-    if (eelApiRef != null) {
-      return eelApiRef.get();
+  public @Nullable EelDescriptor getNonLocalEelDescriptor() {
+    Ref<EelDescriptor> eelDescriptorRef = myEelDescriptor;
+    if (eelDescriptorRef != null) {
+      return eelDescriptorRef.get();
     }
     if (!Registry.is("ide.general.command.line.use.eel", false)) {
-      myEelApi = new Ref<>(null);
+      myEelDescriptor = new Ref<>(null);
       return null;
     }
 
     // now we need to initialize Eel here
-    EelApi eelApi;
+    EelDescriptor descriptor;
     final var exe = myExePath;
     final var workingDirectory = myWorkingDirectory;
 
@@ -487,30 +511,32 @@ public class GeneralCommandLine implements UserDataHolder {
       return null;
     }
 
-    final var exePath = Path.of(exe);
+    EelDescriptor executableDescriptor;
+    try {
+      executableDescriptor = getEelDescriptor(Path.of(exe));
+    }
+    catch (InvalidPathException ignored) {
+      executableDescriptor = LocalEelDescriptor.INSTANCE;
+    }
 
     // IJPL-177172: do not use eel for absolute Windows paths (e.g., C:\...).
     // Fallback to the legacy WSL behavior where a local exe is executed in a remote working directory.
     if (SystemInfo.isWindows && OSAgnosticPathUtil.isAbsoluteDosPath(exe)) {
-      eelApi = null;
+      descriptor = null;
     }
-    else if (getEelDescriptor(exePath) != LocalEelDescriptor.INSTANCE) { // fast check
-      eelApi = toEelApiBlocking(getEelDescriptor(exePath));
+    else if (executableDescriptor != LocalEelDescriptor.INSTANCE) {
+      descriptor = executableDescriptor;
     }
-    else if (workingDirectory != null) {
-      if (getEelDescriptor(workingDirectory) != LocalEelDescriptor.INSTANCE) { // also try to compute non-local EelApi from working dir
-        eelApi = toEelApiBlocking(getEelDescriptor(workingDirectory));
-      }
-      else {
-        eelApi = null;
-      }
+    else if (workingDirectory != null && getEelDescriptor(workingDirectory) != LocalEelDescriptor.INSTANCE) {
+      // also try to compute non-local descriptor from working dir
+      descriptor = getEelDescriptor(workingDirectory);
     }
     else {
-      eelApi = null;
+      descriptor = null;
     }
-    myEelApi = Ref.create(eelApi);
+    myEelDescriptor = Ref.create(descriptor);
 
-    return eelApi;
+    return descriptor;
   }
 
   public @NotNull ProcessBuilder toProcessBuilder() throws ExecutionException {
@@ -538,20 +564,20 @@ public class GeneralCommandLine implements UserDataHolder {
       }
     }
 
-    String exePath = myExePath;
-    if (exePath.indexOf(File.separatorChar) == -1) {
-      String lookupPath = myEnvParams.get("PATH");
-      if (lookupPath == null && myParentEnvironmentType == ParentEnvironmentType.CONSOLE && SystemInfo.isMac) {
-        String shellPath = EnvironmentUtil.getValue("PATH");
+    var exePath = myExePath;
+    if (exePath.indexOf('/') == -1 && exePath.indexOf('\\') == -1) {
+      var lookupPath = myEnvParams.get("PATH");
+      if (lookupPath == null && myParentEnvironmentType == ParentEnvironmentType.CONSOLE && OS.CURRENT == OS.macOS) {
+        var shellPath = EnvironmentUtil.getValue("PATH");
         if (!Objects.equals(shellPath, System.getenv("PATH"))) {
           lookupPath = shellPath;
         }
       }
       if (lookupPath != null) {
-        File exeFile = PathEnvironmentVariableUtil.findInPath(myExePath, lookupPath, null);
+        var exeFile = PathEnvironmentVariableUtil.findFirst(myExePath, lookupPath);
         if (exeFile != null) {
           LOG.debug(exePath + " => " + exeFile);
-          exePath = exeFile.getPath();
+          exePath = exeFile.toString();
         }
       }
     }
@@ -578,8 +604,8 @@ public class GeneralCommandLine implements UserDataHolder {
     if (myProcessCreator != null) {
       return myProcessCreator.apply(processBuilder);
     }
-    EelApi eelApi = tryGetEel();
-    if (eelApi == null) {
+    EelDescriptor descriptor = getNonLocalEelDescriptor();
+    if (descriptor == null) {
       return processBuilder.start();
     }
     LocalPtyOptions ptyOptions;
@@ -590,7 +616,7 @@ public class GeneralCommandLine implements UserDataHolder {
     else {
       ptyOptions = null;
     }
-    return startProcessBlockingUsingEel(eelApi.getExec(), processBuilder, ptyOptions, isPassParentEnvironment());
+    return startProcessBlockingUsingEel(descriptor, processBuilder, ptyOptions, isPassParentEnvironment());
   }
 
   /** @deprecated please override {@link #createProcess(ProcessBuilder)} instead. */
@@ -615,11 +641,11 @@ public class GeneralCommandLine implements UserDataHolder {
   protected void setupEnvironment(@NotNull Map<String, String> environment) {
     environment.clear();
 
-    if (myParentEnvironmentType != ParentEnvironmentType.NONE && myProcessCreator == null && tryGetEel() == null) {
+    if (myParentEnvironmentType != ParentEnvironmentType.NONE && myProcessCreator == null && getNonLocalEelDescriptor() == null) {
       environment.putAll(getParentEnvironment());
     }
 
-    if (SystemInfo.isUnix && myProcessCreator == null && tryGetEel() == null) {
+    if (SystemInfo.isUnix && myProcessCreator == null && getNonLocalEelDescriptor() == null) {
       File workDirectory = getWorkDirectory();
       if (workDirectory != null) {
         environment.put("PWD", FileUtil.toSystemDependentName(workDirectory.getAbsolutePath()));
@@ -627,7 +653,7 @@ public class GeneralCommandLine implements UserDataHolder {
     }
 
     if (!myEnvParams.isEmpty()) {
-      if (SystemInfo.isWindows && myProcessCreator == null && tryGetEel() == null) {
+      if (SystemInfo.isWindows && myProcessCreator == null && getNonLocalEelDescriptor() == null) {
         Map<String, String> envVars = CollectionFactory.createCaseInsensitiveStringMap();
         envVars.putAll(environment);
         envVars.putAll(myEnvParams);

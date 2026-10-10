@@ -5,9 +5,9 @@ import com.intellij.codeInsight.completion.CompletionPhase.CommittingDocuments.C
 import com.intellij.codeInsight.completion.CompletionPhase.CommittingDocuments.CommittingState.Disposed
 import com.intellij.codeInsight.completion.CompletionPhase.CommittingDocuments.CommittingState.InProgress
 import com.intellij.codeInsight.completion.CompletionPhase.CommittingDocuments.CommittingState.Success
-import com.intellij.codeInsight.completion.CompletionPhase.Companion.NoCompletion
 import com.intellij.codeInsight.completion.impl.CompletionServiceImpl
 import com.intellij.codeInsight.completion.impl.CompletionServiceImpl.Companion.assertPhase
+import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.codeWithMe.ClientId
 import com.intellij.codeWithMe.ClientId.Companion.withExplicitClientId
 import com.intellij.openapi.Disposable
@@ -15,6 +15,7 @@ import com.intellij.openapi.application.ApplicationListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.trace
@@ -27,6 +28,7 @@ import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.FocusChangeListener
+import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Condition
@@ -34,7 +36,6 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Pair
 import com.intellij.patterns.ElementPattern
-import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageUtil
@@ -76,6 +77,29 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   val indicator: CompletionProgressIndicator?
 ) : Disposable {
 
+  /**
+   * Called by [CodeCompletionHandlerBase] when a new completion is about to start while this phase
+   * is the current one. The implementation must perform any teardown required by its state (cancel
+   * the current indicator, close the lookup, restore the prefix, transition to [NoCompletion], etc.)
+   * so that the caller can install a fresh completion session on top of [NoCompletion] or
+   * [CommittingDocuments].
+   *
+   * The return value is the effective invocation count to use for the new session.
+   * When [repeated] is `true`, phases that own a live indicator promote the count via
+   * [CompletionProgressIndicator.nextInvocationCount] (`max(prev + 1, 2)`), so pressing the same
+   * completion shortcut a second time produces the next completion level (Basic → Second-Basic).
+   * Otherwise, the supplied [invocationCount] is returned unchanged.
+   *
+   * @param invocationCount invocation count requested by the caller — `0` for autopopup,
+   *                        `1` for the first user-triggered completion, `>=2` for explicit
+   *                        higher-level completion.
+   *
+   * @param repeated        `true` iff the new completion targets the same editor and
+   *                        [CompletionType] as the current indicator and the existing lookup
+   *                        is at least noticeable; see [CompletionProgressIndicator.isRepeatedInvocation].
+   *
+   * @return the invocation count to use for the new session.
+   */
   abstract fun newCompletionStarted(invocationCount: Int, repeated: Boolean): Int
 
   override fun dispose() {}
@@ -107,7 +131,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
      * Several typedHandlers can request auto-popup completion during processing of a single event.
      * We need to trigger read-action for them independently because they can have different conditions for starting completion.
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     private fun addRequest() {
       when (val cur = myState) {
         Cancelled, Disposed, Success -> {
@@ -124,7 +148,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
     /**
      * the current request was not successful (most likely because of the failed condition), but other requests still have a chance to succeed.
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     private fun cancelThisRequest() {
       when (val cur = myState) {
         Disposed, Cancelled, Success -> {
@@ -151,7 +175,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
     /**
      * At least one of the requests succeeded, the completion process has been started, no more requests are necessary.
      */
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     private fun requestCompleted() {
       LOG.trace { "Request completed" }
       LOG.assertTrue(myState is InProgress, "myState=$myState")
@@ -207,7 +231,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
        * @param prevIndicator   the completion indicator, if any. The indicator exists if completion was already started and we restart it with new parameters.
        */
       @ApiStatus.Internal
-      @RequiresEdt
+      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
       @JvmStatic
       fun scheduleAsyncCompletion(
         editor: Editor,
@@ -239,7 +263,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
           .submit(ourExecutor)
       }
 
-      @RequiresReadLock
+      @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
       private fun prepareEditorAndDocumentsForAsyncCompletion(
         phase: CommittingDocuments,
         topLevelEditor: Editor,
@@ -256,9 +280,9 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         LOG.trace { "Start non-blocking read action :: phase=${phase.replaced}" }
 
         // retrieve the injected file from scratch since our typing might have destroyed the old one completely
-        val topLevelFile = PsiDocumentManager.getInstance(project).getPsiFile(topLevelEditor.getDocument())
+        val topLevelFile = EditorContextManager.getPsiFileForEditor(topLevelEditor, project)
         val completionEditor = InjectedLanguageUtil.getEditorForInjectedLanguageNoCommit(topLevelEditor, topLevelFile, offset)
-        val completionFile = PsiDocumentManager.getInstance(project).getPsiFile(completionEditor.getDocument())
+        val completionFile = EditorContextManager.getPsiFileForEditor(completionEditor, project)
 
         if (completionFile == null || autopopup && shouldSkipAutoPopup(completionEditor, completionFile) || condition != null && !condition.value(completionFile)) {
           LOG.trace { "File is null or should skip auto popup or condition is not met :: file=$completionFile, condition=$condition" }
@@ -269,7 +293,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         return completionEditor
       }
 
-      @RequiresEdt
+      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
       private fun startAsyncCompletionIfNotExpired(
         phase: CommittingDocuments,
         completionEditor: Editor?,
@@ -317,7 +341,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         doInvokeCompletionOnCommittedDocument(completionType, autopopup, project, completionEditor, phase.indicator?.invocationCount ?: 0)
       }
 
-      @RequiresEdt
+      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
       private fun doInvokeCompletionOnCommittedDocument(
         completionType: CompletionType,
         isAutopopup: Boolean,
@@ -336,7 +360,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         handler.invokeCompletion(project, editor, invocationCount, false)
       }
 
-      @RequiresEdt
+      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
       private fun getCompletionPhase(
         prevIndicator: CompletionProgressIndicator?,
         topLevelEditor: Editor,
@@ -358,11 +382,11 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       }
 
       @ApiStatus.Internal
-      @RequiresBackgroundThread
+      @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
       @JvmStatic
       fun loadContributorsOutsideEdt(editor: Editor, file: PsiFile) {
         ThreadingAssertions.assertBackgroundThread()
-        CompletionContributor.forLanguage(PsiUtilCore.getLanguageAtOffset(file, editor.getCaretModel().offset))
+        CompletionContributor.forLanguage(PsiUtilCore.getLanguageAtOffset(file, editor.getCaretModel().offset), editor)
       }
 
       @ApiStatus.Internal
@@ -392,7 +416,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       }
     }
 
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     private fun cancelPhase() {
       when (myState) {
         Cancelled, Disposed, Success -> {}
@@ -402,6 +426,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   /** see doc of [CompletionPhase] */
+  @ApiStatus.Internal
   class Synchronous internal constructor(indicator: CompletionProgressIndicator) : CompletionPhase(indicator) {
     override fun newCompletionStarted(invocationCount: Int, repeated: Boolean): Int {
       assertPhase(NoCompletion.javaClass) // will fail and log valuable info
@@ -411,6 +436,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   /** see doc of [CompletionPhase] */
+  @ApiStatus.Internal
   class BgCalculation internal constructor(indicator: CompletionProgressIndicator) : CompletionPhase(indicator) {
     @JvmField
     internal var modifiersChanged: Boolean = false
@@ -421,30 +447,39 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       cancelOnEditorLoseFocus(indicator)
     }
 
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     private fun restartOnWriteAction() {
+      if (ApplicationManagerEx.getApplicationEx().isWriteActionPending) {
+        doRestartBecauseOfWriteAction()
+        return
+      }
       ApplicationManager.getApplication().addApplicationListener(object : ApplicationListener {
         override fun beforeWriteActionStart(action: Any) {
-          if (!indicator!!.lookup.isLookupDisposed && !indicator.isCanceled) {
-            withExplicitClientId(ownerId) {
-              indicator.cancel()
-              if (EDT.isCurrentThreadEdt()) {
-                indicator.scheduleRestart()
-              }
-              else {
-                // this branch is possible because completion can be canceled on background write action
-                ApplicationManager.getApplication().invokeLater(
-                  /* runnable = */ { indicator.scheduleRestart() },
-
-                  // since we break the synchronous execution here, it is possible that some other EDT event finishes completion before us
-                  // in this case, the current indicator becomes obsolete, and we don't need to reschedule the session anymore
-
-                  /* expired = */ { CompletionServiceImpl.currentCompletionProgressIndicator != indicator }
-                )
-              }
-            }
-          }
+          doRestartBecauseOfWriteAction()
         }
       }, this)
+    }
+
+    private fun doRestartBecauseOfWriteAction() {
+      if (!indicator!!.lookup.isLookupDisposed && !indicator.isCanceled) {
+        withExplicitClientId(ownerId) {
+          indicator.cancel()
+          if (EDT.isCurrentThreadEdt()) {
+            indicator.scheduleRestart()
+          }
+          else {
+            // this branch is possible because completion can be canceled on background write action
+            ApplicationManager.getApplication().invokeLater(
+              /* runnable = */ { indicator.scheduleRestart() },
+
+              // since we break the synchronous execution here, it is possible that some other EDT event finishes completion before us
+              // in this case, the current indicator becomes obsolete, and we don't need to reschedule the session anymore
+
+              /* expired = */ { CompletionServiceImpl.currentCompletionProgressIndicator != indicator }
+            )
+          }
+        }
+      }
     }
 
     private fun cancelOnEditorLoseFocus(indicator: CompletionProgressIndicator) {
@@ -472,6 +507,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   /** see doc of [CompletionPhase] */
+  @ApiStatus.Internal
   class ItemsCalculated internal constructor(indicator: CompletionProgressIndicator) : CompletionPhase(indicator) {
     override fun newCompletionStarted(invocationCount: Int, repeated: Boolean): Int {
       requireNotNull(indicator) { "`ItemsCalculated#indicator` is not-null as its constructor accepts not-null `indicator`" }.closeAndFinish(false)
@@ -480,6 +516,15 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   abstract class ZombiePhase internal constructor(indicator: CompletionProgressIndicator?) : CompletionPhase(indicator) {
+    internal fun expireOnEditorRelease(editor: Editor) {
+      val phase = this
+      EditorUtil.disposeWithEditor(editor, Disposable {
+        if (CompletionServiceImpl.completionPhase === phase) {
+          CompletionServiceImpl.setCompletionPhase(NoCompletion)
+        }
+      })
+    }
+
     internal fun expireOnAnyEditorChange(editor: Editor) {
       editor.getDocument().addDocumentListener(object : DocumentListener {
         override fun beforeDocumentChange(e: DocumentEvent) {
@@ -500,12 +545,14 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   /** see doc of [CompletionPhase] */
+  @ApiStatus.Internal
   class InsertedSingleItem internal constructor(
     indicator: CompletionProgressIndicator,
     @JvmField
     val restorePrefix: Runnable
   ) : ZombiePhase(indicator) {
     init {
+      expireOnEditorRelease(indicator.editor)
       expireOnAnyEditorChange(indicator.editor)
     }
 
@@ -519,8 +566,10 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   }
 
   /** see doc of [CompletionPhase] */
+  @ApiStatus.Internal
   class NoSuggestionsHint internal constructor(hint: LightweightHint?, indicator: CompletionProgressIndicator) : ZombiePhase(indicator) {
     init {
+      expireOnEditorRelease(indicator.editor)
       expireOnAnyEditorChange(indicator.editor)
       if (hint != null) {
         val hintListener = HintListener { CompletionServiceImpl.setCompletionPhase(NoCompletion) }
@@ -542,6 +591,13 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
   ) : ZombiePhase(null) {
     private val myTracker: ActionTracker = ActionTracker(editor, this)
     private val myEditor: Editor = editor
+
+    init {
+      // Do not call expireOnAnyEditorChange here: EmptyAutoPopup must survive document/caret changes
+      // so that allowsSkippingNewAutoPopup can suppress a redundant re-popup while the user keeps typing.
+      // We only need to release the editor when it is disposed (IJPL-249705).
+      expireOnEditorRelease(editor)
+    }
 
     fun allowsSkippingNewAutoPopup(editor: Editor, toType: Char): Boolean {
       if (myEditor === editor && !myTracker.hasAnythingHappened() && !CompletionProgressIndicator.shouldRestartCompletion(editor, restartingPrefixConditions, toType.toString())) {

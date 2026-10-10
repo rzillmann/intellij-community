@@ -1,4 +1,4 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide;
 
 import com.intellij.ide.lightEdit.LightEditService;
@@ -27,6 +27,7 @@ import com.intellij.ui.EditorNotificationPanel;
 import com.intellij.ui.EditorNotificationProvider;
 import com.intellij.ui.EditorNotifications;
 import com.intellij.util.messages.MessageBusConnection;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -41,6 +42,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 @Service(Service.Level.APP)
+@ApiStatus.Internal
 public final class CommandLineWaitingManager {
   private static final Logger LOG = Logger.getInstance(CommandLineWaitingManager.class);
   private static final String DO_NOT_SHOW_KEY = "command.line.waiting.do.not.show";
@@ -120,8 +122,24 @@ public final class CommandLineWaitingManager {
     if (future == null) {
       return;
     }
+    // A `--wait` caller (e.g. an $EDITOR/$VISUAL such as `git commit`) reads the file as soon as the future completes.
+    // Flush pending edits to disk first, otherwise closing the editor tab without an explicit save returns stale
+    // content to the caller (IJPL-35398).
+    saveDocumentIfUnsaved(fileOrProject);
     LOG.debug("Finished waiting for the " + fileOrProject);
     future.complete(CliResult.OK);
+  }
+
+  private static void saveDocumentIfUnsaved(@NotNull Object fileOrProject) {
+    if (!(fileOrProject instanceof VirtualFile file)) {
+      return;
+    }
+    FileDocumentManager fileDocumentManager = FileDocumentManager.getInstance();
+    Document document = fileDocumentManager.getDocument(file);
+    if (document == null || !fileDocumentManager.isDocumentUnsaved(document)) {
+      return;
+    }
+    ApplicationManager.getApplication().runWriteAction(() -> fileDocumentManager.saveDocument(document));
   }
 
   static final class MyNotification implements EditorNotificationProvider, DumbAware {

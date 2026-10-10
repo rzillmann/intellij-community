@@ -25,9 +25,8 @@ data class ThreadDumpState(
  * Converts parsed threads and containers into dump items consumed by the thread dump UI.
  */
 @ApiStatus.Internal
-fun ThreadDumpState.dumpItems(): List<MergeableDumpItem> {
-  return toDumpItems(threadStates, threadContainerDescriptors)
-}
+fun toDumpItems(threadDumpState: ThreadDumpState): List<DumpItem> =
+  toDumpItems(threadDumpState.threadStates, threadDumpState.threadContainerDescriptors)
 
 /**
  * Parses thread dump text and restores thread/container hierarchy from inline metadata when present.
@@ -39,7 +38,11 @@ fun parseIntelliJThreadDump(text: String): ThreadDumpState {
   val threadStates = mutableListOf<ThreadState>()
   val threadContainerDescriptors = mutableListOf<JavaThreadContainerDesc>()
   for (threadState in parsedThreadStates) {
-    if (threadState.type == IntelliJThreadDumpMetadata.CONTAINER_TYPE) {
+    val coroutineThreadStates = parseCoroutineDump(threadState.stackTrace)
+    if (coroutineThreadStates != null) {
+      threadStates.addAll(coroutineThreadStates)
+    }
+    else if (threadState.type == IntelliJThreadDumpMetadata.CONTAINER_TYPE) {
       val containerId = threadState.uniqueId ?: continue
       threadContainerDescriptors.add(
         JavaThreadContainerDesc(

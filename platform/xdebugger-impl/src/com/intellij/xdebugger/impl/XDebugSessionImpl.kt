@@ -1,12 +1,10 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.xdebugger.impl
 
-import com.intellij.diagnostic.logging.LogConsoleManager
 import com.intellij.diagnostic.logging.LogFilesManager
 import com.intellij.execution.Executor
 import com.intellij.execution.RunContentDescriptorIdImpl
 import com.intellij.execution.configurations.RunConfiguration
-import com.intellij.execution.configurations.RunConfigurationBase
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.filters.HyperlinkInfo
 import com.intellij.execution.filters.OpenFileHyperlinkInfo
@@ -15,7 +13,6 @@ import com.intellij.execution.impl.RunContentDescriptorLifecycleListener
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.rpc.toDto
-import com.intellij.execution.runners.BackendExecutionEnvironmentProxy
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.RunTab
 import com.intellij.execution.storeGlobally
@@ -27,41 +24,34 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.DataManager
 import com.intellij.ide.ui.icons.rpcId
 import com.intellij.idea.AppMode
-import com.intellij.notification.Notification
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationListener
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnAction
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.ReadAction
-import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageType
-import com.intellij.openapi.util.Comparing
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Ref
-import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.platform.debugger.impl.rpc.XDebugSessionDataId
 import com.intellij.platform.debugger.impl.rpc.XDebugSessionId
 import com.intellij.platform.debugger.impl.rpc.XDebugSessionPausedInfo
 import com.intellij.platform.debugger.impl.rpc.XDebugTabLayouterDto
 import com.intellij.platform.debugger.impl.rpc.XDebuggerSessionTabAbstractInfo
 import com.intellij.platform.debugger.impl.rpc.XDebuggerSessionTabInfo
-import com.intellij.platform.debugger.impl.rpc.XDebuggerSessionTabInfoNoInit
+import com.intellij.platform.debugger.impl.shared.UPDATE_EXECUTION_POSITION_REMOTE_TOPIC
 import com.intellij.platform.debugger.impl.shared.proxy.XDebugManagerProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XDebugSessionProxy
+import com.intellij.platform.rpc.topics.sendToClient
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.ui.AppUIUtil.invokeLaterIfProjectAlive
 import com.intellij.ui.AppUIUtil.invokeOnEdt
-import com.intellij.util.AwaitCancellationAndInvoke
 import com.intellij.util.EventDispatcher
 import com.intellij.util.SmartList
 import com.intellij.util.application
 import com.intellij.util.asDisposable
-import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.xdebugger.DapMode
 import com.intellij.xdebugger.SplitDebuggerMode
 import com.intellij.xdebugger.XAlternativeSourceHandler
@@ -71,56 +61,46 @@ import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebugSessionListener
 import com.intellij.xdebugger.XDebuggerBundle
 import com.intellij.xdebugger.XDebuggerManager
-import com.intellij.xdebugger.XDebuggerManagerListener
-import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.XSourcePosition
 import com.intellij.xdebugger.breakpoints.SuspendPolicy
 import com.intellij.xdebugger.breakpoints.XBreakpoint
-import com.intellij.xdebugger.breakpoints.XBreakpointHandler
-import com.intellij.xdebugger.breakpoints.XBreakpointListener
-import com.intellij.xdebugger.breakpoints.XBreakpointType
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XSuspendContext
 import com.intellij.xdebugger.impl.XDebuggerPerformanceCollector.logBreakpointReached
 import com.intellij.xdebugger.impl.actions.XDebuggerActions
-import com.intellij.xdebugger.impl.breakpoints.BreakpointsUsageCollector.reportBreakpointVerified
 import com.intellij.xdebugger.impl.breakpoints.CustomizedBreakpointPresentation
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointBase
 import com.intellij.xdebugger.impl.breakpoints.XBreakpointUtil.getShortText
-import com.intellij.xdebugger.impl.breakpoints.XDependentBreakpointListener
-import com.intellij.xdebugger.impl.breakpoints.XLineBreakpointImpl
+import com.intellij.xdebugger.impl.breakpoints.XDebugSessionBreakpointManager
 import com.intellij.xdebugger.impl.evaluate.ValueLookupManagerController
 import com.intellij.xdebugger.impl.frame.XValueMarkers
 import com.intellij.xdebugger.impl.inline.DebuggerInlayListener
 import com.intellij.xdebugger.impl.inline.InlineDebugRenderer
 import com.intellij.xdebugger.impl.mixedmode.XMixedModeCombinedDebugProcess
-import com.intellij.xdebugger.impl.proxy.asProxy
 import com.intellij.xdebugger.impl.rpc.models.RunnerLayoutUiBridge
 import com.intellij.xdebugger.impl.rpc.models.XDebugSessionAdditionalTabComponentManager
 import com.intellij.xdebugger.impl.rpc.models.XDebugTabLayouterModel
 import com.intellij.xdebugger.impl.rpc.models.XSuspendContextModel
 import com.intellij.xdebugger.impl.rpc.models.storeGlobally
-import com.intellij.xdebugger.impl.settings.XDebuggerSettingManagerImpl
 import com.intellij.xdebugger.impl.ui.XDebugSessionData
 import com.intellij.xdebugger.impl.ui.XDebugSessionTab
 import com.intellij.xdebugger.impl.ui.allowFramesViewCustomization
 import com.intellij.xdebugger.impl.ui.forceShowNewDebuggerUi
 import com.intellij.xdebugger.impl.ui.getDefaultFramesViewKey
 import com.intellij.xdebugger.impl.util.createEdtDisposable
+import com.intellij.xdebugger.impl.util.onTermination
 import com.intellij.xdebugger.impl.util.start
 import com.intellij.xdebugger.stepping.XSmartStepIntoHandler
 import com.intellij.xdebugger.stepping.XSmartStepIntoVariant
 import com.intellij.xdebugger.ui.IXDebuggerSessionTab
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -141,7 +121,6 @@ import javax.swing.Icon
 import javax.swing.event.HyperlinkEvent
 import javax.swing.event.HyperlinkListener
 import kotlin.concurrent.Volatile
-import kotlin.coroutines.EmptyCoroutineContext
 
 @ApiStatus.Internal
 class XDebugSessionImpl @JvmOverloads constructor(
@@ -152,20 +131,13 @@ class XDebugSessionImpl @JvmOverloads constructor(
   showToolWindowOnSuspendOnly: Boolean = false,
   contentToReuse: RunContentDescriptor? = null,
 ) : XDebugSession {
-  @ApiStatus.Internal
-  val coroutineScope: CoroutineScope = debuggerManager.coroutineScope.childScope("XDebugSession $sessionName", EmptyCoroutineContext, true)
-
-  @ApiStatus.Internal
+  val coroutineScope: CoroutineScope = debuggerManager.coroutineScope.childScope("XDebugSession $sessionName")
   val tabCoroutineScope: CoroutineScope = debuggerManager.coroutineScope.childScope("XDebugger session tab $sessionName")
 
   val id: XDebugSessionId = storeGlobally(coroutineScope)
+  private val sessionBreakpointManager = XDebugSessionBreakpointManager(this, debuggerManager.breakpointManager)
 
   private var myDebugProcess: XDebugProcess? = null
-  private val myRegisteredBreakpoints: MutableMap<XBreakpoint<*>?, CustomizedBreakpointPresentation?> = HashMap<XBreakpoint<*>?, CustomizedBreakpointPresentation?>()
-  private val myInactiveSlaveBreakpoints: MutableSet<XBreakpoint<*>?> = Collections.synchronizedSet<XBreakpoint<*>?>(HashSet())
-  private var myBreakpointsDisabled = false
-  private val myDebuggerManager: XDebuggerManagerImpl = debuggerManager
-  private var myBreakpointListenerDisposable: Disposable? = null
 
   private var myAlternativeSourceHandler: XAlternativeSourceHandler? = null
   private var myIsTopFrame = false
@@ -177,11 +149,12 @@ class XDebugSessionImpl @JvmOverloads constructor(
   private var myMockRunContentDescriptor: RunContentDescriptor? = null
   val sessionData: XDebugSessionData
 
-  @ApiStatus.Internal
   val sessionDataId: XDebugSessionDataId
 
   private val myActiveNonLineBreakpointAndPositionFlow = MutableStateFlow<Pair<XBreakpoint<*>, XSourcePosition?>?>(null)
+  @Volatile private var myHitBreakpoint: XBreakpoint<*>? = null
   private val myPausedEvents = MutableSharedFlow<XDebugSessionPausedInfo>(replay = 1, extraBufferCapacity = 1)
+  private val myTabClients = Collections.synchronizedSet(HashSet<Disposable>())
   private val myShowTabDeferred = CompletableDeferred<Unit>()
   private val myDispatcher = EventDispatcher.create(XDebugSessionListener::class.java)
   private val myProject: Project = debuggerManager.project
@@ -214,8 +187,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
   private val suspendContextModel = AtomicReference<XSuspendContextModel?>(null)
   private val sessionInitializedDeferred = CompletableDeferred<Unit>()
 
-  @Volatile
-  private var breakpointsInitialized = false
   private var myUserRequestStart: Long = 0
   private var myUserRequestAction: String? = null
 
@@ -259,7 +230,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     return mySessionName
   }
 
-  @get:ApiStatus.Internal
   val tabInitDataFlow: Flow<XDebuggerSessionTabAbstractInfo>
     get() = myTabInitDataFlow.filterNotNull()
 
@@ -279,7 +249,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
    * The descriptor returned from this method is not registered in the [com.intellij.execution.ui.RunContentManagerImpl] and is not shown in the UI.
    * To access the UI-visible [RunContentDescriptor], use [XDebugSessionProxy.sessionTab] instead.
    */
-  @ApiStatus.Internal
   fun getMockRunContentDescriptorIfInitialized(): RunContentDescriptor? {
     return myMockRunContentDescriptor
   }
@@ -287,7 +256,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
   val hasSessionTab: Boolean get() = mySessionTab.isCompleted
 
   private val isTabInitialized: Boolean
-    get() = myTabInitDataFlow.value != null && (SplitDebuggerMode.isSplitDebugger() || hasSessionTab)
+    get() = myTabInitDataFlow.value != null
 
   private fun assertSessionTabInitialized() {
     val initialized = isTabInitialized
@@ -311,32 +280,24 @@ class XDebugSessionImpl @JvmOverloads constructor(
       myReadOnly.value = readOnly
     }
 
-  @get:ApiStatus.Internal
-  @set:ApiStatus.Internal
   var isStepOverActionAllowed: Boolean
     get() = myStepOverActionAllowed.value
     set(value) {
       myStepOverActionAllowed.value = value
     }
 
-  @get:ApiStatus.Internal
-  @set:ApiStatus.Internal
   var isStepOutActionAllowed: Boolean
     get() = myStepOutActionAllowed.value
     set(value) {
       myStepOutActionAllowed.value = value
     }
 
-  @get:ApiStatus.Internal
-  @set:ApiStatus.Internal
   var isRunToCursorActionAllowed: Boolean
     get() = myRunToCursorActionAllowed.value
     set(value) {
       myRunToCursorActionAllowed.value = value
     }
 
-  @get:ApiStatus.Internal
-  @set:ApiStatus.Internal
   var isForceStepIntoActionAllowed: Boolean
     get() = myForceStepIntoActionAllowed.value
     set(value) {
@@ -367,6 +328,24 @@ class XDebugSessionImpl @JvmOverloads constructor(
     }
   }
 
+  fun registerTabClient(disposable: Disposable) {
+    if (!myTabClients.add(disposable)) return
+
+    val removal = Disposer.newDisposable()
+    removal.onTermination {
+      myTabClients.remove(disposable)
+      cancelTabScopeIfNeeded()
+    }
+    disposable.onTermination(removal)
+    tabCoroutineScope.asDisposable().onTermination(removal)
+  }
+
+  private fun cancelTabScopeIfNeeded() {
+    if (isStopped && (!isTabInitialized || myTabClients.isEmpty())) {
+      cancelTabScope()
+    }
+  }
+
   override fun rebuildViews() {
     myDispatcher.getMulticaster().settingsChanged()
   }
@@ -376,7 +355,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
   }
 
   override fun getRunProfile(): RunProfile? {
-    return if (this.executionEnvironment != null) executionEnvironment.runProfile else null
+    return executionEnvironment?.runProfile
   }
 
   @JvmName("isPauseActionSupported")
@@ -385,7 +364,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
   }
 
   override fun getProject(): Project {
-    return myDebuggerManager.project
+    return debuggerManager.project
   }
 
   override fun getDebugProcess(): XDebugProcess {
@@ -396,7 +375,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     return isPaused && suspendContext != null
   }
 
-  @ApiStatus.Internal
   fun getPausedEventsFlow(): Flow<XDebugSessionPausedInfo> {
     return myPausedEvents
   }
@@ -405,7 +383,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     return myPaused.value
   }
 
-  @ApiStatus.Internal
   fun sessionInitializedDeferred(): Deferred<Unit> {
     return sessionInitializedDeferred
   }
@@ -423,7 +400,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
    *
    * [XSuspendContextModel] provides [CoroutineScope] that is attached to the current suspension context and [id].
    */
-  @ApiStatus.Internal
   fun getSuspendContextModel(): XSuspendContextModel? {
     return suspendContextModel.get()
   }
@@ -464,9 +440,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
     XDebugManagerProxy.getInstance().getDebuggerExecutionPointManager(project)?.alternativeSourceKindFlow = this.alternativeSourceKindState
 
     if (process.checkCanInitBreakpoints()) {
-      runReadActionBlocking {
-        initBreakpoints()
-      }
+      initBreakpoints()
     }
     if (process is XDebugProcessDebuggeeInForeground &&
         process.isBringingToForegroundApplicable()
@@ -491,28 +465,14 @@ class XDebugSessionImpl @JvmOverloads constructor(
   }
 
   fun reset() {
-    breakpointsInitialized = false
-    removeBreakpointListeners()
+    sessionBreakpointManager.reset()
     myPaused.value = false
     clearPausedData()
     rebuildViews()
   }
 
-  @RequiresReadLock
   override fun initBreakpoints() {
-    LOG.assertTrue(!breakpointsInitialized)
-    breakpointsInitialized = true
-
-    disableSlaveBreakpoints()
-    processAllBreakpoints(true, false)
-
-    if (myBreakpointListenerDisposable == null) {
-      myBreakpointListenerDisposable = Disposer.newDisposable()
-      Disposer.register(myProject, myBreakpointListenerDisposable!!)
-      val busConnection = myProject.getMessageBus().connect(myBreakpointListenerDisposable!!)
-      busConnection.subscribe<XBreakpointListener<*>>(XBreakpointListener.TOPIC, MyBreakpointListener())
-      busConnection.subscribe<XDependentBreakpointListener>(XDependentBreakpointListener.TOPIC, MyDependentBreakpointListener())
-    }
+    sessionBreakpointManager.initBreakpoints()
   }
 
   override fun getConsoleView(): ConsoleView? {
@@ -526,18 +486,21 @@ class XDebugSessionImpl @JvmOverloads constructor(
     @ApiStatus.Obsolete
     get() {
       if (SplitDebuggerMode.showSplitWarnings()) {
-        // See "TODO [Debugger.sessionTab]" to see usages which are not yet properly migrated.
         LOG.error("[Split debugger] Debug tab should not be used in split mode from XDebugSession")
       }
       return getSessionTabInternal()
     }
+
+  val sessionTabIfInitialized: XDebugSessionTab?
+    @ApiStatus.Internal
+    get() = getSessionTabInternal()
 
   /**
    * Calls [block] in EDT when the tab is ready.
    */
   @ApiStatus.Obsolete
   fun runWhenTabReady(block: (XDebugSessionTab?) -> Unit) {
-    if (AppMode.isRemoteDevHost() && SplitDebuggerMode.isSplitDebugger()) {
+    if (AppMode.isRemoteDevHost()) {
       if (SplitDebuggerMode.showSplitWarnings()) {
         LOG.error("[Split debugger] Debugger tab is not accessible in RemDev on backend")
       }
@@ -565,7 +528,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
       // See "TODO [Debugger.RunnerLayoutUi]" to see usages which are not yet properly migrated.
       LOG.warn("[Split debugger] RunnerLayoutUi should not be used in split mode from XDebugSession")
     }
-    return if (SplitDebuggerMode.isSplitDebugger() && AppMode.isRemoteDevHost()) {
+    return if (AppMode.isRemoteDevHost()) {
       getMockRunContentDescriptorIfInitialized()?.runnerLayoutUi
     }
     else {
@@ -576,7 +539,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
   override fun runWhenUiReady(block: Consumer<RunnerLayoutUi>) {
     tabCoroutineScope.launch(Dispatchers.EDT) {
       assertSessionTabInitialized()
-      val ui = if (SplitDebuggerMode.isSplitDebugger() && AppMode.isRemoteDevHost()) {
+      val ui = if (AppMode.isRemoteDevHost()) {
         getMockRunContentDescriptorIfInitialized()?.runnerLayoutUi
       }
       else {
@@ -595,80 +558,79 @@ class XDebugSessionImpl @JvmOverloads constructor(
   /**
    * TODO When we move to RD-first approach, @RequiresEdt requirements in [XDebuggerManager] can be removed
    */
-  @OptIn(AwaitCancellationAndInvoke::class)
   private fun initSessionTab(contentToReuse: RunContentDescriptor?, shouldShowTab: Boolean) {
     val forceNewDebuggerUi = debugProcess.forceShowNewDebuggerUi()
     val withFramesCustomization = debugProcess.allowFramesViewCustomization()
     val defaultFramesViewKey: String? = debugProcess.getDefaultFramesViewKey()
 
-    if (SplitDebuggerMode.isSplitDebugger()) {
-      if (shouldShowTab) {
-        myShowTabDeferred.complete(Unit)
+    if (shouldShowTab) {
+      myShowTabDeferred.complete(Unit)
+    }
+    val localTabScope = tabCoroutineScope.childScope("ExecutionEnvironmentDto")
+    val additionalTabComponentManager = XDebugSessionAdditionalTabComponentManager(localTabScope)
+    val runContentDescriptorId = CompletableDeferred<RunContentDescriptorIdImpl>()
+    val tabLayouterDto = CompletableDeferred<XDebugTabLayouterDto>()
+    val executionEnvironmentId = executionEnvironment?.storeGlobally(localTabScope)
+
+    val tabInfo = XDebuggerSessionTabInfo(myIcon?.rpcId(), forceNewDebuggerUi, withFramesCustomization, defaultFramesViewKey,
+                                          executionEnvironmentId, executionEnvironment?.toDto(localTabScope),
+                                          additionalTabComponentManager.id, runContentDescriptorId, myShowTabDeferred,
+                                          tabLayouterDto, contentToReuse)
+    if (!myTabInitDataFlow.compareAndSet(null, tabInfo)) {
+      localTabScope.cancel()
+      return
+    }
+    // This is a mock tab used in backend only
+    // Using a RunTab as a mock component let us reuse context reusing,
+    // e.g. execution environment is present in the context of the mock descriptor
+    val runTab = object : RunTab(project, GlobalSearchScope.allScope(project),
+                                 "Debug", "Debug", sessionName) {
+      init {
+        myEnvironment = executionEnvironment
+        myUi.getContentManager().addUiDataProvider { sink ->
+          sink[XDebugSessionData.DATA_KEY] = sessionData
+        }
       }
-      val localTabScope = tabCoroutineScope.childScope("ExecutionEnvironmentDto")
-      val tabClosedChannel = Channel<Unit>()
-      val additionalTabComponentManager = XDebugSessionAdditionalTabComponentManager(localTabScope)
-      val runContentDescriptorId = CompletableDeferred<RunContentDescriptorIdImpl>()
-      val tabLayouterDto = CompletableDeferred<XDebugTabLayouterDto>()
-      val executionEnvironmentId = executionEnvironment?.storeGlobally(localTabScope)
 
-      val tabInfo = XDebuggerSessionTabInfo(myIcon?.rpcId(), forceNewDebuggerUi, withFramesCustomization, defaultFramesViewKey,
-                                            executionEnvironmentId, executionEnvironment?.toDto(localTabScope),
-                                            additionalTabComponentManager.id, tabClosedChannel,
-                                            runContentDescriptorId, myShowTabDeferred, tabLayouterDto, contentToReuse)
-      if (myTabInitDataFlow.compareAndSet(null, tabInfo)) {
-        // This is a mock tab used in backend only
-        // Using a RunTab as a mock component let us reuse context reusing,
-        // e.g. execution environment is present in the context of the mock descriptor
-        val runTab = object : RunTab(project, GlobalSearchScope.allScope(project),
-                                     "Debug", "Debug", sessionName) {
-          init {
-            myEnvironment = executionEnvironment
-            myUi.getContentManager().addUiDataProvider { sink ->
-              sink[XDebugSessionData.DATA_KEY] = sessionData
-            }
-          }
+      val component get() = myUi.component
+      val ui get() = myUi
 
-          val component get() = myUi.component
-          val ui get() = myUi
+      val consoleManger by lazy { createLogConsoleManager(additionalTabComponentManager) { debugProcess.processHandler } }
+    }
+    val disposable = createEdtDisposable(localTabScope.asDisposable())
 
-          val consoleManger = createLogConsoleManager(additionalTabComponentManager) { debugProcess.processHandler }
-        }
-        val disposable = createEdtDisposable(localTabScope.asDisposable())
-        addAdditionalTabsAndConsolesToManager(runTab.consoleManger, disposable)
+    val remoteDevHost = AppMode.isRemoteDevHost()
+    val layoutBridge = RunnerLayoutUiBridge(project, disposable)
+    // This is a mock descriptor used in backend only
+    val mockDescriptor = object : RunContentDescriptor(myConsoleView, debugProcess.getProcessHandler(), runTab.component,
+                                                       sessionName, myIcon, null) {
+      init {
+        runnerLayoutUi = if (remoteDevHost) layoutBridge else runTab.ui
+      }
 
-        val layoutBridge = RunnerLayoutUiBridge(project, disposable)
-        // This is a mock descriptor used in backend only
-        val mockDescriptor = object : RunContentDescriptor(myConsoleView, debugProcess.getProcessHandler(), runTab.component,
-                                                           sessionName, myIcon, null) {
-          init {
-            runnerLayoutUi = if (AppMode.isRemoteDevHost()) layoutBridge else runTab.ui
-          }
+      override fun isHiddenContent(): Boolean = true
+    }
+    Disposer.register(disposable, runTab)
+    Disposer.register(disposable, mockDescriptor)
+    mockDescriptor.onTermination { cancelTabScope() }
+    val descriptorId = mockDescriptor.storeGlobally(localTabScope)
+    runContentDescriptorId.complete(descriptorId)
+    mockDescriptor.id = descriptorId
 
-          override fun isHiddenContent(): Boolean = true
-        }
-        Disposer.register(disposable, runTab)
-        Disposer.register(disposable, mockDescriptor)
-        val descriptorId = mockDescriptor.storeGlobally(localTabScope)
-        runContentDescriptorId.complete(descriptorId)
-        mockDescriptor.id = descriptorId
+    val runConfiguration = executionEnvironment?.runProfile
+    if (remoteDevHost && runConfiguration != null) {
+      val logFilesManager = LogFilesManager(project, runTab.consoleManger, disposable)
+      RunTab.configureLogConsoles(runConfiguration, logFilesManager, debugProcess.processHandler)
+    }
 
-        val tabLayouter = debugProcess.createTabLayouter()
-        val tabLayouterId = XDebugTabLayouterModel(tabLayouter, layoutBridge).storeGlobally(localTabScope)
-        tabLayouterDto.complete(XDebugTabLayouterDto(tabLayouterId, tabLayouter))
+    val tabLayouter = debugProcess.createTabLayouter()
+    val tabLayouterId = XDebugTabLayouterModel(tabLayouter, layoutBridge).storeGlobally(localTabScope)
+    tabLayouterDto.complete(XDebugTabLayouterDto(tabLayouterId, tabLayouter))
 
-        debuggerManager.coroutineScope.launch(start = CoroutineStart.ATOMIC) {
-          try {
-            tabClosedChannel.receiveCatching()
-          }
-          finally {
-            tabClosedChannel.close()
-            tabCoroutineScope.cancel()
-          }
-        }
-        myMockRunContentDescriptor = mockDescriptor
-        myDebugProcess!!.sessionInitialized()
-        project.messageBus.connect(localTabScope).subscribe(RUN_CONTENT_DESCRIPTOR_LIFECYCLE_TOPIC, object : RunContentDescriptorLifecycleListener {
+    myMockRunContentDescriptor = mockDescriptor
+    debugProcess.sessionInitialized()
+      project.messageBus.connect(localTabScope)
+        .subscribe(RUN_CONTENT_DESCRIPTOR_LIFECYCLE_TOPIC, object : RunContentDescriptorLifecycleListener {
           override fun beforeContentShown(descriptor: RunContentDescriptor, executor: Executor) {
             if (descriptor === mockDescriptor) {
               myShowTabDeferred.complete(Unit)
@@ -678,75 +640,31 @@ class XDebugSessionImpl @JvmOverloads constructor(
           override fun afterContentShown(descriptor: RunContentDescriptor, executor: Executor) {
           }
         })
-      }
-      else {
-        localTabScope.cancel()
-        tabClosedChannel.close()
-      }
-    }
-    else {
-      if (myTabInitDataFlow.compareAndSet(null, XDebuggerSessionTabInfoNoInit)) {
-        val proxy = this.asProxy()
-        val tab = XDebugSessionTab.create(proxy, myIcon, executionEnvironment?.let { BackendExecutionEnvironmentProxy(it) }, contentToReuse,
-                                          forceNewDebuggerUi, withFramesCustomization, defaultFramesViewKey)
-        tabInitialized(tab)
-        myMockRunContentDescriptor = tab.runContentDescriptor
-        myDebugProcess!!.sessionInitialized()
-        if (shouldShowTab) {
-          tab.showTab()
-        }
-      }
-    }
+    setUpOutputToFile()
   }
 
-  private fun addAdditionalTabsAndConsolesToManager(
-    consoleManager: LogConsoleManager,
-    disposable: Disposable,
-  ) {
-    val runConfiguration = executionEnvironment?.runProfile
-    if (runConfiguration is RunConfigurationBase<*>) {
-      val logFilesManager = LogFilesManager(project, consoleManager, disposable)
-      // Triggers additional tabs creation along with consoles via createAdditionalTabComponents
-      logFilesManager.addLogConsoles(runConfiguration, debugProcess.processHandler)
-    }
+  private fun cancelTabScope() {
+    tabCoroutineScope.cancel()
   }
 
-  @ApiStatus.Internal
+  private fun setUpOutputToFile() {
+    val runConfiguration = executionEnvironment?.runProfile ?: return
+    RunTab.configureConsoleOutputToFile(runConfiguration, debugProcess.processHandler, consoleView)
+  }
+
   fun tabInitialized(sessionTab: IXDebuggerSessionTab?) {
     mySessionTab.complete(sessionTab as? XDebugSessionTab)
   }
 
-  private fun disableSlaveBreakpoints() {
-    val slaveBreakpoints = myDebuggerManager.breakpointManager.dependentBreakpointManager.allSlaveBreakpoints
-    if (slaveBreakpoints.isEmpty()) {
-      return
-    }
-
-    val breakpointTypes: MutableSet<XBreakpointType<*, *>?> = HashSet<XBreakpointType<*, *>?>()
-    for (handler in myDebugProcess!!.breakpointHandlers) {
-      breakpointTypes.add(getBreakpointTypeClass(handler))
-    }
-    for (slaveBreakpoint in slaveBreakpoints) {
-      if (breakpointTypes.contains(slaveBreakpoint.getType())) {
-        myInactiveSlaveBreakpoints.add(slaveBreakpoint)
-      }
-    }
-  }
-
   fun showSessionTab() {
-    if (SplitDebuggerMode.isSplitDebugger()) {
-      myShowTabDeferred.complete(Unit)
-    }
-    else {
-      sessionTab?.showTab()
-    }
+    myShowTabDeferred.complete(Unit)
   }
 
   val valueMarkers: XValueMarkers<*, *>?
     @JvmName("valueMarkers")
     get() {
       if (myValueMarkers == null) {
-        val provider = myDebugProcess!!.createValueMarkerProvider()
+        val provider = debugProcess.createValueMarkerProvider()
         if (provider != null) {
           myValueMarkers = XValueMarkers.createValueMarkers(provider)
         }
@@ -759,82 +677,20 @@ class XDebugSessionImpl @JvmOverloads constructor(
     return valueMarkers
   }
 
-  private fun <B : XBreakpoint<*>?> processBreakpoints(
-    handler: XBreakpointHandler<*>,
-    register: Boolean,
-    temporary: Boolean,
-  ) {
-    @Suppress("UNCHECKED_CAST")
-    handler as XBreakpointHandler<B?>
-    val breakpoints = myDebuggerManager.breakpointManager.getBreakpoints<B?>(handler.getBreakpointTypeClass())
-    for (b in breakpoints) {
-      handleBreakpoint<B?>(handler, b, register, temporary)
-    }
-  }
-
-  private fun <B : XBreakpoint<*>?> handleBreakpoint(
-    handler: XBreakpointHandler<B?>, b: B?, register: Boolean,
-    temporary: Boolean,
-  ) {
-    if (register) {
-      val active = ReadAction.computeBlocking<Boolean, RuntimeException?>(ThrowableComputable { isBreakpointActive(b!!) })
-      if (active) {
-        synchronized(myRegisteredBreakpoints) {
-          myRegisteredBreakpoints[b] = CustomizedBreakpointPresentation()
-          if (b is XLineBreakpoint<*>) {
-            updateBreakpointPresentation(b as XLineBreakpoint<*>, b.getType().pendingIcon, null)
-          }
-        }
-        handler.registerBreakpoint(b!!)
-      }
-    }
-    else {
-      val removed: Boolean
-      synchronized(myRegisteredBreakpoints) {
-        removed = myRegisteredBreakpoints.remove(b) != null
-      }
-      if (removed) {
-        handler.unregisterBreakpoint(b!!, temporary)
-      }
-    }
-  }
-
   fun getBreakpointPresentation(breakpoint: XBreakpoint<*>): CustomizedBreakpointPresentation? {
-    synchronized(myRegisteredBreakpoints) {
-      return myRegisteredBreakpoints[breakpoint]
-    }
+    return sessionBreakpointManager.getBreakpointPresentation(breakpoint)
   }
 
-  private fun processAllHandlers(breakpoint: XBreakpoint<*>, register: Boolean) {
-    for (handler in myDebugProcess!!.breakpointHandlers) {
-      processBreakpoint(breakpoint, handler, register)
-    }
-  }
-
-  private fun <B : XBreakpoint<*>> processBreakpoint(
-    breakpoint: B,
-    handler: XBreakpointHandler<*>,
-    register: Boolean,
-  ) {
-    val type = breakpoint.getType()
-    if (handler.getBreakpointTypeClass() == type.javaClass) {
-      @Suppress("UNCHECKED_CAST")
-      handleBreakpoint(handler as XBreakpointHandler<B?>, breakpoint, register, false)
-    }
-  }
-
-  @RequiresReadLock
   fun isBreakpointActive(b: XBreakpoint<*>): Boolean {
-    return !areBreakpointsMuted() && b.isEnabled() && !isInactiveSlaveBreakpoint(b) && !(b as XBreakpointBase<*, *, *>).isDisposed
+    return sessionBreakpointManager.isBreakpointActive(b)
   }
 
   override fun areBreakpointsMuted(): Boolean {
-    return sessionData.isBreakpointsMuted
+    return sessionBreakpointManager.areBreakpointsMuted()
   }
 
-  @ApiStatus.Internal
   fun getBreakpointsMutedFlow(): StateFlow<Boolean> {
-    return sessionData.breakpointsMutedFlow
+    return sessionBreakpointManager.getBreakpointsMutedFlow()
   }
 
   override fun addSessionListener(listener: XDebugSessionListener, parentDisposable: Disposable) {
@@ -849,94 +705,72 @@ class XDebugSessionImpl @JvmOverloads constructor(
     myDispatcher.removeListener(listener)
   }
 
-  @RequiresReadLock
   override fun setBreakpointMuted(muted: Boolean) {
-    if (areBreakpointsMuted() == muted) return
-    sessionData.isBreakpointsMuted = muted
-    if (!myBreakpointsDisabled) {
-      processAllBreakpoints(!muted, muted)
+    if (sessionBreakpointManager.setBreakpointMuted(muted)) {
+      myDispatcher.getMulticaster().breakpointsMuted(muted)
     }
-    myDebuggerManager.breakpointManager.lineBreakpointManager.queueAllBreakpointsUpdate()
-    myDispatcher.getMulticaster().breakpointsMuted(muted)
   }
 
   override fun stepOver(ignoreBreakpoints: Boolean) {
     rememberUserActionStart(XDebuggerActions.STEP_OVER)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
     if (ignoreBreakpoints) {
-      setBreakpointsDisabledTemporarily(true)
+      sessionBreakpointManager.setBreakpointsDisabledTemporarily(true)
     }
-    myDebugProcess!!.startStepOver(doResume())
+    debugProcess.startStepOver(doResume())
   }
 
   override fun stepInto() {
     rememberUserActionStart(XDebuggerActions.STEP_INTO)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
-    myDebugProcess!!.startStepInto(doResume())
+    debugProcess.startStepInto(doResume())
   }
 
   override fun stepOut() {
     rememberUserActionStart(XDebuggerActions.STEP_OUT)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
-    myDebugProcess!!.startStepOut(doResume())
+    debugProcess.startStepOut(doResume())
   }
 
-  override fun <V : XSmartStepIntoVariant?> smartStepInto(handler: XSmartStepIntoHandler<V?>, variant: V?) {
+  override fun <V : XSmartStepIntoVariant> smartStepInto(handler: XSmartStepIntoHandler<V>, variant: V) {
     rememberUserActionStart(XDebuggerActions.SMART_STEP_INTO)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
     val context = doResume()
-    handler.startStepInto(variant!!, context)
+    handler.startStepInto(variant, context)
   }
 
   override fun forceStepInto() {
     rememberUserActionStart(XDebuggerActions.FORCE_STEP_INTO)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
-    myDebugProcess!!.startForceStepInto(doResume())
+    debugProcess.startForceStepInto(doResume())
   }
 
   override fun runToPosition(position: XSourcePosition, ignoreBreakpoints: Boolean) {
     rememberUserActionStart(XDebuggerActions.RUN_TO_CURSOR)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
     if (ignoreBreakpoints) {
-      setBreakpointsDisabledTemporarily(true)
+      sessionBreakpointManager.setBreakpointsDisabledTemporarily(true)
     }
-    myDebugProcess!!.runToPosition(position, doResume())
+    debugProcess.runToPosition(position, doResume())
   }
 
   override fun pause() {
     rememberUserActionStart(XDebuggerActions.PAUSE)
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
-    myDebugProcess!!.startPausing()
-  }
-
-  @RequiresReadLock
-  private fun processAllBreakpoints(register: Boolean, temporary: Boolean) {
-    for (handler in myDebugProcess!!.breakpointHandlers) {
-      processBreakpoints<XBreakpoint<*>?>(handler, register, temporary)
-    }
-  }
-
-  private fun setBreakpointsDisabledTemporarily(disabled: Boolean) {
-    ApplicationManager.getApplication().runReadAction(Runnable {
-      if (myBreakpointsDisabled == disabled) return@Runnable
-      myBreakpointsDisabled = disabled
-      if (!areBreakpointsMuted()) {
-        processAllBreakpoints(!disabled, disabled)
-      }
-    })
+    debugProcess.startPausing()
   }
 
   override fun resume() {
-    if (!myDebugProcess!!.checkCanPerformCommands()) return
+    if (!debugProcess.checkCanPerformCommands()) return
 
-    myDebugProcess!!.resume(doResume())
+    debugProcess.resume(doResume())
   }
 
   private fun doResume(): XSuspendContext? {
@@ -957,13 +791,13 @@ class XDebugSessionImpl @JvmOverloads constructor(
     this.currentExecutionStack = null
     currentStackFrame = null
     topStackFrame.value = null
+    myHitBreakpoint = null
     clearActiveNonLineBreakpoint()
   }
 
   @Deprecated("Update should go via front-end listeners")
   override fun updateExecutionPosition() {
-    // Actually, it is just a fallback. All information should go via front-end listeners.
-    updateExecutionPosition(this.asProxy())
+    UPDATE_EXECUTION_POSITION_REMOTE_TOPIC.sendToClient(myProject, id)
   }
 
   val isTopFrameSelected: Boolean
@@ -982,7 +816,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     setCurrentStackFrame(currentSuspendContext, executionStack, frame, isTopFrame, false)
   }
 
-  @ApiStatus.Internal
   fun setCurrentStackFrame(
     expectedSuspendContext: XSuspendContext,
     executionStack: XExecutionStack,
@@ -1002,14 +835,22 @@ class XDebugSessionImpl @JvmOverloads constructor(
       myDispatcher.getMulticaster().stackFrameChanged(changedByUser)
     }
 
-    if (myDebuggerManager.currentSession == this) {
+    if (debuggerManager.currentSession == this) {
       activateSession(frameChanged)
     }
   }
 
   fun activateSession(forceUpdateExecutionPosition: Boolean) {
-    myDebuggerManager.setCurrentSession(this)
+    debuggerManager.setCurrentSession(this)
   }
+
+  /**
+   * The breakpoint of any type that stopped the session. Null after a step, a pause, a resume, or a stop the debug
+   * process reported without a breakpoint, so a step that ends on a line with a breakpoint names none.
+   * [activeNonLineBreakpoint] is the narrower view for the execution point UI.
+   */
+  val hitBreakpoint: XBreakpoint<*>?
+    @ApiStatus.Internal get() = myHitBreakpoint
 
   val activeNonLineBreakpoint: XBreakpoint<*>? get() = myActiveNonLineBreakpointFlow.value
   val activeNonLineBreakpointFlow: StateFlow<XBreakpoint<*>?> get() = myActiveNonLineBreakpointFlow
@@ -1030,35 +871,15 @@ class XDebugSessionImpl @JvmOverloads constructor(
     icon: Icon?,
     errorMessage: String?,
   ) {
-    val presentation: CustomizedBreakpointPresentation?
-    synchronized(myRegisteredBreakpoints) {
-      presentation = myRegisteredBreakpoints[breakpoint]
-      if (presentation == null ||
-          (Comparing.equal<Icon?>(presentation.icon, icon) && Comparing.strEqual(presentation.errorMessage, errorMessage))
-      ) {
-        return
-      }
+    sessionBreakpointManager.updateBreakpointPresentation(breakpoint, icon, errorMessage)
+  }
 
-      presentation.errorMessage = errorMessage
-      presentation.icon = icon
-
-      val timestamp = presentation.timestamp
-      if (timestamp != 0L && XDebuggerUtilImpl.getVerifiedIcon(breakpoint) == icon) {
-        val delay = System.currentTimeMillis() - timestamp
-        presentation.timestamp = 0
-        reportBreakpointVerified(breakpoint, delay)
-      }
-    }
-    val debuggerManager = myDebuggerManager.breakpointManager
-    if (SplitDebuggerMode.isSplitDebugger() && breakpoint is XLineBreakpointImpl<*>) {
-      // for useFeProxy we call update directly since visual presentation is disabled on the backend
-      breakpoint.fireBreakpointPresentationUpdated(this)
-    }
-    else {
-      debuggerManager.lineBreakpointManager.queueBreakpointUpdate(breakpoint, Runnable {
-        (breakpoint as XBreakpointBase<*, *, *>).fireBreakpointPresentationUpdated(this)
-      })
-    }
+  override fun updateBreakpointPresentation(
+    breakpoint: XBreakpoint<*>,
+    icon: Icon?,
+    errorMessage: String?,
+  ) {
+    sessionBreakpointManager.updateBreakpointPresentation(breakpoint, icon, errorMessage)
   }
 
   override fun setBreakpointVerified(breakpoint: XLineBreakpoint<*>) {
@@ -1076,7 +897,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     return breakpointReached(breakpoint, evaluatedLogExpression, suspendContext, true)
   }
 
-  @ApiStatus.Internal
   fun breakpointReachedNoProcessing(breakpoint: XBreakpoint<*>, suspendContext: XSuspendContext) {
     breakpointReached(breakpoint, null, suspendContext, false)
   }
@@ -1094,7 +914,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
       }
 
       if (breakpoint.isLogStack()) {
-        myDebugProcess!!.logStack(suspendContext, this)
+        debugProcess.logStack(suspendContext, this)
       }
 
       if (evaluatedLogExpression != null) {
@@ -1121,97 +941,61 @@ class XDebugSessionImpl @JvmOverloads constructor(
     }
 
     // set this session active on breakpoint, update execution position will be called inside positionReached
-    myDebuggerManager.setCurrentSession(this)
+    debuggerManager.setCurrentSession(this)
 
+    myHitBreakpoint = breakpoint
     positionReachedInternal(suspendContext, true)
 
-    if (doProcessing && breakpoint is XLineBreakpoint<*> && breakpoint.isTemporary()) {
-      handleTemporaryBreakpointHit(breakpoint)
+    if (doProcessing && breakpoint is XBreakpointBase<*, *, *> && breakpoint.isTemporary) {
+      sessionBreakpointManager.handleTemporaryBreakpointHit(breakpoint)
     }
     return true
   }
 
-  private fun handleTemporaryBreakpointHit(breakpoint: XBreakpoint<*>?) {
-    addSessionListener(object : XDebugSessionListener {
-      fun removeBreakpoint() {
-        XDebuggerUtil.getInstance().removeBreakpoint(myProject, breakpoint)
-        removeSessionListener(this)
-      }
-
-      override fun sessionResumed() {
-        removeBreakpoint()
-      }
-
-      override fun sessionStopped() {
-        removeBreakpoint()
-      }
-    })
-  }
-
   fun processDependencies(breakpoint: XBreakpoint<*>) {
-    val dependentBreakpointManager = myDebuggerManager.breakpointManager.dependentBreakpointManager
-    if (!dependentBreakpointManager.isMasterOrSlave(breakpoint)) return
-
-    val breakpoints = dependentBreakpointManager.getSlaveBreakpoints(breakpoint)
-    breakpoints.forEach(Consumer { o: XBreakpoint<*>? -> myInactiveSlaveBreakpoints.remove(o) })
-    for (slaveBreakpoint in breakpoints) {
-      processAllHandlers(slaveBreakpoint, true)
-    }
-
-    if (dependentBreakpointManager.getMasterBreakpoint(breakpoint) != null && !dependentBreakpointManager.isLeaveEnabled(breakpoint)) {
-      val added = myInactiveSlaveBreakpoints.add(breakpoint)
-      if (added) {
-        processAllHandlers(breakpoint, false)
-        myDebuggerManager.breakpointManager.lineBreakpointManager.queueBreakpointUpdate(breakpoint)
-      }
-    }
+    sessionBreakpointManager.processDependencies(breakpoint)
   }
 
   private fun printMessage(message: String, hyperLinkText: String?, info: HyperlinkInfo?) {
-    invokeOnEdt(Runnable {
-      myConsoleView!!.print(message, ConsoleViewContentType.SYSTEM_OUTPUT)
-      if (info != null) {
-        myConsoleView!!.printHyperlink(hyperLinkText!!, info)
+    invokeOnEdt {
+      val console = myConsoleView!!
+      console.print(message, ConsoleViewContentType.SYSTEM_OUTPUT)
+      if (info != null && hyperLinkText != null) {
+        console.printHyperlink(hyperLinkText, info)
       }
       else if (hyperLinkText != null) {
-        myConsoleView!!.print(hyperLinkText, ConsoleViewContentType.SYSTEM_OUTPUT)
+        console.print(hyperLinkText, ConsoleViewContentType.SYSTEM_OUTPUT)
       }
-      myConsoleView!!.print("\n", ConsoleViewContentType.SYSTEM_OUTPUT)
-    })
+      console.print("\n", ConsoleViewContentType.SYSTEM_OUTPUT)
+    }
   }
 
   private fun positionReachedInternal(suspendContext: XSuspendContext, attract: Boolean) {
-    if (handlePositionReaching(suspendContext, attract)) {
+    val effectiveAttract = attract && sessionData.getUserData(XDebugSessionData.SUPPRESS_BREAKPOINT_ATTRACTION) != true
+    if (handlePositionReaching(suspendContext, effectiveAttract)) {
       return
     }
 
-    setBreakpointsDisabledTemporarily(false)
+    sessionBreakpointManager.setBreakpointsDisabledTemporarily(false)
     updateSuspendContext(suspendContext)
 
     val topFramePosition = getTopFramePosition()
     logPositionReached(topFramePosition)
 
     val needsInitialization = myTabInitDataFlow.value == null
-    if (needsInitialization || attract) {
+    if (needsInitialization || effectiveAttract) {
       invokeLaterIfProjectAlive(myProject, Runnable {
         if (needsInitialization && !DapMode.isDap()) {
-          initSessionTab(null, true)
+          initSessionTab(null, shouldShowTab = true)
         }
         val topFrameIsAbsent = topFramePosition == null
-        if (SplitDebuggerMode.isSplitDebugger()) {
-          myPausedEvents.tryEmit(XDebugSessionPausedInfo(attract, topFrameIsAbsent))
-        }
-        else {
-          // We have to keep this code because Code with Me expects BE to work with tab similar to monolith
-          sessionTab?.onPause(attract, topFrameIsAbsent)
-        }
+        myPausedEvents.tryEmit(XDebugSessionPausedInfo(effectiveAttract, topFrameIsAbsent))
       })
     }
 
     myDispatcher.getMulticaster().sessionPaused()
   }
 
-  @ApiStatus.Internal
   fun updateSuspendContext(newSuspendContext: XSuspendContext) {
     val newModel = XSuspendContextModel(coroutineScope, newSuspendContext, this)
     val oldModel = suspendContextModel.getAndSet(newModel)
@@ -1233,6 +1017,7 @@ class XDebugSessionImpl @JvmOverloads constructor(
   }
 
   override fun positionReached(suspendContext: XSuspendContext, attract: Boolean) {
+    myHitBreakpoint = null
     clearActiveNonLineBreakpoint()
     positionReachedInternal(suspendContext, attract)
   }
@@ -1251,57 +1036,40 @@ class XDebugSessionImpl @JvmOverloads constructor(
     }
 
     try {
-      removeBreakpointListeners()
+      sessionBreakpointManager.removeBreakpointListeners()
     }
     finally {
-      myDebugProcess!!.stopAsync().onSuccess { processStopped() }
+      debugProcess.stopAsync().onSuccess { processStopped() }
     }
   }
 
   private fun processStopped() {
     if (!myProject.isDisposed()) {
-      myProject.getMessageBus().syncPublisher<XDebuggerManagerListener>(XDebuggerManager.TOPIC).processStopped(myDebugProcess!!)
+      myProject.getMessageBus().syncPublisher(XDebuggerManager.TOPIC).processStopped(debugProcess)
     }
 
     if (!isTabInitialized && myConsoleView != null) {
-      invokeOnEdt(Runnable { Disposer.dispose(myConsoleView!!) })
+      invokeOnEdt { Disposer.dispose(myConsoleView!!) }
     }
 
     clearPausedData()
 
-    if (myValueMarkers != null) {
-      myValueMarkers!!.clear()
-    }
-    if (XDebuggerSettingManagerImpl.getInstanceImpl().generalSettings.isUnmuteOnStop) {
-      sessionData.isBreakpointsMuted = false
-    }
-    myDebuggerManager.removeSession(this)
+    myValueMarkers?.clear()
+    sessionBreakpointManager.unmuteOnStop()
+    debuggerManager.removeSession(this)
     myDispatcher.getMulticaster().sessionStopped()
     myDispatcher.getListeners().clear()
 
     myProject.putUserData(InlineDebugRenderer.LinePainter.CACHE, null)
 
-    synchronized(myRegisteredBreakpoints) {
-      myRegisteredBreakpoints.clear()
-    }
+    sessionBreakpointManager.clearRegisteredBreakpoints()
 
     coroutineScope.cancel(null)
-    if (!isTabInitialized) {
-      // Tab was not created during session running
-      tabCoroutineScope.cancel()
-    }
+    cancelTabScopeIfNeeded()
   }
 
-  private fun removeBreakpointListeners() {
-    val breakpointListenerDisposable = myBreakpointListenerDisposable
-    if (breakpointListenerDisposable != null) {
-      myBreakpointListenerDisposable = null
-      Disposer.dispose(breakpointListenerDisposable)
-    }
-  }
-
-  fun isInactiveSlaveBreakpoint(breakpoint: XBreakpoint<*>?): Boolean {
-    return myInactiveSlaveBreakpoints.contains(breakpoint)
+  fun isInactiveSlaveBreakpoint(breakpoint: XBreakpoint<*>): Boolean {
+    return sessionBreakpointManager.isInactiveSlaveBreakpoint(breakpoint)
   }
 
   override fun stop() {
@@ -1323,67 +1091,13 @@ class XDebugSessionImpl @JvmOverloads constructor(
   override fun reportMessage(message: String, type: MessageType, listener: HyperlinkListener?) {
     val notification = XDebuggerManagerImpl.getNotificationGroup().createNotification(message, type.toNotificationType())
     if (listener != null) {
-      notification.setListener(NotificationListener { _: Notification?, event: HyperlinkEvent? ->
-        if (event!!.eventType == HyperlinkEvent.EventType.ACTIVATED) {
+      notification.setListener(NotificationListener { _, event: HyperlinkEvent ->
+        if (event.eventType == HyperlinkEvent.EventType.ACTIVATED) {
           listener.hyperlinkUpdate(event)
         }
       })
     }
     notification.notify(myProject)
-  }
-
-  private inner class MyBreakpointListener : XBreakpointListener<XBreakpoint<*>?> {
-    override fun breakpointAdded(breakpoint: XBreakpoint<*>) {
-      if (processAdd(breakpoint)) {
-        val presentation = getBreakpointPresentation(breakpoint)
-        if (presentation != null) {
-          if (XDebuggerUtilImpl.getVerifiedIcon(breakpoint) == presentation.icon) {
-            reportBreakpointVerified(breakpoint, 0)
-          }
-          else {
-            presentation.timestamp = System.currentTimeMillis()
-          }
-        }
-      }
-    }
-
-    override fun breakpointRemoved(breakpoint: XBreakpoint<*>) {
-      checkActiveNonLineBreakpointOnRemoval(breakpoint)
-      processRemove(breakpoint)
-    }
-
-    fun processRemove(breakpoint: XBreakpoint<*>) {
-      processAllHandlers(breakpoint, false)
-    }
-
-    fun processAdd(breakpoint: XBreakpoint<*>): Boolean {
-      if (!myBreakpointsDisabled) {
-        processAllHandlers(breakpoint, true)
-        return true
-      }
-      return false
-    }
-
-    override fun breakpointChanged(breakpoint: XBreakpoint<*>) {
-      processRemove(breakpoint)
-      processAdd(breakpoint)
-    }
-  }
-
-  private inner class MyDependentBreakpointListener : XDependentBreakpointListener {
-    override fun dependencySet(slave: XBreakpoint<*>, master: XBreakpoint<*>) {
-      val added = myInactiveSlaveBreakpoints.add(slave)
-      if (added) {
-        processAllHandlers(slave, false)
-      }
-    }
-
-    override fun dependencyCleared(breakpoint: XBreakpoint<*>) {
-      val removed = myInactiveSlaveBreakpoints.remove(breakpoint)
-      if (removed) {
-        processAllHandlers(breakpoint, true)
-      }
-    }
   }
 
   /**
@@ -1432,11 +1146,6 @@ class XDebugSessionImpl @JvmOverloads constructor(
     private val PERFORMANCE_LOG = Logger.getInstance("#com.intellij.xdebugger.impl.XDebugSessionImpl.performance")
 
     // TODO[eldar] needed to workaround nullable myAlternativeSourceHandler.
-    private val ALWAYS_FALSE_STATE = MutableStateFlow<Boolean>(false).asStateFlow<Boolean>()
-
-    //need to compile under 1.8, please do not remove before checking
-    private fun getBreakpointTypeClass(handler: XBreakpointHandler<*>): XBreakpointType<*, *>? {
-      return XDebuggerUtil.getInstance().findBreakpointType(handler.getBreakpointTypeClass())
-    }
+    private val ALWAYS_FALSE_STATE = MutableStateFlow(false).asStateFlow()
   }
 }

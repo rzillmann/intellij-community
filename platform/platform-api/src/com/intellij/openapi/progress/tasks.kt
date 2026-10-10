@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.ApiStatus.Experimental
 
+@ApiStatus.ScheduledForRemoval
 @Deprecated(
   "Moved to com.intellij.platform.ide.progress",
   ReplaceWith(
@@ -38,75 +39,19 @@ suspend fun <T> withBackgroundProgress(
 @Deprecated(
   "Moved to com.intellij.platform.ide.progress",
   ReplaceWith(
-    "withBackgroundProgress(project, title, cancellable, action)",
-    "com.intellij.platform.ide.progress.withBackgroundProgress",
-  ),
-  level = DeprecationLevel.ERROR,
-)
-suspend fun <T> withBackgroundProgress(
-  project: Project,
-  title: @ProgressTitle String,
-  cancellable: Boolean,
-  action: suspend CoroutineScope.() -> T
-): T {
-  return withBackgroundProgress(project, title, cancellable, action)
-}
-
-@ApiStatus.ScheduledForRemoval
-@Deprecated(
-  "Moved to com.intellij.platform.ide.progress",
-  ReplaceWith(
-    "withBackgroundProgress(project, title, cancellation, action)",
-    "com.intellij.platform.ide.progress.withBackgroundProgress",
-  ),
-  level = DeprecationLevel.ERROR,
-)
-suspend fun <T> withBackgroundProgress(
-  project: Project,
-  title: @ProgressTitle String,
-  cancellation: TaskCancellation,
-  action: suspend CoroutineScope.() -> T
-): T {
-  return withBackgroundProgress(project, title, cancellation, action)
-}
-
-@ApiStatus.ScheduledForRemoval
-@Deprecated(
-  "Moved to com.intellij.platform.ide.progress",
-  ReplaceWith(
     "runWithModalProgressBlocking(project, title, action)",
     "com.intellij.platform.ide.progress.runWithModalProgressBlocking",
   ),
   level = DeprecationLevel.ERROR,
 )
 @RequiresBlockingContext
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun <T> runWithModalProgressBlocking(
   project: Project,
   title: @ProgressTitle String,
   action: suspend CoroutineScope.() -> T,
 ): T {
   return runWithModalProgressBlocking(project, title, action)
-}
-
-@ApiStatus.ScheduledForRemoval
-@Deprecated(
-  "Moved to com.intellij.platform.ide.progress",
-  ReplaceWith(
-    "runWithModalProgressBlocking(owner, title, cancellation, action)",
-    "com.intellij.platform.ide.progress.runWithModalProgressBlocking",
-  ),
-  level = DeprecationLevel.ERROR,
-)
-@RequiresBlockingContext
-@RequiresEdt
-fun <T> runWithModalProgressBlocking(
-  owner: ModalTaskOwner,
-  title: @ModalProgressTitle String,
-  cancellation: TaskCancellation = TaskCancellation.cancellable(),
-  action: suspend CoroutineScope.() -> T,
-): T {
-  return runWithModalProgressBlocking(owner, title, cancellation, action)
 }
 
 @Deprecated(
@@ -169,7 +114,7 @@ suspend fun <T> withModalProgressIndicator(
   replaceWith = ReplaceWith("runWithModalProgressBlocking(project, title) { withRawProgressReporter(action) }"),
 )
 @RequiresBlockingContext
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun <T> runBlockingModalWithRawProgressReporter(
   project: Project,
   title: @ModalProgressTitle String,
@@ -179,6 +124,7 @@ fun <T> runBlockingModalWithRawProgressReporter(
   return runBlockingModalWithRawProgressReporter(ModalTaskOwner.project(project), title, TaskCancellation.cancellable(), action)
 }
 
+@ApiStatus.ScheduledForRemoval
 @Deprecated(
   message = "This function installs `RawProgressReporter` into action context. " +
             "Migrate to `ProgressReporter` via `runWithModalProgressBlocking`, " +
@@ -186,7 +132,7 @@ fun <T> runBlockingModalWithRawProgressReporter(
   replaceWith = ReplaceWith("runWithModalProgressBlocking(owner, title, cancellation) { withRawProgressReporter(action) }"),
 )
 @RequiresBlockingContext
-@RequiresEdt
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
 fun <T> runBlockingModalWithRawProgressReporter(
   owner: ModalTaskOwner,
   title: @ModalProgressTitle String,

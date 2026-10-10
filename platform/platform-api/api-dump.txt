@@ -63,11 +63,14 @@ a:com.intellij.codeInsight.hint.HintManager
 - java.lang.annotation.Annotation
 @:com.intellij.codeInsight.hint.HintManager$PositionFlags
 - java.lang.annotation.Annotation
+a:com.intellij.codeInsight.template.impl.editorActions.TypedActionHandlerBase
+- com.intellij.openapi.editor.actionSystem.TypedActionHandlerEx
+- <init>(com.intellij.openapi.editor.actionSystem.TypedActionHandler):V
 c:com.intellij.execution.ExecutionFinishedException
 - com.intellij.execution.ExecutionException
 - <init>():V
 - <init>(java.lang.Throwable):V
-c:com.intellij.execution.filters.BrowserHyperlinkInfo
+f:com.intellij.execution.filters.BrowserHyperlinkInfo
 - com.intellij.execution.filters.HyperlinkInfo
 - <init>(java.lang.String):V
 - navigate(com.intellij.openapi.project.Project):V
@@ -358,6 +361,27 @@ f:com.intellij.execution.ui.utils.VariantableTag
 - bs:variant$default(com.intellij.execution.ui.utils.VariantableTag,java.lang.Object,java.lang.String,java.lang.String,java.lang.String,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function1,I,java.lang.Object):V
 f:com.intellij.execution.util.ExecutionErrorDialog
 - s:show(com.intellij.execution.ExecutionException,java.lang.String,com.intellij.openapi.project.Project):V
+f:com.intellij.execution.wsl.WSLCommandLineOptions
+- <init>():V
+- addInitCommand(java.lang.String):com.intellij.execution.wsl.WSLCommandLineOptions
+- getInitShellCommands():java.util.List
+- getRemoteWorkingDirectory():java.lang.String
+- getSleepTimeoutSec():D
+- isExecuteCommandInDefaultShell():Z
+- isExecuteCommandInInteractiveShell():Z
+- isExecuteCommandInLoginShell():Z
+- isExecuteCommandInShell():Z
+- isLaunchWithWslExe():Z
+- isPassEnvVarsUsingInterop():Z
+- isSudo():Z
+- setExecuteCommandInInteractiveShell(Z):com.intellij.execution.wsl.WSLCommandLineOptions
+- setExecuteCommandInLoginShell(Z):com.intellij.execution.wsl.WSLCommandLineOptions
+- setExecuteCommandInShell(Z):com.intellij.execution.wsl.WSLCommandLineOptions
+- setLaunchWithWslExe(Z):com.intellij.execution.wsl.WSLCommandLineOptions
+- setPassEnvVarsUsingInterop(Z):com.intellij.execution.wsl.WSLCommandLineOptions
+- setRemoteWorkingDirectory(java.lang.String):com.intellij.execution.wsl.WSLCommandLineOptions
+- setSleepTimeoutSec(D):com.intellij.execution.wsl.WSLCommandLineOptions
+- setSudo(Z):com.intellij.execution.wsl.WSLCommandLineOptions
 com.intellij.featureStatistics.ApplicabilityFilter
 - a:getPrefix():java.lang.String
 - a:isApplicable(java.lang.String,com.intellij.openapi.project.Project):Z
@@ -382,8 +406,6 @@ f:com.intellij.featureStatistics.FeatureDescriptor
 - getUtilityScore():I
 - isNeedToBeShownInGuide():Z
 - isUnused():Z
-f:com.intellij.featureStatistics.FeatureStatisticsBundle
-- s:message(java.lang.String,java.lang.Object[]):java.lang.String
 c:com.intellij.featureStatistics.FeatureStatisticsBundleEP
 - com.intellij.serviceContainer.LazyExtensionInstance
 - com.intellij.openapi.extensions.PluginAware
@@ -403,6 +425,9 @@ f:com.intellij.featureStatistics.ProductivityFeatureNames
 - sf:CODEASSISTS_HIGHLIGHT_RETURN:java.lang.String
 - sf:CODEASSISTS_OVERRIDE_IMPLEMENT:java.lang.String
 - sf:REFACTORING_INTRODUCE_VARIABLE:java.lang.String
+f:com.intellij.featureStatistics.ProductivityFeaturesBean
+- file:java.lang.String
+- <init>():V
 a:com.intellij.featureStatistics.ProductivityFeaturesProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - <init>():V
@@ -486,11 +511,15 @@ c:com.intellij.ide.DefaultTreeExpander
 - p:canCollapse(javax.swing.JTree):Z
 - canExpand():Z
 - p:canExpand(javax.swing.JTree):Z
+- canExpandSelected():Z
+- p:canExpandSelected(javax.swing.JTree):Z
 - collapseAll():V
 - p:collapseAll(javax.swing.JTree,I):V
 - p:collapseAll(javax.swing.JTree,Z,I):V
 - expandAll():V
 - p:expandAll(javax.swing.JTree):V
+- expandSelected():V
+- p:expandSelected(javax.swing.JTree):V
 - p:isEnabled(javax.swing.JTree):Z
 - p:isShowing(javax.swing.JTree):Z
 - p:showSelectionCentered(javax.swing.JTree):V
@@ -530,17 +559,18 @@ com.intellij.ide.FrameStateListener
 - onFrameDeactivated():V
 - onFrameDeactivated(com.intellij.openapi.wm.IdeFrame):V
 c:com.intellij.ide.HelpTooltip
+- sf:Companion:com.intellij.ide.HelpTooltip$Companion
 - p:myMouseListener:java.awt.event.MouseAdapter
 - <init>():V
 - p:createIsOverTipMouseListener():java.awt.event.MouseListener
 - pf:createMouseListeners():V
-- s:disableTooltip(java.awt.Component):V
-- s:dispose(java.awt.Component):V
-- s:enableTooltip(java.awt.Component):V
+- sf:disableTooltip(java.awt.Component):V
+- sf:dispose(java.awt.Component):V
+- sf:enableTooltip(java.awt.Component):V
 - equals(java.lang.Object):Z
-- s:getShortcutAsHtml(java.lang.String):java.lang.String
-- s:getTooltipFor(javax.swing.JComponent):com.intellij.ide.HelpTooltip
-- s:hide(java.awt.Component):V
+- sf:getShortcutAsHtml(java.lang.String):java.lang.String
+- sf:getTooltipFor(javax.swing.JComponent):com.intellij.ide.HelpTooltip
+- sf:hide(java.awt.Component):V
 - p:hidePopup(Z):V
 - installOn(javax.swing.JComponent):V
 - setBrowserLink(java.lang.String,java.net.URL):com.intellij.ide.HelpTooltip
@@ -551,8 +581,8 @@ c:com.intellij.ide.HelpTooltip
 - setLink(java.lang.String,java.lang.Runnable):com.intellij.ide.HelpTooltip
 - setLink(java.lang.String,java.lang.Runnable,Z):com.intellij.ide.HelpTooltip
 - setLocation(com.intellij.ide.HelpTooltip$Alignment):com.intellij.ide.HelpTooltip
-- s:setMasterPopup(java.awt.Component,com.intellij.openapi.ui.popup.JBPopup):V
-- s:setMasterPopupOpenCondition(java.awt.Component,java.util.function.BooleanSupplier):V
+- sf:setMasterPopup(java.awt.Component,com.intellij.openapi.ui.popup.JBPopup):V
+- sf:setMasterPopupOpenCondition(java.awt.Component,java.util.function.BooleanSupplier):V
 - setNeverHideOnTimeout(Z):com.intellij.ide.HelpTooltip
 - setPlainTextTitle(java.lang.String):com.intellij.ide.HelpTooltip
 - setPlainTextTitle(java.util.function.Supplier):com.intellij.ide.HelpTooltip
@@ -570,9 +600,21 @@ e:com.intellij.ide.HelpTooltip$Alignment
 - sf:HELP_BUTTON:com.intellij.ide.HelpTooltip$Alignment
 - sf:LEFT:com.intellij.ide.HelpTooltip$Alignment
 - sf:RIGHT:com.intellij.ide.HelpTooltip$Alignment
+- sf:TOP:com.intellij.ide.HelpTooltip$Alignment
+- b:<init>(java.lang.String,I,kotlin.jvm.internal.DefaultConstructorMarker):V
+- s:getEntries():kotlin.enums.EnumEntries
 - a:getPointFor(java.awt.Component,java.awt.Dimension,java.awt.Point):java.awt.Point
 - s:valueOf(java.lang.String):com.intellij.ide.HelpTooltip$Alignment
 - s:values():com.intellij.ide.HelpTooltip$Alignment[]
+f:com.intellij.ide.HelpTooltip$Companion
+- f:disableTooltip(java.awt.Component):V
+- f:dispose(java.awt.Component):V
+- f:enableTooltip(java.awt.Component):V
+- f:getShortcutAsHtml(java.lang.String):java.lang.String
+- f:getTooltipFor(javax.swing.JComponent):com.intellij.ide.HelpTooltip
+- f:hide(java.awt.Component):V
+- f:setMasterPopup(java.awt.Component,com.intellij.openapi.ui.popup.JBPopup):V
+- f:setMasterPopupOpenCondition(java.awt.Component,java.util.function.BooleanSupplier):V
 pc:com.intellij.ide.HelpTooltip$OverTipMouseListener
 - java.awt.event.MouseAdapter
 - p:<init>(com.intellij.ide.HelpTooltip):V
@@ -582,10 +624,6 @@ pc:com.intellij.ide.HelpTooltip$OverTipMouseListener
 - mouseExited(java.awt.event.MouseEvent):V
 f:com.intellij.ide.HelpTooltipKt
 - sf:setToolTipText(javax.swing.JComponent,com.intellij.openapi.util.text.HtmlChunk):V
-f:com.intellij.ide.IdeBundle
-- sf:BUNDLE:java.lang.String
-- s:message(java.lang.String,java.lang.Object[]):java.lang.String
-- s:messagePointer(java.lang.String,java.lang.Object[]):java.util.function.Supplier
 f:com.intellij.ide.NewProjectWizardLegacy
 - <init>():V
 - s:isAvailable():Z
@@ -638,6 +676,26 @@ f:com.intellij.ide.Prefs
 - s:putInt(java.lang.String,I):V
 - s:putLong(java.lang.String,J):V
 - s:remove(java.lang.String):V
+- s:sync(java.lang.String):V
+e:com.intellij.ide.Region
+- java.lang.Enum
+- sf:AFRICA:com.intellij.ide.Region
+- sf:AMERICAS:com.intellij.ide.Region
+- sf:APAC:com.intellij.ide.Region
+- sf:CHINA:com.intellij.ide.Region
+- sf:EUROPE:com.intellij.ide.Region
+- sf:MIDDLE_EAST:com.intellij.ide.Region
+- sf:NOT_SET:com.intellij.ide.Region
+- sf:OCEANIA:com.intellij.ide.Region
+- externalName():java.lang.String
+- s:fromExternalName(java.lang.String):com.intellij.ide.Region
+- getDisplayKey():java.lang.String
+- getDisplayName():java.lang.String
+- getDisplayOrdinal():I
+- s:valueOf(java.lang.String):com.intellij.ide.Region
+- s:values():com.intellij.ide.Region[]
+f:com.intellij.ide.RegionSettings
+- s:getRegion():com.intellij.ide.Region
 a:com.intellij.ide.RemoteDesktopService
 - <init>():V
 - s:getInstance():com.intellij.ide.RemoteDesktopService
@@ -648,7 +706,6 @@ a:com.intellij.ide.SaveAndSyncHandler
 - <init>():V
 - a:blockSaveOnFrameDeactivation():V
 - a:blockSyncOnFrameActivation():V
-- disableAutoSave():com.intellij.openapi.application.AccessToken
 - pf:getExternalChangesModificationTracker():com.intellij.openapi.util.SimpleModificationTracker
 - sf:getInstance():com.intellij.ide.SaveAndSyncHandler
 - a:refreshOpenFiles():V
@@ -659,6 +716,8 @@ a:com.intellij.ide.SaveAndSyncHandler
 - f:scheduleSave(com.intellij.ide.SaveAndSyncHandler$SaveTask):V
 - a:unblockSaveOnFrameDeactivation():V
 - a:unblockSyncOnFrameActivation():V
+- withDisabledAutoSave(kotlin.jvm.functions.Function2,kotlin.coroutines.Continuation):java.lang.Object
+- withDisabledAutoSaveBlocking(kotlin.jvm.functions.Function0):java.lang.Object
 f:com.intellij.ide.SaveAndSyncHandler$Companion
 - f:getInstance():com.intellij.ide.SaveAndSyncHandler
 f:com.intellij.ide.SaveAndSyncHandler$SaveTask
@@ -689,7 +748,6 @@ com.intellij.ide.SelectInContext
 - a:getVirtualFile():com.intellij.openapi.vfs.VirtualFile
 - selectIn(com.intellij.ide.SelectInTarget,Z):Z
 f:com.intellij.ide.SelectInManager
-- sf:PROJECT:java.lang.String
 - <init>(com.intellij.openapi.project.Project):V
 - s:findSelectInTarget(java.lang.String,com.intellij.openapi.project.Project):com.intellij.ide.SelectInTarget
 - s:getInstance(com.intellij.openapi.project.Project):com.intellij.ide.SelectInManager
@@ -730,8 +788,10 @@ a:com.intellij.ide.TextCopyProvider
 com.intellij.ide.TreeExpander
 - a:canCollapse():Z
 - a:canExpand():Z
+- canExpandSelected():Z
 - a:collapseAll():V
 - expandAll():V
+- expandSelected():V
 - isCollapseAllVisible():Z
 - isExpandAllEnabled():Z
 - isExpandAllVisible():Z
@@ -849,7 +909,6 @@ e:com.intellij.ide.browsers.BrowserFamily
 a:com.intellij.ide.browsers.BrowserLauncher
 - sf:Companion:com.intellij.ide.browsers.BrowserLauncher$Companion
 - <init>():V
-- a:browse(java.io.File):V
 - f:browse(java.lang.String,com.intellij.ide.browsers.WebBrowser):V
 - a:browse(java.lang.String,com.intellij.ide.browsers.WebBrowser,com.intellij.openapi.project.Project):V
 - f:browse(java.net.URI):V
@@ -1120,7 +1179,6 @@ a:com.intellij.ide.ui.LafManager
 - a:getDefaultLightLaf():com.intellij.ide.ui.laf.UIThemeLookAndFeelInfo
 - a:getInstalledLookAndFeels():javax.swing.UIManager$LookAndFeelInfo[]
 - s:getInstance():com.intellij.ide.ui.LafManager
-- a:removeLafManagerListener(com.intellij.ide.ui.LafManagerListener):V
 - a:repaintUI():V
 - a:resetPreferredEditorColorScheme():V
 - a:setAutodetect(Z):V
@@ -1294,6 +1352,7 @@ c:com.intellij.ide.util.treeView.NodeRenderer
 f:com.intellij.ide.util.treeView.TreeBuilderUtil
 - <init>():V
 - s:storePaths(javax.swing.JTree,javax.swing.tree.DefaultMutableTreeNode,java.util.List,java.util.List,Z):V
+- s:storePaths(javax.swing.JTree,javax.swing.tree.DefaultMutableTreeNode,java.util.List,java.util.List,Z,Z):V
 f:com.intellij.ide.util.treeView.TreeState
 - com.intellij.openapi.util.JDOMExternalizable
 - sf:CALLBACK:com.intellij.openapi.util.Key
@@ -1395,13 +1454,6 @@ f:com.intellij.ide.wizard.AbstractWizard$TallImageComponent
 - getPreferredSize():java.awt.Dimension
 - paintIcon(java.awt.Graphics):V
 - setIcon(javax.swing.Icon):V
-f:com.intellij.idea.ActionsBundle
-- sf:IDEA_ACTIONS_BUNDLE:java.lang.String
-- s:actionDescription(java.lang.String):java.lang.String
-- s:actionText(java.lang.String):java.lang.String
-- s:groupText(java.lang.String):java.lang.String
-- s:message(java.lang.String,java.lang.Object[]):java.lang.String
-- s:messagePointer(java.lang.String,java.lang.Object[]):java.util.function.Supplier
 f:com.intellij.internal.inspector.PropertyBean
 - sf:Companion:com.intellij.internal.inspector.PropertyBean$Companion
 - <init>(java.lang.String,java.lang.Object):V
@@ -1442,18 +1494,17 @@ com.intellij.internal.inspector.UiInspectorTableRendererContextProvider
 - a:getUiInspectorContext(javax.swing.JTable,java.lang.Object,I,I):java.util.List
 com.intellij.internal.inspector.UiInspectorTreeRendererContextProvider
 - a:getUiInspectorContext(javax.swing.JTree,java.lang.Object,I):java.util.List
-c:com.intellij.internal.performanceTests.DummyProjectInitializationDiagnosticService
-- com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService
-- <init>():V
-- isProjectInitializationAndIndexingFinished():Z
-- registerBeginningOfInitializationActivity(java.util.function.Supplier):com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService$ActivityTracker
-com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService
-- s:getInstance(com.intellij.openapi.project.Project):com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService
-- a:isProjectInitializationAndIndexingFinished():Z
-- a:registerBeginningOfInitializationActivity(java.util.function.Supplier):com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService$ActivityTracker
-- s:registerTracker(com.intellij.openapi.project.Project,java.lang.String):com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService$ActivityTracker
-com.intellij.internal.performanceTests.ProjectInitializationDiagnosticService$ActivityTracker
+f:com.intellij.internal.performanceTests.ProjectInitializationDiagnostic
+- s:isProjectInitializationAndIndexingFinished(com.intellij.openapi.project.Project):Z
+- s:registerTracker(com.intellij.openapi.project.Project,java.lang.String):com.intellij.internal.performanceTests.ProjectInitializationDiagnostic$ActivityTracker
+com.intellij.internal.performanceTests.ProjectInitializationDiagnostic$ActivityTracker
 - a:activityFinished():V
+com.intellij.internal.performanceTests.ProjectInitializationDiagnosticHandler
+- sf:Companion:com.intellij.internal.performanceTests.ProjectInitializationDiagnosticHandler$Companion
+- a:isProjectInitializationAndIndexingFinished(com.intellij.openapi.project.Project):Z
+- a:registerBeginningOfInitializationActivity(com.intellij.openapi.project.Project,java.util.function.Supplier):com.intellij.internal.performanceTests.ProjectInitializationDiagnostic$ActivityTracker
+f:com.intellij.internal.performanceTests.ProjectInitializationDiagnosticHandler$Companion
+- f:getEP_NAME():com.intellij.openapi.extensions.ExtensionPointName
 f:com.intellij.lang.StdLanguages
 - sf:JAVA:com.intellij.lang.Language
 - sf:XML:com.intellij.lang.Language
@@ -1470,9 +1521,6 @@ c:com.intellij.navigation.DelegatingItemPresentation
 - withIcon(javax.swing.Icon):com.intellij.navigation.DelegatingItemPresentation
 - withLocationString(java.lang.String):com.intellij.navigation.DelegatingItemPresentation
 - withPresentableText(java.lang.String):com.intellij.navigation.DelegatingItemPresentation
-c:com.intellij.notification.NotificationsAdapter
-- com.intellij.notification.Notifications
-- <init>():V
 com.intellij.openapi.GitRepositoryInitializer
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - s:getInstance():com.intellij.openapi.GitRepositoryInitializer
@@ -1683,6 +1731,7 @@ c:com.intellij.openapi.actionSystem.DefaultCompactActionGroup
 - <init>(com.intellij.openapi.actionSystem.AnAction[]):V
 f:com.intellij.openapi.actionSystem.EmptyAction
 - com.intellij.openapi.actionSystem.AnAction
+- com.intellij.openapi.project.DumbAware
 - <init>():V
 - <init>(Z):V
 - actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent):V
@@ -1760,6 +1809,7 @@ c:com.intellij.openapi.actionSystem.PlatformDataKeys
 - sf:SPEED_SEARCH_TEXT:com.intellij.openapi.actionSystem.DataKey
 - sf:STATUS_BAR:com.intellij.openapi.actionSystem.DataKey
 - sf:TOOL_WINDOW:com.intellij.openapi.actionSystem.DataKey
+- sf:TOOL_WINDOW_ID:com.intellij.openapi.actionSystem.DataKey
 - sf:TREE_EXPANDER:com.intellij.openapi.actionSystem.DataKey
 - sf:TREE_EXPANDER_HIDE_ACTIONS_IF_NO_EXPANDER:com.intellij.openapi.actionSystem.DataKey
 - sf:UI_DISPOSABLE:com.intellij.openapi.actionSystem.DataKey
@@ -1874,10 +1924,15 @@ f:com.intellij.openapi.actionSystem.ex.ActionUtil
 - bs:createActionFromSwingAction$default(javax.swing.Action,Z,I,java.lang.Object):com.intellij.openapi.actionSystem.AnAction
 - sf:createActionListener(java.lang.String,java.awt.Component,java.lang.String):java.awt.event.ActionListener
 - sf:createEmptyEvent():com.intellij.openapi.actionSystem.AnActionEvent
+- sf:createToolbarComponent(javax.swing.JComponent,java.lang.String,com.intellij.openapi.actionSystem.ActionGroup,Z):javax.swing.JComponent
+- sf:getAction(java.lang.String):com.intellij.openapi.actionSystem.AnAction
+- sf:getActionGroup(java.lang.String):com.intellij.openapi.actionSystem.ActionGroup
+- sf:getActionGroup(java.lang.String[]):com.intellij.openapi.actionSystem.ActionGroup
 - sf:getActions(javax.swing.JComponent):java.util.List
 - sf:getDelegateChainRoot(com.intellij.openapi.actionSystem.AnAction):java.lang.Object
 - sf:getDelegateChainRootAction(com.intellij.openapi.actionSystem.AnAction):com.intellij.openapi.actionSystem.AnAction
 - sf:getMnemonicAsShortcut(com.intellij.openapi.actionSystem.AnAction):com.intellij.openapi.actionSystem.ShortcutSet
+- sf:getShortcutSet(java.lang.String):com.intellij.openapi.actionSystem.ShortcutSet
 - sf:invokeAction(com.intellij.openapi.actionSystem.AnAction,com.intellij.openapi.actionSystem.AnActionEvent,java.lang.Runnable):V
 - sf:invokeAction(com.intellij.openapi.actionSystem.AnAction,com.intellij.openapi.actionSystem.DataContext,java.lang.String,java.awt.event.InputEvent,java.lang.Runnable):V
 - sf:invokeAction(com.intellij.openapi.actionSystem.AnAction,java.awt.Component,java.lang.String,java.awt.event.InputEvent,java.lang.Runnable):V
@@ -1985,10 +2040,6 @@ c:com.intellij.openapi.actionSystem.ex.TooltipLinkProvider$TooltipLink
 - f:action:java.lang.Runnable
 - f:tooltip:java.lang.String
 - <init>(java.lang.String,java.lang.Runnable):V
-f:com.intellij.openapi.actionSystem.remoting.PermissionsKt
-a:com.intellij.openapi.command.CommandAdapter
-- com.intellij.openapi.command.CommandListener
-- <init>():V
 a:com.intellij.openapi.components.AbstractProjectComponent
 - com.intellij.openapi.components.ProjectComponent
 - pf:myProject:com.intellij.openapi.project.Project
@@ -2004,18 +2055,16 @@ a:com.intellij.openapi.diagnostic.ErrorReportSubmitter
 - a:getReportActionText():java.lang.String
 - getReporterAccount():java.lang.String
 - setPluginDescriptor(com.intellij.openapi.extensions.PluginDescriptor):V
-- submit(com.intellij.openapi.diagnostic.IdeaLoggingEvent[],java.awt.Component):com.intellij.openapi.diagnostic.SubmittedReportInfo
 - submit(com.intellij.openapi.diagnostic.IdeaLoggingEvent[],java.lang.String,java.awt.Component,com.intellij.util.Consumer):Z
 c:com.intellij.openapi.diagnostic.IdeaLoggingEvent
 - <init>(java.lang.String,java.lang.Throwable):V
 - <init>(java.lang.String,java.lang.Throwable,java.lang.Object):V
-- <init>(java.lang.String,java.lang.Throwable,java.util.List,com.intellij.ide.plugins.IdeaPluginDescriptor,java.lang.Object):V
-- getAttachments():java.util.List
+- f:getAttachments():java.util.List
 - getData():java.lang.Object
-- getMessage():java.lang.String
-- getPlugin():com.intellij.ide.plugins.IdeaPluginDescriptor
-- getThrowable():java.lang.Throwable
-- getThrowableText():java.lang.String
+- f:getMessage():java.lang.String
+- f:getPlugin():com.intellij.ide.plugins.IdeaPluginDescriptor
+- f:getThrowable():java.lang.Throwable
+- f:getThrowableText():java.lang.String
 c:com.intellij.openapi.diagnostic.SubmittedReportInfo
 - <init>(com.intellij.openapi.diagnostic.SubmittedReportInfo$SubmissionStatus):V
 - <init>(java.lang.String,java.lang.String,com.intellij.openapi.diagnostic.SubmittedReportInfo$SubmissionStatus):V
@@ -2040,10 +2089,6 @@ c:com.intellij.openapi.editor.DocumentFragment
 - getDocument():com.intellij.openapi.editor.Document
 - getTextRange():com.intellij.openapi.util.TextRange
 - hashCode():I
-f:com.intellij.openapi.editor.EditorBundle
-- sf:BUNDLE:java.lang.String
-- s:message(java.lang.String,java.lang.Object[]):java.lang.String
-- s:messagePointer(java.lang.String,java.lang.Object[]):java.util.function.Supplier
 a:com.intellij.openapi.editor.EditorCopyPasteHelper
 - sf:TRIM_TEXT_ON_PASTE_KEY:java.lang.String
 - <init>():V
@@ -2258,7 +2303,6 @@ com.intellij.openapi.fileChooser.FileChooser$FileChooserConsumer
 com.intellij.openapi.fileChooser.FileChooserDialog
 - sf:PREFER_LAST_OVER_TO_SELECT:com.intellij.openapi.actionSystem.DataKey
 - a:choose(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile[]):com.intellij.openapi.vfs.VirtualFile[]
-- choose(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):com.intellij.openapi.vfs.VirtualFile[]
 a:com.intellij.openapi.fileChooser.FileChooserFactory
 - <init>():V
 - a:createFileChooser(com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.project.Project,java.awt.Component):com.intellij.openapi.fileChooser.FileChooserDialog
@@ -2337,6 +2381,7 @@ com.intellij.openapi.fileEditor.AsyncFileEditorProvider
 a:com.intellij.openapi.fileEditor.AsyncFileEditorProvider$Builder
 - <init>():V
 - a:build():com.intellij.openapi.fileEditor.FileEditor
+f:com.intellij.openapi.fileEditor.CreatedFileEditorSinkKt
 com.intellij.openapi.fileEditor.DocumentsEditor
 - com.intellij.openapi.fileEditor.FileEditor
 - a:getDocuments():com.intellij.openapi.editor.Document[]
@@ -2419,10 +2464,6 @@ com.intellij.openapi.ide.SmartSelectProvider
 - a:getSource(com.intellij.openapi.actionSystem.DataContext):java.lang.Object
 - a:increaseSelection(java.lang.Object):V
 - isEnabled(com.intellij.openapi.actionSystem.DataContext):Z
-f:com.intellij.openapi.keymap.KeyMapBundle
-- sf:BUNDLE:java.lang.String
-- s:message(java.lang.String,java.lang.Object[]):java.lang.String
-- s:messagePointer(java.lang.String,java.lang.Object[]):java.util.function.Supplier
 com.intellij.openapi.keymap.Keymap
 - com.intellij.openapi.options.Scheme
 - a:addShortcut(java.lang.String,com.intellij.openapi.actionSystem.Shortcut):V
@@ -2493,41 +2534,43 @@ c:com.intellij.openapi.keymap.KeymapTextContext
 - isSimplifiedMacShortcuts():Z
 - parseMouseShortcut(java.lang.String):com.intellij.openapi.actionSystem.MouseShortcut
 f:com.intellij.openapi.keymap.KeymapUtil
-- s:createMouseShortcut(java.awt.event.MouseEvent):com.intellij.openapi.actionSystem.MouseShortcut
-- s:createTooltipText(java.lang.String,com.intellij.openapi.actionSystem.AnAction):java.lang.String
-- s:createTooltipText(java.lang.String,java.lang.String):java.lang.String
-- s:filterKeyStrokes(com.intellij.openapi.actionSystem.ShortcutSet,javax.swing.KeyStroke[]):com.intellij.openapi.actionSystem.ShortcutSet
-- s:getActiveKeymapShortcuts(java.lang.String):com.intellij.openapi.actionSystem.ShortcutSet
-- s:getFirstKeyboardShortcutText(com.intellij.openapi.actionSystem.AnAction):java.lang.String
-- s:getFirstKeyboardShortcutText(com.intellij.openapi.actionSystem.ShortcutSet):java.lang.String
-- s:getFirstKeyboardShortcutText(java.lang.String):java.lang.String
-- s:getFirstMouseShortcutText(java.lang.String):java.lang.String
-- s:getKeyStroke(com.intellij.openapi.actionSystem.ShortcutSet):javax.swing.KeyStroke
-- s:getKeyStroke(java.lang.String):javax.swing.KeyStroke
-- s:getKeyStrokes(com.intellij.openapi.actionSystem.ShortcutSet):java.util.Collection
-- s:getKeyText(I):java.lang.String
-- s:getKeystrokeText(javax.swing.KeyStroke):java.lang.String
-- s:getModifiersText(I):java.lang.String
-- s:getMouseShortcutString(com.intellij.openapi.actionSystem.MouseShortcut):java.lang.String
-- s:getMouseShortcutText(com.intellij.openapi.actionSystem.MouseShortcut):java.lang.String
-- s:getPreferredShortcutText(com.intellij.openapi.actionSystem.Shortcut[]):java.lang.String
-- s:getPrimaryShortcut(java.lang.String):com.intellij.openapi.actionSystem.Shortcut
-- s:getShortcutText(com.intellij.openapi.actionSystem.Shortcut):java.lang.String
-- s:getShortcutText(com.intellij.openapi.actionSystem.ShortcutSet):java.lang.String
-- s:getShortcutText(java.lang.String):java.lang.String
-- s:getShortcutTextOrNull(java.lang.String):java.lang.String
-- s:getShortcutsForMnemonicChar(C):com.intellij.openapi.actionSystem.CustomShortcutSet
-- s:getShortcutsForMnemonicCode(I):com.intellij.openapi.actionSystem.CustomShortcutSet
-- s:getShortcutsText(com.intellij.openapi.actionSystem.Shortcut[]):java.lang.String
-- s:isEmacsKeymap():Z
-- s:isEmacsKeymap(com.intellij.openapi.keymap.Keymap):Z
-- s:isEventForAction(java.awt.event.KeyEvent,java.lang.String):Z
-- s:isSimplifiedMacShortcuts():Z
-- s:isTooltipRequest(java.awt.event.KeyEvent):Z
-- s:matchActionMouseShortcutsModifiers(com.intellij.openapi.keymap.Keymap,I,java.lang.String):Z
-- s:parseMouseShortcut(java.lang.String):com.intellij.openapi.actionSystem.MouseShortcut
-- s:reassignAction(javax.swing.JComponent,javax.swing.KeyStroke,javax.swing.KeyStroke,I):Z
-- s:reassignAction(javax.swing.JComponent,javax.swing.KeyStroke,javax.swing.KeyStroke,I,Z):Z
+- sf:INSTANCE:com.intellij.openapi.keymap.KeymapUtil
+- sf:createMouseShortcut(java.awt.event.MouseEvent):com.intellij.openapi.actionSystem.MouseShortcut
+- sf:createTooltipText(java.lang.String,com.intellij.openapi.actionSystem.AnAction):java.lang.String
+- sf:createTooltipText(java.lang.String,java.lang.String):java.lang.String
+- sf:filterKeyStrokes(com.intellij.openapi.actionSystem.ShortcutSet,javax.swing.KeyStroke[]):com.intellij.openapi.actionSystem.ShortcutSet
+- sf:getActiveKeymapShortcuts(java.lang.String):com.intellij.openapi.actionSystem.ShortcutSet
+- sf:getFirstKeyboardShortcutText(com.intellij.openapi.actionSystem.AnAction):java.lang.String
+- sf:getFirstKeyboardShortcutText(com.intellij.openapi.actionSystem.ShortcutSet):java.lang.String
+- sf:getFirstKeyboardShortcutText(java.lang.String):java.lang.String
+- sf:getFirstMouseShortcutText(java.lang.String):java.lang.String
+- sf:getKeyStroke(com.intellij.openapi.actionSystem.ShortcutSet):javax.swing.KeyStroke
+- sf:getKeyStroke(java.lang.String):javax.swing.KeyStroke
+- sf:getKeyStrokes(com.intellij.openapi.actionSystem.ShortcutSet):java.util.Collection
+- sf:getKeyText(I):java.lang.String
+- sf:getKeystrokeText(javax.swing.KeyStroke):java.lang.String
+- sf:getModifiersText(I):java.lang.String
+- sf:getMouseShortcutString(com.intellij.openapi.actionSystem.MouseShortcut):java.lang.String
+- sf:getMouseShortcutText(com.intellij.openapi.actionSystem.MouseShortcut):java.lang.String
+- sf:getPreferredShortcutText(com.intellij.openapi.actionSystem.Shortcut[]):java.lang.String
+- sf:getPrimaryShortcut(java.lang.String):com.intellij.openapi.actionSystem.Shortcut
+- sf:getShortcutText(com.intellij.openapi.actionSystem.Shortcut):java.lang.String
+- sf:getShortcutText(com.intellij.openapi.actionSystem.ShortcutSet):java.lang.String
+- sf:getShortcutText(java.lang.String):java.lang.String
+- sf:getShortcutTextOrNull(java.lang.String):java.lang.String
+- sf:getShortcutsForMnemonicChar(C):com.intellij.openapi.actionSystem.CustomShortcutSet
+- sf:getShortcutsForMnemonicCode(I):com.intellij.openapi.actionSystem.CustomShortcutSet
+- sf:getShortcutsText(com.intellij.openapi.actionSystem.Shortcut[]):java.lang.String
+- sf:isEmacsKeymap():Z
+- sf:isEmacsKeymap(com.intellij.openapi.keymap.Keymap):Z
+- sf:isEventForAction(java.awt.event.KeyEvent,java.lang.String):Z
+- sf:isSimplifiedMacShortcuts():Z
+- sf:isTooltipRequest(java.awt.event.KeyEvent):Z
+- sf:matchActionMouseShortcutsModifiers(com.intellij.openapi.keymap.Keymap,I,java.lang.String):Z
+- sf:parseMouseShortcut(java.lang.String):com.intellij.openapi.actionSystem.MouseShortcut
+- sf:reassignAction(javax.swing.JComponent,javax.swing.KeyStroke,javax.swing.KeyStroke,I):Z
+- sf:reassignAction(javax.swing.JComponent,javax.swing.KeyStroke,javax.swing.KeyStroke,I,Z):Z
+- bs:reassignAction$default(javax.swing.JComponent,javax.swing.KeyStroke,javax.swing.KeyStroke,I,Z,I,java.lang.Object):Z
 f:com.intellij.openapi.keymap.MacKeymapUtil
 - sf:APPLE:java.lang.String
 - sf:BACKSPACE:java.lang.String
@@ -2756,8 +2799,6 @@ f:com.intellij.openapi.observable.util.RevertOnDisposeUtilKt
 - bs:addTableModelListener$default(com.intellij.util.ui.TableViewModel,com.intellij.openapi.Disposable,javax.swing.event.TableModelListener,I,java.lang.Object):V
 - sf:addTreeModelListener(javax.swing.tree.TreeModel,com.intellij.openapi.Disposable,javax.swing.event.TreeModelListener):V
 - bs:addTreeModelListener$default(javax.swing.tree.TreeModel,com.intellij.openapi.Disposable,javax.swing.event.TreeModelListener,I,java.lang.Object):V
-- sf:set(com.intellij.openapi.observable.properties.ObservableMutableProperty,java.lang.Object,com.intellij.openapi.Disposable):V
-- bs:set$default(com.intellij.openapi.observable.properties.ObservableMutableProperty,java.lang.Object,com.intellij.openapi.Disposable,I,java.lang.Object):V
 a:com.intellij.openapi.options.BaseConfigurable
 - com.intellij.openapi.options.Configurable
 - p:myModified:Z
@@ -3154,9 +3195,11 @@ a:com.intellij.openapi.ui.AbstractPainter
 - com.intellij.openapi.ui.Painter
 - <init>():V
 - addListener(com.intellij.openapi.ui.Painter$Listener):V
+- executePaint(java.awt.Component,java.awt.Component,java.awt.Graphics2D):V
 - a:executePaint(java.awt.Component,java.awt.Graphics2D):V
 - p:fireNeedsRepaint(javax.swing.JComponent):V
 - needsRepaint():Z
+- f:paint(java.awt.Component,java.awt.Component,java.awt.Graphics2D):V
 - f:paint(java.awt.Component,java.awt.Graphics2D):V
 - removeListener(com.intellij.openapi.ui.Painter$Listener):V
 - setNeedsRepaint(java.lang.Object,java.lang.Object):java.lang.Object
@@ -3253,9 +3296,6 @@ c:com.intellij.openapi.ui.ComboBoxWithWidePopup
 - setItem(java.lang.Object):V
 - setMinLength(I):V
 - setRenderer(javax.swing.ListCellRenderer):V
-c:com.intellij.openapi.ui.ComboBoxWithWidePopup$AdjustingListCellRenderer
-- javax.swing.ListCellRenderer
-- getListCellRendererComponent(javax.swing.JList,java.lang.Object,I,Z,Z):java.awt.Component
 c:com.intellij.openapi.ui.ComponentValidator
 - sf:CWBB_PROVIDER:java.util.function.Function
 - <init>(com.intellij.openapi.Disposable):V
@@ -3281,7 +3321,6 @@ c:com.intellij.openapi.ui.ComponentWithBrowseButton
 - <init>(javax.swing.JComponent,java.awt.event.ActionListener):V
 - addActionListener(java.awt.event.ActionListener):V
 - addBrowseFolderListener(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor):V
-- addBrowseFolderListener(com.intellij.openapi.project.Project,com.intellij.openapi.ui.ComponentWithBrowseButton$BrowseFolderActionListener):V
 - addBrowseFolderListener(java.lang.String,java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor):V
 - addBrowseFolderListener(java.lang.String,java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor,Z):V
 - addFileSaverDialog(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileSaverDescriptor,com.intellij.openapi.ui.TextComponentAccessor):V
@@ -4068,6 +4107,7 @@ c:com.intellij.openapi.ui.Messages$InputDialog
 - com.intellij.openapi.ui.messages.MessageDialog
 - sf:INPUT_DIALOG_COLUMNS:I
 - p:myField:javax.swing.text.JTextComponent
+- <init>(com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,java.lang.String,javax.swing.Icon,java.lang.String,com.intellij.openapi.ui.InputValidator,java.lang.String[],I,java.lang.String):V
 - <init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,javax.swing.Icon,java.lang.String,com.intellij.openapi.ui.InputValidator):V
 - <init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,javax.swing.Icon,java.lang.String,com.intellij.openapi.ui.InputValidator,java.lang.String[],I):V
 - <init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,javax.swing.Icon,java.lang.String,com.intellij.openapi.ui.InputValidator,java.lang.String[],I,java.lang.String):V
@@ -4190,6 +4230,7 @@ com.intellij.openapi.ui.OptionAction
 com.intellij.openapi.ui.Painter
 - a:addListener(com.intellij.openapi.ui.Painter$Listener):V
 - a:needsRepaint():Z
+- paint(java.awt.Component,java.awt.Component,java.awt.Graphics2D):V
 - a:paint(java.awt.Component,java.awt.Graphics2D):V
 - a:removeListener(com.intellij.openapi.ui.Painter$Listener):V
 com.intellij.openapi.ui.Painter$Listener
@@ -4438,6 +4479,7 @@ c:com.intellij.openapi.ui.messages.MessageDialog
 - <init>(com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,java.lang.String,java.lang.String[],I,I,javax.swing.Icon,com.intellij.openapi.ui.DoNotAskOption,Z):V
 - <init>(com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,java.lang.String,java.lang.String[],I,I,javax.swing.Icon,com.intellij.openapi.ui.DoNotAskOption,Z,java.lang.String):V
 - <init>(com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,java.lang.String,java.lang.String[],I,I,javax.swing.Icon,com.intellij.openapi.ui.DoNotAskOption,Z,java.lang.String,java.lang.String,com.intellij.openapi.ui.ExitActionType[]):V
+- p:<init>(com.intellij.openapi.project.Project,java.awt.Component,Z):V
 - <init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,java.lang.String[],I,javax.swing.Icon,Z):V
 - <init>(com.intellij.openapi.project.Project,Z):V
 - <init>(java.lang.String,java.lang.String,java.lang.String[],I,javax.swing.Icon):V
@@ -4493,7 +4535,6 @@ c:com.intellij.openapi.ui.panel.ComponentPanelBuilder
 - withLabel(java.lang.String):com.intellij.openapi.ui.panel.ComponentPanelBuilder
 - withTooltip(java.lang.String):com.intellij.openapi.ui.panel.ComponentPanelBuilder
 - withTooltipLink(java.lang.String,java.lang.Runnable):com.intellij.openapi.ui.panel.ComponentPanelBuilder
-- withTopRightComponent(javax.swing.JComponent):com.intellij.openapi.ui.panel.ComponentPanelBuilder
 f:com.intellij.openapi.ui.panel.ComponentPanelBuilder$Companion
 - f:computeCommentInsets(javax.swing.JComponent,Z):java.awt.Insets
 - f:createCommentComponent(java.lang.String,Z):javax.swing.JLabel
@@ -4631,6 +4672,7 @@ com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setDimensionServiceKey(com.intellij.openapi.project.Project,java.lang.String,Z):com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setFocusOwners(java.awt.Component[]):com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setFocusable(Z):com.intellij.openapi.ui.popup.ComponentPopupBuilder
+- a:setHeaderAlwaysFocusable(Z):com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setKeyEventHandler(com.intellij.util.BooleanFunction):com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setKeyboardActions(java.util.List):com.intellij.openapi.ui.popup.ComponentPopupBuilder
 - a:setLocateByContent(Z):com.intellij.openapi.ui.popup.ComponentPopupBuilder
@@ -5168,7 +5210,6 @@ com.intellij.openapi.wm.InteractiveCourseFactory
 f:com.intellij.openapi.wm.InteractiveCourseFactory$Companion
 - f:getINTERACTIVE_COURSE_FACTORY_EP():com.intellij.openapi.extensions.ExtensionPointName
 com.intellij.openapi.wm.LightEditFrame
-f:com.intellij.openapi.wm.PermissionsKt
 f:com.intellij.openapi.wm.RegisterToolWindowTask
 - sf:Companion:com.intellij.openapi.wm.RegisterToolWindowTask$Companion
 - <init>(java.lang.String,com.intellij.openapi.wm.ToolWindowAnchor,javax.swing.JComponent,Z,Z,Z,Z,com.intellij.openapi.wm.ToolWindowFactory,javax.swing.Icon,java.util.function.Supplier):V
@@ -5221,6 +5262,7 @@ com.intellij.openapi.wm.StatusBarWidgetFactory
 - isAvailable(com.intellij.openapi.project.Project):Z
 - isConfigurable():Z
 - isEnabledByDefault():Z
+- isInternal():Z
 com.intellij.openapi.wm.StatusBarWidgetProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - getAnchor():java.lang.String
@@ -5429,11 +5471,28 @@ f:com.intellij.platform.ide.navigation.NavigationOptions$Companion
 com.intellij.platform.ide.navigation.NavigationService
 - sf:Companion:com.intellij.platform.ide.navigation.NavigationService$Companion
 - s:getInstance(com.intellij.openapi.project.Project):com.intellij.platform.ide.navigation.NavigationService
-- a:navigate(com.intellij.openapi.actionSystem.DataContext,com.intellij.platform.ide.navigation.NavigationOptions,kotlin.coroutines.Continuation):java.lang.Object
-- a:navigate(com.intellij.platform.backend.navigation.NavigationRequest,com.intellij.platform.ide.navigation.NavigationOptions,com.intellij.openapi.actionSystem.DataContext,kotlin.coroutines.Continuation):java.lang.Object
-- bs:navigate$default(com.intellij.platform.ide.navigation.NavigationService,com.intellij.platform.backend.navigation.NavigationRequest,com.intellij.platform.ide.navigation.NavigationOptions,com.intellij.openapi.actionSystem.DataContext,kotlin.coroutines.Continuation,I,java.lang.Object):java.lang.Object
+- navigate(com.intellij.platform.backend.navigation.NavigationRequest,com.intellij.platform.ide.navigation.NavigationOptions,com.intellij.openapi.actionSystem.DataContext,kotlin.coroutines.Continuation):java.lang.Object
+- a:navigate(com.intellij.platform.backend.navigation.NavigationRequest,com.intellij.platform.ide.navigation.NavigationOptions,kotlin.coroutines.Continuation):java.lang.Object
+- navigate(com.intellij.platform.backend.navigation.NavigationRequest,kotlin.coroutines.Continuation):java.lang.Object
+- a:navigate(java.util.Collection,com.intellij.platform.ide.navigation.NavigationOptions,kotlin.coroutines.Continuation):java.lang.Object
+- navigate(java.util.Collection,kotlin.coroutines.Continuation):java.lang.Object
+- navigateRequests(com.intellij.platform.ide.navigation.NavigationOptions,kotlin.jvm.functions.Function1,kotlin.coroutines.Continuation):java.lang.Object
+- navigateRequests(kotlin.jvm.functions.Function1,kotlin.coroutines.Continuation):java.lang.Object
+- a:requestNavigate(com.intellij.platform.backend.navigation.NavigationRequest,com.intellij.platform.ide.navigation.NavigationOptions):java.util.concurrent.CompletableFuture
+- a:requestNavigate(com.intellij.pom.Navigatable,com.intellij.platform.ide.navigation.NavigationOptions):java.util.concurrent.CompletableFuture
 f:com.intellij.platform.ide.navigation.NavigationService$Companion
 - f:getInstance(com.intellij.openapi.project.Project):com.intellij.platform.ide.navigation.NavigationService
+com.intellij.platform.ide.productMode.IdeProductMode
+- sf:Companion:com.intellij.platform.ide.productMode.IdeProductMode$Companion
+- s:getInstance():com.intellij.platform.ide.productMode.IdeProductMode
+- s:isBackend():Z
+- s:isFrontend():Z
+- s:isMonolith():Z
+f:com.intellij.platform.ide.productMode.IdeProductMode$Companion
+- f:getInstance():com.intellij.platform.ide.productMode.IdeProductMode
+- f:isBackend():Z
+- f:isFrontend():Z
+- f:isMonolith():Z
 a:com.intellij.pom.NavigatableAdapter
 - com.intellij.pom.Navigatable
 - <init>():V
@@ -5465,10 +5524,14 @@ a:com.intellij.projectImport.ProjectOpenProcessor
 - isStrongProjectInfoHolder():Z
 - lookForProjectsInDirectory():Z
 - openProjectAsync(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project,Z,kotlin.coroutines.Continuation):java.lang.Object
+- openProjectAsync(com.intellij.openapi.vfs.VirtualFile,com.intellij.projectImport.ProjectOpenProcessor$ProjectOpenOptions,kotlin.coroutines.Continuation):java.lang.Object
 f:com.intellij.projectImport.ProjectOpenProcessor$Companion
 - f:getImportProvider(com.intellij.openapi.vfs.VirtualFile):com.intellij.projectImport.ProjectOpenProcessor
 - f:getImportProvider(com.intellij.openapi.vfs.VirtualFile,Z):com.intellij.projectImport.ProjectOpenProcessor
 - f:getUnimplementedOpenAsync():java.lang.UnsupportedOperationException
+com.intellij.projectImport.ProjectOpenProcessor$ProjectOpenOptions
+- a:getForceOpenInNewFrame():Z
+- a:getProjectToClose():com.intellij.openapi.project.Project
 a:com.intellij.projectImport.ProjectSetProcessor
 - sf:EXTENSION_POINT_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - sf:PROJECT:java.lang.String
@@ -5602,15 +5665,6 @@ a:com.intellij.ui.AnActionButton
 com.intellij.ui.AnActionButton$ActionButtonListener
 - isEnabledChanged(Z):V
 - isVisibleChanged(Z):V
-c:com.intellij.ui.AnActionButton$AnActionButtonWrapper
-- com.intellij.ui.AnActionButton
-- com.intellij.openapi.actionSystem.ActionWithDelegate
-- <init>(com.intellij.openapi.actionSystem.Presentation,com.intellij.openapi.actionSystem.AnAction):V
-- actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent):V
-- getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
-- getDelegate():com.intellij.openapi.actionSystem.AnAction
-- isDumbAware():Z
-- updateButton(com.intellij.openapi.actionSystem.AnActionEvent):V
 com.intellij.ui.AnActionButtonRunnable
 - com.intellij.util.ParameterizedRunnable
 com.intellij.ui.AnActionButtonUpdater
@@ -5994,9 +6048,8 @@ a:com.intellij.ui.DoubleClickListener
 - f:onClick(java.awt.event.MouseEvent,I):Z
 - pa:onDoubleClick(java.awt.event.MouseEvent):Z
 f:com.intellij.ui.DrawUtil
-- s:drawPlainRect(java.awt.Graphics,I,I,I,I):V
-- s:drawRoundRect(java.awt.Graphics,D,D,D,D,java.awt.Color):V
-- s:isSimplifiedUI():Z
+- sf:INSTANCE:com.intellij.ui.DrawUtil
+- sf:isSimplifiedUI():Z
 com.intellij.ui.DropAreaAware
 - a:getDropArea():java.awt.Rectangle
 a:com.intellij.ui.DumbAwareActionButton
@@ -6023,6 +6076,7 @@ c:com.intellij.ui.EditorNotificationPanel
 - pf:myGearLabel:javax.swing.JLabel
 - pf:myLabel:javax.swing.JLabel
 - pf:myLinksPanel:javax.swing.JPanel
+- pf:myTextLabel:com.intellij.ui.components.JBLabel
 - <init>():V
 - <init>(com.intellij.openapi.editor.Editor,java.awt.Color,com.intellij.openapi.editor.colors.ColorKey):V
 - <init>(com.intellij.openapi.editor.Editor,java.awt.Color,com.intellij.openapi.editor.colors.ColorKey,com.intellij.ui.EditorNotificationPanel$Status):V
@@ -6069,6 +6123,8 @@ e:com.intellij.ui.EditorNotificationPanel$Status
 - java.lang.Enum
 - sf:Error:com.intellij.ui.EditorNotificationPanel$Status
 - sf:Info:com.intellij.ui.EditorNotificationPanel$Status
+- sf:InfoMuted:com.intellij.ui.EditorNotificationPanel$Status
+- sf:NeutralMuted:com.intellij.ui.EditorNotificationPanel$Status
 - sf:Promo:com.intellij.ui.EditorNotificationPanel$Status
 - sf:Success:com.intellij.ui.EditorNotificationPanel$Status
 - sf:Warning:com.intellij.ui.EditorNotificationPanel$Status
@@ -6254,6 +6310,7 @@ c:com.intellij.ui.GroupedElementsRenderer$MyComponent
 - <init>(com.intellij.ui.GroupedElementsRenderer):V
 - getAccessibleContext():javax.accessibility.AccessibleContext
 - getPreferredSize():java.awt.Dimension
+- getToolTipText():java.lang.String
 - getUiInspectorContext():java.util.List
 - setPreferredWidth(I):V
 a:com.intellij.ui.GroupedElementsRenderer$Tree
@@ -6279,6 +6336,7 @@ f:com.intellij.ui.GuiUtils
 - s:getSizeByChars(I,javax.swing.JComponent):java.awt.Dimension
 - s:getTextWithoutMnemonicEscaping(java.lang.String):java.lang.String
 - s:installVisibilityReferent(javax.swing.JComponent,javax.swing.JComponent):V
+- s:installVisibilityReferents(javax.swing.JComponent,javax.swing.JComponent[]):V
 - s:invokeLaterIfNeeded(java.lang.Runnable,com.intellij.openapi.application.ModalityState):V
 - s:iterateChildren(java.awt.Component,java.util.function.Consumer,javax.swing.JComponent[]):V
 - s:removePotentiallyLeakingReferences(java.awt.Container):V
@@ -6428,6 +6486,7 @@ c:com.intellij.ui.InlineBanner
 - f:setCloseAction(java.lang.Runnable):com.intellij.ui.InlineBanner
 - f:setGearAction(java.lang.String,java.lang.Runnable):com.intellij.ui.InlineBanner
 - f:setIcon(javax.swing.Icon):com.intellij.ui.InlineBanner
+- f:setMenu(java.lang.String,com.intellij.openapi.actionSystem.ActionGroup):com.intellij.ui.InlineBanner
 - f:setMessage(java.lang.String):com.intellij.ui.InlineBanner
 - setStatus(com.intellij.ui.EditorNotificationPanel$Status):V
 - f:showCloseButton(Z):com.intellij.ui.InlineBanner
@@ -6478,6 +6537,7 @@ c:com.intellij.ui.InplaceButton
 - setMouseDeadzone(com.intellij.util.ui.TimedDeadzone$Length):V
 - setPainting(Z):V
 - setTransform(I,I):V
+- p:shouldPaintHover():Z
 pc:com.intellij.ui.InplaceButton$AccessibleInplaceButton
 - javax.swing.JComponent$AccessibleJComponent
 - javax.accessibility.AccessibleAction
@@ -6531,13 +6591,6 @@ e:com.intellij.ui.JBCardLayout$SwipeDirection
 - sf:FORWARD:com.intellij.ui.JBCardLayout$SwipeDirection
 - s:valueOf(java.lang.String):com.intellij.ui.JBCardLayout$SwipeDirection
 - s:values():com.intellij.ui.JBCardLayout$SwipeDirection[]
-c:com.intellij.ui.JBDefaultTreeCellRenderer
-- javax.swing.tree.DefaultTreeCellRenderer
-- <init>():V
-- <init>(javax.swing.JTree):V
-- <init>(Z):V
-- getBorderSelectionColor():java.awt.Color
-- p:getSelectionForeground(javax.swing.JTree):java.awt.Color
 c:com.intellij.ui.JBIntSpinner
 - javax.swing.JSpinner
 - <init>(I,I,I):V
@@ -6729,7 +6782,6 @@ c:com.intellij.ui.OptionGroup
 a:com.intellij.ui.OptionalChooserComponent
 - com.intellij.ui.CheckBoxListListener
 - com.intellij.util.ui.ComponentWithEmptyText
-- $$$getRootComponent$$$():javax.swing.JComponent
 - <init>(java.util.List):V
 - apply():V
 - checkBoxSelectionChanged(I,Z):V
@@ -6808,6 +6860,7 @@ a:com.intellij.ui.PopupHandler
 - s:installPopupMenu(javax.swing.JComponent,com.intellij.openapi.actionSystem.ActionGroup,java.lang.String):com.intellij.ui.PopupHandler
 - s:installPopupMenu(javax.swing.JComponent,com.intellij.openapi.actionSystem.ActionGroup,java.lang.String,javax.swing.event.PopupMenuListener):com.intellij.ui.PopupHandler
 - s:installPopupMenu(javax.swing.JComponent,java.lang.String,java.lang.String):com.intellij.ui.PopupHandler
+- s:installPopupMenu(javax.swing.JComponent,javax.swing.JComponent,java.lang.String,java.lang.String):com.intellij.ui.PopupHandler
 - s:installRowSelectionTablePopup(javax.swing.JTable,com.intellij.openapi.actionSystem.ActionGroup,java.lang.String):com.intellij.ui.PopupHandler
 - s:installSelectionListPopup(javax.swing.JList,com.intellij.openapi.actionSystem.ActionGroup,java.lang.String):com.intellij.ui.PopupHandler
 - s:installUnknownPopupHandler(javax.swing.JComponent,com.intellij.openapi.actionSystem.ActionGroup,com.intellij.openapi.actionSystem.ActionManager):java.awt.event.MouseListener
@@ -6953,6 +7006,29 @@ f:com.intellij.ui.ScrollPaneFactory
 - s:createScrollPane(java.awt.Component,I,I):javax.swing.JScrollPane
 - s:createScrollPane(java.awt.Component,I,I,Z):javax.swing.JScrollPane
 - s:createScrollPane(java.awt.Component,Z):javax.swing.JScrollPane
+f:com.intellij.ui.ScrollableContentBorder
+- com.intellij.ui.SideBorder
+- sf:Companion:com.intellij.ui.ScrollableContentBorder$Companion
+- sf:getTargetComponent(javax.swing.JScrollPane):javax.swing.JComponent
+- f:isVisible():Z
+- paintBorder(java.awt.Component,java.awt.Graphics,I,I,I,I):V
+- f:setVisible(Z):V
+- sf:setup(javax.swing.JComponent,com.intellij.ui.Side):V
+- sf:setup(javax.swing.JComponent,java.util.Set):V
+- sf:setup(javax.swing.JScrollPane,com.intellij.ui.Side):V
+- sf:setup(javax.swing.JScrollPane,com.intellij.ui.Side,javax.swing.JComponent):V
+- sf:setup(javax.swing.JScrollPane,java.util.Set):V
+- sf:setup(javax.swing.JScrollPane,java.util.Set,javax.swing.JComponent):V
+f:com.intellij.ui.ScrollableContentBorder$Companion
+- f:getTargetComponent(javax.swing.JScrollPane):javax.swing.JComponent
+- f:setup(javax.swing.JComponent,com.intellij.ui.Side):V
+- f:setup(javax.swing.JComponent,java.util.Set):V
+- f:setup(javax.swing.JScrollPane,com.intellij.ui.Side):V
+- f:setup(javax.swing.JScrollPane,com.intellij.ui.Side,javax.swing.JComponent):V
+- f:setup(javax.swing.JScrollPane,java.util.Set):V
+- f:setup(javax.swing.JScrollPane,java.util.Set,javax.swing.JComponent):V
+- bs:setup$default(com.intellij.ui.ScrollableContentBorder$Companion,javax.swing.JScrollPane,com.intellij.ui.Side,javax.swing.JComponent,I,java.lang.Object):V
+- bs:setup$default(com.intellij.ui.ScrollableContentBorder$Companion,javax.swing.JScrollPane,java.util.Set,javax.swing.JComponent,I,java.lang.Object):V
 f:com.intellij.ui.ScrollingUtil
 - sf:ROW_PADDING:I
 - <init>():V
@@ -7488,6 +7564,42 @@ c:com.intellij.ui.components.AnActionLink
 - f:getDataProvider():com.intellij.openapi.actionSystem.DataProvider
 - f:setDataProvider(com.intellij.openapi.actionSystem.DataProvider):V
 - uiDataSnapshot(com.intellij.openapi.actionSystem.DataSink):V
+f:com.intellij.ui.components.Badge
+- javax.swing.Icon
+- sf:Companion:com.intellij.ui.components.Badge$Companion
+- sf:alpha:javax.swing.Icon
+- sf:alphaDisabled:javax.swing.Icon
+- sf:beta:javax.swing.Icon
+- sf:betaDisabled:javax.swing.Icon
+- sf:free:javax.swing.Icon
+- sf:freeDisabled:javax.swing.Icon
+- sf:new:javax.swing.Icon
+- sf:newDisabled:javax.swing.Icon
+- sf:trial:javax.swing.Icon
+- sf:trialDisabled:javax.swing.Icon
+- <init>(java.lang.String,com.intellij.ui.components.Badge$ColorType):V
+- b:<init>(java.lang.String,com.intellij.ui.components.Badge$ColorType,I,kotlin.jvm.internal.DefaultConstructorMarker):V
+- f:getColorType():com.intellij.ui.components.Badge$ColorType
+- f:getEnabled():Z
+- getIconHeight():I
+- getIconWidth():I
+- f:getText():java.lang.String
+- paintIcon(java.awt.Component,java.awt.Graphics,I,I):V
+- f:setColorType(com.intellij.ui.components.Badge$ColorType):V
+- f:setEnabled(Z):V
+- f:setText(java.lang.String):V
+e:com.intellij.ui.components.Badge$ColorType
+- java.lang.Enum
+- sf:BLUE:com.intellij.ui.components.Badge$ColorType
+- sf:BLUE_SECONDARY:com.intellij.ui.components.Badge$ColorType
+- sf:GRAY_SECONDARY:com.intellij.ui.components.Badge$ColorType
+- sf:GREEN:com.intellij.ui.components.Badge$ColorType
+- sf:GREEN_SECONDARY:com.intellij.ui.components.Badge$ColorType
+- sf:PURPLE_SECONDARY:com.intellij.ui.components.Badge$ColorType
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.components.Badge$ColorType
+- s:values():com.intellij.ui.components.Badge$ColorType[]
+f:com.intellij.ui.components.Badge$Companion
 f:com.intellij.ui.components.BrowserLink
 - com.intellij.ui.components.ActionLink
 - <init>(java.lang.String):V
@@ -7495,6 +7607,7 @@ f:com.intellij.ui.components.BrowserLink
 - <init>(javax.swing.Icon,java.lang.String,java.lang.String):V
 - <init>(javax.swing.Icon,java.lang.String,java.lang.String,java.lang.String):V
 - f:getUrl():java.lang.String
+- f:setUrl(java.lang.String):V
 f:com.intellij.ui.components.BulkListModelKt
 c:com.intellij.ui.components.DropDownLink
 - com.intellij.ui.components.ActionLink
@@ -7569,6 +7682,141 @@ c:com.intellij.ui.components.JBComboBoxLabel
 - setSelectionIcon():V
 - setText(java.lang.String):V
 - setTextFont(java.awt.Font):V
+c:com.intellij.ui.components.JBHtmlPane
+- com.intellij.openapi.Disposable
+- javax.swing.JEditorPane
+- <init>():V
+- <init>(com.intellij.ui.components.JBHtmlPaneStyleConfiguration,com.intellij.ui.components.JBHtmlPaneConfiguration):V
+- dispose():V
+- f:getBackgroundFlow():kotlinx.coroutines.flow.StateFlow
+- getContentsScaleFactor():F
+- getSelectedText():java.lang.String
+- getText():java.lang.String
+- p:initializePaneConfiguration(com.intellij.ui.components.JBHtmlPaneConfiguration$Builder):V
+- p:initializeStyleConfiguration(com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder):V
+- p:paintComponent(java.awt.Graphics):V
+- p:processKeyEvent(java.awt.event.KeyEvent):V
+- f:reloadCssStylesheets():V
+- setDocument(javax.swing.text.Document):V
+- setEditorKit(javax.swing.text.EditorKit):V
+- setFont(java.awt.Font):V
+- setText(java.lang.String):V
+f:com.intellij.ui.components.JBHtmlPaneConfiguration
+- sf:Companion:com.intellij.ui.components.JBHtmlPaneConfiguration$Companion
+- <init>():V
+- <init>(kotlin.jvm.functions.Function1):V
+- sf:builder():com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+f:com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- <init>():V
+- f:build():com.intellij.ui.components.JBHtmlPaneConfiguration
+- f:customStyleSheet(java.lang.String):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:customStyleSheetProvider(kotlin.jvm.functions.Function1):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:extensions(java.util.List):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:extensions(com.intellij.util.ui.ExtendableHTMLViewFactory$Extension[]):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:fontResolver(com.intellij.util.ui.CSSFontResolver):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:getCustomStyleSheetProviders():java.util.List
+- f:getExtensions():java.util.List
+- f:getFontResolver():com.intellij.util.ui.CSSFontResolver
+- f:getIconResolver():kotlin.jvm.functions.Function1
+- f:getImageResolverFactory():kotlin.jvm.functions.Function1
+- f:getKeyboardActions():java.util.Map
+- f:getUnderlinedHoveredHyperlink():Z
+- f:iconResolver(kotlin.jvm.functions.Function1):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:imageResolverFactory(kotlin.jvm.functions.Function1):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:keyboardActions(java.util.Map):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:keyboardActions(kotlin.Pair[]):com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+- f:setFontResolver(com.intellij.util.ui.CSSFontResolver):V
+- f:setIconResolver(kotlin.jvm.functions.Function1):V
+- f:setImageResolverFactory(kotlin.jvm.functions.Function1):V
+- f:setUnderlinedHoveredHyperlink(Z):V
+f:com.intellij.ui.components.JBHtmlPaneConfiguration$Companion
+- f:builder():com.intellij.ui.components.JBHtmlPaneConfiguration$Builder
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration
+- sf:Companion:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Companion
+- <init>():V
+- <init>(kotlin.jvm.functions.Function1):V
+- sf:builder():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- sf:getDefaultSpaceAfterParagraph():I
+- sf:getDefaultSpaceBeforeParagraph():I
+- sf:getEditorColorClassPrefix():java.lang.String
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- <init>():V
+- f:build():com.intellij.ui.components.JBHtmlPaneStyleConfiguration
+- f:colorSchemeProvider(kotlin.jvm.functions.Function0):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:editorInlineContext(Z):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:enableCodeBlocksBackground(Z):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:enableInlineCodeBackground(Z):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:getColorSchemeProvider():kotlin.jvm.functions.Function0
+- f:getEditorInlineContext():Z
+- f:getElementStyleOverrides():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides
+- f:getEnableCodeBlocksBackground():Z
+- f:getEnableInlineCodeBackground():Z
+- f:getInlineCodeParentSelectors():java.util.List
+- f:getLargeCodeFontSizeSelectors():java.util.List
+- f:getSpaceAfterParagraph():I
+- f:getSpaceBeforeParagraph():I
+- f:getUseFontLigaturesInCode():Z
+- f:inlineCodeParentSelectors(java.util.List):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:inlineCodeParentSelectors(java.lang.String[]):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:largeCodeFontSizeSelectors(java.util.List):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:largeCodeFontSizeSelectors(java.lang.String[]):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:overrideElementStyle(com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:overrideElementStyle(kotlin.jvm.functions.Function1):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:setColorSchemeProvider(kotlin.jvm.functions.Function0):V
+- f:setEditorInlineContext(Z):V
+- f:setElementStyleOverrides(com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides):V
+- f:setEnableCodeBlocksBackground(Z):V
+- f:setEnableInlineCodeBackground(Z):V
+- f:setInlineCodeParentSelectors(java.util.List):V
+- f:setLargeCodeFontSizeSelectors(java.util.List):V
+- f:setSpaceAfterParagraph(I):V
+- f:setSpaceBeforeParagraph(I):V
+- f:setUseFontLigaturesInCode(Z):V
+- f:spaceAfterParagraph(I):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:spaceBeforeParagraph(I):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:useFontLigaturesInCode(Z):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Companion
+- f:builder():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$Builder
+- f:getDefaultSpaceAfterParagraph():I
+- f:getDefaultSpaceBeforeParagraph():I
+- f:getEditorColorClassPrefix():java.lang.String
+e:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind
+- java.lang.Enum
+- sf:CodeBlock:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind
+- sf:CodeInline:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind
+- sf:Shortcut:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind
+- f:getColorSchemeKey():com.intellij.openapi.editor.colors.TextAttributesKey
+- s:getEntries():kotlin.enums.EnumEntries
+- f:getId():java.lang.String
+- s:valueOf(java.lang.String):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind
+- s:values():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind[]
+e:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- java.lang.Enum
+- sf:BackgroundColor:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- sf:BackgroundOpacity:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- sf:BorderColor:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- sf:BorderRadius:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- sf:BorderWidth:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- sf:ForegroundColor:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- s:getEntries():kotlin.enums.EnumEntries
+- f:getId():java.lang.String
+- s:valueOf(java.lang.String):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty
+- s:values():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty[]
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides
+- sf:Companion:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Companion
+- <init>(com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder):V
+- sf:builder():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder
+- equals(java.lang.Object):Z
+- hashCode():I
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder
+- <init>():V
+- f:build():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides
+- f:elementKindThemePropertySuffix(java.lang.String):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder
+- f:getElementKindThemePropertySuffix():java.lang.String
+- f:overrideThemeProperties(com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementKind,com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementProperty[]):com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder
+- f:setElementKindThemePropertySuffix(java.lang.String):V
+f:com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Companion
+- f:builder():com.intellij.ui.components.JBHtmlPaneStyleConfiguration$ElementStyleOverrides$Builder
 c:com.intellij.ui.components.JBLabel
 - javax.swing.JLabel
 - com.intellij.ui.AnchorableComponent
@@ -7723,8 +7971,8 @@ pc:com.intellij.ui.components.JBMenu$AccessibleJBMenu
 - p:<init>(com.intellij.ui.components.JBMenu):V
 - getAccessibleStateSet():javax.accessibility.AccessibleStateSet
 c:com.intellij.ui.components.JBOptionButton
-- javax.swing.JButton
 - com.intellij.openapi.util.Weighted
+- javax.swing.JButton
 - sf:Companion:com.intellij.ui.components.JBOptionButton$Companion
 - sf:PLACE:java.lang.String
 - sf:PROP_OPTIONS:java.lang.String
@@ -7745,7 +7993,7 @@ c:com.intellij.ui.components.JBOptionButton
 - getUI():com.intellij.ui.components.OptionButtonUI
 - getUIClassID():java.lang.String
 - getWeight():D
-- f:isSimpleButton():Z
+- isSimpleButton():Z
 - f:setAddSeparator(Z):V
 - f:setHideDisabledOptions(Z):V
 - f:setOptionAdText(java.lang.String):V
@@ -7758,7 +8006,7 @@ c:com.intellij.ui.components.JBOptionButton
 - f:setShowPopupYOffset(I):V
 - f:showPopup(javax.swing.Action,Z):V
 - bs:showPopup$default(com.intellij.ui.components.JBOptionButton,javax.swing.Action,Z,I,java.lang.Object):V
-- f:togglePopup():V
+- togglePopup():V
 f:com.intellij.ui.components.JBOptionButton$Companion
 - f:getDefaultShowPopupShortcut():com.intellij.openapi.actionSystem.CustomShortcutSet
 - f:getDefaultTooltip():java.lang.String
@@ -7805,7 +8053,6 @@ c:com.intellij.ui.components.JBScrollBar
 - <init>(I,I,I,I,I):V
 - p:addImpl(java.awt.Component,java.lang.Object,I):V
 - canBePreprocessed(java.awt.event.MouseEvent):Z
-- s:createDefaultUI():javax.swing.plaf.ScrollBarUI
 - s:createUI(javax.swing.JComponent):javax.swing.plaf.ScrollBarUI
 - s:createUI(javax.swing.JComponent,Z):javax.swing.plaf.ScrollBarUI
 - getBlockIncrement(I):I
@@ -7996,11 +8243,7 @@ a:com.intellij.ui.components.MultiColumnListModel
 c:com.intellij.ui.components.OnOffButton
 - javax.swing.JToggleButton
 - <init>():V
-- getIpad():java.awt.Insets
-- getOffText():java.lang.String
-- getOnText():java.lang.String
 - getUIClassID():java.lang.String
-- setIpad(java.awt.Insets):V
 - setOffText(java.lang.String):V
 - setOnText(java.lang.String):V
 - updateUI():V
@@ -8389,6 +8632,49 @@ e:com.intellij.ui.components.panels.HorizontalLayout$Group
 - s:getEntries():kotlin.enums.EnumEntries
 - s:valueOf(java.lang.String):com.intellij.ui.components.panels.HorizontalLayout$Group
 - s:values():com.intellij.ui.components.panels.HorizontalLayout$Group[]
+f:com.intellij.ui.components.panels.ListLayout
+- java.awt.LayoutManager2
+- sf:Companion:com.intellij.ui.components.panels.ListLayout$Companion
+- b:<init>(com.intellij.ui.components.panels.ListLayout$Axis,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy,I,kotlin.jvm.internal.DefaultConstructorMarker):V
+- addLayoutComponent(java.awt.Component,java.lang.Object):V
+- addLayoutComponent(java.lang.String,java.awt.Component):V
+- getLayoutAlignmentX(java.awt.Container):F
+- getLayoutAlignmentY(java.awt.Container):F
+- sf:horizontal(I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy):com.intellij.ui.components.panels.ListLayout
+- invalidateLayout(java.awt.Container):V
+- layoutContainer(java.awt.Container):V
+- maximumLayoutSize(java.awt.Container):java.awt.Dimension
+- minimumLayoutSize(java.awt.Container):java.awt.Dimension
+- preferredLayoutSize(java.awt.Container):java.awt.Dimension
+- removeLayoutComponent(java.awt.Component):V
+- sf:vertical(I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy):com.intellij.ui.components.panels.ListLayout
+e:com.intellij.ui.components.panels.ListLayout$Alignment
+- java.lang.Enum
+- sf:CENTER:com.intellij.ui.components.panels.ListLayout$Alignment
+- sf:END:com.intellij.ui.components.panels.ListLayout$Alignment
+- sf:START:com.intellij.ui.components.panels.ListLayout$Alignment
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.components.panels.ListLayout$Alignment
+- s:values():com.intellij.ui.components.panels.ListLayout$Alignment[]
+e:com.intellij.ui.components.panels.ListLayout$Axis
+- java.lang.Enum
+- sf:X:com.intellij.ui.components.panels.ListLayout$Axis
+- sf:Y:com.intellij.ui.components.panels.ListLayout$Axis
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.components.panels.ListLayout$Axis
+- s:values():com.intellij.ui.components.panels.ListLayout$Axis[]
+f:com.intellij.ui.components.panels.ListLayout$Companion
+- f:horizontal(I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy):com.intellij.ui.components.panels.ListLayout
+- bs:horizontal$default(com.intellij.ui.components.panels.ListLayout$Companion,I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy,I,java.lang.Object):com.intellij.ui.components.panels.ListLayout
+- f:vertical(I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy):com.intellij.ui.components.panels.ListLayout
+- bs:vertical$default(com.intellij.ui.components.panels.ListLayout$Companion,I,com.intellij.ui.components.panels.ListLayout$Alignment,com.intellij.ui.components.panels.ListLayout$GrowPolicy,I,java.lang.Object):com.intellij.ui.components.panels.ListLayout
+e:com.intellij.ui.components.panels.ListLayout$GrowPolicy
+- java.lang.Enum
+- sf:GROW:com.intellij.ui.components.panels.ListLayout$GrowPolicy
+- sf:NO_GROW:com.intellij.ui.components.panels.ListLayout$GrowPolicy
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.components.panels.ListLayout$GrowPolicy
+- s:values():com.intellij.ui.components.panels.ListLayout$GrowPolicy[]
 c:com.intellij.ui.components.panels.NonOpaquePanel
 - com.intellij.ui.components.panels.Wrapper
 - <init>():V
@@ -8463,28 +8749,6 @@ f:com.intellij.ui.components.panels.VerticalLayout
 - minimumLayoutSize(java.awt.Container):java.awt.Dimension
 - preferredLayoutSize(java.awt.Container):java.awt.Dimension
 - removeLayoutComponent(java.awt.Component):V
-c:com.intellij.ui.components.panels.Wrapper
-- javax.swing.JPanel
-- com.intellij.openapi.ui.NullableComponent
-- <init>():V
-- <init>(java.awt.LayoutManager):V
-- <init>(java.awt.LayoutManager,javax.swing.JComponent):V
-- <init>(java.awt.LayoutManager,Z):V
-- <init>(javax.swing.JComponent):V
-- <init>(Z):V
-- getPreferredSize():java.awt.Dimension
-- getTargetComponent():javax.swing.JComponent
-- isNull():Z
-- requestFocus():V
-- f:requestFocus(Z):Z
-- requestFocusInWindow():Z
-- requestFocusInternal():V
-- setContent(javax.swing.JComponent):V
-- f:setHorizontalSizeReferent(javax.swing.JComponent):com.intellij.ui.components.panels.Wrapper
-- f:setVerticalSizeReferent(javax.swing.JComponent):com.intellij.ui.components.panels.Wrapper
-f:com.intellij.ui.components.panels.Wrapper$North
-- com.intellij.ui.components.panels.Wrapper
-- <init>(javax.swing.JComponent):V
 c:com.intellij.ui.content.ContentManagerAdapter
 - com.intellij.ui.content.ContentManagerListener
 - <init>():V
@@ -8554,6 +8818,61 @@ com.intellij.ui.docking.DockableContent
 - a:getPreviewImage():java.awt.Image
 com.intellij.ui.docking.DockableContentContainer
 - a:add(com.intellij.ui.awt.RelativePoint):V
+com.intellij.ui.dsl.builder.Align
+- sf:CENTER:com.intellij.ui.dsl.builder.Align
+- sf:Companion:com.intellij.ui.dsl.builder.Align$Companion
+- sf:FILL:com.intellij.ui.dsl.builder.Align
+f:com.intellij.ui.dsl.builder.Align$Companion
+f:com.intellij.ui.dsl.builder.AlignKt
+- sf:plus(com.intellij.ui.dsl.builder.AlignX,com.intellij.ui.dsl.builder.AlignY):com.intellij.ui.dsl.builder.Align
+- sf:plus(com.intellij.ui.dsl.builder.AlignY,com.intellij.ui.dsl.builder.AlignX):com.intellij.ui.dsl.builder.Align
+com.intellij.ui.dsl.builder.AlignX
+- com.intellij.ui.dsl.builder.Align
+f:com.intellij.ui.dsl.builder.AlignX$CENTER
+- com.intellij.ui.dsl.builder.AlignX
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignX$CENTER
+f:com.intellij.ui.dsl.builder.AlignX$FILL
+- com.intellij.ui.dsl.builder.AlignX
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignX$FILL
+f:com.intellij.ui.dsl.builder.AlignX$LEFT
+- com.intellij.ui.dsl.builder.AlignX
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignX$LEFT
+f:com.intellij.ui.dsl.builder.AlignX$RIGHT
+- com.intellij.ui.dsl.builder.AlignX
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignX$RIGHT
+com.intellij.ui.dsl.builder.AlignY
+- com.intellij.ui.dsl.builder.Align
+f:com.intellij.ui.dsl.builder.AlignY$BOTTOM
+- com.intellij.ui.dsl.builder.AlignY
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignY$BOTTOM
+f:com.intellij.ui.dsl.builder.AlignY$CENTER
+- com.intellij.ui.dsl.builder.AlignY
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignY$CENTER
+f:com.intellij.ui.dsl.builder.AlignY$FILL
+- com.intellij.ui.dsl.builder.AlignY
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignY$FILL
+f:com.intellij.ui.dsl.builder.AlignY$TOP
+- com.intellij.ui.dsl.builder.AlignY
+- sf:INSTANCE:com.intellij.ui.dsl.builder.AlignY$TOP
+e:com.intellij.ui.dsl.builder.BottomGap
+- java.lang.Enum
+- sf:MEDIUM:com.intellij.ui.dsl.builder.BottomGap
+- sf:NONE:com.intellij.ui.dsl.builder.BottomGap
+- sf:SMALL:com.intellij.ui.dsl.builder.BottomGap
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.builder.BottomGap
+- s:values():com.intellij.ui.dsl.builder.BottomGap[]
+f:com.intellij.ui.dsl.builder.BuilderKt
+- sf:panel(kotlin.jvm.functions.Function1):com.intellij.openapi.ui.DialogPanel
+f:com.intellij.ui.dsl.builder.ButtonKt
+- sf:actionListener(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.Cell
+- sf:bindSelected(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindSelected(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindSelected(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindSelected(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:bindState(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:getSelected(com.intellij.ui.dsl.builder.Cell):com.intellij.ui.layout.ComponentPredicate
+- sf:selected(com.intellij.ui.dsl.builder.Cell,Z):com.intellij.ui.dsl.builder.Cell
 com.intellij.ui.dsl.builder.ButtonsGroup
 - com.intellij.ui.dsl.builder.RowsRange
 - a:bind(com.intellij.ui.dsl.builder.MutableProperty,java.lang.Class):com.intellij.ui.dsl.builder.ButtonsGroup
@@ -8561,6 +8880,75 @@ com.intellij.ui.dsl.builder.ButtonsGroup
 - a:enabledIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.ButtonsGroup
 - a:visible(Z):com.intellij.ui.dsl.builder.ButtonsGroup
 - a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.ButtonsGroup
+com.intellij.ui.dsl.builder.Cell
+- com.intellij.ui.dsl.builder.CellBase
+- a:accessibleDescription(java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:accessibleName(java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:addValidationRule(java.lang.String,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:align(com.intellij.ui.dsl.builder.Align):com.intellij.ui.dsl.builder.Cell
+- a:applyIfEnabled():com.intellij.ui.dsl.builder.Cell
+- a:applyToComponent(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:bind(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- a:bold():com.intellij.ui.dsl.builder.Cell
+- a:comment(java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction):com.intellij.ui.dsl.builder.Cell
+- bs:comment$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:commentRight(java.lang.String,com.intellij.ui.dsl.builder.HyperlinkEventAction):com.intellij.ui.dsl.builder.Cell
+- bs:commentRight$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:contextHelp(java.lang.String,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- bs:contextHelp$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGaps):com.intellij.ui.dsl.builder.Cell
+- a:enabled(Z):com.intellij.ui.dsl.builder.Cell
+- a:enabledIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.Cell
+- a:enabledIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Cell
+- a:errorOnApply(java.lang.String,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:focused():com.intellij.ui.dsl.builder.Cell
+- a:gap(com.intellij.ui.dsl.builder.RightGap):com.intellij.ui.dsl.builder.Cell
+- a:getComment():javax.swing.JEditorPane
+- a:getCommentRight():javax.swing.JEditorPane
+- a:getComponent():javax.swing.JComponent
+- a:horizontalAlign(com.intellij.ui.dsl.gridLayout.HorizontalAlign):com.intellij.ui.dsl.builder.Cell
+- a:label(java.lang.String,com.intellij.ui.dsl.builder.LabelPosition):com.intellij.ui.dsl.builder.Cell
+- a:label(javax.swing.JLabel,com.intellij.ui.dsl.builder.LabelPosition):com.intellij.ui.dsl.builder.Cell
+- bs:label$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,com.intellij.ui.dsl.builder.LabelPosition,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:label$default(com.intellij.ui.dsl.builder.Cell,javax.swing.JLabel,com.intellij.ui.dsl.builder.LabelPosition,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:onApply(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Cell
+- a:onChanged(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:onChangedContext(kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.Cell
+- a:onIsModified(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Cell
+- a:onReset(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Cell
+- a:resizableColumn():com.intellij.ui.dsl.builder.Cell
+- a:validation(com.intellij.openapi.ui.validation.DialogValidation[]):com.intellij.ui.dsl.builder.Cell
+- a:validationOnApply(kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.Cell
+- a:validationOnApply(com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+- a:validationOnApply(com.intellij.openapi.ui.validation.DialogValidation[]):com.intellij.ui.dsl.builder.Cell
+- a:validationOnInput(kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.Cell
+- a:validationOnInput(com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+- a:validationOnInput(com.intellij.openapi.ui.validation.DialogValidation[]):com.intellij.ui.dsl.builder.Cell
+- a:validationRequestor(com.intellij.openapi.ui.validation.DialogValidationRequestor$WithParameter):com.intellij.ui.dsl.builder.Cell
+- a:validationRequestor(com.intellij.openapi.ui.validation.DialogValidationRequestor):com.intellij.ui.dsl.builder.Cell
+- a:validationRequestor(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:verticalAlign(com.intellij.ui.dsl.gridLayout.VerticalAlign):com.intellij.ui.dsl.builder.Cell
+- a:visible(Z):com.intellij.ui.dsl.builder.Cell
+- a:visibleIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.Cell
+- a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Cell
+- a:widthGroup(java.lang.String):com.intellij.ui.dsl.builder.Cell
+Ff:com.intellij.ui.dsl.builder.Cell$DefaultImpls
+- bs:comment$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:commentRight$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:contextHelp$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:label$default(com.intellij.ui.dsl.builder.Cell,java.lang.String,com.intellij.ui.dsl.builder.LabelPosition,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:label$default(com.intellij.ui.dsl.builder.Cell,javax.swing.JLabel,com.intellij.ui.dsl.builder.LabelPosition,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+com.intellij.ui.dsl.builder.CellBase
+- a:align(com.intellij.ui.dsl.builder.Align):com.intellij.ui.dsl.builder.CellBase
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGaps):com.intellij.ui.dsl.builder.CellBase
+- a:enabled(Z):com.intellij.ui.dsl.builder.CellBase
+- a:enabledIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.CellBase
+- a:enabledIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.CellBase
+- a:gap(com.intellij.ui.dsl.builder.RightGap):com.intellij.ui.dsl.builder.CellBase
+- a:resizableColumn():com.intellij.ui.dsl.builder.CellBase
+- a:visible(Z):com.intellij.ui.dsl.builder.CellBase
+- a:visibleIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.CellBase
+- a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.CellBase
 f:com.intellij.ui.dsl.builder.ChangeContext
 - <init>(java.lang.Object,Z):V
 - f:component1():java.lang.Object
@@ -8571,6 +8959,22 @@ f:com.intellij.ui.dsl.builder.ChangeContext
 - f:getBinding():Z
 - f:getEvent():java.lang.Object
 - hashCode():I
+com.intellij.ui.dsl.builder.CollapsibleRow
+- com.intellij.ui.dsl.builder.Row
+- a:addExpandedListener(kotlin.jvm.functions.Function1):V
+- a:getExpanded():Z
+- a:getPackWindowHeight():Z
+- a:setExpanded(Z):V
+- a:setPackWindowHeight(Z):V
+- a:setTitle(java.lang.String):V
+- a:setTitleFont(java.awt.Font):V
+f:com.intellij.ui.dsl.builder.ComboBoxKt
+- sf:bindItem(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindItem(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindItem(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindItem(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:columns(com.intellij.openapi.ui.ComboBox,I):com.intellij.openapi.ui.ComboBox
+- sf:columns(com.intellij.ui.dsl.builder.Cell,I):com.intellij.ui.dsl.builder.Cell
 e:com.intellij.ui.dsl.builder.DslComponentProperty
 - java.lang.Enum
 - sf:ICONS_PROVIDER:com.intellij.ui.dsl.builder.DslComponentProperty
@@ -8625,6 +9029,13 @@ c:com.intellij.ui.dsl.builder.IntelliJSpacingConfiguration
 - getVerticalComponentGap():I
 - getVerticalMediumGap():I
 - getVerticalSmallGap():I
+e:com.intellij.ui.dsl.builder.LabelPosition
+- java.lang.Enum
+- sf:LEFT:com.intellij.ui.dsl.builder.LabelPosition
+- sf:TOP:com.intellij.ui.dsl.builder.LabelPosition
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.builder.LabelPosition
+- s:values():com.intellij.ui.dsl.builder.LabelPosition[]
 com.intellij.ui.dsl.builder.MutableProperty
 - a:get():java.lang.Object
 - a:set(java.lang.Object):V
@@ -8637,6 +9048,152 @@ f:com.intellij.ui.dsl.builder.MutablePropertyKt
 - sf:toNullableProperty(com.intellij.ui.dsl.builder.MutableProperty,java.lang.Object):com.intellij.ui.dsl.builder.MutableProperty
 - sf:toNullableProperty(kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.MutableProperty
 - sf:toNullableProperty(kotlin.reflect.KMutableProperty0,java.lang.Object):com.intellij.ui.dsl.builder.MutableProperty
+com.intellij.ui.dsl.builder.Panel
+- com.intellij.ui.dsl.builder.CellBase
+- a:align(com.intellij.ui.dsl.builder.Align):com.intellij.ui.dsl.builder.Panel
+- a:buttonsGroup(java.lang.String,Z,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.ButtonsGroup
+- bs:buttonsGroup$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.ButtonsGroup
+- a:collapsibleGroup(java.lang.String,Z,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.CollapsibleRow
+- bs:collapsibleGroup$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.CollapsibleRow
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGaps):com.intellij.ui.dsl.builder.Panel
+- a:customizeSpacingConfiguration(com.intellij.ui.dsl.builder.SpacingConfiguration,kotlin.jvm.functions.Function1):V
+- a:enabled(Z):com.intellij.ui.dsl.builder.Panel
+- a:enabledIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Panel
+- a:gap(com.intellij.ui.dsl.builder.RightGap):com.intellij.ui.dsl.builder.Panel
+- a:group(com.intellij.ui.components.JBLabel,Z,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- a:group(java.lang.String,Z,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- bs:group$default(com.intellij.ui.dsl.builder.Panel,com.intellij.ui.components.JBLabel,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:group$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:groupRowsRange(java.lang.String,Z,java.lang.Boolean,java.lang.Boolean,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.RowsRange
+- bs:groupRowsRange$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,java.lang.Boolean,java.lang.Boolean,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.RowsRange
+- a:indent(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.RowsRange
+- a:onApply(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Panel
+- a:onIsModified(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Panel
+- a:onReset(kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Panel
+- a:panel(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Panel
+- a:resizableColumn():com.intellij.ui.dsl.builder.Panel
+- a:row(java.lang.String,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- a:row(javax.swing.JLabel,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- bs:row$default(com.intellij.ui.dsl.builder.Panel,javax.swing.JLabel,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:rowsRange(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.RowsRange
+- a:separator(java.awt.Color):com.intellij.ui.dsl.builder.Row
+- bs:separator$default(com.intellij.ui.dsl.builder.Panel,java.awt.Color,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:threeColumnsRow(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- bs:threeColumnsRow$default(com.intellij.ui.dsl.builder.Panel,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:twoColumnsRow(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Row
+- bs:twoColumnsRow$default(com.intellij.ui.dsl.builder.Panel,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:visible(Z):com.intellij.ui.dsl.builder.Panel
+- a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Panel
+Ff:com.intellij.ui.dsl.builder.Panel$DefaultImpls
+- bs:buttonsGroup$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.ButtonsGroup
+- bs:collapsibleGroup$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.CollapsibleRow
+- bs:group$default(com.intellij.ui.dsl.builder.Panel,com.intellij.ui.components.JBLabel,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:group$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:groupRowsRange$default(com.intellij.ui.dsl.builder.Panel,java.lang.String,Z,java.lang.Boolean,java.lang.Boolean,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.RowsRange
+- bs:row$default(com.intellij.ui.dsl.builder.Panel,javax.swing.JLabel,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:separator$default(com.intellij.ui.dsl.builder.Panel,java.awt.Color,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:threeColumnsRow$default(com.intellij.ui.dsl.builder.Panel,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:twoColumnsRow$default(com.intellij.ui.dsl.builder.Panel,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+com.intellij.ui.dsl.builder.Placeholder
+- com.intellij.ui.dsl.builder.CellBase
+- a:align(com.intellij.ui.dsl.builder.Align):com.intellij.ui.dsl.builder.Placeholder
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGaps):com.intellij.ui.dsl.builder.Placeholder
+- a:enabled(Z):com.intellij.ui.dsl.builder.Placeholder
+- a:gap(com.intellij.ui.dsl.builder.RightGap):com.intellij.ui.dsl.builder.Placeholder
+- a:getComponent():javax.swing.JComponent
+- a:resizableColumn():com.intellij.ui.dsl.builder.Placeholder
+- a:setComponent(javax.swing.JComponent):V
+- a:visible(Z):com.intellij.ui.dsl.builder.Placeholder
+e:com.intellij.ui.dsl.builder.RightGap
+- java.lang.Enum
+- sf:COLUMNS:com.intellij.ui.dsl.builder.RightGap
+- sf:SMALL:com.intellij.ui.dsl.builder.RightGap
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.builder.RightGap
+- s:values():com.intellij.ui.dsl.builder.RightGap[]
+com.intellij.ui.dsl.builder.Row
+- a:bottomGap(com.intellij.ui.dsl.builder.BottomGap):com.intellij.ui.dsl.builder.Row
+- a:browserLink(java.lang.String,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:button(java.lang.String,com.intellij.openapi.actionSystem.AnAction,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:button(java.lang.String,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- bs:button$default(com.intellij.ui.dsl.builder.Row,java.lang.String,com.intellij.openapi.actionSystem.AnAction,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:cell():V
+- a:cell(javax.swing.JComponent):com.intellij.ui.dsl.builder.Cell
+- a:checkBox(java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:comboBox(java.util.Collection,javax.swing.ListCellRenderer):com.intellij.ui.dsl.builder.Cell
+- a:comboBox(javax.swing.ComboBoxModel,javax.swing.ListCellRenderer):com.intellij.ui.dsl.builder.Cell
+- bs:comboBox$default(com.intellij.ui.dsl.builder.Row,java.util.Collection,javax.swing.ListCellRenderer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:comboBox$default(com.intellij.ui.dsl.builder.Row,javax.swing.ComboBoxModel,javax.swing.ListCellRenderer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:comment(java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction):com.intellij.ui.dsl.builder.Cell
+- bs:comment$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:contextHelp(java.lang.String,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- bs:contextHelp$default(com.intellij.ui.dsl.builder.Row,java.lang.String,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGapsY):com.intellij.ui.dsl.builder.Row
+- a:dropDownLink(java.lang.Object,java.util.List):com.intellij.ui.dsl.builder.Cell
+- a:enabled(Z):com.intellij.ui.dsl.builder.Row
+- a:enabledIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.Row
+- a:enabledIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Row
+- a:expandableTextField(com.intellij.util.Function,com.intellij.util.Function):com.intellij.ui.dsl.builder.Cell
+- bs:expandableTextField$default(com.intellij.ui.dsl.builder.Row,com.intellij.util.Function,com.intellij.util.Function,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:extendableTextField():com.intellij.ui.dsl.builder.Cell
+- a:icon(javax.swing.Icon):com.intellij.ui.dsl.builder.Cell
+- a:intTextField(kotlin.ranges.IntRange,java.lang.Integer):com.intellij.ui.dsl.builder.Cell
+- bs:intTextField$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.IntRange,java.lang.Integer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:label(java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:layout(com.intellij.ui.dsl.builder.RowLayout):com.intellij.ui.dsl.builder.Row
+- a:link(java.lang.String,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- a:panel(kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Panel
+- a:passwordField():com.intellij.ui.dsl.builder.Cell
+- a:placeholder():com.intellij.ui.dsl.builder.Placeholder
+- a:radioButton(java.lang.String,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:radioButton$default(com.intellij.ui.dsl.builder.Row,java.lang.String,java.lang.Object,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:resizableRow():com.intellij.ui.dsl.builder.Row
+- a:rowComment(java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction):com.intellij.ui.dsl.builder.Row
+- bs:rowComment$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- a:scrollCell(javax.swing.JComponent):com.intellij.ui.dsl.builder.Cell
+- a:segmentedButton(java.util.Collection,kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.SegmentedButton
+- a:slider(I,I,I,I):com.intellij.ui.dsl.builder.Cell
+- a:spinner(kotlin.ranges.ClosedRange,D):com.intellij.ui.dsl.builder.Cell
+- a:spinner(kotlin.ranges.IntRange,I):com.intellij.ui.dsl.builder.Cell
+- bs:spinner$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.ClosedRange,D,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:spinner$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.IntRange,I,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:text(java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction):com.intellij.ui.dsl.builder.Cell
+- bs:text$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:textArea():com.intellij.ui.dsl.builder.Cell
+- a:textField():com.intellij.ui.dsl.builder.Cell
+- textFieldWithBrowseButton(java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- bs:textFieldWithBrowseButton$default(com.intellij.ui.dsl.builder.Row,java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- a:threeStateCheckBox(java.lang.String):com.intellij.ui.dsl.builder.Cell
+- a:topGap(com.intellij.ui.dsl.builder.TopGap):com.intellij.ui.dsl.builder.Row
+- a:visible(Z):com.intellij.ui.dsl.builder.Row
+- a:visibleIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.Row
+- a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.Row
+Ff:com.intellij.ui.dsl.builder.Row$DefaultImpls
+- bs:button$default(com.intellij.ui.dsl.builder.Row,java.lang.String,com.intellij.openapi.actionSystem.AnAction,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:comboBox$default(com.intellij.ui.dsl.builder.Row,java.util.Collection,javax.swing.ListCellRenderer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:comboBox$default(com.intellij.ui.dsl.builder.Row,javax.swing.ComboBoxModel,javax.swing.ListCellRenderer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:comment$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:contextHelp$default(com.intellij.ui.dsl.builder.Row,java.lang.String,java.lang.String,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:expandableTextField$default(com.intellij.ui.dsl.builder.Row,com.intellij.util.Function,com.intellij.util.Function,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:icon$default(com.intellij.ui.dsl.builder.Row,com.intellij.platform.icons.IconDescriptor,com.intellij.platform.icons.scale.IconScale,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:icon$default(com.intellij.ui.dsl.builder.Row,com.intellij.platform.icons.scale.IconScale,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:intTextField$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.IntRange,java.lang.Integer,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:radioButton$default(com.intellij.ui.dsl.builder.Row,java.lang.String,java.lang.Object,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:rowComment$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Row
+- bs:spinner$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.ClosedRange,D,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:spinner$default(com.intellij.ui.dsl.builder.Row,kotlin.ranges.IntRange,I,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:text$default(com.intellij.ui.dsl.builder.Row,java.lang.String,I,com.intellij.ui.dsl.builder.HyperlinkEventAction,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- s:textFieldWithBrowseButton(com.intellij.ui.dsl.builder.Row,java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- bs:textFieldWithBrowseButton$default(com.intellij.ui.dsl.builder.Row,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.project.Project,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+- bs:textFieldWithBrowseButton$default(com.intellij.ui.dsl.builder.Row,java.lang.String,com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.dsl.builder.Cell
+e:com.intellij.ui.dsl.builder.RowLayout
+- java.lang.Enum
+- sf:INDEPENDENT:com.intellij.ui.dsl.builder.RowLayout
+- sf:LABEL_ALIGNED:com.intellij.ui.dsl.builder.RowLayout
+- sf:PARENT_GRID:com.intellij.ui.dsl.builder.RowLayout
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.builder.RowLayout
+- s:values():com.intellij.ui.dsl.builder.RowLayout[]
 com.intellij.ui.dsl.builder.RowsRange
 - a:enabled(Z):com.intellij.ui.dsl.builder.RowsRange
 - a:enabledIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.RowsRange
@@ -8644,6 +9201,43 @@ com.intellij.ui.dsl.builder.RowsRange
 - a:visible(Z):com.intellij.ui.dsl.builder.RowsRange
 - a:visibleIf(com.intellij.openapi.observable.properties.ObservableProperty):com.intellij.ui.dsl.builder.RowsRange
 - a:visibleIf(com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.dsl.builder.RowsRange
+com.intellij.ui.dsl.builder.SegmentedButton
+- com.intellij.ui.dsl.builder.CellBase
+- sf:Companion:com.intellij.ui.dsl.builder.SegmentedButton$Companion
+- sf:DEFAULT_MAX_BUTTONS_COUNT:I
+- a:align(com.intellij.ui.dsl.builder.Align):com.intellij.ui.dsl.builder.SegmentedButton
+- a:bind(com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.SegmentedButton
+- a:bind(com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.SegmentedButton
+- a:customize(com.intellij.ui.dsl.gridLayout.UnscaledGaps):com.intellij.ui.dsl.builder.SegmentedButton
+- a:enabled(Z):com.intellij.ui.dsl.builder.SegmentedButton
+- a:gap(com.intellij.ui.dsl.builder.RightGap):com.intellij.ui.dsl.builder.SegmentedButton
+- a:getItems():java.util.Collection
+- a:getSelectedItem():java.lang.Object
+- a:maxButtonsCount(I):com.intellij.ui.dsl.builder.SegmentedButton
+- a:resizableColumn():com.intellij.ui.dsl.builder.SegmentedButton
+- a:setItems(java.util.Collection):V
+- a:setSelectedItem(java.lang.Object):V
+- a:update(java.lang.Object[]):V
+- a:validation(kotlin.jvm.functions.Function2):com.intellij.ui.dsl.builder.SegmentedButton
+- a:visible(Z):com.intellij.ui.dsl.builder.SegmentedButton
+f:com.intellij.ui.dsl.builder.SegmentedButton$Companion
+- sf:DEFAULT_MAX_BUTTONS_COUNT:I
+- f:createPresentation(java.lang.String,java.lang.String,javax.swing.Icon,Z):com.intellij.ui.dsl.builder.SegmentedButton$ItemPresentation
+- bs:createPresentation$default(com.intellij.ui.dsl.builder.SegmentedButton$Companion,java.lang.String,java.lang.String,javax.swing.Icon,Z,I,java.lang.Object):com.intellij.ui.dsl.builder.SegmentedButton$ItemPresentation
+com.intellij.ui.dsl.builder.SegmentedButton$ItemPresentation
+- a:getEnabled():Z
+- a:getIcon():javax.swing.Icon
+- a:getText():java.lang.String
+- a:getToolTipText():java.lang.String
+- a:setEnabled(Z):V
+- a:setIcon(javax.swing.Icon):V
+- a:setText(java.lang.String):V
+- a:setToolTipText(java.lang.String):V
+f:com.intellij.ui.dsl.builder.SliderKt
+- sf:bindValue(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindValue(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:labelTable(com.intellij.ui.dsl.builder.Cell,java.util.Map):com.intellij.ui.dsl.builder.Cell
+- sf:showValueHint(com.intellij.ui.dsl.builder.Cell):com.intellij.ui.dsl.builder.Cell
 com.intellij.ui.dsl.builder.SpacingConfiguration
 - a:getButtonGroupHeaderBottomGap():I
 - getDialogUnscaledGaps():com.intellij.ui.dsl.gridLayout.UnscaledGaps
@@ -8659,6 +9253,54 @@ com.intellij.ui.dsl.builder.SpacingConfiguration
 - a:getVerticalComponentGap():I
 - a:getVerticalMediumGap():I
 - a:getVerticalSmallGap():I
+f:com.intellij.ui.dsl.builder.SpinnerKt
+- sf:bindIntValue(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindIntValue(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:bindValue(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindValue(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+f:com.intellij.ui.dsl.builder.TextAreaKt
+- sf:columns(com.intellij.ui.dsl.builder.Cell,I):com.intellij.ui.dsl.builder.Cell
+- sf:rows(com.intellij.ui.dsl.builder.Cell,I):com.intellij.ui.dsl.builder.Cell
+f:com.intellij.ui.dsl.builder.TextFieldKt
+- sf:COLUMNS_LARGE:I
+- sf:COLUMNS_MEDIUM:I
+- sf:COLUMNS_SHORT:I
+- sf:COLUMNS_TINY:I
+- sf:bindIntText(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindIntText(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindIntText(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindIntText(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:columns(com.intellij.ui.dsl.builder.Cell,I):com.intellij.ui.dsl.builder.Cell
+- sf:columns(javax.swing.JTextField,I):javax.swing.JTextField
+- sf:text(com.intellij.ui.dsl.builder.Cell,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- sf:textValidation(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+- sf:trimmedTextValidation(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+f:com.intellij.ui.dsl.builder.TextFieldWithBrowseButtonKt
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.observable.properties.ObservableMutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:columns(com.intellij.ui.dsl.builder.Cell,I):com.intellij.ui.dsl.builder.Cell
+- sf:text(com.intellij.ui.dsl.builder.Cell,java.lang.String):com.intellij.ui.dsl.builder.Cell
+- sf:textValidation(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+- sf:trimmedTextValidation(com.intellij.ui.dsl.builder.Cell,com.intellij.openapi.ui.validation.DialogValidation$WithParameter[]):com.intellij.ui.dsl.builder.Cell
+f:com.intellij.ui.dsl.builder.TextFieldWithHistoryWithBrowseButtonKt
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,com.intellij.ui.dsl.builder.MutableProperty):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.dsl.builder.Cell
+- sf:bindText(com.intellij.ui.dsl.builder.Cell,kotlin.reflect.KMutableProperty0):com.intellij.ui.dsl.builder.Cell
+- sf:text(com.intellij.ui.dsl.builder.Cell,java.lang.String):com.intellij.ui.dsl.builder.Cell
+e:com.intellij.ui.dsl.builder.TopGap
+- java.lang.Enum
+- sf:MEDIUM:com.intellij.ui.dsl.builder.TopGap
+- sf:NONE:com.intellij.ui.dsl.builder.TopGap
+- sf:SMALL:com.intellij.ui.dsl.builder.TopGap
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.builder.TopGap
+- s:values():com.intellij.ui.dsl.builder.TopGap[]
 f:com.intellij.ui.dsl.builder.UtilsKt
 - sf:DEFAULT_COMMENT_WIDTH:I
 - sf:MAX_LINE_LENGTH_NO_WRAP:I
@@ -8683,22 +9325,6 @@ f:com.intellij.ui.dsl.builder.VerticalComponentGap
 - f:getTop():java.lang.Boolean
 - hashCode():I
 f:com.intellij.ui.dsl.builder.VerticalComponentGap$Companion
-f:com.intellij.ui.dsl.gridLayout.Gaps
-- <init>():V
-- <init>(I,I,I,I):V
-- b:<init>(I,I,I,I,I,kotlin.jvm.internal.DefaultConstructorMarker):V
-- f:component1():I
-- f:component2():I
-- f:component3():I
-- f:component4():I
-- f:copy(I,I,I,I):com.intellij.ui.dsl.gridLayout.Gaps
-- bs:copy$default(com.intellij.ui.dsl.gridLayout.Gaps,I,I,I,I,I,java.lang.Object):com.intellij.ui.dsl.gridLayout.Gaps
-- equals(java.lang.Object):Z
-- f:getBottom():I
-- f:getLeft():I
-- f:getRight():I
-- f:getTop():I
-- hashCode():I
 com.intellij.ui.dsl.gridLayout.Grid
 - a:getColumnsGaps():java.util.List
 - a:getResizableColumns():java.util.Set
@@ -8759,9 +9385,28 @@ e:com.intellij.ui.dsl.gridLayout.VerticalAlign
 - s:valueOf(java.lang.String):com.intellij.ui.dsl.gridLayout.VerticalAlign
 - s:values():com.intellij.ui.dsl.gridLayout.VerticalAlign[]
 f:com.intellij.ui.dsl.listCellRenderer.BuilderKt
+- sf:listCellRenderer(java.lang.String,kotlin.jvm.functions.Function1):javax.swing.ListCellRenderer
 - sf:listCellRenderer(kotlin.jvm.functions.Function1):javax.swing.ListCellRenderer
 - sf:textListCellRenderer(java.lang.String,kotlin.jvm.functions.Function1):javax.swing.ListCellRenderer
 - sf:textListCellRenderer(kotlin.jvm.functions.Function1):javax.swing.ListCellRenderer
+com.intellij.ui.dsl.validation.CellValidation
+- a:addApplyRule(java.lang.String,com.intellij.ui.dsl.validation.Level,kotlin.jvm.functions.Function0):V
+- a:addApplyRule(kotlin.jvm.functions.Function0):V
+- bs:addApplyRule$default(com.intellij.ui.dsl.validation.CellValidation,java.lang.String,com.intellij.ui.dsl.validation.Level,kotlin.jvm.functions.Function0,I,java.lang.Object):V
+- a:addInputRule(java.lang.String,com.intellij.ui.dsl.validation.Level,kotlin.jvm.functions.Function0):V
+- a:addInputRule(kotlin.jvm.functions.Function0):V
+- bs:addInputRule$default(com.intellij.ui.dsl.validation.CellValidation,java.lang.String,com.intellij.ui.dsl.validation.Level,kotlin.jvm.functions.Function0,I,java.lang.Object):V
+- a:enabledIf(com.intellij.openapi.observable.properties.ObservableProperty):V
+- a:enabledIf(com.intellij.ui.layout.ComponentPredicate):V
+- a:getEnabled():Z
+- a:setEnabled(Z):V
+e:com.intellij.ui.dsl.validation.Level
+- java.lang.Enum
+- sf:ERROR:com.intellij.ui.dsl.validation.Level
+- sf:WARNING:com.intellij.ui.dsl.validation.Level
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.dsl.validation.Level
+- s:values():com.intellij.ui.dsl.validation.Level[]
 com.intellij.ui.dualView.CellWrapper
 - a:wrap(java.awt.Component,javax.swing.JTable,java.lang.Object,Z,Z,I,I,java.lang.Object):V
 com.intellij.ui.dualView.DualTreeElement
@@ -8821,9 +9466,42 @@ c:com.intellij.ui.dualView.TreeTableView$CellRendererWrapper
 - <init>(javax.swing.table.TableCellRenderer):V
 - getBaseRenderer():javax.swing.table.TableCellRenderer
 - getTableCellRendererComponent(javax.swing.JTable,java.lang.Object,Z,Z,I,I):java.awt.Component
+a:com.intellij.ui.hover.HoverListener
+- <init>():V
+- f:addTo(javax.swing.JComponent):V
+- f:addTo(javax.swing.JComponent,com.intellij.openapi.Disposable):V
+- a:mouseEntered(java.awt.Component,I,I):V
+- a:mouseExited(java.awt.Component):V
+- a:mouseMoved(java.awt.Component,I,I):V
+- f:removeFrom(javax.swing.JComponent):V
+a:com.intellij.ui.hover.HoverStateListener
+- com.intellij.ui.hover.HoverListener
+- <init>():V
+- pa:hoverChanged(java.awt.Component,Z):V
+- mouseEntered(java.awt.Component,I,I):V
+- mouseExited(java.awt.Component):V
+- mouseMoved(java.awt.Component,I,I):V
 f:com.intellij.ui.hover.HoverUtilsKt
 - sf:addHoverAndPressStateListener(javax.swing.JComponent,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2):V
 - bs:addHoverAndPressStateListener$default(javax.swing.JComponent,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2,I,java.lang.Object):V
+a:com.intellij.ui.hover.ListHoverListener
+- com.intellij.ui.hover.HoverListener
+- sf:DEFAULT:com.intellij.ui.hover.HoverListener
+- <init>():V
+- s:getHoveredIndex(javax.swing.JList):I
+- f:mouseEntered(java.awt.Component,I,I):V
+- f:mouseExited(java.awt.Component):V
+- f:mouseMoved(java.awt.Component,I,I):V
+- a:onHover(javax.swing.JList,I):V
+a:com.intellij.ui.hover.TreeHoverListener
+- com.intellij.ui.hover.HoverListener
+- sf:DEFAULT:com.intellij.ui.hover.HoverListener
+- <init>():V
+- s:getHoveredRow(javax.swing.JTree):I
+- f:mouseEntered(java.awt.Component,I,I):V
+- f:mouseExited(java.awt.Component):V
+- f:mouseMoved(java.awt.Component,I,I):V
+- a:onHover(javax.swing.JTree,I):V
 f:com.intellij.ui.layout.AdvancedSettingsPredicate
 - com.intellij.ui.layout.ComponentPredicate
 - <init>(java.lang.String,com.intellij.openapi.Disposable):V
@@ -8856,6 +9534,11 @@ f:com.intellij.ui.layout.ComponentPredicateKt
 - sf:or(com.intellij.ui.layout.ComponentPredicate,com.intellij.ui.layout.ComponentPredicate):com.intellij.ui.layout.ComponentPredicate
 - sf:selectedValueIs(javax.swing.JComboBox,java.lang.Object):com.intellij.ui.layout.ComponentPredicate
 - sf:selectedValueMatches(javax.swing.JComboBox,kotlin.jvm.functions.Function1):com.intellij.ui.layout.ComponentPredicate
+f:com.intellij.ui.layout.ValidationInfoBuilder
+- <init>(javax.swing.JComponent):V
+- f:error(java.lang.String):com.intellij.openapi.ui.ValidationInfo
+- f:getComponent():javax.swing.JComponent
+- f:warning(java.lang.String):com.intellij.openapi.ui.ValidationInfo
 f:com.intellij.ui.layout.ValueComponentPredicate
 - com.intellij.ui.layout.ComponentPredicate
 - <init>(Z):V
@@ -8890,22 +9573,6 @@ f:com.intellij.ui.mac.touchbar.TouchbarActionCustomizations
 - setShowImage(Z):com.intellij.ui.mac.touchbar.TouchbarActionCustomizations
 - s:setShowText(com.intellij.openapi.actionSystem.AnAction,Z):com.intellij.ui.mac.touchbar.TouchbarActionCustomizations
 - setShowText(Z):com.intellij.ui.mac.touchbar.TouchbarActionCustomizations
-f:com.intellij.ui.messager.Callout
-- sf:NORTH_EAST:I
-- sf:NORTH_WEST:I
-- sf:SOUTH_EAST:I
-- sf:SOUTH_WEST:I
-- <init>():V
-- s:main(java.lang.String[]):V
-- s:showText(com.intellij.ui.awt.RelativePoint,I,java.lang.String):V
-- s:showText(javax.swing.JComponent,I,java.lang.String):V
-- s:showText(javax.swing.JTree,javax.swing.tree.TreePath,I,java.lang.String):V
-- s:showTextBelow(javax.swing.JComponent,java.lang.String):V
-c:com.intellij.ui.messager.CalloutComponent
-- p:myTargetComponent:javax.swing.JComponent
-- p:myTargetWindow:java.awt.Window
-- <init>(javax.swing.JComponent):V
-- show(I,com.intellij.ui.awt.RelativePoint):V
 f:com.intellij.ui.navigation.BackAction
 - com.intellij.ui.navigation.NavigationAction
 - <init>(javax.swing.JComponent,com.intellij.openapi.Disposable):V
@@ -9001,6 +9668,9 @@ a:com.intellij.ui.popup.HintUpdateSupply
 - registerHint(com.intellij.openapi.ui.popup.JBPopup):V
 - shouldUpdateHint():Z
 - updateHint(com.intellij.psi.PsiElement):V
+com.intellij.ui.popup.PopupOwner
+- a:getBestPopupPosition():java.awt.Point
+- getPopupComponent():javax.swing.JComponent
 a:com.intellij.ui.popup.PopupUpdateProcessorBase
 - com.intellij.openapi.ui.popup.JBPopupListener
 - <init>():V
@@ -9020,6 +9690,48 @@ c:com.intellij.ui.popup.list.GroupedItemsListRenderer
 - getListCellRendererComponent(javax.swing.JList,java.lang.Object,I,Z,Z):java.awt.Component
 - getNextStepLabel():javax.swing.JLabel
 - p:layoutComponent(javax.swing.JComponent):javax.swing.JComponent
+c:com.intellij.ui.popup.list.SelectablePanel
+- javax.swing.JPanel
+- sf:Companion:com.intellij.ui.popup.list.SelectablePanel$Companion
+- <init>():V
+- <init>(java.awt.Color):V
+- b:<init>(java.awt.Color,I,kotlin.jvm.internal.DefaultConstructorMarker):V
+- getAccessibleContext():javax.accessibility.AccessibleContext
+- f:getPreferredHeight():java.lang.Integer
+- getPreferredSize():java.awt.Dimension
+- f:getPreferredWidth():java.lang.Integer
+- f:getSelectionArc():I
+- f:getSelectionArcCorners():com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- f:getSelectionColor():java.awt.Color
+- f:getSelectionInsets():java.awt.Insets
+- p:paintComponent(java.awt.Graphics):V
+- f:setPreferredHeight(java.lang.Integer):V
+- f:setPreferredWidth(java.lang.Integer):V
+- f:setSelectionArc(I):V
+- f:setSelectionArcCorners(com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners):V
+- f:setSelectionColor(java.awt.Color):V
+- f:setSelectionInsets(java.awt.Insets):V
+- sf:wrap(java.awt.Component):com.intellij.ui.popup.list.SelectablePanel
+- sf:wrap(java.awt.Component,java.awt.Color):com.intellij.ui.popup.list.SelectablePanel
+f:com.intellij.ui.popup.list.SelectablePanel$Companion
+- f:wrap(java.awt.Component):com.intellij.ui.popup.list.SelectablePanel
+- f:wrap(java.awt.Component,java.awt.Color):com.intellij.ui.popup.list.SelectablePanel
+- bs:wrap$default(com.intellij.ui.popup.list.SelectablePanel$Companion,java.awt.Component,java.awt.Color,I,java.lang.Object):com.intellij.ui.popup.list.SelectablePanel
+e:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- java.lang.Enum
+- sf:ALL:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:BOTTOM:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:BOTTOM_LEFT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:BOTTOM_RIGHT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:LEFT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:NONE:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:RIGHT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:TOP:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:TOP_LEFT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- sf:TOP_RIGHT:com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- s:getEntries():kotlin.enums.EnumEntries
+- s:valueOf(java.lang.String):com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners
+- s:values():com.intellij.ui.popup.list.SelectablePanel$SelectionArcCorners[]
 c:com.intellij.ui.popup.util.PopupState
 - com.intellij.openapi.ui.popup.JBPopupListener
 - javax.swing.event.PopupMenuListener
@@ -9117,7 +9829,6 @@ f:com.intellij.ui.speedSearch.ListWithFilter
 - s:wrap(javax.swing.JList,javax.swing.JScrollPane,com.intellij.util.Function,Z,Z,Z):javax.swing.JComponent
 c:com.intellij.ui.speedSearch.NameFilteringListModel
 - com.intellij.ui.speedSearch.FilteringListModel
-- <init>(javax.swing.JList,com.intellij.util.Function,com.intellij.openapi.util.Condition,com.intellij.ui.speedSearch.SpeedSearchSupply):V
 - <init>(javax.swing.ListModel,com.intellij.util.Function,com.intellij.openapi.util.Condition,com.intellij.openapi.util.Computable):V
 - getClosestMatchIndex():I
 - p:replace(I,I,java.util.List):V
@@ -9176,7 +9887,6 @@ a:com.intellij.ui.speedSearch.SpeedSearchSupply
 - psf:ERROR_FOREGROUND_COLOR:com.intellij.ui.JBColor
 - psf:FOREGROUND_COLOR:com.intellij.ui.JBColor
 - sf:SEARCH_QUERY_KEY:java.lang.String
-- sf:SPEED_SEARCH_CURRENT_QUERY:com.intellij.openapi.actionSystem.DataKey
 - <init>():V
 - a:addChangeListener(java.beans.PropertyChangeListener):V
 - a:findAndSelectElement(java.lang.String):V
@@ -9364,11 +10074,13 @@ pc:com.intellij.ui.table.JBTable$AccessibleJBTable
 - getAccessibleAt(I,I):javax.accessibility.Accessible
 - getAccessibleAt(java.awt.Point):javax.accessibility.Accessible
 - getAccessibleChild(I):javax.accessibility.Accessible
+- valueChanged(javax.swing.event.ListSelectionEvent):V
 pc:com.intellij.ui.table.JBTable$AccessibleJBTable$AccessibleJBTableCell
 - javax.swing.JTable$AccessibleJTable$AccessibleJTableCell
 - <init>(com.intellij.ui.table.JBTable$AccessibleJBTable,javax.swing.JTable,I,I,I):V
 - p:getCurrentAccessibleContext():javax.accessibility.AccessibleContext
 - p:getCurrentComponent():java.awt.Component
+- isVisible():Z
 pc:com.intellij.ui.table.JBTable$DefaultColumnInfoBasedRowSorter
 - javax.swing.table.TableRowSorter
 - <init>(javax.swing.table.TableModel):V
@@ -10115,6 +10827,7 @@ c:com.intellij.ui.treeStructure.Tree
 - isExpanded(javax.swing.tree.TreePath):Z
 - isFileColorsEnabled():Z
 - isHorizontalAutoScrollingEnabled():Z
+- p:isSamePathUnderMouse(javax.swing.tree.TreePath,javax.swing.tree.TreePath):Z
 - p:isWideSelection():Z
 - paint(java.awt.Graphics):V
 - p:paintComponent(java.awt.Graphics):V
@@ -10538,16 +11251,10 @@ c:com.intellij.util.config.ValueProperty
 - copy(java.lang.Object):java.lang.Object
 - getDefault(com.intellij.util.config.AbstractProperty$AbstractPropertyContainer):java.lang.Object
 - getName():java.lang.String
-c:com.intellij.util.net.AuthenticationDialog
+f:com.intellij.util.net.AuthenticationDialog
 - com.intellij.openapi.ui.DialogWrapper
-- <init>(java.awt.Component,java.lang.String,java.lang.String,java.lang.String,java.lang.String,Z):V
-- p:createCenterPanel():javax.swing.JComponent
-- getPanel():com.intellij.util.net.AuthenticationPanel
-- getPreferredFocusedComponent():javax.swing.JComponent
-c:com.intellij.util.net.AuthenticationPanel
-- javax.swing.JPanel
-- $$$getRootComponent$$$():javax.swing.JComponent
-- <init>(java.lang.String,java.lang.String,java.lang.String,java.lang.Boolean):V
+- <init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.Boolean):V
+- <init>(java.awt.Component,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.Boolean):V
 - getLogin():java.lang.String
 - getPassword():C[]
 - getPreferredFocusedComponent():javax.swing.JComponent
@@ -10602,8 +11309,6 @@ c:com.intellij.util.net.HttpConfigurable
 - prepareURL(java.lang.String):V
 - putGenericPassword(java.lang.String,I,java.net.PasswordAuthentication,Z):V
 - removeGeneric(com.intellij.util.proxy.CommonProxy$HostInfo):V
-- setPlainProxyPassword(java.lang.String):V
-- setProxyLogin(java.lang.String):V
 f:com.intellij.util.net.HttpConnectionUtils
 - sf:INSTANCE:com.intellij.util.net.HttpConnectionUtils
 - sf:openConnection(java.lang.String):java.net.URLConnection
@@ -10707,6 +11412,7 @@ com.intellij.util.net.ProxyCredentialStore
 - a:areCredentialsRemembered(java.lang.String,I):Z
 - a:clearAllCredentials():V
 - a:clearTransientCredentials():V
+- getCredentials(com.intellij.util.net.ProxyConfiguration):com.intellij.credentialStore.Credentials
 - a:getCredentials(java.lang.String,I):com.intellij.credentialStore.Credentials
 - s:getInstance():com.intellij.util.net.ProxyCredentialStore
 - a:setCredentials(java.lang.String,I,com.intellij.credentialStore.Credentials,Z):V
@@ -10731,14 +11437,12 @@ f:com.intellij.util.net.ProxyUtils
 - sf:NO_PROXY_LIST:java.util.List
 - sf:asJavaProxy(com.intellij.util.net.ProxyConfiguration$StaticProxyConfiguration):java.net.Proxy
 - sf:asJvmProperties(com.intellij.util.net.ProxyConfiguration$StaticProxyConfiguration,com.intellij.util.net.ProxyCredentialProvider):java.util.Map
-- sf:asJvmProperties(java.net.Proxy):java.util.Map
 - sf:editConfigurable(com.intellij.util.net.ProxySettings,javax.swing.JComponent):Z
-- sf:getApplicableProxiesAsJvmProperties(java.net.URI,com.intellij.util.net.ProxyCredentialProvider,java.net.ProxySelector):java.util.List
-- bs:getApplicableProxiesAsJvmProperties$default(java.net.URI,com.intellij.util.net.ProxyCredentialProvider,java.net.ProxySelector,I,java.lang.Object):java.util.List
+- sf:getCurrentSettingsAsJvmProperties():java.util.Map
+- sf:getDetectedSettingsAsJvmProperties(java.net.URI):java.util.List
 - sf:getHostNameReliably(java.lang.String,java.net.InetAddress,java.net.URL):java.lang.String
 - sf:getStaticProxyCredentials(com.intellij.util.net.ProxySettings,com.intellij.util.net.ProxyCredentialProvider):com.intellij.credentialStore.Credentials
 - sf:isRealProxy(java.net.Proxy):Z
-- sf:setStaticProxyCredentials(com.intellij.util.net.ProxySettings,com.intellij.util.net.ProxyCredentialStore,com.intellij.credentialStore.Credentials,Z):V
 c:com.intellij.util.net.ssl.CertificateInfoPanel
 - javax.swing.JPanel
 - <init>(java.security.cert.X509Certificate):V
@@ -10788,14 +11492,6 @@ f:com.intellij.util.net.ssl.CertificateUtil
 - sf:X509:java.lang.String
 - s:getCommonName(java.security.cert.X509Certificate):java.lang.String
 - s:loadX509Certificate(java.lang.String):java.security.cert.X509Certificate
-c:com.intellij.util.net.ssl.CertificateWarningDialog
-- com.intellij.openapi.ui.DialogWrapper
-- $$$getRootComponent$$$():javax.swing.JComponent
-- <init>(java.security.cert.X509Certificate,java.lang.String,java.lang.String,java.lang.String):V
-- p:createCenterPanel():javax.swing.JComponent
-- s:createExpiredCertificateWarning(java.security.cert.X509Certificate):com.intellij.util.net.ssl.CertificateWarningDialog
-- s:createUntrustedCertificateWarning(java.security.cert.X509Certificate):com.intellij.util.net.ssl.CertificateWarningDialog
-- s:createUntrustedCertificateWarning(java.security.cert.X509Certificate,java.lang.String,java.lang.String):com.intellij.util.net.ssl.CertificateWarningDialog
 f:com.intellij.util.net.ssl.CertificateWrapper
 - sf:NOT_AVAILABLE:java.lang.String
 - <init>(java.security.cert.X509Certificate):V
@@ -10860,6 +11556,8 @@ f:com.intellij.util.net.ssl.ConfirmingTrustManager$MutableTrustManager
 - addCertificate(java.security.cert.X509Certificate):Z
 - addListener(com.intellij.util.net.ssl.CertificateListener):V
 - checkServerTrusted(java.security.cert.X509Certificate[],java.lang.String):V
+- checkServerTrusted(java.security.cert.X509Certificate[],java.lang.String,java.net.Socket):V
+- checkServerTrusted(java.security.cert.X509Certificate[],java.lang.String,javax.net.ssl.SSLEngine):V
 - containsCertificate(java.lang.String):Z
 - getAcceptedIssuers():java.security.cert.X509Certificate[]
 - getAliases():java.util.List
@@ -10910,7 +11608,6 @@ f:com.intellij.util.text.DateFormatUtil
 - s:formatTimeWithSeconds(java.util.Date):java.lang.String
 - s:getDateFormat():com.intellij.util.text.SyncDateFormat
 - s:getDateTimeFormat():com.intellij.util.text.SyncDateFormat
-- s:getDifferenceInDays(java.util.Date,java.util.Date):J
 - s:getSampleDateTime():java.util.Date
 - s:toZoned(J):java.time.ZonedDateTime
 - s:toZoned(java.util.Date):java.time.ZonedDateTime
@@ -11230,7 +11927,6 @@ a:com.intellij.util.ui.StatusText
 - appendText(java.lang.String):com.intellij.util.ui.StatusText
 - appendText(java.lang.String,com.intellij.ui.SimpleTextAttributes):com.intellij.util.ui.StatusText
 - appendText(java.lang.String,com.intellij.ui.SimpleTextAttributes,java.awt.event.ActionListener):com.intellij.util.ui.StatusText
-- appendText(Z,I,java.lang.String,com.intellij.ui.SimpleTextAttributes,java.awt.event.ActionListener):com.intellij.util.ui.StatusText
 - attachTo(java.awt.Component):V
 - attachTo(java.awt.Component,java.awt.Component):V
 - clear():com.intellij.util.ui.StatusText
@@ -11275,20 +11971,19 @@ c:com.intellij.util.ui.TimedDeadzone$Length
 - <init>(I):V
 - getLength():I
 f:com.intellij.util.ui.UI
-- <init>():V
-- s:scale(I):I
+- sf:INSTANCE:com.intellij.util.ui.UI
 e:com.intellij.util.ui.UI$Anchor
 - java.lang.Enum
 - sf:Bottom:com.intellij.util.ui.UI$Anchor
 - sf:Center:com.intellij.util.ui.UI$Anchor
 - sf:Top:com.intellij.util.ui.UI$Anchor
+- s:getEntries():kotlin.enums.EnumEntries
 - s:valueOf(java.lang.String):com.intellij.util.ui.UI$Anchor
 - s:values():com.intellij.util.ui.UI$Anchor[]
 f:com.intellij.util.ui.UI$PanelFactory
-- <init>():V
-- s:grid():com.intellij.openapi.ui.panel.PanelGridBuilder
-- s:panel(javax.swing.JComponent):com.intellij.openapi.ui.panel.ComponentPanelBuilder
-- s:panel(javax.swing.JProgressBar):com.intellij.openapi.ui.panel.ProgressPanelBuilder
+- sf:INSTANCE:com.intellij.util.ui.UI$PanelFactory
+- sf:grid():com.intellij.openapi.ui.panel.PanelGridBuilder
+- sf:panel(javax.swing.JComponent):com.intellij.openapi.ui.panel.ComponentPanelBuilder
 a:com.intellij.util.ui.scroll.BoundedRangeModelThresholdListener
 - javax.swing.event.ChangeListener
 - sf:Companion:com.intellij.util.ui.scroll.BoundedRangeModelThresholdListener$Companion

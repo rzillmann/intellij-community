@@ -1,31 +1,63 @@
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `dev intellij.keymap.visualStudio2022` start
+dev_dist_plugin(
+    descriptor = "resources/META-INF/plugin.xml",
+    jars = {
+        "lib/keymap-visualStudio2022.jar": ["intellij.keymap.visualStudio2022"],
+    },
+    main_module = "intellij.keymap.visualStudio2022",
+)
+### auto-generated section `dev intellij.keymap.visualStudio2022` end
+
 ### auto-generated section `build intellij.keymap.visualStudio2022` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "keymap-visualStudio2022_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "keymap-visualStudio2022",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.keymap.visualStudio2022",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-impl:ide-impl"],
 )
 
 jvm_library(
-  name = "keymap-visualStudio2022",
-  module_name = "intellij.keymap.visualStudio2022",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":keymap-visualStudio2022_resources"]
+    name = "keymap-visualStudio2022_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.keymap.visualStudio2022",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        ":keymap-visualStudio2022",
+        "//platform/platform-impl:ide-impl_test_lib",
+    ],
 )
 
-jvm_library(
-  name = "keymap-visualStudio2022_test_lib",
-  module_name = "intellij.keymap.visualStudio2022",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  runtime_deps = [":keymap-visualStudio2022"]
+ij_plugin(
+    name = "keymap-visualStudio2022_plugin",
+    descriptor_module = ":keymap-visualStudio2022",
+    visibility = ["//visibility:public"],
 )
 ### auto-generated section `build intellij.keymap.visualStudio2022` end
 
 ### auto-generated section `iml intellij.keymap.visualStudio2022` start
-exports_files([
-  "intellij.keymap.visualStudio2022.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.keymap.visualStudio2022.iml",
+        "resources/META-INF/plugin.xml",
+        "resources/keymaps/Visual Studio 2022.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.keymap.visualStudio2022` end

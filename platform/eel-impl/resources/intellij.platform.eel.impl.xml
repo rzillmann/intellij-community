@@ -2,42 +2,25 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="intellij.libraries.hash4j"/>
+    <module name="intellij.libraries.jetbrains.annotations"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
-    <module name="intellij.libraries.pty4j"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
-    <module name="intellij.platform.diagnostic.telemetry"/>
+    <module name="intellij.platform.eel.impl.base"/>
+    <module name="intellij.platform.eel.provider"/>
     <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.util.annotations"/>
     <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.ex"/>
   </dependencies>
   <!-- endregion -->
-  <extensions defaultExtensionNs="com.intellij">
-    <applicationService serviceInterface="com.intellij.platform.eel.provider.LocalWindowsEelApi"
-                        serviceImplementation="com.intellij.platform.eel.impl.local.LocalWindowsEelApiImpl"/>
-    <applicationService serviceInterface="com.intellij.platform.eel.provider.LocalPosixEelApi"
-                        serviceImplementation="com.intellij.platform.eel.impl.local.LocalPosixEelApiImpl"/>
-
-    <applicationService serviceInterface="com.intellij.platform.eel.provider.MultiRoutingFileSystemBackend$InitializationService"
-                        serviceImplementation="com.intellij.platform.eel.impl.fs.EelMultiRoutingFileSystemBackendInitializationService"/>
-    <registryKey
-      description="Using incremental walking transfer for IJent"
-      key="ijent.incremental.walking.transfer"
-      restartRequired="false"
-      defaultValue="true"/>
-
-    <advancedSetting
-      id="container.environments.env.var.shell.mode"
-      enumClass="com.intellij.platform.eel.impl.settings.EnvVarShellMode"
-      default="LOGIN_INTERACTIVE"
-      bundle="messages.EelImplBundle"
-      groupKey="advanced.settings.container.environments"
-    />
-  </extensions>
   <extensionPoints>
     <extensionPoint qualifiedName="com.intellij.platform.eel.impl.portAccessibleLocally"
                     dynamic="false"
-                    interface="com.intellij.platform.eel.impl.portAccessibleLocally.EelPortAccessibleLocally"/>
-    <extensionPoint name="multiRoutingFileSystemBackend" interface="com.intellij.platform.eel.provider.MultiRoutingFileSystemBackend"
-                    dynamic="true"/>
+                    interface="com.intellij.platform.eel.provider.portAccessibleLocally.EelPortAccessibleLocally"/>
+    <extensionPoint qualifiedName="com.intellij.eelMachineResolver"
+                    interface="com.intellij.platform.eel.provider.EelMachineResolver" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.eelEnvironment"
+                    interface="com.intellij.platform.eel.impl.base.EelEnvironmentHousekeepingService" dynamic="true"/>
   </extensionPoints>
 </idea-plugin>

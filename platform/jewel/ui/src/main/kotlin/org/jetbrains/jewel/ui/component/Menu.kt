@@ -1,8 +1,7 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.jewel.ui.component
 
 import androidx.annotation.VisibleForTesting
-import androidx.compose.foundation.VerticalScrollbar
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.HoverInteraction
@@ -11,26 +10,20 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +32,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
@@ -58,7 +50,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupPositionProvider
@@ -79,19 +75,20 @@ import org.jetbrains.jewel.foundation.state.SelectableComponentState
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.foundation.theme.LocalContentColor
 import org.jetbrains.jewel.foundation.theme.LocalTextStyle
-import org.jetbrains.jewel.foundation.theme.OverrideDarkMode
 import org.jetbrains.jewel.ui.LocalMenuItemShortcutHintProvider
 import org.jetbrains.jewel.ui.LocalMenuItemShortcutProvider
 import org.jetbrains.jewel.ui.Orientation
 import org.jetbrains.jewel.ui.component.styling.LocalMenuStyle
+import org.jetbrains.jewel.ui.component.styling.LocalPopupContainerStyle
 import org.jetbrains.jewel.ui.component.styling.MenuItemColors
 import org.jetbrains.jewel.ui.component.styling.MenuItemMetrics
 import org.jetbrains.jewel.ui.component.styling.MenuStyle
+import org.jetbrains.jewel.ui.component.styling.PopupContainerStyle
 import org.jetbrains.jewel.ui.disabledAppearance
 import org.jetbrains.jewel.ui.icon.IconKey
 import org.jetbrains.jewel.ui.painter.hints.Stateful
-import org.jetbrains.jewel.ui.popupShadowAndBorder
 import org.jetbrains.jewel.ui.theme.menuStyle
+import org.jetbrains.jewel.ui.theme.popupContainerStyle
 import org.jetbrains.skiko.hostOs
 
 /**
@@ -100,6 +97,71 @@ import org.jetbrains.skiko.hostOs
  * Provides a floating menu that can be used for context menus, dropdown menus, and other popup menu scenarios. The menu
  * supports keyboard navigation, icons, keybindings, and nested submenus.
  *
+ * When a maxHeight is specified, the menu becomes scrollable and displays a vertical scrollbar.
+ *
+ * **Guidelines:** [on IJP SDK webhelp](https://plugins.jetbrains.com/docs/intellij/popups-and-menus.html)
+ *
+ * **Swing equivalent:** [`JPopupMenu`](https://docs.oracle.com/javase/tutorial/uiswing/components/menu.html#popup)
+ *
+ * @param onDismissRequest Called when the menu should be dismissed, returns true if the dismissal was handled
+ * @param horizontalAlignment The horizontal alignment of the menu relative to its anchor point
+ * @param modifier Modifier to be applied to the menu container
+ * @param maxHeight The maximum height of the menu, beyond which the content becomes scrollable.
+ * @param menuStyle The visual styling configuration for the menu items
+ * @param popupContainerStyle The visual styling configuration for the popup container
+ * @param popupProperties Properties controlling the popup window behavior
+ * @param adContent Optional composable content to display at the bottom of the menu, typically used for hints or tips
+ * @param content The menu content builder using [MenuScope]
+ * @see javax.swing.JPopupMenu
+ */
+@Composable
+public fun PopupMenu(
+    onDismissRequest: (InputMode) -> Boolean,
+    horizontalAlignment: Alignment.Horizontal,
+    modifier: Modifier = Modifier,
+    maxHeight: Dp = Dp.Unspecified,
+    menuStyle: MenuStyle = JewelTheme.menuStyle,
+    popupContainerStyle: PopupContainerStyle = JewelTheme.popupContainerStyle,
+    popupProperties: PopupProperties = PopupProperties(focusable = true),
+    adContent: (@Composable () -> Unit)? = null,
+    content: MenuScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+
+    val popupPositionProvider =
+        remember(
+            popupContainerStyle.metrics.offset,
+            popupContainerStyle.metrics.menuMargin,
+            horizontalAlignment,
+            density,
+        ) {
+            AnchorVerticalMenuPositionProvider(
+                contentOffset = popupContainerStyle.metrics.offset,
+                contentMargin = popupContainerStyle.metrics.menuMargin,
+                alignment = horizontalAlignment,
+                density = density,
+            )
+        }
+
+    PopupMenu(
+        onDismissRequest,
+        popupPositionProvider,
+        modifier,
+        maxHeight,
+        menuStyle,
+        popupContainerStyle,
+        popupProperties,
+        adContent,
+        content,
+    )
+}
+
+/**
+ * A popup menu component that follows the standard visual styling with customizable content.
+ *
+ * Provides a floating menu that can be used for context menus, dropdown menus, and other popup menu scenarios. The menu
+ * supports keyboard navigation, icons, keybindings, and nested submenus.
+ *
  * **Guidelines:** [on IJP SDK webhelp](https://plugins.jetbrains.com/docs/intellij/popups-and-menus.html)
  *
  * **Swing equivalent:** [`JPopupMenu`](https://docs.oracle.com/javase/tutorial/uiswing/components/menu.html#popup)
@@ -114,6 +176,10 @@ import org.jetbrains.skiko.hostOs
  * @see javax.swing.JPopupMenu
  */
 @Composable
+@Deprecated(
+    message = "Use the variant with maxHeight, menuStyle and popupContainerStyle.",
+    level = DeprecationLevel.HIDDEN,
+)
 public fun PopupMenu(
     onDismissRequest: (InputMode) -> Boolean,
     horizontalAlignment: Alignment.Horizontal,
@@ -124,12 +190,18 @@ public fun PopupMenu(
     content: MenuScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    val popupContainerStyle = LocalPopupContainerStyle.current
 
     val popupPositionProvider =
-        remember(style.metrics.offset, style.metrics.menuMargin, horizontalAlignment, density) {
+        remember(
+            popupContainerStyle.metrics.offset,
+            popupContainerStyle.metrics.menuMargin,
+            horizontalAlignment,
+            density,
+        ) {
             AnchorVerticalMenuPositionProvider(
-                contentOffset = style.metrics.offset,
-                contentMargin = style.metrics.menuMargin,
+                contentOffset = popupContainerStyle.metrics.offset,
+                contentMargin = popupContainerStyle.metrics.menuMargin,
                 alignment = horizontalAlignment,
                 density = density,
             )
@@ -139,7 +211,7 @@ public fun PopupMenu(
         onDismissRequest = onDismissRequest,
         popupPositionProvider = popupPositionProvider,
         modifier = modifier,
-        style = style,
+        menuStyle = style,
         popupProperties = popupProperties,
         adContent = adContent,
         content = content,
@@ -165,7 +237,10 @@ public fun PopupMenu(
  * @see javax.swing.JPopupMenu
  */
 @Composable
-@Deprecated("Use the variant with adContent.", level = DeprecationLevel.HIDDEN)
+@Deprecated(
+    message = "Use the variant with adContent, maxHeight, menuStyle and popupContainerStyle.",
+    level = DeprecationLevel.HIDDEN,
+)
 public fun PopupMenu(
     onDismissRequest: (InputMode) -> Boolean,
     horizontalAlignment: Alignment.Horizontal,
@@ -175,12 +250,18 @@ public fun PopupMenu(
     content: MenuScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    val popupContainerStyle = LocalPopupContainerStyle.current
 
     val popupPositionProvider =
-        remember(style.metrics.offset, style.metrics.menuMargin, horizontalAlignment, density) {
+        remember(
+            popupContainerStyle.metrics.offset,
+            popupContainerStyle.metrics.menuMargin,
+            horizontalAlignment,
+            density,
+        ) {
             AnchorVerticalMenuPositionProvider(
-                contentOffset = style.metrics.offset,
-                contentMargin = style.metrics.menuMargin,
+                contentOffset = popupContainerStyle.metrics.offset,
+                contentMargin = popupContainerStyle.metrics.menuMargin,
                 alignment = horizontalAlignment,
                 density = density,
             )
@@ -190,8 +271,56 @@ public fun PopupMenu(
         onDismissRequest = onDismissRequest,
         popupPositionProvider = popupPositionProvider,
         modifier = modifier,
-        style = style,
+        menuStyle = style,
         popupProperties = popupProperties,
+        content = content,
+    )
+}
+
+/**
+ * A popup menu component that follows the standard visual styling with customizable content.
+ *
+ * Provides a floating menu that can be used for context menus, dropdown menus, and other popup menu scenarios. The menu
+ * supports keyboard navigation, icons, keybindings, and nested submenus.
+ *
+ * When a maxHeight is specified, the menu becomes scrollable and displays a vertical scrollbar.
+ *
+ * **Guidelines:** [on IJP SDK webhelp](https://plugins.jetbrains.com/docs/intellij/popups-and-menus.html)
+ *
+ * **Swing equivalent:** [`JPopupMenu`](https://docs.oracle.com/javase/tutorial/uiswing/components/menu.html#popup)
+ *
+ * @param onDismissRequest Called when the menu should be dismissed, returns true if the dismissal was handled
+ * @param popupPositionProvider Determines the position of the popup menu on the screen.
+ * @param modifier Modifier to be applied to the menu container
+ * @param maxHeight The maximum height of the menu, beyond which the content becomes scrollable.
+ * @param menuStyle The visual styling configuration for the menu items
+ * @param popupContainerStyle The visual styling configuration for the popup container
+ * @param popupProperties Properties controlling the popup window behavior
+ * @param adContent Optional composable content to display at the bottom of the menu, typically used for hints or tips
+ * @param content The menu content builder using [MenuScope]
+ * @see javax.swing.JPopupMenu
+ */
+@Composable
+public fun PopupMenu(
+    onDismissRequest: (InputMode) -> Boolean,
+    popupPositionProvider: PopupPositionProvider,
+    modifier: Modifier = Modifier,
+    maxHeight: Dp = Dp.Unspecified,
+    menuStyle: MenuStyle = JewelTheme.menuStyle,
+    popupContainerStyle: PopupContainerStyle = JewelTheme.popupContainerStyle,
+    popupProperties: PopupProperties = PopupProperties(focusable = true),
+    adContent: (@Composable () -> Unit)? = null,
+    content: MenuScope.() -> Unit,
+) {
+    PopupMenuImpl(
+        onDismissRequest = onDismissRequest,
+        popupPositionProvider = popupPositionProvider,
+        modifier = modifier,
+        maxHeight = maxHeight,
+        menuStyle = menuStyle,
+        popupContainerStyle = popupContainerStyle,
+        popupProperties = popupProperties,
+        adContent = adContent,
         content = content,
     )
 }
@@ -216,6 +345,10 @@ public fun PopupMenu(
  * @see javax.swing.JPopupMenu
  */
 @Composable
+@Deprecated(
+    message = "Use the variant with maxHeight, menuStyle and popupContainerStyle.",
+    level = DeprecationLevel.HIDDEN,
+)
 public fun PopupMenu(
     onDismissRequest: (InputMode) -> Boolean,
     popupPositionProvider: PopupPositionProvider,
@@ -229,7 +362,8 @@ public fun PopupMenu(
         onDismissRequest = onDismissRequest,
         popupPositionProvider = popupPositionProvider,
         modifier = modifier,
-        style = style,
+        maxHeight = Dp.Unspecified,
+        menuStyle = style,
         popupProperties = popupProperties,
         adContent = adContent,
         content = content,
@@ -255,7 +389,10 @@ public fun PopupMenu(
  * @see javax.swing.JPopupMenu
  */
 @Composable
-@Deprecated("Use the variant with adContent.", level = DeprecationLevel.HIDDEN)
+@Deprecated(
+    message = "Use the variant with adContent, maxHeight, menuStyle and popupContainerStyle.",
+    level = DeprecationLevel.HIDDEN,
+)
 public fun PopupMenu(
     onDismissRequest: (InputMode) -> Boolean,
     popupPositionProvider: PopupPositionProvider,
@@ -268,7 +405,7 @@ public fun PopupMenu(
         onDismissRequest = onDismissRequest,
         popupPositionProvider = popupPositionProvider,
         modifier = modifier,
-        style = style,
+        menuStyle = style,
         popupProperties = popupProperties,
         content = content,
     )
@@ -279,7 +416,9 @@ private fun PopupMenuImpl(
     onDismissRequest: (InputMode) -> Boolean,
     popupPositionProvider: PopupPositionProvider,
     modifier: Modifier = Modifier,
-    style: MenuStyle = JewelTheme.menuStyle,
+    maxHeight: Dp = Dp.Unspecified,
+    menuStyle: MenuStyle = JewelTheme.menuStyle,
+    popupContainerStyle: PopupContainerStyle = JewelTheme.popupContainerStyle,
     popupProperties: PopupProperties = PopupProperties(focusable = true),
     adContent: (@Composable () -> Unit)? = null,
     content: MenuScope.() -> Unit,
@@ -288,28 +427,33 @@ private fun PopupMenuImpl(
     var inputModeManager: InputModeManager? by remember { mutableStateOf(null) }
     val menuController = remember(onDismissRequest) { DefaultMenuController(onDismissRequest = onDismissRequest) }
 
-    Popup(
+    PopupContainer(
+        onDismissRequest = { inputMode -> onDismissRequest(inputMode) },
+        horizontalAlignment = Alignment.Start,
+        modifier = modifier,
+        maxHeight = maxHeight,
+        useIntrinsicWidth = true,
+        style = popupContainerStyle,
+        popupProperties = popupProperties,
         popupPositionProvider = popupPositionProvider,
-        onDismissRequest = { onDismissRequest(InputMode.Touch) },
-        properties = popupProperties,
         onPreviewKeyEvent = { false },
         onKeyEvent = {
-            val currentFocusManager = focusManager ?: return@Popup false
-            val currentInputModeManager = inputModeManager ?: return@Popup false
+            val currentFocusManager = focusManager ?: return@PopupContainer false
+            val currentInputModeManager = inputModeManager ?: return@PopupContainer false
 
             handlePopupMenuOnKeyEvent(it, currentFocusManager, currentInputModeManager, menuController)
         },
-        cornerSize = style.metrics.cornerSize,
+        adContent = adContent,
     ) {
-        @Suppress("AssignedValueIsNeverRead")
         focusManager = LocalFocusManager.current
-        @Suppress("AssignedValueIsNeverRead")
         inputModeManager = LocalInputModeManager.current
 
-        OverrideDarkMode(style.isDark) {
-            CompositionLocalProvider(LocalMenuController provides menuController, LocalMenuStyle provides style) {
-                MenuContent(modifier = modifier, adContent = adContent, content = content)
-            }
+        CompositionLocalProvider(
+            LocalMenuController provides menuController,
+            LocalMenuStyle provides menuStyle,
+            LocalPopupContainerStyle provides popupContainerStyle,
+        ) {
+            MenuContent(content = content)
         }
     }
 }
@@ -321,7 +465,15 @@ private fun PopupMenuImpl(
 public fun MenuContent(
     modifier: Modifier = Modifier,
     style: MenuStyle = JewelTheme.menuStyle,
-    adContent: (@Composable () -> Unit)? = null,
+    content: MenuScope.() -> Unit,
+) {
+    MenuContentImpl(modifier = modifier, style = style, content = content)
+}
+
+@Composable
+private fun MenuContentImpl(
+    modifier: Modifier = Modifier,
+    style: MenuStyle = JewelTheme.menuStyle,
     content: MenuScope.() -> Unit,
 ) {
     val items by remember(content) { derivedStateOf { content.asList() } }
@@ -337,9 +489,7 @@ public fun MenuContent(
     val localMenuController = LocalMenuController.current
     val localInputModeManager = LocalInputModeManager.current
     val localMenuItemShortcutProvider = LocalMenuItemShortcutProvider.current
-    val scrollState = rememberScrollState()
-    val colors = style.colors
-    val menuShape = RoundedCornerShape(style.metrics.cornerSize)
+    val focusManager = LocalFocusManager.current
 
     DisposableEffect(selectableItems, localMenuController, localMenuItemShortcutProvider, localInputModeManager) {
         selectableItems.forEach { item ->
@@ -356,41 +506,27 @@ public fun MenuContent(
         onDispose { localMenuController.clearShortcutActions() }
     }
 
-    Box(
+    var selectedSubMenu by remember { mutableStateOf<SubmenuItem?>(null) }
+
+    Column(
         modifier =
-            modifier
-                .popupShadowAndBorder(
-                    shape = menuShape,
-                    shadowSize = style.metrics.shadowSize,
-                    shadowColor = colors.shadow,
-                    borderWidth = style.metrics.borderWidth,
-                    borderColor = colors.border,
-                )
-                .background(colors.background, menuShape)
-                .width(IntrinsicSize.Max)
-                .onHover { localMenuController.onHoveredChange(it) }
-    ) {
-        Column(Modifier.clip(menuShape).verticalScroll(scrollState)) {
-            Column(Modifier.padding(style.metrics.contentPadding)) {
-                var selectedSubMenu by remember { mutableStateOf<SubmenuItem?>(null) }
-                items.forEach { item ->
-                    MenuItem(
-                        item = item,
-                        showIcons = anyItemHasIcon,
-                        showKeybindings = anyItemHasKeybinding,
-                        selectedSubMenu = selectedSubMenu,
-                        setSelectedSubMenu = { selectedSubMenu = it },
-                    )
-                }
+            modifier.padding(style.metrics.contentPadding).onHover { hovered ->
+                localMenuController.onHoveredChange(hovered)
+
+                // Items arm themselves by taking focus, so moving between them needs no bookkeeping here. Only
+                // leaving the menu has to disarm it, and not while one of its items is holding a submenu open:
+                // Swing keeps that item armed because the selection path continues through it.
+                if (!hovered && selectedSubMenu == null) focusManager.clearFocus(force = true)
             }
-
-            adContent?.let { PopupAd(modifier = Modifier.fillMaxWidth()) { it() } }
-        }
-
-        Box(modifier = Modifier.matchParentSize()) {
-            VerticalScrollbar(
-                rememberScrollbarAdapter(scrollState),
-                modifier = Modifier.fillMaxHeight().align(Alignment.CenterEnd),
+    ) {
+        items.forEach { item ->
+            MenuItem(
+                item = item,
+                style = style,
+                showIcons = anyItemHasIcon,
+                showKeybindings = anyItemHasKeybinding,
+                selectedSubMenu = selectedSubMenu,
+                setSelectedSubMenu = { selectedSubMenu = it },
             )
         }
     }
@@ -399,6 +535,7 @@ public fun MenuContent(
 @Composable
 private fun MenuItem(
     item: MenuItem,
+    style: MenuStyle,
     showIcons: Boolean,
     showKeybindings: Boolean,
     selectedSubMenu: SubmenuItem?,
@@ -410,8 +547,8 @@ private fun MenuItem(
         currentSetSelectedSubMenu(null)
     }
 
-    fun selectSubmenu(item: SubmenuItem) {
-        currentSetSelectedSubMenu(item)
+    fun selectSubmenu(submenuItem: SubmenuItem) {
+        currentSetSelectedSubMenu(submenuItem)
     }
 
     when (item) {
@@ -425,6 +562,7 @@ private fun MenuItem(
                     canShowIcon = showIcons,
                     canShowKeybinding = showKeybindings,
                     enabled = item.isEnabled,
+                    style = style,
                     content = {
                         LaunchedEffect(it.isHovered) { if (it.isHovered) deselectSubmenu() }
                         item.content()
@@ -439,6 +577,7 @@ private fun MenuItem(
                     canShowIcon = showIcons,
                     canShowKeybinding = showKeybindings,
                     enabled = item.isEnabled,
+                    style = style,
                     content = {
                         LaunchedEffect(it.isHovered) { if (it.isHovered) deselectSubmenu() }
                         item.content()
@@ -450,9 +589,11 @@ private fun MenuItem(
             MenuSubmenuItem(
                 showIcons,
                 selected = item == selectedSubMenu,
+                onSelectedChange = { if (it) selectSubmenu(item) else deselectSubmenu() },
                 enabled = item.isEnabled,
                 submenu = item.submenu,
                 iconKey = item.iconKey,
+                style = style,
                 content = {
                     LaunchedEffect(it.isHovered) { if (it.isHovered) selectSubmenu(item) }
                     item.content()
@@ -574,6 +715,14 @@ public fun MenuScope.separator() {
     passiveItem { MenuSeparator(JewelTheme.menuStyle.colors.itemColors, JewelTheme.menuStyle.metrics.itemMetrics) }
 }
 
+/**
+ * Adds [count] selectable items to the menu, using index-based selection and click callbacks.
+ *
+ * @param count The number of items to add
+ * @param isSelected Returns whether the item at the given index is currently selected
+ * @param onItemClick Called with the index of the item when it is clicked
+ * @param content The composable content for the item at the given index
+ */
 public fun MenuScope.items(
     count: Int,
     isSelected: (Int) -> Boolean,
@@ -583,6 +732,15 @@ public fun MenuScope.items(
     repeat(count) { selectableItem(isSelected(it), onClick = { onItemClick(it) }) { content(it) } }
 }
 
+/**
+ * Adds a selectable item for each element in [items], using element-based selection and click callbacks.
+ *
+ * @param T The type of items in the list.
+ * @param items The list of items to render.
+ * @param isSelected Returns whether the given item is currently selected.
+ * @param onItemClick Called with the item when it is clicked.
+ * @param content The composable content for the given item.
+ */
 public fun <T> MenuScope.items(
     items: List<T>,
     isSelected: (T) -> Boolean,
@@ -662,12 +820,19 @@ private interface MenuItem {
 @VisibleForTesting
 @GenerateDataFunctions
 public class MenuSelectableItem(
+    /** Whether this item is currently selected. */
     public val isSelected: Boolean,
+    /** Whether this item is enabled and can be interacted with. */
     public val isEnabled: Boolean,
+    /** Optional icon key for displaying an icon before the item content. */
     public val iconKey: IconKey?,
+    /** Optional action type used to resolve and handle the shortcut hint. */
     public val itemOptionAction: ContextMenuItemOptionAction? = null,
+    /** Optional set of keybinding strings to display alongside the item. */
     public val keybinding: Set<String>? = emptySet(),
+    /** Called when the item is clicked. */
     public val onClick: () -> Unit = {},
+    /** The composable content displayed inside this menu item. */
     override val content: @Composable () -> Unit,
 ) : MenuItem {
     override fun equals(other: Any?): Boolean {
@@ -690,9 +855,9 @@ public class MenuSelectableItem(
     override fun hashCode(): Int {
         var result = isSelected.hashCode()
         result = 31 * result + isEnabled.hashCode()
-        result = 31 * result + (iconKey?.hashCode() ?: 0)
-        result = 31 * result + (itemOptionAction?.hashCode() ?: 0)
-        result = 31 * result + (keybinding?.hashCode() ?: 0)
+        result = 31 * result + iconKey.hashCode()
+        result = 31 * result + itemOptionAction.hashCode()
+        result = 31 * result + keybinding.hashCode()
         result = 31 * result + onClick.hashCode()
         result = 31 * result + content.hashCode()
         return result
@@ -720,16 +885,6 @@ private data class SubmenuItem(
     override val content: @Composable () -> Unit,
 ) : MenuItem
 
-@Deprecated("This is being made private")
-@Composable
-public fun MenuSeparator(
-    modifier: Modifier = Modifier,
-    metrics: MenuItemMetrics = JewelTheme.menuStyle.metrics.itemMetrics,
-    colors: MenuItemColors = JewelTheme.menuStyle.colors.itemColors,
-) {
-    MenuSeparator(colors, metrics, modifier)
-}
-
 @Composable
 private fun MenuSeparator(colors: MenuItemColors, metrics: MenuItemMetrics, modifier: Modifier = Modifier) {
     Box(modifier.height(metrics.separatorHeight)) {
@@ -754,7 +909,7 @@ private fun MenuItem(
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     style: MenuStyle = JewelTheme.menuStyle,
-    @Suppress("DEPRECATION") content: @Composable (itemState: MenuItemState) -> Unit,
+    content: @Composable (itemState: MenuItemState) -> Unit,
 ) {
     val shortcutHintProvider = LocalMenuItemShortcutHintProvider.current
 
@@ -785,7 +940,7 @@ private fun MenuItem(
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     style: MenuStyle = JewelTheme.menuStyle,
-    @Suppress("DEPRECATION") content: @Composable (itemState: MenuItemState) -> Unit,
+    content: @Composable (itemState: MenuItemState) -> Unit,
 ) {
     MenuItemBase(
         selected = selected,
@@ -807,6 +962,12 @@ private fun MenuItem(
     )
 }
 
+@ApiStatus.Internal
+@InternalJewelApi
+@VisibleForTesting
+public val IsHoveredKey: SemanticsPropertyKey<Boolean> = SemanticsPropertyKey("IsHovered")
+internal var SemanticsPropertyReceiver.isHovered by IsHoveredKey
+
 @Composable
 internal fun MenuItemBase(
     selected: Boolean,
@@ -819,37 +980,19 @@ internal fun MenuItemBase(
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     style: MenuStyle = JewelTheme.menuStyle,
-    @Suppress("DEPRECATION") content: @Composable (itemState: MenuItemState) -> Unit,
+    content: @Composable (itemState: MenuItemState) -> Unit,
 ) {
-    var itemState by
-        remember(interactionSource) {
-            @Suppress("DEPRECATION") mutableStateOf(MenuItemState.of(selected = selected, enabled = enabled))
-        }
-
-    remember(enabled, selected) { itemState = itemState.copy(selected = selected, enabled = enabled) }
+    val itemState by rememberMenuItemState(selected, enabled, interactionSource)
 
     val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(interactionSource) {
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is PressInteraction.Press -> itemState = itemState.copy(pressed = true)
-                is PressInteraction.Cancel,
-                is PressInteraction.Release -> itemState = itemState.copy(pressed = false)
-                is HoverInteraction.Enter -> {
-                    itemState = itemState.copy(hovered = true)
-                    focusRequester.requestFocus()
-                }
-
-                is HoverInteraction.Exit -> itemState = itemState.copy(hovered = false)
-                is FocusInteraction.Focus -> itemState = itemState.copy(focused = true)
-                is FocusInteraction.Unfocus -> itemState = itemState.copy(focused = false)
-            }
-        }
-    }
-
     val menuController = LocalMenuController.current
     val localInputModeManager = LocalInputModeManager.current
+
+    LaunchedEffect(itemState.isHovered) {
+        if (itemState.isHovered) {
+            focusRequester.requestFocus()
+        }
+    }
 
     Box(
         modifier =
@@ -865,6 +1008,7 @@ internal fun MenuItemBase(
                     interactionSource = interactionSource,
                     indication = null,
                 )
+                .semantics { isHovered = itemState.isHovered } // For testing purposes
                 .fillMaxWidth()
     ) {
         DisposableEffect(Unit) {
@@ -872,178 +1016,161 @@ internal fun MenuItemBase(
             onDispose {}
         }
 
-        val itemColors = style.colors.itemColors
-        val itemMetrics = style.metrics.itemMetrics
-
-        @Suppress("DEPRECATION") // Not really deprecated, will be made internal
-        val updatedTextStyle = LocalTextStyle.current.copy(color = itemColors.contentFor(itemState).value)
-
-        @Suppress("DEPRECATION") // Not really deprecated, will be made internal
-        CompositionLocalProvider(
-            LocalContentColor provides itemColors.contentFor(itemState).value,
-            LocalTextStyle provides updatedTextStyle,
-        ) {
-            val backgroundColor by itemColors.backgroundFor(itemState)
-
-            Row(
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .defaultMinSize(minHeight = itemMetrics.minHeight)
-                        .drawItemBackground(itemMetrics, backgroundColor)
-                        .padding(itemMetrics.contentPadding),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (canShowIcon) {
-                    val iconModifier = Modifier.size(style.metrics.itemMetrics.iconSize)
-                    if (iconKey != null) {
-                        Icon(
-                            key = iconKey,
-                            contentDescription = null,
-                            modifier = iconModifier.thenIf(!enabled) { disabledAppearance() },
-                        )
-                    } else {
-                        Box(modifier = iconModifier)
-                    }
-                }
-
-                Box(modifier = Modifier.weight(1f, true)) { content(itemState) }
-
+        MenuItemLayout(
+            itemState = itemState,
+            style = style,
+            iconKey = iconKey,
+            canShowIcon = canShowIcon,
+            enabled = enabled,
+            trailingContent =
                 if (canShowKeybinding) {
-                    Text(
-                        modifier = Modifier.padding(style.metrics.itemMetrics.keybindingsPadding),
-                        text = keybindingHint,
-                        color = itemColors.keybindingTintFor(itemState).value,
-                    )
-                }
-            }
-        }
+                    {
+                        Text(
+                            modifier = Modifier.padding(style.metrics.itemMetrics.keybindingsPadding),
+                            text = keybindingHint,
+                            color = style.colors.itemColors.keybindingTintFor(itemState).value,
+                        )
+                    }
+                } else null,
+            content = { content(itemState) },
+        )
     }
 }
 
-@Suppress("ComposableParamOrder")
-@Deprecated("This is being made private")
+/**
+ * Low-level submenu menu item implementation, exposed for testing.
+ *
+ * Renders a menu item that opens a nested [submenu] popup when selected. Unlike the public overload, this function
+ * accepts explicit [showIcon] and [selected] arguments and provides the [MenuItemState] to [content], allowing tests to
+ * drive the item's state directly.
+ */
+@VisibleForTesting
+@ApiStatus.Internal
+@InternalJewelApi
 @Composable
 public fun MenuSubmenuItem(
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    canShowIcon: Boolean,
-    iconKey: IconKey?,
-    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
-    style: MenuStyle = JewelTheme.menuStyle,
-    submenu: MenuScope.() -> Unit,
-    content: @Composable () -> Unit,
-) {
-    MenuSubmenuItem(canShowIcon, selected = false, submenu, modifier, enabled, iconKey, interactionSource, style) {
-        content()
-    }
-}
-
-@Composable
-internal fun MenuSubmenuItem(
     showIcon: Boolean,
     selected: Boolean,
+    onSelectedChange: (Boolean) -> Unit,
     submenu: MenuScope.() -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconKey: IconKey? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     style: MenuStyle = JewelTheme.menuStyle,
-    @Suppress("DEPRECATION") content: @Composable (itemState: MenuItemState) -> Unit,
+    content: @Composable (itemState: MenuItemState) -> Unit,
 ) {
-    var itemState by
-        remember(interactionSource) {
-            @Suppress("DEPRECATION") mutableStateOf(MenuItemState.of(selected = selected, enabled = enabled))
-        }
-
-    remember(enabled) { itemState = itemState.copy(selected = false, enabled = enabled) }
-
+    val itemState by rememberMenuItemState(selected, enabled, interactionSource)
+    // When the item becomes disabled, close any open submenu
+    val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
+    remember(enabled) { if (!enabled && selected) currentOnSelectedChange(false) }
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(interactionSource) {
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is PressInteraction.Press -> itemState = itemState.copy(pressed = true)
-                is PressInteraction.Cancel,
-                is PressInteraction.Release -> itemState = itemState.copy(pressed = false)
+    LaunchedEffect(selected) { if (selected) focusRequester.requestFocus() }
 
-                is HoverInteraction.Enter -> itemState = itemState.copy(hovered = true)
-                is HoverInteraction.Exit -> itemState = itemState.copy(hovered = false)
-                is FocusInteraction.Focus -> itemState = itemState.copy(focused = true)
-                is FocusInteraction.Unfocus -> itemState = itemState.copy(focused = false)
-            }
-        }
-    }
-
-    remember(selected) { itemState = itemState.copy(selected = selected) }
-    LaunchedEffect(itemState.isSelected) { if (itemState.isSelected) focusRequester.requestFocus() }
-
-    val itemColors = style.colors.itemColors
-    val menuMetrics = style.metrics
-
-    @Suppress("DEPRECATION") // Not really deprecated, will be made internal
-    val backgroundColor by itemColors.backgroundFor(itemState)
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .drawItemBackground(menuMetrics.itemMetrics, backgroundColor)
                 .focusRequester(focusRequester)
                 .clickable(
-                    onClick = { itemState = itemState.copy(selected = !itemState.isSelected) },
+                    onClick = { currentOnSelectedChange(!selected) },
                     enabled = enabled,
                     interactionSource = interactionSource,
                     indication = null,
                 )
                 .onKeyEvent {
                     if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionRight) {
-                        itemState = itemState.copy(selected = true)
+                        currentOnSelectedChange(true)
                         true
                     } else {
                         false
                     }
                 }
     ) {
-        @Suppress("DEPRECATION") // Not really deprecated, will be made internal
-        CompositionLocalProvider(LocalContentColor provides itemColors.contentFor(itemState).value) {
-            Row(
-                Modifier.fillMaxWidth().padding(menuMetrics.itemMetrics.contentPadding),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (showIcon) {
-                    if (iconKey != null) {
-                        Icon(key = iconKey, contentDescription = null)
-                    } else {
-                        Box(Modifier.size(style.metrics.itemMetrics.iconSize))
-                    }
-                }
-
-                Box(Modifier.weight(1f)) { content(itemState) }
-
+        MenuItemLayout(
+            itemState = itemState,
+            style = style,
+            iconKey = iconKey,
+            canShowIcon = showIcon,
+            trailingContent = {
                 Icon(
                     key = style.icons.submenuChevron,
-                    tint = itemColors.iconTintFor(itemState).value,
                     contentDescription = null,
                     modifier = Modifier.size(style.metrics.itemMetrics.iconSize),
+                    tint = style.colors.itemColors.iconTintFor(itemState).value,
                     hint = Stateful(itemState),
                 )
-            }
-        }
+            },
+            content = { content(itemState) },
+        )
 
-        if (itemState.isSelected) {
+        if (selected) {
             Submenu(
                 onDismissRequest = {
                     if (it == InputMode.Touch && itemState.isHovered) {
                         false
                     } else {
-                        itemState = itemState.copy(selected = false)
+                        currentOnSelectedChange(false)
                         true
                     }
                 },
                 style = style,
                 content = submenu,
             )
+        }
+    }
+}
+
+@Composable
+internal fun MenuItemLayout(
+    itemState: MenuItemState,
+    modifier: Modifier = Modifier,
+    style: MenuStyle = JewelTheme.menuStyle,
+    iconKey: IconKey? = null,
+    canShowIcon: Boolean = true,
+    enabled: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val itemColors = style.colors.itemColors
+    val itemMetrics = style.metrics.itemMetrics
+
+    val contentColor = itemColors.contentFor(itemState).value
+    val backgroundColor by itemColors.backgroundFor(itemState)
+
+    CompositionLocalProvider(
+        LocalContentColor provides contentColor,
+        LocalTextStyle provides LocalTextStyle.current.copy(color = contentColor),
+    ) {
+        Row(
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = itemMetrics.minHeight)
+                    .drawItemBackground(itemMetrics, backgroundColor)
+                    .padding(itemMetrics.contentPadding),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (canShowIcon) {
+                val iconModifier = Modifier.size(itemMetrics.iconSize)
+                if (iconKey != null) {
+                    Icon(
+                        key = iconKey,
+                        contentDescription = null,
+                        modifier = iconModifier.thenIf(!enabled) { disabledAppearance() },
+                    )
+                } else {
+                    Box(modifier = iconModifier)
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f)) { content() }
+
+            if (trailingContent != null) {
+                trailingContent()
+            }
         }
     }
 }
@@ -1084,11 +1211,12 @@ internal fun Submenu(
     content: MenuScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    val popupContainerStyle = LocalPopupContainerStyle.current
 
     val popupPositionProvider =
         AnchorHorizontalMenuPositionProvider(
             contentOffset = style.metrics.submenuMetrics.offset,
-            contentMargin = style.metrics.menuMargin,
+            contentMargin = popupContainerStyle.metrics.menuMargin,
             alignment = Alignment.Top,
             density = density,
         )
@@ -1099,26 +1227,24 @@ internal fun Submenu(
     val menuController =
         remember(parentMenuController, onDismissRequest) { parentMenuController.submenuController(onDismissRequest) }
 
-    Popup(
+    PopupContainer(
+        onDismissRequest = { inputMode -> menuController.closeAll(inputMode, false) },
+        horizontalAlignment = Alignment.Start,
+        modifier = modifier,
+        useIntrinsicWidth = true,
+        popupProperties = PopupProperties(focusable = true, consumePointerInputOutside = false),
         popupPositionProvider = popupPositionProvider,
-        onDismissRequest = { menuController.closeAll(InputMode.Touch, false) },
-        properties = PopupProperties(focusable = true),
         onPreviewKeyEvent = { false },
-        cornerSize = style.metrics.cornerSize,
         onKeyEvent = {
-            val currentFocusManager = focusManager ?: return@Popup false
-            val currentInputModeManager = inputModeManager ?: return@Popup false
+            val currentFocusManager = focusManager ?: return@PopupContainer false
+            val currentInputModeManager = inputModeManager ?: return@PopupContainer false
             handlePopupMenuOnKeyEvent(it, currentFocusManager, currentInputModeManager, menuController)
         },
     ) {
-        @Suppress("AssignedValueIsNeverRead")
         focusManager = LocalFocusManager.current
-        @Suppress("AssignedValueIsNeverRead")
         inputModeManager = LocalInputModeManager.current
 
-        CompositionLocalProvider(LocalMenuController provides menuController) {
-            MenuContent(modifier = modifier, content = content)
-        }
+        CompositionLocalProvider(LocalMenuController provides menuController) { MenuContent(content = content) }
     }
 }
 
@@ -1135,10 +1261,14 @@ internal fun Submenu(
  * @see SelectableComponentState
  * @see FocusableComponentState
  */
-@Deprecated("This is being made private")
+@ApiStatus.Internal
+@InternalJewelApi
 @Immutable
 @JvmInline
-public value class MenuItemState(public val state: ULong) : SelectableComponentState, FocusableComponentState {
+public value class MenuItemState(
+    /** The raw bit-masked state value encoding all interaction flags. */
+    public val state: ULong
+) : SelectableComponentState, FocusableComponentState {
     override val isActive: Boolean
         get() = state and Selected != 0UL
 
@@ -1157,7 +1287,7 @@ public value class MenuItemState(public val state: ULong) : SelectableComponentS
     override val isPressed: Boolean
         get() = state and Pressed != 0UL
 
-    @Suppress("DEPRECATION")
+    /** Returns a copy of this [MenuItemState] with the given fields replaced by their new values. */
     public fun copy(
         selected: Boolean = isSelected,
         enabled: Boolean = isEnabled,
@@ -1179,10 +1309,8 @@ public value class MenuItemState(public val state: ULong) : SelectableComponentS
         "MenuItemState(state=$state, isSelected=$isSelected, isEnabled=$isEnabled, isFocused=$isFocused, " +
             "isHovered=$isHovered, isPressed=$isPressed, isActive=$isActive)"
 
-    public companion object {
-        @Suppress("DEPRECATION")
-        @Deprecated("This is being made private")
-        public fun of(
+    internal companion object {
+        internal fun of(
             selected: Boolean,
             enabled: Boolean,
             focused: Boolean = false,
@@ -1200,4 +1328,32 @@ public value class MenuItemState(public val state: ULong) : SelectableComponentS
             return MenuItemState(state)
         }
     }
+}
+
+@Composable
+internal fun rememberMenuItemState(
+    selected: Boolean,
+    enabled: Boolean,
+    interactionSource: MutableInteractionSource,
+): MutableState<MenuItemState> {
+    val itemState =
+        remember(interactionSource) { mutableStateOf(MenuItemState.of(selected = selected, enabled = enabled)) }
+
+    remember(enabled, selected) { itemState.value = itemState.value.copy(selected = selected, enabled = enabled) }
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> itemState.value = itemState.value.copy(pressed = true)
+                is PressInteraction.Cancel,
+                is PressInteraction.Release -> itemState.value = itemState.value.copy(pressed = false)
+                is HoverInteraction.Enter -> itemState.value = itemState.value.copy(hovered = true)
+                is HoverInteraction.Exit -> itemState.value = itemState.value.copy(hovered = false)
+                is FocusInteraction.Focus -> itemState.value = itemState.value.copy(focused = true)
+                is FocusInteraction.Unfocus -> itemState.value = itemState.value.copy(focused = false)
+            }
+        }
+    }
+
+    return itemState
 }

@@ -1,6 +1,7 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.jetbrains.python.target
 
+import com.jetbrains.python.sdk.asPyProjectAddingFacet
 import com.intellij.execution.target.CustomToolLanguageConfigurable
 import com.intellij.execution.target.LanguageRuntimeType
 import com.intellij.execution.target.TargetEnvironmentConfiguration
@@ -8,13 +9,11 @@ import com.intellij.execution.target.getTargetType
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.openapi.options.BoundConfigurable
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.modules
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.ui.validation.WHEN_PROPERTY_CHANGED
-import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.openapi.util.io.toNioPathOrNull
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.launchOnShow
@@ -22,19 +21,20 @@ import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.TraceContext
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.emit
+import com.jetbrains.python.errorProcessing.withProject
 import com.jetbrains.python.newProjectWizard.projectPath.ProjectPathFlows
 import com.jetbrains.python.onFailure
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.add.collector.PythonNewInterpreterAddedCollector
-import com.jetbrains.python.sdk.add.v2.FileSystem
+import com.jetbrains.python.sdk.add.v2.InterpreterCreationContext
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.add.v2.PythonAddCustomInterpreter
 import com.jetbrains.python.sdk.add.v2.PythonInterpreterSelectionMode
 import com.jetbrains.python.sdk.add.v2.PythonLocalAddInterpreterModel
-import com.jetbrains.python.sdk.configurePythonSdk
-import com.jetbrains.python.sdk.pythonSdkConfigurationMutex
-import com.jetbrains.python.sdk.service.PySdkService.Companion.pySdkService
-import com.jetbrains.python.util.ShowingMessageErrorSync
+import com.jetbrains.python.sdk.add.v2.TargetFileSystem
+import com.jetbrains.python.sdk.baseDir
+import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
+import com.jetbrains.python.sdk.runWithSdkConfigurationLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -42,26 +42,29 @@ import java.awt.Dimension
 import java.nio.file.Path
 import java.util.function.Supplier
 
-class PythonLanguageRuntimeUI(
-  val project: Project,
+internal class PythonLanguageRuntimeUI(
+  val module: Module,
   val config: PythonLanguageRuntimeConfiguration,
   val targetSupplier: Supplier<TargetEnvironmentConfiguration>,
-) : BoundConfigurable(message("configurable.name.python.language")), CustomToolLanguageConfigurable<Sdk> {
-  private val module: Module = project.modules.first() // TODO get the real one, this behaviour was copied from legacy "createSdkForTarget"
+) : BoundConfigurable(message("configurable.name.python.language")), CustomToolLanguageConfigurable<PythonInterpreter> {
+  private val project get() = module.project
+
   private var introspectable: LanguageRuntimeType.Introspectable? = null
   private var stateChangedCallback: (() -> Unit)? = null
 
   private lateinit var mainPanel: PythonAddCustomInterpreter<PathHolder.Target>
   private var validationErrors: Collection<ValidationInfo> = emptyList()
-  private val errorSink: ErrorSink = ShowingMessageErrorSync
+  private val errorSink: ErrorSink = ErrorSink()
 
   override fun createPanel(): DialogPanel {
     val targetEnvironmentConfiguration = targetSupplier.get()
+    val projectPath = getProjectPath()
     val model = PythonLocalAddInterpreterModel(
-      ProjectPathFlows.create(Path.of(project.basePath!!)),
-      FileSystem.Target(
+      ProjectPathFlows.create(projectPath),
+      TargetFileSystem(
         targetEnvironmentConfiguration = targetEnvironmentConfiguration,
         pythonLanguageRuntimeConfiguration = config,
+        targetProbeWorkingDirectory = projectPath,
       )
     )
     model.navigator.selectionMode = AtomicProperty(PythonInterpreterSelectionMode.CUSTOM)
@@ -69,8 +72,8 @@ class PythonLanguageRuntimeUI(
     mainPanel = PythonAddCustomInterpreter(
       model = model,
       module = module,
-      errorSink = ShowingMessageErrorSync.withProject(project),
-      limitExistingEnvironments = false,
+      errorSink = ErrorSink().withProject(project),
+      context = InterpreterCreationContext.ADD_INTERPRETER,
       bestGuessCreateSdkInfo = CompletableDeferred(value = null)
     )
 
@@ -111,27 +114,28 @@ class PythonLanguageRuntimeUI(
     this@PythonLanguageRuntimeUI.stateChangedCallback = stateChangedCallback
   }
 
-  @RequiresEdt
-  override fun createCustomTool(): Sdk? {
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  override fun createCustomTool(): PythonInterpreter? {
     val sdkManager = mainPanel.currentSdkManager
 
-    val sdk = runWithModalProgressBlocking(project, message("python.sdk.progress.setting.up.environment")) {
+    val interpreter = runWithSdkConfigurationLock(project) {
       withContext(TraceContext(message("trace.context.add.remote.python.sdk.dialog", targetSupplier.get().getTargetType().displayName))) {
-        project.pythonSdkConfigurationMutex.withLock {
-          sdkManager.getOrCreateSdkWithModal(ModuleOrProject.ModuleAndProject(module)).onFailure {
-            errorSink.emit(it)
-          }.successOrNull?.also {
-            configurePythonSdk(project, module, it)
-            project.pySdkService.persistSdk(it)
-            PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(it, false)
-          }
+        sdkManager.setupSdk(ModuleOrProject.ModuleAndProject(module)).onFailure {
+          errorSink.emit(it)
+        }.successOrNull?.also {
+          module.asPyProjectAddingFacet()?.setPythonInterpreter(it, waitForSnapshot = false)
+          PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(it, false)
         }
       }
     }
 
 
-    return sdk
+    return interpreter
   }
 
   override fun validate(): Collection<ValidationInfo> = validationErrors
+
+  private fun getProjectPath(): Path =
+    module.baseDir?.path?.toNioPathOrNull()
+    ?: project.basePath?.toNioPathOrNull()!!
 }

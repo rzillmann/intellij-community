@@ -1,16 +1,35 @@
 <idea-plugin visibility="internal">
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <module name="intellij.platform.langInjection"/>
     <module name="intellij.platform.langInjection.backend"/>
-    <module name="intellij.regexp"/>
-    <module name="intellij.platform.backend"/>
-
     <module name="intellij.java"/>
-    <module name="intellij.java.indexing"/>
     <module name="intellij.java.compiler.impl"/>
     <module name="intellij.java.impl"/>
+    <module name="intellij.java.indexing"/>
     <module name="intellij.java.langInjection.jps"/>
+    <module name="intellij.java.psi"/>
+    <module name="intellij.java.syntax"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.backend"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.langInjection"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.regexp"/>
   </dependencies>
+  <!-- endregion -->
   <extensions defaultExtensionNs="com.intellij">
     <localInspection language="JAVA" shortName="UnknownLanguage" groupKey="inspections.language.injection.group.name" enabledByDefault="true"
                      level="ERROR" implementationClass="org.intellij.plugins.intelliLang.inject.java.validation.UnknownLanguageID"
@@ -33,8 +52,15 @@
                      key="inspection.pattern.overridden.by.non.annotated.method.display.name" bundle="messages.IntelliLangBundle"/>
 
     <concatenationAwareInjector implementation="org.intellij.plugins.intelliLang.inject.java.ConcatenationInjector"/>
+    <multiHostInjector implementation="org.intellij.plugins.intelliLang.inject.java.JavaFormatInjector"/>
 
     <psi.referenceContributor language="UAST" implementation="org.intellij.plugins.intelliLang.inject.java.LanguageReferenceProvider"/>
+
+    <!--suppress SplitModeXmlApiUsage The page edits Java class names, so it needs Java PSI. Its parent page IntelliLang.Configuration is also backend. -->
+    <projectConfigurable parentId="IntelliLang.Configuration" id="IntelliLang.Advanced"
+                         bundle="messages.IntelliLangBundle" key="configurable.AdvancedSettingsUI.display.name"
+                         instance="org.intellij.plugins.intelliLang.AdvancedSettingsUI"
+                         nonDefaultProject="true"/>
   </extensions>
 
   <extensions defaultExtensionNs="com.intellij">

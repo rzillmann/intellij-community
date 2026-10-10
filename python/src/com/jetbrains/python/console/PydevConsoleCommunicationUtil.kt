@@ -13,7 +13,7 @@ import com.jetbrains.python.debugger.PyFrameAccessor
 import com.jetbrains.python.debugger.values.DataFrameDebugValue
 import com.jetbrains.python.debugger.values.getInformationColumns
 
-fun parseVars(vars: List<DebugValue>, parent: PyDebugValue?, frameAccessor: PyFrameAccessor): XValueChildrenList {
+internal fun parseVars(vars: List<DebugValue>, parent: PyDebugValue?, frameAccessor: PyFrameAccessor): XValueChildrenList {
   val list = XValueChildrenList(vars.size)
   for (debugValue in vars) {
     val pyDebugValue = createPyDebugValue(debugValue, frameAccessor)
@@ -25,7 +25,7 @@ fun parseVars(vars: List<DebugValue>, parent: PyDebugValue?, frameAccessor: PyFr
   return list
 }
 
-fun createPyDebugValue(value: DebugValue, frameAccessor: PyFrameAccessor): PyDebugValue {
+internal fun createPyDebugValue(value: DebugValue, frameAccessor: PyFrameAccessor): PyDebugValue {
   return if (value.type == "DataFrame") {
     val columns = try {
       value.value?.let { getInformationColumns(it) }
@@ -43,7 +43,7 @@ fun createPyDebugValue(value: DebugValue, frameAccessor: PyFrameAccessor): PyDeb
                     value.isErrorOnEval, value.typeRendererId, frameAccessor)
 }
 
-fun createArrayChunk(response: GetArrayResponse, frameAccessor: PyFrameAccessor): ArrayChunk {
+internal fun createArrayChunk(response: GetArrayResponse, frameAccessor: PyFrameAccessor): ArrayChunk {
   val result = ArrayChunkBuilder()
 
   // `parseArrayValues()`

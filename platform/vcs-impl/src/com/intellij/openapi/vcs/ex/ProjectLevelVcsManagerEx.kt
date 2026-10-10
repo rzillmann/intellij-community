@@ -15,6 +15,7 @@ import com.intellij.openapi.vcs.update.UpdatedFiles
 import com.intellij.ui.content.ContentManager
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.messages.Topic
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 
 abstract class ProjectLevelVcsManagerEx : ProjectLevelVcsManager() {
@@ -26,13 +27,14 @@ abstract class ProjectLevelVcsManagerEx : ProjectLevelVcsManager() {
 
   abstract fun getConfirmation(option: StandardConfirmation): PersistentVcsShowConfirmationOption
 
+  @ApiStatus.ScheduledForRemoval
   @Deprecated("A plugin should not need to call this.")
   abstract fun notifyDirectoryMappingChanged()
 
   @Deprecated("Implementation detail")
   abstract val contentManager: ContentManager?
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   abstract fun showUpdateProjectInfo(
     updatedFiles: UpdatedFiles?,
     @Nls displayActionName: @Nls String?,

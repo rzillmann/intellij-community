@@ -1,9 +1,37 @@
 <idea-plugin visibility="public">
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+  <dependencies>
+    <module name="intellij.libraries.fastutil"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.codeStyle"/>
+    <module name="intellij.platform.codeStyle.impl"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.eel.impl"/>
+    <module name="intellij.platform.eel.provider"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.refactoring"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.usageView"/>
+    <module name="intellij.platform.util.ui"/>
+  </dependencies>
+  <!-- endregion -->
   <resource-bundle>messages.ShBundle</resource-bundle>
 
   <extensionPoints>
     <extensionPoint qualifiedName="com.intellij.shellOccurrencesHighlightingSuppressor"
                     interface="com.intellij.sh.highlighting.ShOccurrencesHighlightingSuppressor"
+                    dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.runMarkerContributionAdditionalCondition"
+                    interface="com.intellij.sh.run.ShRunnerAdditionalCondition"
                     dynamic="true"/>
   </extensionPoints>
 
@@ -18,7 +46,7 @@
     <editor.backspaceModeOverride language="Shell Script" implementationClass="com.intellij.sh.ShBackspaceModeOverride"/>
 
     <annotator language="Shell Script" implementationClass="com.intellij.sh.ShAnnotator"/>
-    <colorSettingsPage implementation="com.intellij.sh.highlighter.ShColorPage"/>
+    <colorSettings implementation="com.intellij.sh.highlighter.ShColorPage" displayName="Shell Script"/>
     <additionalTextAttributes scheme="Default" file="colors/ShDefault.xml"/>
     <additionalTextAttributes scheme="Darcula" file="colors/ShDarcula.xml"/>
 
@@ -36,4 +64,8 @@
     <notificationGroup id="Shell Script" displayType="BALLOON" bundle="messages.ShBundle" key="notification.group.shell.script"/>
     <statistics.notificationIdsHolder implementation="com.intellij.sh.ShNotificationDisplayIds"/>
   </extensions>
+
+  <actions>
+    <action id="runShellFileAction" class="com.intellij.sh.run.ShRunFileAction" use-shortcut-of="RunClass"/>
+  </actions>
 </idea-plugin>

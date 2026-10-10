@@ -56,7 +56,7 @@ private suspend fun requestRestartToCompleteEssentialHighlighting(project: Proje
     return
   }
 
-  val openFiles = project.serviceIfCreated<FileEditorManager>()?.getOpenFiles()
+  val openFiles = project.serviceIfCreated<FileEditorManager>()?.openFiles
   if (openFiles.isNullOrEmpty()) {
     return
   }
@@ -66,6 +66,7 @@ private suspend fun requestRestartToCompleteEssentialHighlighting(project: Proje
   val hasFilesWithEssentialHighlightingConfigured = openFiles
     .any { file ->
       readAction {
+        if (!file.isValid) return@readAction false
         val psiFile = psiFileManager.findFile(file) ?: return@readAction false
         highlightingSettingsPerFile.getHighlightingSettingForRoot(psiFile) == FileHighlightingSetting.ESSENTIAL
       }

@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:JvmName("PyCallExpressionHelper")
 
 package com.jetbrains.python.psi.impl
@@ -9,84 +9,92 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.ResolveResult
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.ThreeState
-import com.intellij.util.containers.ContainerUtil
+import com.intellij.util.containers.addIfNotNull
 import com.jetbrains.python.ProtectionLevel
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PythonRuntimeService
+import com.jetbrains.python.ast.PyAstBinaryExpression
 import com.jetbrains.python.ast.PyAstFunction
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters.Counter
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil
+import com.jetbrains.python.codeInsight.typing.PyTypedDictTypeProvider.Helper.isTypingTypedDictInheritor
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
+import com.jetbrains.python.inspections.PyInspectionMessages.ProblemMessage
 import com.jetbrains.python.psi.AccessDirection
-import com.jetbrains.python.psi.LanguageLevel
-import com.jetbrains.python.psi.PyArgumentList
+import com.jetbrains.python.psi.PyAugAssignmentStatement
 import com.jetbrains.python.psi.PyBinaryExpression
 import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyCallExpression.PyArgumentsMapping
-import com.jetbrains.python.psi.PyCallSiteExpression
 import com.jetbrains.python.psi.PyCallable
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyDocStringOwner
+import com.jetbrains.python.psi.PyElement
 import com.jetbrains.python.psi.PyExpression
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyKeywordArgument
-import com.jetbrains.python.psi.PyLambdaExpression
 import com.jetbrains.python.psi.PyNamedParameter
 import com.jetbrains.python.psi.PyParameter
 import com.jetbrains.python.psi.PyParameterList
-import com.jetbrains.python.psi.PyParenthesizedExpression
+import com.jetbrains.python.psi.PyQualifiedElement
 import com.jetbrains.python.psi.PyQualifiedExpression
 import com.jetbrains.python.psi.PyReferenceExpression
-import com.jetbrains.python.psi.PyReferenceOwner
 import com.jetbrains.python.psi.PySequenceExpression
-import com.jetbrains.python.psi.PySingleStarParameter
-import com.jetbrains.python.psi.PySlashParameter
 import com.jetbrains.python.psi.PyStarArgument
 import com.jetbrains.python.psi.PySubscriptionExpression
 import com.jetbrains.python.psi.PyTupleParameter
 import com.jetbrains.python.psi.PyTypedElement
 import com.jetbrains.python.psi.PyUtil
-import com.jetbrains.python.psi.impl.PyCallExpressionHelper.getCalleeType
-import com.jetbrains.python.psi.impl.PyCallExpressionHelper.mapArguments
-import com.jetbrains.python.psi.impl.references.PyReferenceImpl
+import com.jetbrains.python.psi.impl.references.PyOperatorReference
+import com.jetbrains.python.psi.impl.references.PyOperatorReference.OperatorSide
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.PyResolveUtil
 import com.jetbrains.python.psi.resolve.QualifiedRatedResolveResult
 import com.jetbrains.python.psi.resolve.QualifiedResolveResult
-import com.jetbrains.python.psi.resolve.RatedResolveResult
 import com.jetbrains.python.psi.types.PyAnyType
+import com.jetbrains.python.psi.types.PyCallableArgument
 import com.jetbrains.python.psi.types.PyCallableParameter
 import com.jetbrains.python.psi.types.PyCallableParameterImpl
+import com.jetbrains.python.psi.types.PyCallableParameterListType
+import com.jetbrains.python.psi.types.PyCallableParameterListTypeImpl
 import com.jetbrains.python.psi.types.PyCallableType
 import com.jetbrains.python.psi.types.PyCallableTypeImpl
 import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
 import com.jetbrains.python.psi.types.PyClassTypeImpl
-import com.jetbrains.python.psi.types.PyCollectionType
-import com.jetbrains.python.psi.types.PyCollectionTypeImpl
+import com.jetbrains.python.psi.types.PyCompositeType
 import com.jetbrains.python.psi.types.PyConcatenateType
 import com.jetbrains.python.psi.types.PyFunctionType
+import com.jetbrains.python.psi.types.PyIntersectionType
 import com.jetbrains.python.psi.types.PyModuleType
 import com.jetbrains.python.psi.types.PyNeverType
+import com.jetbrains.python.psi.types.PyNeverType.Companion.convertNoReturnToNever
+import com.jetbrains.python.psi.types.PyOverloadType
 import com.jetbrains.python.psi.types.PyParamSpecType
 import com.jetbrains.python.psi.types.PySelfType
 import com.jetbrains.python.psi.types.PyStructuralType
 import com.jetbrains.python.psi.types.PyTupleType
 import com.jetbrains.python.psi.types.PyType
 import com.jetbrains.python.psi.types.PyTypeChecker
+import com.jetbrains.python.psi.types.PyTypeChecker.GenericSubstitutions
 import com.jetbrains.python.psi.types.PyTypeMember
-import com.jetbrains.python.psi.types.PyTypeUtil.components
+import com.jetbrains.python.psi.types.PyTypeParameterType
+import com.jetbrains.python.psi.types.PyTypeUtil
+import com.jetbrains.python.psi.types.PyTypeUtil.compositeComponents
+import com.jetbrains.python.psi.types.PyTypeUtil.compositeMap
 import com.jetbrains.python.psi.types.PyTypeUtil.toStream
 import com.jetbrains.python.psi.types.PyUnionType
+import com.jetbrains.python.psi.types.PyUnpackedTupleType
 import com.jetbrains.python.psi.types.PyUnsafeUnionType
 import com.jetbrains.python.psi.types.TypeEvalContext
+import com.jetbrains.python.psi.types.isAny
+import com.jetbrains.python.psi.types.isAnyOrUnknown
 import com.jetbrains.python.psi.types.isNoneType
 import com.jetbrains.python.psi.types.isUnknown
 import com.jetbrains.python.pyi.PyiUtil
 import com.jetbrains.python.toolbox.Maybe
 import org.jetbrains.annotations.ApiStatus
-import kotlin.math.max
-import kotlin.math.min
 import com.intellij.openapi.util.Pair as JBPair
 
 /**
@@ -142,138 +150,100 @@ object PyCallExpressionHelper {
   }
 
   /**
-   * This method should not be called directly,
-   * please obtain its result via [TypeEvalContext.getType] with `call.getCallee()` as an argument.
+   * If the callee type is [PyClassType], returns a callable type that is either a class
+   * constructor or a `__call__` method. Otherwise, returns the callee type as is.
    */
   @JvmStatic
-  fun getCalleeType(expression: PyCallExpression, resolveContext: PyResolveContext): PyType? {
-
-    val results = PyUtil.filterTopPriorityResults(
-      forEveryScopeTakeOverloadsOtherwiseImplementations(multipleResolveCallee(expression.callee, resolveContext),
-                                                         resolveContext.typeEvalContext) { it.element }
-    )
-
-    val callableTypes = mutableListOf<PyType?>()
-    for (resolveResult in results) {
-      val element = resolveResult.element
-      val clarified = clarifyResolveResult(resolveResult, resolveContext)
-
-      val typeFromProviders = if (element != null) {
-        val typeFromProviders =
-          PyReferenceExpressionImpl.getReferenceTypeFromProviders(element, resolveContext.typeEvalContext, expression)
-
-        typeFromProviders?.get()
-      }
-      else {
-        null
-      }
-
-      val result = mutableListOf<PyType?>()
-      if (clarified != null) {
-        typeFromProviders.toStream().forEach {
-          ContainerUtil.addIfNotNull(result, toCallableType(expression, clarified, it, resolveContext.typeEvalContext))
+  fun getCalleeType(callee: PyExpression, resolveContext: PyResolveContext): PyType? {
+    return PyUtil.getNullableParameterizedCachedValue(callee, resolveContext) {
+      PyUnionType.unionOrUnknown(
+        buildList {
+          add(getExplicitCalleeType(callee, it))
+          addIfNotNull(getImplicitCalleeType(callee, it))
+          addIfNotNull(getRemoteCalleeType(callee, it))
         }
+      )
+    }
+  }
 
-        if (result.isEmpty()) {
-          val clarifiedResolved = clarified.clarifiedResolved as? PyTypedElement ?: continue
-          val resolvedType = resolveContext.typeEvalContext.getType(clarifiedResolved)
-          resolvedType.toStream().forEach { itemType ->
-            ContainerUtil.addIfNotNull(
-              result,
-              toCallableType(expression, clarified, itemType, resolveContext.typeEvalContext)
+  @Deprecated(message = "Use `getCalleeType(PyExpression, PyResolveContext)`")
+  @JvmStatic
+  fun multiResolveCallee(callExpression: PyCallExpression, resolveContext: PyResolveContext): List<PyCallableType> {
+    val calleeType = callExpression.callee?.let { getCalleeType(it, resolveContext) } ?: PyAnyType.unknown
+    return calleeType.flattenToCallables()
+  }
+
+  private fun PyType?.flattenToCallables(): List<PyCallableType> {
+    return when (this) {
+      is PyCompositeType -> members.flatMap { it.flattenToCallables() }
+      else -> PyTypeUtil.getCallableItems(this)
+    }
+  }
+
+  @JvmStatic
+  fun multiResolveOperator(
+    operatorOwner: PyQualifiedElement,
+    resolveContext: PyResolveContext,
+  ): List<ResolvedOperator> {
+    val context = resolveContext.typeEvalContext
+
+    return PyOperatorReference(operatorOwner, resolveContext)
+      .resolveOperator()
+      .map {
+        val selfType = it.selfType
+        val resolveResults = it.resolveResults
+        val boundType = if (selfType is PyClassType) {
+          PyTypeUtil.getTypeOfBoundMember(selfType, resolveResults, context)
+        }
+        else {
+          // Workaround for `CythonBuiltinType`. Since it doesn't implement `PyInstantiableType`,
+          // methods cannot be bound to it. Just drop the first function parameter.
+          // See `CythonTypeCheckerInspectionTest.testTypeCheckInCython`
+          val type = PyTypeUtil.getTypeOfMember(resolveResults, context)
+          PyTypeUtil.mapCallableType(type) { subType ->
+            val parameters = subType.getParameters(context) ?: return@mapCallableType subType
+            PyCallableTypeImpl(
+              ParamHelper.dropSelf(parameters),
+              subType.getReturnType(context),
+              subType.callable,
+              subType.modifier
             )
           }
         }
+        ResolvedOperator(selfType, boundType, it.arguments, it.side)
       }
-
-      callableTypes.addAll(result)
-    }
-
-    return PyUnionType.union(callableTypes)
   }
 
-  /**
-   * It is not the same as [getCalleeType] since
-   * this method returns callable types that would be actually called, the mentioned method returns type of underlying callee.
-   * Compare:
-   * ```
-   * class A:
-   *     pass
-   * a = A()
-   * b = a()  # callee type is A, resolved callee is A.__call__
-   * ```
-   */
-  @JvmStatic
-  fun multiResolveCallee(expression: PyCallExpression, resolveContext: PyResolveContext): List<PyCallableType> {
-    return PyUtil.getParameterizedCachedValue(expression, resolveContext) {
-      getExplicitResolveResults(expression, it) +
-      getImplicitResolveResults(expression, it) +
-      getRemoteResolveResults(expression, it)
-    }
-  }
-
-  private fun multipleResolveCallee(owner: PyReferenceOwner, resolveContext: PyResolveContext): List<PyCallableType> {
+  private fun getExplicitCalleeType(callee: PyExpression, resolveContext: PyResolveContext): PyType? {
     val context = resolveContext.typeEvalContext
-
-    val results = forEveryScopeTakeOverloadsOtherwiseImplementations(owner.getReference(resolveContext)
-                                                                       .multiResolve(false)
-                                                                       .toList(), context)
-
-    return results.selectCallableTypes(context)
-  }
-
-  private fun getExplicitResolveResults(expression: PyCallExpression, resolveContext: PyResolveContext): List<PyCallableType> {
-    val callee = expression.callee
-    if (callee == null) return listOf()
-
-    val context = resolveContext.typeEvalContext
-    val calleeType = context.getType(callee)
-
-    val provided = PyTypeProvider.EP_NAME.extensionList.mapNotNull { it.prepareCalleeTypeForCall(calleeType, expression, context) }
-    if (!provided.isEmpty()) {
-      return provided.mapNotNull { Ref.deref(it) }
-    }
-
-    val result = mutableListOf<PyCallableType>()
-
-    for (type in calleeType.toStream()) {
+    return context.getType(callee).compositeMap { type ->
+      val provided = PyTypeProvider.EP_NAME.computeSafeIfAny { it.prepareCalleeTypeForCall(type, callee, context) }
+      if (provided != null) {
+        provided.get() ?: PyAnyType.unknown
+      }
       // When invoking cls(), turn type[Self] into Self.
       // Otherwise, we will delegate to __init__() of its scope class and return a concrete type class
       // as a call result, losing Self.
-      // See e.g. Py3TypeCheckerInspectionTest.testSelfInClassMethods
-      if (type is PySelfType) {
-        result.add(type)
+      // See e.g. PyTypeAliasAndFormsTest.SelfTypeCheckerInspections.`Self in class methods`
+      else if (type is PyClassType && type !is PySelfType) {
+        createCallableFromClass(type, resolveContext)
       }
-      else if (type is PyClassType) {
-        val implicitlyInvokedMethods =
-          forEveryScopeTakeOverloadsOtherwiseImplementations(resolveImplicitlyInvokedMethods(type, expression, resolveContext), context)
-
-        if (implicitlyInvokedMethods.isEmpty()) {
-          result.add(type)
-        }
-        else {
-          result.addAll(changeToImplicitlyInvokedMethods(type, implicitlyInvokedMethods, expression, context))
-        }
-      }
-      else if (type is PyCallableType) {
-        result.add(type)
+      else {
+        type
       }
     }
-
-    return result
   }
 
-  private fun getImplicitResolveResults(expression: PyCallExpression, resolveContext: PyResolveContext): List<PyCallableType> {
-    if (!resolveContext.allowImplicits()) return listOf()
+  private fun getImplicitCalleeType(callee: PyExpression, resolveContext: PyResolveContext): PyType? {
+    if (!resolveContext.allowImplicits()) return null
 
-    val callee = expression.callee
     val context = resolveContext.typeEvalContext
     if (callee is PyQualifiedExpression) {
       val referencedName = callee.referencedName
-      if (referencedName == null) return listOf()
+      if (referencedName == null) return null
 
       val qualifier = callee.qualifier
-      if (qualifier == null || !canQualifyAnImplicitName(qualifier)) return listOf()
+      if (qualifier == null || !canQualifyAnImplicitName(qualifier)) return null
 
       val qualifierType = context.getType(qualifier)
       if (PyTypeChecker.isUnknown(qualifierType, context) ||
@@ -282,41 +252,60 @@ object PyCallExpressionHelper {
         val resolveResults = ResolveResultList()
         PyResolveUtil.addImplicitResolveResults(referencedName, resolveResults, callee)
 
-        return forEveryScopeTakeOverloadsOtherwiseImplementations(resolveResults, context).selectCallableTypes(context)
+        val callables =
+          PyUtil.filterTopPriorityElements(forEveryScopeTakeOverloadsOtherwiseImplementations(resolveResults, context) { it.element })
+            .asSequence()
+            .filterIsInstance<PyTypedElement>()
+            .map { context.getType(it) }
+            .flatMap { it.toStream() }
+            .filterIsInstance<PyCallableType>()
+            .toList()
+        return if (callables.isEmpty()) null else PyUnionType.unionOrUnknown(callables)
       }
     }
 
-    return listOf()
+    return null
   }
 
-  private fun getRemoteResolveResults(expression: PyCallExpression, resolveContext: PyResolveContext): List<PyCallableType> {
-    if (!resolveContext.allowRemote()) return mutableListOf()
-    val file = expression.containingFile
-    if (file == null || !PythonRuntimeService.getInstance().isInPydevConsole(file)) return mutableListOf()
-    val calleeType = getCalleeType(expression, resolveContext)
-    return calleeType.components.filterIsInstance<PyCallableType>()
-  }
+  private fun getRemoteCalleeType(callee: PyExpression, resolveContext: PyResolveContext): PyType? {
+    if (!resolveContext.allowRemote()) return null
+    val file = callee.containingFile
+    if (file == null || !PythonRuntimeService.getInstance().isInPydevConsole(file)) return null
 
-  private fun List<PsiElement>.selectCallableTypes(context: TypeEvalContext): List<PyCallableType> {
-    return this
-      .filterIsInstance<PyTypedElement>()
-      .map { context.getType(it) }
-      .flatMap { it.toStream() }
-      .filterIsInstance<PyCallableType>()
-  }
-
-  private fun multipleResolveCallee(expression: PyExpression?, resolveContext: PyResolveContext): List<QualifiedRatedResolveResult> {
-    return when (expression) {
-      is PyReferenceExpression -> expression.multiFollowAssignmentsChain(resolveContext)
-      is PyLambdaExpression -> listOf(QualifiedRatedResolveResult(expression,
-                                                                  listOf<PyExpression?>(),
-                                                                  RatedResolveResult.RATE_NORMAL,
-                                                                  false))
-      else -> listOf()
+    val context = resolveContext.typeEvalContext
+    if (callee !is PyReferenceExpression) {
+      val callables = context.getType(callee).compositeComponents.filterIsInstance<PyCallableType>()
+      return if (callables.isEmpty()) null else PyUnionType.unionOrUnknown(callables)
     }
+
+    val expression = PyCallExpressionNavigator.getPyCallExpressionByCallee(callee) ?: return null
+
+    val resolvedCallee = callee.multiFollowAssignmentsChain(resolveContext)
+    val results = PyUtil.filterTopPriorityResults(
+      forEveryScopeTakeOverloadsOtherwiseImplementations(resolvedCallee, context) { it.element }
+    )
+
+    val callableTypes = mutableListOf<PyType?>()
+    for (result in results) {
+      val clarified = clarifyResolveResult(result, context) ?: continue
+      val clarifiedResolved = clarified.clarifiedResolved as? PyTypedElement ?: continue
+
+      result.element
+        ?.let { PyReferenceExpressionImpl.getReferenceTypeFromProviders(it, context, expression) }
+        ?.get()
+        .toStream().filterIsInstance<PyCallableType>()
+        .ifEmpty {
+          context.getType(clarifiedResolved).toStream().filterIsInstance<PyCallableType>()
+        }
+        .forEach {
+          callableTypes.add(adjustCallableType(it, expression, clarified, context))
+        }
+    }
+    val callables = PyUnionType.unionOrUnknown(callableTypes).compositeComponents.filterIsInstance<PyCallableType>()
+    return if (callables.isEmpty()) null else PyUnionType.unionOrUnknown(callables)
   }
 
-  private fun clarifyResolveResult(result: QualifiedRatedResolveResult, resolveContext: PyResolveContext): ClarifiedResolveResult? {
+  private fun clarifyResolveResult(result: QualifiedRatedResolveResult, context: TypeEvalContext): ClarifiedResolveResult? {
     val resolved = result.element
 
     if (resolved is PyCallExpression) { // foo = classmethod(foo)
@@ -332,62 +321,59 @@ object PyCallExpressionHelper {
           else
             null
 
-        return ClarifiedResolveResult(result, wrapperInfo.second, wrappedModifier, false)
+        return ClarifiedResolveResult(result, wrapperInfo.second, wrappedModifier)
       }
     }
     else if (resolved is PyFunction) {
-      val context = resolveContext.typeEvalContext
-
       val property = resolved.property
       if (property != null && property.getter.valueOrNull() == resolved && isQualifiedByInstance(resolved, result.qualifiers, context)) {
         val type = context.getReturnType(resolved)
 
-        return if (type is PyFunctionType) ClarifiedResolveResult(result, type.callable, null, false) else null
+        return if (type is PyFunctionType) ClarifiedResolveResult(result, type.callable, null) else null
       }
     }
 
-    return if (resolved != null) ClarifiedResolveResult(result, resolved, null, resolved is PyClass) else null
+    return if (resolved != null) ClarifiedResolveResult(result, resolved, null) else null
   }
 
-  private fun toCallableType(
-    expression: PyCallSiteExpression,
+  private fun adjustCallableType(
+    callableType: PyCallableType,
+    callExpression: PyCallExpression,
     resolveResult: ClarifiedResolveResult,
-    inferredType: PyType?,
     context: TypeEvalContext,
-  ): PyCallableType? {
-    val clarifiedResolved = resolveResult.clarifiedResolved as? PyTypedElement ?: return null
-
-    val callableType = inferredType as? PyCallableType ?: return null
-
+  ): PyCallableType {
+    val clarifiedResolved = resolveResult.clarifiedResolved
     if (clarifiedResolved is PyCallable) {
       val originalModifier = if (clarifiedResolved is PyFunction) clarifiedResolved.modifier else null
       val resolvedModifier = originalModifier ?: resolveResult.wrappedModifier
 
-      val isConstructorCall = resolveResult.isConstructor
       val qualifiers = resolveResult.originalResolveResult.qualifiers
 
-      val isByInstance = isConstructorCall
-                         || isQualifiedByInstance(clarifiedResolved, qualifiers, context)
+      val isByInstance = isQualifiedByInstance(clarifiedResolved, qualifiers, context)
 
       val lastQualifier = qualifiers.lastOrNull()
       val isByClass = lastQualifier != null && isQualifiedByClass(clarifiedResolved, lastQualifier, context)
 
       val resolvedImplicitOffset =
-        getImplicitArgumentCount(clarifiedResolved, resolvedModifier, isConstructorCall, isByInstance, isByClass)
+        getImplicitArgumentCount(clarifiedResolved, resolvedModifier, false, isByInstance, isByClass)
 
-      val clarifiedConstructorCallType =
-        if (PyUtil.isInitOrNewMethod(clarifiedResolved)) clarifyConstructorCallType(resolveResult, expression, context) else PyAnyType.unknown
-
-      if (callableType.modifier == resolvedModifier && callableType.implicitOffset == resolvedImplicitOffset && clarifiedConstructorCallType.isUnknown) {
+      if (callableType.modifier == resolvedModifier && resolvedImplicitOffset == 0) {
         return callableType
       }
 
+      val parametersType = callableType.getParametersType(context)
+      val newParametersType = if (resolvedImplicitOffset > 0 && parametersType is PyCallableParameterListType)
+        PyCallableParameterListTypeImpl(parametersType.parameters.drop(resolvedImplicitOffset))
+      else
+        parametersType
+
       return PyCallableTypeImpl(
-        callableType.getParametersType(context),
-        clarifiedConstructorCallType ?: callableType.getCallType(context, expression),
+        callableType.getTypeParameters(context),
+        newParametersType,
+        callableType.getCallType(context, callExpression, callExpression.arguments.map { PyCallableArgument(it) }),
         clarifiedResolved,
-        resolvedModifier,
-        max(0, resolvedImplicitOffset)) // wrong source can trigger strange behaviour
+        resolvedModifier
+      )
     }
 
     return callableType
@@ -402,16 +388,21 @@ object PyCallExpressionHelper {
    * @return a non-negative number of parameters that are implicit to this call.
    */
   @JvmStatic
-  fun getImplicitArgumentCount(expression: PyReferenceExpression, function: PyFunction, resolveContext: PyResolveContext): Int {
+  fun getImplicitArgumentCount(expression: PyExpression, function: PyFunction, resolveContext: PyResolveContext): Int {
+    val type = resolveContext.typeEvalContext.getType(expression)
+    val isConstructorCall = type is PyClassType && type.isDefinition
+    if (isConstructorCall) {
+      return getImplicitArgumentCount(function, function.modifier, true, false, false)
+    }
+    if (expression !is PyReferenceExpression) {
+      return 0
+    }
     val followed = expression.followAssignmentsChain(resolveContext)
     val qualifiers = followed.qualifiers
     val firstQualifier = qualifiers.firstOrNull()
     val isByInstance = isQualifiedByInstance(function, qualifiers, resolveContext.typeEvalContext)
-    val name = expression.name
-    val isConstructorCall = PyUtil.isInitOrNewMethod(function) &&
-                            (!expression.isQualified || PyNames.INIT != name && PyNames.NEW != name)
     val isByClass = firstQualifier != null && isQualifiedByClass(function, firstQualifier, resolveContext.typeEvalContext)
-    return getImplicitArgumentCount(function, function.modifier, isConstructorCall, isByInstance, isByClass)
+    return getImplicitArgumentCount(function, function.modifier, false, isByInstance, isByClass)
   }
 
   /**
@@ -547,19 +538,14 @@ object PyCallExpressionHelper {
             }
           }
           else {
-            return null
+            return PyAnyType.unknown
           }
         }
       }
     }
-    if (callee is PySubscriptionExpression) {
-      val parametrizedType = Ref.deref(PyTypingTypeProvider.getType(callee, context))
-      if (parametrizedType != null) {
-        return parametrizedType
-      }
-    }
     val resolveContext = PyResolveContext.defaultContext(context)
-    return getCallType(expression.multiResolveCallee(resolveContext), expression, context)
+    val calleeType = callee?.let { getCalleeType(it, resolveContext) } ?: PyAnyType.unknown
+    return doGetCallType(calleeType, expression, expression.arguments.map { PyCallableArgument(it) }, context).type
   }
 
   /**
@@ -569,101 +555,190 @@ object PyCallExpressionHelper {
   @JvmStatic
   fun getCallType(expression: PySubscriptionExpression, context: TypeEvalContext, @Suppress("unused") key: TypeEvalContext.Key): PyType? {
     val resolveContext = PyResolveContext.defaultContext(context)
-    return getCallType(multipleResolveCallee(expression as PyReferenceOwner, resolveContext), expression, context)
+    return getCallType(multiResolveOperator(expression, resolveContext), expression, context)
   }
 
-  private fun getCallType(types: List<PyCallableType>, callSite: PyCallSiteExpression, context: TypeEvalContext): PyType? {
-    return types.filter { it.isCallable }
-      .groupBy {
-        val callable = it.callable
-        ScopeUtil.getScopeOwner(callable) to (callable != null && PyiUtil.isOverload(callable, context))
-      }
-      .values.flatMap {
-        getSameScopeCallablesCallTypes(it, callSite, context)
-      }
-      .let(PyUnionType::union)
+  private fun getCallType(operators: List<ResolvedOperator>, callSite: PyElement, context: TypeEvalContext): PyType? {
+    return operators
+      .map { doGetCallType(it.method, callSite, it.arguments.map(::PyCallableArgument), context).type }
+      .let(PyUnionType::unionOrUnknown)
+  }
+
+  /**
+   * CPython's runtime rule "prefer rhs.__r<op>__ if rhs is a strict subclass of lhs" is not reproduced,
+   * as it relies on runtime classes rather than annotations, making annotation-based approximation unsound.
+   *
+   * @see <a href="https://github.com/astral-sh/ty/issues/1154">#1154</a>
+   * @see <a href="https://github.com/astral-sh/ty/issues/630">#630</a>
+   */
+  @JvmStatic
+  fun getCallType(expression: PyBinaryExpression, context: TypeEvalContext, @Suppress("unused") key: TypeEvalContext.Key): PyType? {
+    val leftExpr = PyAstBinaryExpression.getChainedComparisonAwareLeftExpression(expression) as? PyExpression ?: return PyAnyType.unknown
+    val rightExpr = expression.rightExpression ?: return PyAnyType.unknown
+
+    val resolveContext = PyResolveContext.defaultContext(context)
+    val operators = multiResolveOperator(expression, resolveContext)
+    val matchingOperators = operators.filter { matchesByArgumentTypes(it, context) }
+
+    val leftType = context.getType(leftExpr)
+    val rightType = context.getType(rightExpr)
+
+    val isTypeUnionSyntax = expression.isOperator("|") &&
+                            (leftType is PyClassType && leftType.isDefinition ||
+                             rightType is PyClassType && rightType.isDefinition)
+
+    if (PyTypingTypeProvider.isInsideTypeHint(expression, context) || isTypeUnionSyntax) {
+      return getCallType(matchingOperators.ifEmpty { operators }, expression, context)
+    }
+
+    val normalOperators = matchingOperators.filter { it.side != OperatorSide.RIGHT }
+
+    return if (normalOperators.isNotEmpty() && areAllTypesCoveredByCandidates(leftExpr, normalOperators, context)) {
+      getCallType(normalOperators, expression, context)
+    }
+    else {
+      getCallType(matchingOperators.ifEmpty { operators }, expression, context)
+    }
   }
 
   @JvmStatic
-  fun getCallType(expression: PyBinaryExpression, context: TypeEvalContext, @Suppress("unused") key: TypeEvalContext.Key): PyType? {
+  fun getCallType(statement: PyAugAssignmentStatement, context: TypeEvalContext, @Suppress("unused") key: TypeEvalContext.Key): PyType? {
     val resolveContext = PyResolveContext.defaultContext(context)
-    val callableTypes = multipleResolveCallee(expression as PyReferenceOwner, resolveContext)
-    // TODO split normal and reflected operator methods and process them separately
-    //  e.g. if there is matching __add__ of the left operand, don't consider signatures of __radd__ of the right operand, etc.
-    val matchingCallableTypes = callableTypes.filter {
-      val callable = it.callable
-      callable is PyFunction && matchesByArgumentTypes(callable, expression, context)
+    val operators = multiResolveOperator(statement, resolveContext)
+
+    val matchingOperators = operators.filter { matchesByArgumentTypes(it, context) }
+
+    val inplaceOperators = matchingOperators.filter { it.side == OperatorSide.INPLACE }
+    if (inplaceOperators.isNotEmpty() && areAllTypesCoveredByCandidates(statement.target, inplaceOperators, context)) {
+      return getCallType(inplaceOperators, statement, context)
     }
-    return getCallType(matchingCallableTypes.ifEmpty { callableTypes }, expression, context)
+
+    val normalOperators = matchingOperators.filter { it.side == OperatorSide.LEFT }
+    if (normalOperators.isNotEmpty() && areAllTypesCoveredByCandidates(statement.target, normalOperators, context)) {
+      return getCallType(normalOperators, statement, context)
+    }
+
+    val leftOperators = (inplaceOperators + normalOperators).distinct()
+    if (leftOperators.isNotEmpty() && areAllTypesCoveredByCandidates(statement.target, leftOperators, context)) {
+      return getCallType(leftOperators, statement, context)
+    }
+
+    return getCallType(matchingOperators.ifEmpty { operators }, statement, context)
   }
 
-  private fun getSameScopeCallablesCallTypes(
+  private fun areAllTypesCoveredByCandidates(
+    operandExpression: PyExpression,
+    candidates: List<ResolvedOperator>,
+    context: TypeEvalContext,
+  ): Boolean {
+    return context.getType(operandExpression).toStream().allMatch { member ->
+      member is PyClassType && candidates.any { it.selfType == member }
+    }
+  }
+
+  @ApiStatus.Internal
+  @JvmStatic
+  @JvmOverloads
+  fun getSpecialMethodCallType(
+    objectType: PyType?,
+    methodName: String,
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+    onlyMatched: Boolean = false,
+    skipObject: Boolean = false,
+  ): Ref<PyType?>? {
+    if (objectType !is PyClassLikeType) return null
+    val classType = if (objectType.isDefinition) {
+      objectType.getMetaClassType(context, true) ?: return null
+    }
+    else {
+      // An implicitly invoked special method is looked up on the type of the object. `resolveMember`
+      // searches both the object and its type (the metaclass when `PyClassLikeType.isDefinition` is true).
+      // To exclude metaclass attributes from the resolve result, we pass the instance and accept that
+      // instance attributes may shadow the class ones.
+      objectType
+    }
+    val resolveContext = PyResolveContext.defaultContext(context)
+    val resolveResults = classType.resolveMember(methodName, null, AccessDirection.READ, resolveContext)
+    if (resolveResults.isNullOrEmpty()) return null
+    // TODO re-use resolveMemberSkippingClass
+    if (skipObject) {
+      val containingClass = PyTypeUtil.getContainingClass(resolveResults)
+      if (containingClass?.qualifiedName == PyNames.FQN.OBJECT) {
+        return null
+      }
+    }
+    val memberType = PyTypeUtil.getTypeOfBoundMember(classType, resolveResults, context, selfType = objectType)
+    val callType = doGetCallType(memberType, null, arguments, context)
+    return if (onlyMatched && !callType.matched) null else Ref(callType.type)
+  }
+
+  @ApiStatus.Internal
+  @JvmStatic
+  fun getCallType(type: PyType?, arguments: List<PyCallableArgument>, context: TypeEvalContext): PyType? {
+    return doGetCallType(type, null, arguments, context).type
+  }
+
+  private fun doGetCallType(
+    type: PyType?,
+    callSite: PyElement?,
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+  ): CallType {
+    return when (type) {
+      is PyIntersectionType -> {
+        val allMembers = type.members.map { doGetCallType(it, callSite, arguments, context) }
+        val members = allMembers.filter { it.matched }.ifEmpty { allMembers }
+        CallType(
+          PyIntersectionType.intersectionOrTop(members.map { it.type }),
+          members.isNotEmpty()
+        )
+      }
+      is PyUnsafeUnionType -> {
+        val members = type.members.map { doGetCallType(it, callSite, arguments, context) }
+        CallType(
+          PyUnsafeUnionType.unsafeUnion(members.map { it.type }),
+          members.any { it.matched }
+        )
+      }
+      is PyUnionType -> {
+        val members = type.members.map { doGetCallType(it, callSite, arguments, context) }
+        CallType(
+          PyUnionType.unionOrUnknown(members.map { it.type }),
+          members.all { it.matched }
+        )
+      }
+      is PyOverloadType -> resolveOverloadsCallType(type.items, callSite, arguments, context)
+      is PyCallableType -> resolveOverloadsCallType(listOf(type), callSite, arguments, context)
+      else -> CallType(PyAnyType.unknown, false)
+    }
+  }
+
+  private fun resolveOverloadsCallType(
     types: List<PyCallableType>,
-    callSite: PyCallSiteExpression,
-    context: TypeEvalContext
-  ): List<PyType?> {
-    val firstCallable = types[0].callable
-    if (firstCallable != null && PyiUtil.isOverload(firstCallable, context)) {
-      return listOf(resolveOverloadsCallType(types, callSite, context))
-    }
-    return types.map { it.getCallType(context, callSite) }
+    callSite: PyElement?,
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+  ): CallType {
+    val matchingOverloads = selectMatchingOverloads(types, arguments, context)
+    return matchingOverloads.ifEmpty { types }
+      .map { it.getCallType(context, callSite, arguments).convertNoReturnToNever() }
+      .let { CallType(PyUnsafeUnionType.unsafeUnion(it), matchingOverloads.isNotEmpty()) }
   }
 
-  private fun resolveOverloadsCallType(types: List<PyCallableType>, callSite: PyCallSiteExpression, context: TypeEvalContext): PyType? {
-    val arguments = callSite.getArguments(types[0].callable)
-    val matchingOverloads = types.filter { matchesByArgumentTypes(it.callable as PyFunction, callSite, context) }
-    if (matchingOverloads.isEmpty()) {
-      return types
-        .map { it.getCallType(context, callSite) }
-        .let { PyUnionType.union(it) }
-    }
-    if (matchingOverloads.size == 1) {
-      return matchingOverloads[0].getCallType(context, callSite)
-    }
-    val someArgumentsHaveUnknownType = arguments.any {
-      context.getType(it).isUnknown
-    }
-    if (someArgumentsHaveUnknownType) {
-      return matchingOverloads
-        .map { it.getCallType(context, callSite) }
-        .let { PyUnionType.union(it) }
-    }
-    return matchingOverloads.firstOrNull()?.getCallType(context, callSite) ?: PyAnyType.unknown
-  }
+  private class CallType(val type: PyType?, val matched: Boolean)
 
-  private fun clarifyConstructorCallType(
-    result: ClarifiedResolveResult,
-    callSite: PyCallSiteExpression,
-    context: TypeEvalContext
-  ): PyType? {
-    val initOrNewMethod = result.clarifiedResolved as PyFunction
-    val initOrNewClass = initOrNewMethod.containingClass
-
-    val receiverClass = result.originalResolveResult.element as? PyClass ?: initOrNewClass!!
-
-    val initOrNewCallType = initOrNewMethod.getCallType(context, callSite)
-    if (receiverClass !== initOrNewClass) {
-      if (initOrNewCallType is PyTupleType) {
-        return PyTupleType(receiverClass, initOrNewCallType.elementTypes, initOrNewCallType.isHomogeneous)
-      }
-
-      if (initOrNewCallType is PyCollectionType) {
-        val elementTypes = initOrNewCallType.elementTypes
-        return PyCollectionTypeImpl(receiverClass, false, elementTypes)
-      }
-
-      return PyClassTypeImpl(receiverClass, false)
-    }
-
-    if (initOrNewCallType is PyCollectionType) {
-      return initOrNewCallType
-    }
-    if (initOrNewCallType.isUnknown) {
-      // TODO requires weak union. See PyUnresolvedReferencesInspectionTest.testCustomNewReturnInAnotherModule
-      return PyUnionType.createWeakType(PyClassTypeImpl(receiverClass, false))
-    }
-
-    return PyAnyType.unknown
+  @ApiStatus.Internal
+  @JvmStatic
+  fun selectMatchingOverloads(
+    overloads: List<PyCallableType>,
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+  ): List<PyCallableType> {
+    val matchingOverloads = overloads.filter { matchesByArgumentTypes(it, arguments, context) }
+    if (matchingOverloads.size <= 1) return matchingOverloads
+    val someArgumentsHaveUnknownType = arguments.any { it.getType(context).isAnyOrUnknown }
+    return if (someArgumentsHaveUnknownType) matchingOverloads else listOf(matchingOverloads.first())
   }
 
   private fun getSuperCallType(expression: PyCallExpression, context: TypeEvalContext): Maybe<PyType?> {
@@ -726,7 +801,8 @@ object PyCallExpressionHelper {
         }
       }
     }
-    return null
+    // The arguments do not describe a class in the MRO, so `super` gives no class here.
+    return PyAnyType.unknown
   }
 
   private fun getSuperClassUnionType(klass: PyClass, context: TypeEvalContext?): PyType? {
@@ -744,142 +820,87 @@ object PyCallExpressionHelper {
       }
       return PyUnsafeUnionType.unsafeUnion(superTypes)
     }
-    return null
+    return PyAnyType.unknown
   }
 
-  /**
-   * `argument` can be (parenthesized) expression or a value of a [PyKeywordArgument]
-   */
-  @ApiStatus.Internal
-  fun getMappedParameters(expression: PyExpression, resolveContext: PyResolveContext): List<PyCallableParameter>? {
-    var argument = expression
-    while (true) {
-      val newArgument = argument.parent
-      newArgument as? PyParenthesizedExpression ?: break
-      argument = newArgument
-    }
-
-    (argument.parent as? PyKeywordArgument)?.let {
-      assert(it.valueExpression === argument)
-      argument = it
-    }
-
-    var parent = argument.parent
-    if (parent is PyArgumentList) {
-      parent = parent.parent
-    }
-    if (parent !is PyCallSiteExpression) {
-      return null
-    }
-
-    val finalArgument = argument
-    return mapArguments(parent, resolveContext).mapNotNull {
-      it.mappedParameters[finalArgument]
-    }
-  }
-
-  /**
-   * Gets implicit offset from the `callableType`,
-   * should be used with the methods below since they specify correct offset value.
-   *
-   * @see PyCallExpression.multiResolveCalleeFunction
-   */
   @JvmStatic
-  fun mapArguments(expression: PyCallSiteExpression, callableType: PyCallableType, context: TypeEvalContext): PyArgumentsMapping {
-    return mapArguments(expression, expression.getArguments(callableType.callable), callableType, context)
+  fun mapArguments(call: PyCallExpression, callableType: PyCallableType, context: TypeEvalContext): PyArgumentsMapping {
+    return mapArguments(call, call.arguments.asList(), callableType, context)
   }
 
-  private fun mapArguments(
-    expression: PyCallSiteExpression,
+  @JvmStatic
+  fun mapArguments(
+    callSite: PyElement,
     arguments: List<PyExpression>,
     callableType: PyCallableType,
     context: TypeEvalContext,
   ): PyArgumentsMapping {
+    val wrappedArguments = arguments.map { PyCallableArgument(it) }
     val parameters = callableType.getParameters(context)
-                     ?: return PyArgumentsMapping.empty(expression)
+        ?.let { unpackParameters(it, wrappedArguments, context) }
 
-    val safeImplicitOffset = min(callableType.implicitOffset, parameters.size)
-    val explicitParameters = parameters.subList(safeImplicitOffset, parameters.size)
-    val implicitParameters = parameters.subList(0, safeImplicitOffset)
-    val mappingResults = analyzeArguments(arguments, explicitParameters, context)
+    if (parameters == null) return PyArgumentsMapping.empty(callSite, arguments)
 
-    return PyArgumentsMapping(expression,
+    val mappingResults = analyzeArguments(wrappedArguments, parameters, context)
+
+    return PyArgumentsMapping(callSite,
+                              arguments,
                               callableType,
-                              implicitParameters,
-                              mappingResults.mappedParameters,
+                              mappingResults.mappedParameters.mapKeys { (argument, _) -> argument.expression!! },
                               mappingResults.unmappedParameters,
                               mappingResults.unmappedContainerParameters,
-                              mappingResults.unmappedArguments,
+                              mappingResults.unmappedArguments.mapNotNull { it.expression },
                               mappingResults.parametersMappedToVariadicPositionalArguments,
                               mappingResults.parametersMappedToVariadicKeywordArguments,
-                              mappingResults.mappedTupleParameters)
+                              mappingResults.mappedTupleParameters.mapKeys { (argument, _) -> argument.expression!! })
   }
 
   @JvmStatic
-  fun mapArguments(expression: PyCallSiteExpression, resolveContext: PyResolveContext): List<PyArgumentsMapping> {
+  fun mapArguments(callSite: PyElement, resolveContext: PyResolveContext): List<PyArgumentsMapping> {
     val context = resolveContext.typeEvalContext
-    return multiResolveCalleeFunction(expression, resolveContext).map {
-      mapArguments(expression, it, context)
-    }
-  }
-
-  private fun multiResolveCalleeFunction(expression: PyCallSiteExpression, resolveContext: PyResolveContext): List<PyCallableType> {
-    when (expression) {
-      is PyCallExpression -> {
-        return expression.multiResolveCallee(resolveContext)
-      }
-      is PySubscriptionExpression -> {
-        return multipleResolveCallee(expression as PyReferenceOwner, resolveContext)
-      }
-      else -> {
-        val results = mutableListOf<PyCallableType>()
-
-        for (result in PyUtil.multiResolveTopPriority(expression, resolveContext)) {
-          if (result is PyTypedElement) {
-            val resultType = resolveContext.typeEvalContext.getType(result)
-            if (resultType is PyCallableType) {
-              results.add(resultType)
-              continue
-            }
-          }
-          return emptyList()
+    return when (callSite) {
+      is PyCallExpression -> callSite.multiResolveCallee(resolveContext)
+        .map { mapArguments(callSite, it, context) }
+      is PyClass -> callSite.resolveInitSubclassCallee(resolveContext)
+        .map { mapArguments(callSite, callSite.arguments, it, context) }
+      is PyQualifiedExpression -> multiResolveOperator(callSite, resolveContext)
+        .flatMap { operator ->
+          PyTypeUtil.getCallableItems(operator.method).map { mapArguments(callSite, operator.arguments, it, context) }
         }
-
-        return results
-      }
+      else -> emptyList()
     }
   }
 
   /**
-   * Tries to infer implicit offset from the `callSite` and `callable`.
+   * Resolves the implicit `__init_subclass__` invoked when [this] is defined.
    *
-   * @see mapArguments
+   * Per PEP 487 the keyword arguments of a class definition (other than `metaclass`) are passed to the
+   * `__init_subclass__` of the *parent* classes, so the class's own definition (which targets *its* subclasses)
+   * is excluded and the lookup walks the ancestors' MRO, stopping at the first defining class.
+   * `object.__init_subclass__`, which accepts no arguments, is the implicit fallback.
+   *
+   * The check is skipped when a custom metaclass is involved, since its `__new__`/`__init__` may legitimately
+   * consume the keyword arguments before they reach `__init_subclass__`.
    */
-  @JvmStatic
-  fun mapArguments(expression: PyCallSiteExpression, callable: PyCallable, context: TypeEvalContext): PyArgumentsMapping {
-    val callableType = context.getType(callable) as? PyCallableType?
-                       ?: return PyArgumentsMapping.empty(expression)
+  private fun PyClass.resolveInitSubclassCallee(resolveContext: PyResolveContext): List<PyCallableType> {
+    val context = resolveContext.typeEvalContext
+    if (this.hasCustomMetaClass(context)) return emptyList()
+    // TypedDict class-definition keyword arguments (total, closed, ...) are validated by PyTypedDictInspection.
+    if (isTypingTypedDictInheritor(context)) return emptyList()
 
-    val parameters = callableType.getParameters(context)
-                     ?: return PyArgumentsMapping.empty(expression)
+    for (ancestor in getAncestorTypes(context)) {
+      if (ancestor !is PyClassType) continue
+      val resolved = ancestor.resolveMember(PyNames.INIT_SUBCLASS, null, AccessDirection.READ, resolveContext, false)
+      if (resolved.isNullOrEmpty()) continue
+      return PyTypeUtil.getCallableItems(PyTypeUtil.getTypeOfBoundMember(ancestor, resolved, context))
+    }
+    return emptyList()
+  }
 
-    val resolveContext = PyResolveContext.defaultContext(context)
-    val arguments = expression.getArguments(callable)
-    val explicitParameters = filterExplicitParameters(parameters, callable, expression, resolveContext)
-    val implicitParameters = parameters.subList(0, parameters.size - explicitParameters.size)
-
-    val mappingResults = analyzeArguments(arguments, explicitParameters, context)
-
-    return PyArgumentsMapping(expression,
-                              callableType,
-                              implicitParameters,
-                              mappingResults.mappedParameters,
-                              mappingResults.unmappedParameters,
-                              mappingResults.unmappedContainerParameters,
-                              mappingResults.unmappedArguments,
-                              mappingResults.parametersMappedToVariadicPositionalArguments,
-                              mappingResults.parametersMappedToVariadicKeywordArguments,
-                              mappingResults.mappedTupleParameters)
+  private fun PyClass.hasCustomMetaClass(context: TypeEvalContext): Boolean {
+    val classType = context.getType(this) as? PyClassType ?: return false
+    val metaClassType = classType.getMetaClassType(context, true) ?: return false
+    return metaClassType !== PyBuiltinCache.getInstance(this).typeType
   }
 
   @JvmStatic
@@ -907,77 +928,143 @@ object PyCallExpressionHelper {
     return map.values.find { it.isKeywordContainer }
   }
 
-  @JvmStatic
-  fun resolveImplicitlyInvokedMethods(
-    type: PyClassType,
-    callSite: PyCallSiteExpression?,
-    resolveContext: PyResolveContext,
-  ): List<RatedResolveResult> {
-    return if (type.isDefinition()) resolveConstructors(type, callSite, resolveContext)
-    else resolveDunderCall(type, callSite, resolveContext)
-  }
-
   fun getImplicitlyInvokedMethod(
     type: PyClassType,
     resolveContext: PyResolveContext,
   ): List<PyTypeMember> {
     return if (type.isDefinition()) getConstructorTypes(type, resolveContext)
-    else getDunderCallType(type, resolveContext)
+    else type.findMember(PyNames.CALL, resolveContext)
   }
 
-  private fun changeToImplicitlyInvokedMethods(
-    type: PyClassType,
-    implicitlyInvokedMethods: List<PsiElement>,
-    call: PyCallExpression,
-    context: TypeEvalContext,
-  ): List<PyCallableType> {
-    val cls = type.pyClass
-    return implicitlyInvokedMethods
-      .map {
-        ClarifiedResolveResult(
-          QualifiedRatedResolveResult(cls, listOf(), RatedResolveResult.RATE_NORMAL, false),
-          it,
-          null,
-          PyUtil.isInitOrNewMethod(it)
-        )
-      }
-      .mapNotNull {
-        val clarifiedResolved = it.clarifiedResolved as? PyTypedElement ?: return@mapNotNull null
-        toCallableType(call, it, context.getType(clarifiedResolved), context)
-      }
-  }
-
-  private fun resolveConstructors(
-    type: PyClassType,
-    callSite: PyCallSiteExpression?,
-    resolveContext: PyResolveContext
-  ): List<RatedResolveResult> {
-    // https://typing.python.org/en/latest/spec/constructors.html#metaclass-call-method
-    val metaclassDunderCall = resolveMetaclassDunderCall(type, callSite, resolveContext)
+  /**
+   * If [classType] is a class instance, resolves its `__call__` method.
+   * If [classType] is a class definition, synthesizes the class constructor.
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun createCallableFromClass(
+    classType: PyClassType,
+    resolveContext: PyResolveContext,
+    errors: MutableList<ProblemMessage>? = null,
+  ): PyType? {
+    val resolveContext = resolveContext.withoutProperties()
     val context = resolveContext.typeEvalContext
-    val skipNewAndInitEvaluation = metaclassDunderCall.asSequence()
-      .map { it.element }
-      .filterIsInstance<PyTypedElement>()
-      .map { context.getType(it) }
-      .filterIsInstance<PyCallableType>()
-      .any { callableType: PyCallableType? ->
-        if (isReturnTypeAnnotated(callableType!!, context)) {
-          val callType = if (callSite != null) callableType.getCallType(context, callSite) else callableType.getReturnType(context)
-          val expectedType = type.toInstance()
-          callType.toStream().anyMatch {
-            it == null || it is PyNeverType || !PyTypeChecker.match(expectedType, it, context)
-          }
-        }
-        else false
-      }
 
-    if (skipNewAndInitEvaluation) {
-      return metaclassDunderCall
+    if (!classType.isDefinition()) {
+      val dunderCallResolveResults = classType.resolveMember(PyNames.CALL, null, AccessDirection.READ, resolveContext)
+      val callType = PyTypeUtil.getTypeOfBoundMember(classType, dunderCallResolveResults, context, errors)
+      return if (callType is PyClassType) createCallableFromClass(callType, resolveContext, errors) else callType
     }
 
-    val initAndNew = type.pyClass.multiFindInitOrNew(true, context)
-    return preferInitOverNew(initAndNew).map { RatedResolveResult(PyReferenceImpl.getRate(it, context), it) }
+    // https://typing.python.org/en/latest/spec/constructors.html
+    // TODO:
+    //  To handle a constructor call, the call of class `__new__`, `__init__`, and metaclass `__call__`
+    //  methods need to be evaluated using the call arguments. However, the calling function
+    //  `getExplicitCalleeType` expects all possible callables regardless of the call site.
+    //  This needs to be reworked, though the current implementation, which relies on raw return types,
+    //  covers most cases.
+
+    val classType = stripDefaultTypeArguments(classType, context)
+    val classTypeParams = classType.typeArguments.filterIsInstance<PyTypeParameterType>()
+
+    val metaClassCall = resolveMetaClassCallMethod(classType, resolveContext)
+    if (metaClassCall != null) {
+      val skipNewAndInitEvaluation = isMethodReturnTypeIncompatibleWithClass(classType, metaClassCall.get(), context)
+      if (skipNewAndInitEvaluation) {
+        val metaClassCallType = metaClassCall.get()
+        val constructorType = PyTypeUtil.mapCallableType(metaClassCallType) {
+          val methodType = PyTypeUtil.bindFunction(it, classType, context)?.boundMethodType ?: return@mapCallableType null
+          createConstructor(classTypeParams, methodType, context)
+        }
+        if (constructorType == null) {
+          errors?.add(PyTypeUtil.methodBindingErrorMessage(classType, metaClassCallType, context))
+          return PyAnyType.unknown
+        }
+        return constructorType
+      }
+    }
+
+    val objectType = PyBuiltinCache.getInstance(classType.pyClass).objectType
+    val new = if (classType.pyClass.isNewStyleClass(context)) {
+      resolveMemberSkippingClass(classType, PyNames.NEW, objectType, resolveContext)
+    }
+    else null
+
+    val skipInitEvaluation = new != null && isMethodReturnTypeIncompatibleWithClass(classType, new.get(), context)
+    if (!skipInitEvaluation) {
+      val init = resolveMemberSkippingClass(classType, PyNames.INIT, objectType, resolveContext)
+      if (init != null) {
+        // Bind `__init__` to class instance and use its specialized `self` parameter type
+        // as the return type of the synthesized constructor callable.
+        val selfType = classType.toInstance()
+        val initType = init.get()
+        val constructorType = PyTypeUtil.mapCallableType(initType) {
+          val (methodType, firstParamType) = PyTypeUtil.bindFunction(it, selfType, context) ?: return@mapCallableType null
+          createConstructor(classTypeParams, methodType, context, firstParamType)
+        }
+        if (constructorType == null) {
+          errors?.add(PyTypeUtil.methodBindingErrorMessage(selfType, initType, context))
+          return PyAnyType.unknown
+        }
+        return constructorType
+      }
+    }
+
+    if (new != null) {
+      val newType = new.get()
+      val constructorType = PyTypeUtil.mapCallableType(newType) {
+        val methodType = PyTypeUtil.bindFunction(it, classType, context)?.boundMethodType ?: return@mapCallableType null
+        var returnType = methodType.getReturnType(context)
+        // PY-6671
+        if (returnType.isUnknown) {
+          returnType = PyUnionType.createWeakType(classType.toInstance())
+        }
+        createConstructor(classTypeParams, methodType, context, returnType)
+      }
+      if (constructorType == null) {
+        errors?.add(PyTypeUtil.methodBindingErrorMessage(classType, newType, context))
+        return PyAnyType.unknown
+      }
+      return constructorType
+    }
+
+    return PyCallableTypeImpl(classTypeParams, PyCallableParameterListTypeImpl(listOf()),
+                              classType.toInstance(), null, null)
   }
+
+  // TODO: PY-90204
+  internal fun stripDefaultTypeArguments(classType: PyClassType, context: TypeEvalContext): PyClassType {
+    val genericDef = PyTypeChecker.findGenericDefinitionType(classType.pyClass, context) ?: return classType
+    if (!classType.isParameterized) return genericDef.toClass()
+
+    val allSubstitutions = PyTypeChecker.collectTypeSubstitutions(classType, context)
+    val nonDefaultSubstitutions = GenericSubstitutions(
+      allSubstitutions.typeVars.filterNot { (tv, ref) -> isDefault(tv, Ref.deref(ref)) },
+      allSubstitutions.typeVarTuples.filterNot { (tvt, v) -> isDefault(tvt, v) },
+      allSubstitutions.paramSpecs.filterNot { (ps, v) -> isDefault(ps, v) },
+      allSubstitutions.selfType,
+    )
+    val result = PyTypeChecker.substitute(genericDef, nonDefaultSubstitutions, context)
+    return if (result is PyClassType) result.toClass() else classType
+  }
+
+  private fun isDefault(tp: PyTypeParameterType, actual: Any?): Boolean {
+    val default = Ref.deref(tp.defaultType)
+    return default != null && default == actual
+  }
+
+  private fun createConstructor(
+    classTypeParams: List<PyTypeParameterType>,
+    callableType: PyCallableType,
+    context: TypeEvalContext,
+    returnType: PyType? = callableType.getReturnType(context),
+  ): PyCallableType = PyCallableTypeImpl(
+    classTypeParams + callableType.getTypeParameters(context).orEmpty(),
+    callableType.getParametersType(context),
+    returnType,
+    callableType.callable,
+    callableType.modifier,
+  )
 
   private fun getConstructorTypes(type: PyClassType, resolveContext: PyResolveContext): List<PyTypeMember> {
     val initFunc = type.findMember(PyNames.INIT, resolveContext)
@@ -1002,90 +1089,123 @@ object PyCallExpressionHelper {
     return false
   }
 
-  private fun preferInitOverNew(functions: List<PyFunction>): Collection<PyFunction> {
-    val functionGroups = functions.groupBy { it.name }
-    return functionGroups[PyNames.INIT] ?: functionGroups.values.flatten()
-  }
-
-  private fun resolveMetaclassDunderCall(
-    type: PyClassType,
-    callSite: PyCallSiteExpression?,
-    resolveContext: PyResolveContext,
-  ): List<RatedResolveResult> {
-    val context = resolveContext.typeEvalContext
-
-    val metaClassType = type.getMetaClassType(context, true) ?: return emptyList()
+  private fun resolveMetaClassCallMethod(type: PyClassType, resolveContext: PyResolveContext): Ref<PyType?>? {
+    val metaClassType = type.getMetaClassType(resolveContext.typeEvalContext, true)
+    if (metaClassType !is PyClassType) return null
 
     val typeType = PyBuiltinCache.getInstance(type.pyClass).typeType
-    if (metaClassType === typeType) return emptyList()
+    if (metaClassType === typeType) return null
 
-    val results = resolveDunderCall(metaClassType, callSite, resolveContext)
-    if (results.isEmpty()) return emptyList()
+    return resolveMemberSkippingClass(metaClassType, PyNames.CALL, typeType, resolveContext)
+  }
 
-    val typeDunderCall: Set<PsiElement?> = if (typeType != null) {
-      resolveDunderCall(typeType, null, resolveContext)
-        .asSequence()
-        .map { it.element }
-        .toSet()
+  private fun resolveMemberSkippingClass(
+    type: PyClassType,
+    name: String,
+    skipMembersOf: PyClassType?,
+    resolveContext: PyResolveContext,
+  ): Ref<PyType?>? {
+    val resolveResults = type.resolveMember(name, null, AccessDirection.READ, resolveContext)
+    if (resolveResults.isNullOrEmpty()) return null
+    if (skipMembersOf != null) {
+      val containingClass = PyTypeUtil.getContainingClass(resolveResults)
+      if (containingClass === skipMembersOf.pyClass) {
+        return null
+      }
     }
-    else {
-      emptySet()
+    val context = resolveContext.typeEvalContext
+    val memberType = PyTypeUtil.getTypeOfMember(resolveResults, context)
+    return Ref.create(PyTypeUtil.specializeMemberType(type, type, memberType, context))
+  }
+
+  private fun isMethodReturnTypeIncompatibleWithClass(
+    classType: PyClassType,
+    methodType: PyType?,
+    context: TypeEvalContext,
+  ): Boolean {
+    val instanceType = classType.toInstance()
+    return PyTypeUtil.getCallableItems(methodType).any { callableType ->
+      isReturnTypeAnnotated(callableType, context) &&
+      callableType.getReturnType(context).toStream().any {
+        it.isAny || it is PyNeverType || !PyTypeChecker.match(instanceType, it, context)
+      }
     }
-
-    return results.filter { it.element !in typeDunderCall }
   }
 
-  private fun resolveDunderCall(
-    type: PyClassLikeType,
-    location: PyExpression?,
-    resolveContext: PyResolveContext
-  ): List<RatedResolveResult> {
-    return type.resolveMember(PyNames.CALL, location, AccessDirection.READ, resolveContext) ?: emptyList()
-  }
-
-  private fun getDunderCallType(type: PyClassLikeType, resolveContext: PyResolveContext): List<PyTypeMember> {
-    return type.findMember(PyNames.CALL, resolveContext)
-  }
-
-  private fun isLegacyPositionalOnly(parameter: PyCallableParameter): Boolean = !parameter.isSelf && parameter.protectionLevel == ProtectionLevel.PRIVATE
+  private fun isLegacyPositionalOnly(parameter: PyCallableParameter): Boolean =
+    !parameter.isSelf && parameter.protectionLevel == ProtectionLevel.PRIVATE
 
   @JvmStatic
   fun analyzeArguments(
-    arguments: List<PyExpression>,
+    arguments: List<PyCallableArgument>,
+    parametersType: PyCallableParameterListType,
+    context: TypeEvalContext,
+  ): ArgumentMappingResults {
+    val parameters = unpackParameters(parametersType.parameters, arguments, context)
+    return analyzeArguments(arguments, parameters, context)
+  }
+
+  @JvmStatic
+  fun analyzeArguments(
+    arguments: List<PyCallableArgument>,
     parameters: List<PyCallableParameter>,
     context: TypeEvalContext,
   ): ArgumentMappingResults {
-    val hasSlashParameter = parameters.any { it.parameter is PySlashParameter }
+    val hasSlashParameter = parameters.any { it.isPositionOnlySeparator }
     val firstExplicitParam = parameters.dropWhile { it.isSelf }.firstOrNull()
     val oldStylePositionalOnly = firstExplicitParam != null && isLegacyPositionalOnly(firstExplicitParam)
     var positionalOnlyMode = hasSlashParameter || oldStylePositionalOnly
     var keywordOnlyMode = false
     var mappedVariadicArgumentsToParameters = false
-    val mappedParameters = LinkedHashMap<PyExpression?, PyCallableParameter?>()
-    val unmappedParameters = mutableListOf<PyCallableParameter?>()
-    val unmappedContainerParameters = mutableListOf<PyCallableParameter?>()
-    val unmappedArguments = mutableListOf<PyExpression?>()
-    val parametersMappedToVariadicKeywordArguments = mutableListOf<PyCallableParameter?>()
-    val parametersMappedToVariadicPositionalArguments = mutableListOf<PyCallableParameter?>()
-    val tupleMappedParameters = mutableMapOf<PyExpression?, PyCallableParameter?>()
+    val mappedParameters = LinkedHashMap<PyCallableArgument, PyCallableParameter>()
+    val unmappedParameters = mutableListOf<PyCallableParameter>()
+    val unmappedContainerParameters = mutableListOf<PyCallableParameter>()
+    val unmappedArguments = mutableListOf<PyCallableArgument>()
+    val parametersMappedToVariadicKeywordArguments = mutableListOf<PyCallableParameter>()
+    val parametersMappedToVariadicPositionalArguments = mutableListOf<PyCallableParameter>()
+    val tupleMappedParameters = mutableMapOf<PyCallableArgument, PyCallableParameter>()
 
-    val positionalResults = filterPositionalAndVariadicArguments(arguments)
-    val keywordArguments = arguments.filterIsInstanceTo(mutableListOf<PyKeywordArgument>())
+    val positionalResults = filterPositionalAndVariadicArguments(arguments, context)
+    val keywordArguments = arguments.filterTo(mutableListOf()) { it.expression is PyKeywordArgument }
     val variadicPositionalArguments = positionalResults.variadicPositionalArguments
     val positionalComponentsOfVariadicArguments = positionalResults.componentsOfVariadicPositionalArguments.toSet()
     val variadicKeywordArguments = filterVariadicKeywordArguments(arguments)
 
     val allPositionalArguments = positionalResults.allPositionalArguments
+    val reservedForPostArgs = mutableListOf<PyCallableArgument?>()
 
-    for (parameter in parameters) {
+    for ((index, parameter) in parameters.withIndex()) {
       val psi = parameter.parameter
 
-      if (psi is PyNamedParameter || psi == null) {
+      if (parameter.isPositionOnlySeparator) {
+        positionalOnlyMode = false
+      }
+      else if (parameter.isKeywordOnlySeparator) {
+        keywordOnlyMode = true
+      }
+      else if (psi is PyNamedParameter || psi == null) {
         val parameterName = parameter.name
         if (!parameter.isSelf && !hasSlashParameter && !isLegacyPositionalOnly(parameter)) {
           positionalOnlyMode = false
         }
         if (parameter.isPositionalContainer) {
+          // In a normal Python signature `*args` swallows all remaining positional arguments,
+          // since nothing positional can follow it. However, `*tuple[T1, *tuple[U, ...], T2]`
+          // expansion produces synthetic positional-only parameters AFTER `*args`
+          // (e.g. `[__p0: T1, *args: U, __p1: T2]`).
+          // Reserve trailing positional arguments here so they end up bound to
+          // those post-`*args` parameters in subsequent iterations.
+          val postArgsPositionalCount = parameters.subList(index + 1, parameters.size)
+            .count { it.parameter == null && isLegacyPositionalOnly(it) }
+          val toReserve = minOf(postArgsPositionalCount, allPositionalArguments.size)
+          if (toReserve > 0) {
+            val reserveFrom = allPositionalArguments.size - toReserve
+            reservedForPostArgs.addAll(allPositionalArguments.subList(reserveFrom, allPositionalArguments.size))
+            repeat(toReserve) {
+              allPositionalArguments.removeLast()
+            }
+          }
+
           for (argument in allPositionalArguments) {
             if (argument != null) {
               mappedParameters[argument] = parameter
@@ -1111,6 +1231,31 @@ object PyCallExpressionHelper {
           keywordArguments.clear()
           variadicKeywordArguments.clear()
         }
+        else if (keywordOnlyMode && psi == null && isLegacyPositionalOnly(parameter) || positionalOnlyMode) {
+          // In a normal Python signature, positional-only parameters cannot follow `*args`
+          // (anything after `*args` is keyword-only), so the `keywordOnlyMode` branch only fires
+          // for synthetic positional-only parameters produced by `*tuple[T1, *tuple[U, ...], T2]`
+          // expansion. For those, consume from arguments reserved at the `*args` branch above;
+          // otherwise (no preceding `*args`) consume from the regular positional pool.
+          val source = if (keywordOnlyMode) reservedForPostArgs else allPositionalArguments
+          if (source.isNotEmpty()) {
+            val positionalArgument = source.removeFirst()
+            if (positionalArgument != null) {
+              mappedParameters[positionalArgument] = parameter
+            }
+            else {
+              // null = placeholder for a value already supplied by a fixed-length `*tuple` spread; no argument to map here.
+              parametersMappedToVariadicPositionalArguments.add(parameter)
+            }
+          }
+          else if (!variadicPositionalArguments.isEmpty()) {
+            parametersMappedToVariadicPositionalArguments.add(parameter)
+            mappedVariadicArgumentsToParameters = true
+          }
+          else if (!parameter.hasDefaultValue()) {
+            unmappedParameters.add(parameter)
+          }
+        }
         else if (keywordOnlyMode) {
           val keywordArgument = removeKeywordArgument(keywordArguments, parameterName)
           if (keywordArgument != null) {
@@ -1118,19 +1263,6 @@ object PyCallExpressionHelper {
           }
           else if (!variadicKeywordArguments.isEmpty()) {
             parametersMappedToVariadicKeywordArguments.add(parameter)
-            mappedVariadicArgumentsToParameters = true
-          }
-          else if (!parameter.hasDefaultValue()) {
-            unmappedParameters.add(parameter)
-          }
-        }
-        else if (positionalOnlyMode) {
-          val positionalArgument = allPositionalArguments.next()
-          if (positionalArgument != null) {
-            mappedParameters[positionalArgument] = parameter
-          }
-          else if (!variadicPositionalArguments.isEmpty()) {
-            parametersMappedToVariadicPositionalArguments.add(parameter)
             mappedVariadicArgumentsToParameters = true
           }
           else if (!parameter.hasDefaultValue()) {
@@ -1147,11 +1279,16 @@ object PyCallExpressionHelper {
           variadicKeywordArguments.clear()
         }
         else if (!allPositionalArguments.isEmpty()) {
-          val positionalArgument = allPositionalArguments.next()
-          assert(positionalArgument != null)
-          mappedParameters[positionalArgument] = parameter
-          if (positionalComponentsOfVariadicArguments.contains(positionalArgument)) {
+          val positionalArgument = allPositionalArguments.removeFirst()
+          if (positionalArgument == null) {
+            // null = placeholder for a value already supplied by a fixed-length `*tuple` spread; no argument to map here.
             parametersMappedToVariadicPositionalArguments.add(parameter)
+          }
+          else {
+            mappedParameters[positionalArgument] = parameter
+            if (positionalComponentsOfVariadicArguments.contains(positionalArgument)) {
+              parametersMappedToVariadicPositionalArguments.add(parameter)
+            }
           }
         }
         else {
@@ -1174,13 +1311,21 @@ object PyCallExpressionHelper {
         }
       }
       else if (psi is PyTupleParameter) {
-        val positionalArgument = allPositionalArguments.next()
-        if (positionalArgument != null) {
-          tupleMappedParameters[positionalArgument] = parameter
-          val tupleMappingResults = mapComponentsOfTupleParameter(positionalArgument, psi)
-          mappedParameters.putAll(tupleMappingResults.parameters)
-          unmappedParameters.addAll(tupleMappingResults.unmappedParameters)
-          unmappedArguments.addAll(tupleMappingResults.unmappedArguments)
+        if (allPositionalArguments.isNotEmpty()) {
+          val positionalArgument = allPositionalArguments.removeFirst()
+          if (positionalArgument != null) {
+            tupleMappedParameters[positionalArgument] = parameter
+            val tupleMappingResults = mapComponentsOfTupleParameter(positionalArgument.expression, psi)
+            for ((component, componentParameter) in tupleMappingResults.parameters) {
+              mappedParameters[PyCallableArgument(component)] = componentParameter
+            }
+            unmappedParameters.addAll(tupleMappingResults.unmappedParameters)
+            tupleMappingResults.unmappedArguments.mapTo(unmappedArguments) { PyCallableArgument(it) }
+          }
+          else {
+            // null = placeholder for a value already supplied by a fixed-length `*tuple` spread; no argument to map here.
+            mappedVariadicArgumentsToParameters = true
+          }
         }
         else if (variadicPositionalArguments.isEmpty()) {
           if (!parameter.hasDefaultValue()) {
@@ -1190,12 +1335,6 @@ object PyCallExpressionHelper {
         else {
           mappedVariadicArgumentsToParameters = true
         }
-      }
-      else if (psi is PySlashParameter) {
-        positionalOnlyMode = false
-      }
-      else if (psi is PySingleStarParameter) {
-        keywordOnlyMode = true
       }
       else if (!parameter.hasDefaultValue()) {
         unmappedParameters.add(parameter)
@@ -1207,7 +1346,8 @@ object PyCallExpressionHelper {
       variadicKeywordArguments.clear()
     }
 
-    unmappedArguments.addAll(allPositionalArguments)
+    // Drop the `*tuple` placeholder slots: they stand for already-supplied values, not surplus arguments.
+    unmappedArguments.addAll(allPositionalArguments.filterNotNull())
     unmappedArguments.addAll(keywordArguments)
     unmappedArguments.addAll(variadicPositionalArguments)
     unmappedArguments.addAll(variadicKeywordArguments)
@@ -1218,12 +1358,15 @@ object PyCallExpressionHelper {
   }
 
   private fun isParamSpecOrConcatenate(parameter: PyCallableParameter, context: TypeEvalContext): Boolean {
+    // A ParamSpec or a Concatenate is always spelled out in an annotation or in a type comment, so there is no need to evaluate
+    // the type of a parameter that has neither. Asking for it would make the mapping of the arguments of a call depend on the type
+    // guessed for an unannotated parameter, which is in turn guessed from the arguments of that very call (PY-91387).
+    val psiParameter = parameter.parameter
+    if (psiParameter is PyNamedParameter && psiParameter.annotationValue == null && psiParameter.typeCommentAnnotation == null) {
+      return false
+    }
     val type = parameter.getType(context)
     return type is PyParamSpecType || type is PyConcatenateType
-  }
-
-  private fun forEveryScopeTakeOverloadsOtherwiseImplementations(results: List<ResolveResult>, context: TypeEvalContext): List<PsiElement> {
-    return PyUtil.filterTopPriorityElements(forEveryScopeTakeOverloadsOtherwiseImplementations(results, context) { it.element })
   }
 
   private fun <E : ResolveResult> forEveryScopeTakeOverloadsOtherwiseImplementations(
@@ -1281,31 +1424,25 @@ object PyCallExpressionHelper {
       }
   }
 
-  private fun matchesByArgumentTypes(function: PyFunction, callSite: PyCallSiteExpression, context: TypeEvalContext): Boolean {
-    val fullMapping = mapArguments(callSite, function, context)
-    if (!fullMapping.isComplete) return false
+  private fun matchesByArgumentTypes(operator: ResolvedOperator, context: TypeEvalContext): Boolean {
+    val arguments = operator.arguments.map { PyCallableArgument(it) }
+    return PyTypeUtil.getCallableItems(operator.method).any { matchesByArgumentTypes(it, arguments, context) }
+  }
 
-    // TODO properly handle bidirectional operator methods, such as __eq__ and __neq__.
-    //  Based only on its name, it's impossible to which operand is the receiver and which one is the argument.
-    val receiver = callSite.getReceiver(function)
-    val mappedExplicitParameters = fullMapping.mappedParameters
-
-    val allMappedParameters = LinkedHashMap<PyExpression, PyCallableParameter>()
-    val firstImplicit = fullMapping.implicitParameters.firstOrNull()
-    if (receiver != null && firstImplicit != null) {
-      allMappedParameters[receiver] = firstImplicit
-    }
-    allMappedParameters.putAll(mappedExplicitParameters)
-
-    return PyTypeChecker.unifyGenericCall(receiver, allMappedParameters, context) != null
+  private fun matchesByArgumentTypes(function: PyCallableType, arguments: List<PyCallableArgument>, context: TypeEvalContext): Boolean {
+    PyCodeInsightCounters.inc(Counter.OVERLOAD_CANDIDATES_CHECKED)
+    val parameters = function.getParameters(context)?.let { unpackParameters(it, arguments, context) } ?: return true
+    val mapping = analyzeArguments(arguments, parameters, context)
+    return mapping.unmappedParameters.isEmpty() &&
+           mapping.unmappedArguments.isEmpty() &&
+           PyTypeChecker.unifyGenericCall(mapping.mappedParameters, context) != null
   }
 
   private fun mapComponentsOfTupleParameter(argument: PyExpression?, parameter: PyTupleParameter): TupleMappingResults {
-    var argument = argument
-    val unmappedParameters = mutableListOf<PyCallableParameter?>()
-    val unmappedArguments = mutableListOf<PyExpression?>()
-    val mappedParameters = mutableMapOf<PyExpression?, PyCallableParameter?>()
-    argument = PyPsiUtils.flattenParens(argument)
+    val unmappedParameters = mutableListOf<PyCallableParameter>()
+    val unmappedArguments = mutableListOf<PyExpression>()
+    val mappedParameters = mutableMapOf<PyExpression, PyCallableParameter>()
+    val argument = PyPsiUtils.flattenParens(argument)
     if (argument is PySequenceExpression) {
       val argumentComponents = argument.elements
       val parameterComponents = parameter.contents
@@ -1349,55 +1486,62 @@ object PyCallExpressionHelper {
     return TupleMappingResults(mappedParameters, unmappedParameters, unmappedArguments)
   }
 
-  private fun removeKeywordArgument(arguments: MutableList<PyKeywordArgument>, name: String?): PyKeywordArgument? {
+  private fun removeKeywordArgument(arguments: MutableList<PyCallableArgument>, name: String?): PyCallableArgument? {
     name ?: return null
-    var result: PyKeywordArgument? = null
-    for (argument in arguments) {
-      val keyword = argument.keyword
-      if (keyword != null && keyword == name) {
-        result = argument
-        break
-      }
-    }
+    val result = arguments.find { (it.expression as? PyKeywordArgument)?.keyword == name }
     if (result != null) {
       arguments.remove(result)
     }
     return result
   }
 
-  private fun filterPositionalAndVariadicArguments(expressions: List<PyExpression>): PositionalArgumentsAnalysisResults {
-    val variadicArguments = ArrayList<PyExpression?>()
-    val allPositionalArguments = ArrayList<PyExpression?>()
-    val componentsOfVariadicPositionalArguments = ArrayList<PyExpression?>()
+  private fun filterPositionalAndVariadicArguments(
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+  ): PositionalArgumentsAnalysisResults {
+    val variadicArguments = ArrayList<PyCallableArgument>()
+    val allPositionalArguments = ArrayList<PyCallableArgument?>()
+    val componentsOfVariadicPositionalArguments = ArrayList<PyCallableArgument>()
     var seenVariadicPositionalArgument = false
     var seenVariadicKeywordArgument = false
     var seenKeywordArgument = false
-    for (argument in expressions) {
-      if (argument is PyStarArgument) {
-        if (argument.isKeyword) {
+    for ((index, argument) in arguments.withIndex()) {
+      val argumentExpression = argument.expression
+      if (argumentExpression is PyStarArgument) {
+        if (argumentExpression.isKeyword) {
           seenVariadicKeywordArgument = true
         }
         else {
-          seenVariadicPositionalArgument = true
-          val expr: PsiElement? = PyPsiUtils.flattenParens(PsiTreeUtil.getChildOfType(argument, PyExpression::class.java))
+          val expr: PsiElement? = PyPsiUtils.flattenParens(PsiTreeUtil.getChildOfType(argumentExpression, PyExpression::class.java))
           if (expr is PySequenceExpression) {
-            val elements = expr.elements.toList()
+            val elements = expr.elements.map { PyCallableArgument(it) }
             allPositionalArguments.addAll(elements)
             componentsOfVariadicPositionalArguments.addAll(elements)
           }
           else {
-            variadicArguments.add(argument)
+            // A fixed-length `*x` spread followed by positional arguments occupies known leading positions: reserve
+            // them with `null` placeholders so the following arguments still map to the correct parameters (PY-40735),
+            // e.g. `"2"` binding to `b` in `baz(*xe, "2")` where `xe: tuple[str]`.
+            val knownLength = (expr as? PyExpression)?.let { knownFixedTupleSpreadLength(it, context) } ?: -1
+            val followedByPositional = (index + 1..arguments.lastIndex).any {
+              val next = arguments[it].expression
+              next !is PyStarArgument && next !is PyKeywordArgument
+            }
+            if (knownLength >= 0 && followedByPositional) {
+              repeat(knownLength) { allPositionalArguments.add(null) }
+            }
+            else {
+              seenVariadicPositionalArgument = true
+              variadicArguments.add(argument)
+            }
           }
         }
       }
-      else if (argument is PyKeywordArgument) {
+      else if (argumentExpression is PyKeywordArgument) {
         seenKeywordArgument = true
       }
       else {
-        if (seenKeywordArgument ||
-            seenVariadicKeywordArgument || seenVariadicPositionalArgument && LanguageLevel.forElement(argument).isOlderThan(
-            LanguageLevel.PYTHON35)
-        ) {
+        if (seenKeywordArgument || seenVariadicKeywordArgument || seenVariadicPositionalArgument) {
           continue
         }
         allPositionalArguments.add(argument)
@@ -1406,14 +1550,38 @@ object PyCallExpressionHelper {
     return PositionalArgumentsAnalysisResults(allPositionalArguments, componentsOfVariadicPositionalArguments, variadicArguments)
   }
 
-  private fun filterVariadicKeywordArguments(expressions: List<PyExpression?>): MutableList<PyExpression> {
-    val results = mutableListOf<PyExpression>()
-    for (argument in expressions) {
-      if (argument != null && isVariadicKeywordArgument(argument)) {
+  /** Number of values a `*operand` spread contributes for a fixed-length tuple, or `-1` when the length is indeterminate. */
+  private fun knownFixedTupleSpreadLength(operand: PyExpression, context: TypeEvalContext): Int {
+    val type = context.getType(operand)
+    if (type !is PyTupleType || type.isHomogeneous) return -1
+    if (type.elementTypes.any { it is PyUnpackedTupleType }) return -1
+    return type.elementCount
+  }
+
+  private fun filterVariadicKeywordArguments(arguments: List<PyCallableArgument>): MutableList<PyCallableArgument> {
+    val results = mutableListOf<PyCallableArgument>()
+    for (argument in arguments) {
+      val expression = argument.expression
+      if (expression != null && isVariadicKeywordArgument(expression)) {
         results.add(argument)
       }
     }
     return results
+  }
+
+  @JvmStatic
+  fun unpackParameters(
+    parameters: List<PyCallableParameter>,
+    arguments: List<PyCallableArgument>,
+    context: TypeEvalContext,
+  ): List<PyCallableParameter> {
+    // Has **kwargs unpack in arguments -> expand only tuples (keep **kwargs container for unpacked TypedDict as is)
+    return if (filterVariadicKeywordArguments(arguments).isEmpty()) {
+      ParamHelper.unpackContainerParameters(parameters, context)
+    }
+    else {
+      ParamHelper.unpackPositionalContainerParameters(parameters, context)
+    }
   }
 
   @JvmStatic
@@ -1426,64 +1594,25 @@ object PyCallExpressionHelper {
     return expression is PyStarArgument && !expression.isKeyword
   }
 
-  private fun <T> MutableList<T?>.next(): T? {
-    return if (isEmpty()) null else removeAt(0)
-  }
-
-  private fun filterExplicitParameters(
-    parameters: List<PyCallableParameter>,
-    callable: PyCallable?,
-    callSite: PyCallSiteExpression,
-    resolveContext: PyResolveContext,
-  ): List<PyCallableParameter> {
-    val implicitOffset: Int
-    if (callSite is PyCallExpression) {
-      val callee = callSite.callee
-      if (callee is PyReferenceExpression && callable is PyFunction) {
-        implicitOffset = getImplicitArgumentCount(callee, callable, resolveContext)
-      }
-      else {
-        implicitOffset = 0
-      }
-    }
-    else {
-      implicitOffset = 1
-    }
-    return parameters.subList(min(implicitOffset, parameters.size), parameters.size)
-  }
-
   /**
    * Returns the overload declaration of this function that best matches the given call expression,
    * or null if no overload matches or overloads are unavailable in the current context.
    */
+  @Deprecated(message = "Use `selectMatchingOverloads(List<PyCallableType>, List<PyCallableArgument>, TypeEvalContext)`")
   @ApiStatus.Internal
+  @JvmStatic
   fun selectMatchingOverload(
     function: PyFunction,
     callExpression: PyCallExpression,
-    context: TypeEvalContext
+    context: TypeEvalContext,
   ): PyFunction? {
-    val overloads = PyiUtil.getOverloads(function, context)
+    val overloads = PyiUtil.getOverloads(function, context).toSet()
     if (overloads.isEmpty()) return null
 
-    val arguments = callExpression.getArguments(function)
-    val matchingOverloads = overloads.filter { matchesByArgumentTypes(it, callExpression, context) }
-
-    if (matchingOverloads.isEmpty()) {
-      return null
-    }
-
-    if (matchingOverloads.size == 1) {
-      return matchingOverloads[0]
-    }
-
-    val someArgumentsHaveUnknownType = arguments.any { argument ->
-      context.getType(argument) == null
-    }
-    if (someArgumentsHaveUnknownType) {
-      return null
-    }
-
-    return matchingOverloads.firstOrNull()
+    val overloadTypes = callExpression.multiResolveCallee(PyResolveContext.defaultContext(context))
+      .filter { it.callable in overloads }
+    return selectMatchingOverloads(overloadTypes, callExpression.getArguments().map { PyCallableArgument(it) }, context)
+      .singleOrNull()?.callable as? PyFunction
   }
 
   @JvmStatic
@@ -1496,33 +1625,41 @@ object PyCallExpressionHelper {
     }
     return true
   }
+
 }
 
 class ArgumentMappingResults internal constructor(
-  val mappedParameters: Map<PyExpression?, PyCallableParameter?>,
-  val unmappedParameters: List<PyCallableParameter?>,
-  val unmappedContainerParameters: List<PyCallableParameter?>,
-  val unmappedArguments: List<PyExpression?>,
-  val parametersMappedToVariadicPositionalArguments: List<PyCallableParameter?>,
-  val parametersMappedToVariadicKeywordArguments: List<PyCallableParameter?>,
-  val mappedTupleParameters: Map<PyExpression?, PyCallableParameter?>,
+  val mappedParameters: Map<PyCallableArgument, PyCallableParameter>,
+  val unmappedParameters: List<PyCallableParameter>,
+  val unmappedContainerParameters: List<PyCallableParameter>,
+  val unmappedArguments: List<PyCallableArgument>,
+  val parametersMappedToVariadicPositionalArguments: List<PyCallableParameter>,
+  val parametersMappedToVariadicKeywordArguments: List<PyCallableParameter>,
+  val mappedTupleParameters: Map<PyCallableArgument, PyCallableParameter>,
 )
 
 private class TupleMappingResults(
-  val parameters: Map<PyExpression?, PyCallableParameter?>,
-  val unmappedParameters: List<PyCallableParameter?>,
-  val unmappedArguments: List<PyExpression?>,
+  val parameters: Map<PyExpression, PyCallableParameter>,
+  val unmappedParameters: List<PyCallableParameter>,
+  val unmappedArguments: List<PyExpression>,
 )
 
 private class PositionalArgumentsAnalysisResults(
-  val allPositionalArguments: MutableList<PyExpression?>,
-  val componentsOfVariadicPositionalArguments: List<PyExpression?>,
-  val variadicPositionalArguments: MutableList<PyExpression?>,
+  val allPositionalArguments: MutableList<PyCallableArgument?>,
+  val componentsOfVariadicPositionalArguments: List<PyCallableArgument>,
+  val variadicPositionalArguments: MutableList<PyCallableArgument>,
 )
 
 private class ClarifiedResolveResult(
   val originalResolveResult: QualifiedRatedResolveResult,
   val clarifiedResolved: PsiElement,
   val wrappedModifier: PyAstFunction.Modifier?,
-  val isConstructor: Boolean,
+)
+
+@ApiStatus.Internal
+data class ResolvedOperator(
+  val selfType: PyType,
+  val method: PyType?,
+  val arguments: List<PyExpression>,
+  val side: OperatorSide,
 )

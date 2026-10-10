@@ -12,6 +12,8 @@ another one with italic text. <italic><italicm>_</italicm>This is some italic te
 
 Here is another one with struckout text. <strike>~~This is some struckout text.~~</strike>
 
+Here is another one with highlighted text. <highlight>==This is some highlighted text.==</highlight>
+
 
 <hh2>Links
 -----</hh2>
@@ -117,6 +119,8 @@ And this is an html block.
   </tr>
 </table>
 
+<!-- This is an HTML comment -->
+
 <hh2>Horizontal rules
 ----------------</hh2>
 
@@ -168,3 +172,43 @@ Tables:
 | Header 1 | Header 2 |
 | -------- | -------- |
 | Data 1   | Data 2   |
+
+
+<hh2>Footnotes
+---------</hh2>
+
+Text with a footnote[^1] and a multiline footnote[^2].
+
+<link_label>[^1]</link_label>: <footnote_def>This is the footnote definition.</footnote_def>
+
+<link_label>[^2]</link_label>: <footnote_def>First paragraph of the multiline footnote.</footnote_def>
+
+    <footnote_def>Continuation line one.</footnote_def>
+    <footnote_def>Continuation line two.</footnote_def>
+
+<hh2>Citations and inline footnotes
+--------------------------------------------------</hh2>
+
+<inline_footnote>^[This is an inline footnote.]</inline_footnote>
+
+<citation>[@doe99]</citation>
+
+<citation>[see @doe99, pp. 33-35; also @smith04, chap. 1]</citation>
+
+<hh2>Alerts
+---------</hh2>
+
+> <alert_note>[!NOTE]</alert_note> 
+> Note content
+
+> <alert_tip>[!TIP]</alert_tip> 
+> Tip content
+
+> <alert_important>[!IMPORTANT]</alert_important> 
+> Important content
+
+> <alert_warning>[!WARNING]</alert_warning> 
+> Warning content
+
+> <alert_caution>[!CAUTION]</alert_caution> 
+> Caution content

@@ -35,11 +35,12 @@ import com.intellij.psi.PsiManager;
 import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.SmartList;
 import com.intellij.util.concurrency.EdtExecutorService;
+import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -54,7 +55,7 @@ import java.util.function.Predicate;
 
 @ApiStatus.Internal
 public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighlightingPass implements DumbAware
-  permits NasueousGeneralHighlightingPass {
+  permits NauseousGeneralHighlightingPass {
   static final Logger LOG = Logger.getInstance(GeneralHighlightingPass.class);
   private static final Key<Boolean> HAS_ERROR_ELEMENT = Key.create("HAS_ERROR_ELEMENT");
   static final Predicate<? super PsiFile> SHOULD_HIGHLIGHT_FILTER = file -> {
@@ -71,6 +72,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
   private volatile boolean myHasErrorElement;
   private volatile boolean myHasErrorSeverity;
   private final boolean myRunAnnotators;
+  private final boolean myBatchMode;
   private final HighlightInfoUpdater myHighlightInfoUpdater;
   private final HighlightVisitorRunner myHighlightVisitorRunner;
 
@@ -84,11 +86,13 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
                           boolean runAnnotators,
                           boolean runVisitors,
                           boolean highlightErrorElements,
+                          boolean batchMode,
                           @NotNull HighlightInfoUpdater highlightInfoUpdater) {
     super(psiFile.getProject(), document, AnalysisBundle.message("pass.syntax"), psiFile, editor, TextRange.create(startOffset, endOffset), true, HighlightInfoProcessor.getEmpty());
     myUpdateAll = updateAll;
     myPriorityRange = priorityRange;
     myRunAnnotators = runAnnotators;
+    myBatchMode = batchMode;
     myHighlightInfoUpdater = highlightInfoUpdater;
 
     PsiUtilCore.ensureValid(psiFile);
@@ -101,21 +105,13 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
     myHighlightVisitorRunner = new HighlightVisitorRunner(psiFile, globalScheme, runVisitors, highlightErrorElements);
   }
 
-  boolean hasErrorElement() {
-    return myHasErrorElement;
-  }
-
   private @NotNull PsiFile getFile() {
     return myFile;
   }
 
-  public static void assertHighlightingPassNotRunning() {
-    HighlightVisitorRunner.assertHighlightingPassNotRunning();
-  }
-
   @Override
   protected void collectInformationWithProgress(@NotNull ProgressIndicator progress) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
 
     DaemonCodeAnalyzerEx daemonCodeAnalyzer = DaemonCodeAnalyzerEx.getInstanceEx(myProject);
     myHighlightVisitorRunner.createHighlightVisitorsFor(filteredVisitors->{
@@ -124,7 +120,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
       Consumer<? super ManagedHighlighterRecycler> recyclerConsumer = invalidPsiRecycler -> {
         List<Divider.DividedElements> dividedElements = new ArrayList<>();
         List<Divider.DividedElements> notVisitableElements = new ArrayList<>();
-        Divider.divideInsideAndOutsideAllRoots(getFile(), myRestrictRange, myPriorityRange, psiFile -> true,
+        Divider.divideInsideAndOutsideAllRoots(getFile(), myRestrictRange, myPriorityRange, _ -> true,
           elements -> {
             if (SHOULD_HIGHLIGHT_FILTER.test(elements.psiRoot())) {
               dividedElements.add(elements);
@@ -160,7 +156,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
         }
         if (myHighlightInfoUpdater instanceof HighlightInfoUpdaterImpl impl) {
           List<? extends Class<? extends HighlightVisitor>> liveVisitorClasses = ContainerUtil.map(filteredVisitors, v -> v.getClass());
-          BiPredicate<? super Object, ? super PsiFile> keepToolIdPredicate = (toolId, __) -> !HighlightInfoUpdaterImpl.isHighlightVisitorToolId(toolId) || toolId instanceof Class && liveVisitorClasses.contains(toolId);
+          BiPredicate<? super Object, ? super PsiFile> keepToolIdPredicate = (toolId, _) -> !HighlightInfoUpdaterImpl.isHighlightVisitorToolId(toolId) || toolId instanceof Class && liveVisitorClasses.contains(toolId);
           impl.removeHighlightsForObsoleteTools(getHighlightingSession(), List.of(), keepToolIdPredicate);
         }
         boolean success;
@@ -224,7 +220,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
 
   @Override
   protected void applyInformationWithProgress() {
-    ((HighlightingSessionImpl)getHighlightingSession()).applyFileLevelHighlightsRequests();
+    getHighlightingSession().applyFileLevelHighlightsRequests();
     getFile().putUserData(HAS_ERROR_ELEMENT, myHasErrorElement);
   }
 
@@ -233,6 +229,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
     return myHighlights;
   }
 
+  @RequiresBackgroundThread
   private boolean collectHighlights(@NotNull TextRange restrictRange,
                                     @NotNull List<? extends PsiElement> elements1,
                                     @NotNull List<? extends PsiElement> elements2,
@@ -241,24 +238,23 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
                                     @NotNull ResultSink resultSink) {
     int chunkSize = Math.max(1, (elements1.size()+elements2.size()) / 100); // one percent precision is enough
     ProgressManager.checkCanceled();
-    Runnable runnable = () -> myHighlightVisitorRunner.runVisitors(getFile(), elements1, elements2, visitors, forceHighlightParents, chunkSize,
+    Runnable runHighlightVisitors = () -> myHighlightVisitorRunner.runVisitors(getFile(), elements1, elements2, visitors, forceHighlightParents, chunkSize,
                                                                    myUpdateAll, () -> createInfoHolder(getFile()), resultSink);
     AnnotationSession session = AnnotationSessionImpl.create(getFile());
-    setupAnnotationSession(session, myPriorityRange, restrictRange,
-                           ((HighlightingSessionImpl)getHighlightingSession()).getMinimumSeverity());
-    AnnotatorRunner annotatorRunner = myRunAnnotators ? new AnnotatorRunner(session, false) : null;
+    setupAnnotationSession(session, myPriorityRange, restrictRange, getHighlightingSession().getMinimumSeverity());
+    AnnotatorRunner annotatorRunner = myRunAnnotators ? new AnnotatorRunner(session, myBatchMode) : null;
     if (annotatorRunner == null) {
-      runnable.run();
+      runHighlightVisitors.run();
       return true;
     }
-    return annotatorRunner.runAnnotatorsAsync(getDocument(), elements1, elements2, runnable, resultSink);
+    return annotatorRunner.runAnnotatorsAsync(getDocument(), elements1, elements2, runHighlightVisitors, resultSink);
   }
 
   @ApiStatus.Internal
   public static final int POST_UPDATE_ALL = 5;
   private static final AtomicInteger RESTART_REQUESTS = new AtomicInteger();
 
-  @TestOnly
+  @ApiStatus.Internal
   public static boolean isRestartPending() {
     return RESTART_REQUESTS.get() > 0;
   }
@@ -309,8 +305,7 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
         return added;
       }
     };
-    setupAnnotationSession(holder.getAnnotationSession(), myPriorityRange, myRestrictRange,
-                           ((HighlightingSessionImpl)getHighlightingSession()).getMinimumSeverity());
+    setupAnnotationSession(holder.getAnnotationSession(), myPriorityRange, myRestrictRange, getHighlightingSession().getMinimumSeverity());
     return holder;
   }
 
@@ -323,9 +318,10 @@ public sealed class GeneralHighlightingPass extends ProgressableTextEditorHighli
     ((AnnotationSessionImpl)annotationSession).setVR(priorityRange, highlightRange);
   }
 
+  @RequiresBackgroundThread
   private void reportErrorsToWolf(boolean hasErrors) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
-    if (!getFile().getViewProvider().isPhysical()) return; // e.g. errors in evaluate expression
+    ThreadingAssertions.assertBackgroundThread();
+    if (!getFile().getViewProvider().correspondsToRealFile()) return; // e.g. errors in evaluate expression
     Project project = getFile().getProject();
     if (!PsiManager.getInstance(project).isInProject(getFile())) return; // do not report problems in libraries
     VirtualFile file = getFile().getVirtualFile();

@@ -4,11 +4,14 @@ package com.intellij.ide.rpc
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
+import fleet.rpc.client.RpcClientDisconnectedException
 import fleet.util.UID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,14 +35,22 @@ import org.jetbrains.annotations.ApiStatus
 fun Document.bindToBackend(
   builder: BackendDocumentBindBuilder.() -> Unit,
 ) {
+  val bindBuilder = BackendDocumentBindBuilder().apply(builder)
+  val backendDocumentIdProvider = bindBuilder.backendDocumentIdProvider
+  if (bindBuilder.bindEditors && backendDocumentIdProvider == null && FileDocumentManager.getInstance().getFile(this) == null) {
+    LOG.error("A document without a file needs backendDocumentIdProvider to bind its editors to the backend")
+    return
+  }
+
   service<BackendBasedDocumentCoroutineScopeProvider>().cs.launch(Dispatchers.EDT) {
-    val builder = BackendDocumentBindBuilder().apply(builder)
-    val backendDocumentIdProvider = builder.backendDocumentIdProvider
-    if (backendDocumentIdProvider != null) {
-      bindToBackend(backendDocumentIdProvider, builder.onBindingDispose)
+    val documentBound = if (backendDocumentIdProvider != null) {
+      bindToBackend(backendDocumentIdProvider, bindBuilder.onBindingDispose, bindBuilder.bindEditors)
+    }
+    else {
+      true
     }
 
-    if (builder.bindEditors) {
+    if (documentBound && bindBuilder.bindEditors && backendDocumentIdProvider == null) {
       // mark the document, so future editors will be bind
       bindEditorsToBackend()
       // bind current editors (since they might be created during backends' documents initialization)
@@ -87,14 +98,18 @@ private fun Document.bindCurrentEditors() {
 private suspend fun Document.bindToBackend(
   backendDocumentIdProvider: suspend (FrontendDocumentId) -> BackendDocumentId?,
   onBindingDispose: (() -> Unit)?,
-) {
+  bindEditors: Boolean,
+): Boolean {
   val frontendDocument = this
   val frontendDocumentId = FrontendDocumentId(UID.random())
   val registry = FrontendDocumentIdRegistry.EP_NAME.extensionList.firstOrNull()
-  registry?.registerFrontendDocumentId(frontendDocumentId, frontendDocument, onBindingDispose)
+  registry?.registerFrontendDocumentId(frontendDocumentId, frontendDocument, onBindingDispose, bindEditors)
   var backendDocumentId: BackendDocumentId? = null
   try {
     backendDocumentId = backendDocumentIdProvider(frontendDocumentId)
+  }
+  catch (_: RpcClientDisconnectedException) {
+    // Binding can race with backend/frontend disconnect; the frontend id is unregistered below.
   }
   finally {
     if (backendDocumentId == null) {
@@ -102,6 +117,7 @@ private suspend fun Document.bindToBackend(
       registry?.unregisterFrontendDocumentId(frontendDocumentId)
     }
   }
+  return backendDocumentId != null
 }
 
 @ApiStatus.Internal
@@ -121,6 +137,9 @@ class BackendDocumentBindBuilder {
    *
    * It is useful when you would like to enable backend's features of the [Editor]
    * which is created by the platform using given [Document] (e.g. [EditorTextField]).
+   *
+   * Without [backendDocumentIdProvider], the [Document] must have a file.
+   * The backend cannot create a document for a [Document] without a file.
    */
   var bindEditors: Boolean = false
 
@@ -160,7 +179,12 @@ interface FrontendDocumentIdRegistry {
 
   // TODO: should we deal with session here,
   //  so that it will be registered for session not not app level?
-  fun registerFrontendDocumentId(frontendDocumentId: FrontendDocumentId, frontendDocument: Document, onBindingDispose: (() -> Unit)?)
+  fun registerFrontendDocumentId(
+    frontendDocumentId: FrontendDocumentId,
+    frontendDocument: Document,
+    onBindingDispose: (() -> Unit)?,
+    bindEditors: Boolean,
+  )
 
   fun unregisterFrontendDocumentId(frontendDocumentId: FrontendDocumentId)
 }
@@ -189,3 +213,5 @@ interface BackendDocumentBinder {
 // TODO: should BackendBasedDocument take cs as argument? Let's see by usages
 @Service(Service.Level.APP)
 private class BackendBasedDocumentCoroutineScopeProvider(val cs: CoroutineScope)
+
+private val LOG = fileLogger()

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.completion.impl.k2.handlers
 
 import com.intellij.codeInsight.completion.CompletionParameters
@@ -12,9 +12,12 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.startOffset
 import kotlinx.serialization.Serializable
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.components.resolveToSymbol
+import org.jetbrains.kotlin.analysis.api.expressions.contextSensitiveResolutionStatus
+import org.jetbrains.kotlin.analysis.api.resolution.KaContextSensitiveResolutionStatus
+import org.jetbrains.kotlin.analysis.api.session.analyze
+import org.jetbrains.kotlin.analysis.api.symbols.importableFqName
 import org.jetbrains.kotlin.idea.base.analysis.withRootPrefixIfNeeded
 import org.jetbrains.kotlin.idea.base.codeInsight.ShortenReferencesFacility
 import org.jetbrains.kotlin.idea.base.psi.copied
@@ -98,7 +101,6 @@ private var UserDataHolder.contextSensitiveResolutionFqn: FqNameWithOffset?
 
 private data class FqNameWithOffset(val fqName: FqName, val offset: Int)
 
-@OptIn(KaExperimentalApi::class)
 context(_: KaSession)
 private fun addQualifierIfNeeded(position: PsiElement): PsiElement? {
     val fileCopy = position.copyContainingFile() ?: return null
@@ -116,7 +118,7 @@ private fun addQualifierIfNeeded(position: PsiElement): PsiElement? {
 
     analyze(fileCopy) {
         val reference = replaced.mainReference
-        if (!reference.usesContextSensitiveResolution) return null
+        if (replaced.contextSensitiveResolutionStatus !is KaContextSensitiveResolutionStatus.Used) return null
 
         val fqName = reference.resolveToSymbol()?.importableFqName?.parent() ?: return null
 

@@ -73,7 +73,7 @@ internal class JdkUpdaterStartup : ProjectActivity {
     val jdkUpdaterService = project.service<JdkUpdatesCollectorQueue>()
 
     val knownSdks = suspendCancellableCoroutine<Collection<Sdk>> { continuation ->
-      jdkUpdaterService.queue(object: UnknownSdkTrackerTask {
+      jdkUpdaterService.queue(object : UnknownSdkTrackerTask {
         override fun createCollector(): UnknownSdkCollector {
           return object : UnknownSdkCollector(project) {
             override fun getContributors(): List<UnknownSdkContributor> {
@@ -106,7 +106,7 @@ internal class JdkUpdaterStartup : ProjectActivity {
 
     jdkUpdaterService.updateJob?.cancel()
     jdkUpdaterService.updateJob = jdkUpdaterService.coroutineScope.launch(Dispatchers.IO) {
-      withBackgroundProgress (project, ProjectBundle.message("progress.title.checking.for.jdk.updates")) {
+      withBackgroundProgress(project, ProjectBundle.message("progress.title.checking.for.jdk.updates")) {
         coroutineToIndicator {
           updateWithSnapshot(knownSdks.distinct().sortedBy { it.name }, it)
         }
@@ -120,9 +120,13 @@ internal class JdkUpdaterStartup : ProjectActivity {
 
       var items = listDownloader.downloadModelForJdkInstaller(predicate = JdkPredicate.default(), progress = indicator)
 
-      if (SystemInfo.isWindows && WslDistributionManager.getInstance().installedDistributions.isNotEmpty()) {
-        @Suppress("SuspiciousCollectionReassignment")
-        items += listDownloader.downloadModelForJdkInstaller(predicate = JdkPredicate.forWSL(), progress = indicator)
+      if (SystemInfo.isWindows) {
+        // IJPL-172763: cache only; `installedDistributions` would spawn `wsl.exe`. WSL feed picks up on a later cycle.
+        val cachedDistributions = WslDistributionManager.getInstance().lastInstalledDistributions
+        if (cachedDistributions != null && cachedDistributions.isNotEmpty()) {
+          @Suppress("SuspiciousCollectionReassignment")
+          items += listDownloader.downloadModelForJdkInstaller(predicate = JdkPredicate.forWSL(), progress = indicator)
+        }
       }
       items.toList()
     }
@@ -157,7 +161,7 @@ internal class JdkUpdaterStartup : ProjectActivity {
 }
 
 @Service(Service.Level.PROJECT)
-private class JdkUpdatesCollectorQueue(val coroutineScope: CoroutineScope)
-  : UnknownSdkCollectorQueue(mergingTimeSpaceMillis = 7_000, coroutineScope = coroutineScope) {
+private class JdkUpdatesCollectorQueue(val coroutineScope: CoroutineScope) :
+  UnknownSdkCollectorQueue(mergingTimeSpaceMillis = 7_000, coroutineScope = coroutineScope) {
   var updateJob: Job? = null
 }

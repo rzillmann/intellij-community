@@ -12,32 +12,29 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.actionSystem.impl.ToolbarUtils
-import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.invokeLater
-import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.command.executeCommand
-import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.colors.EditorFontType
 import com.intellij.openapi.editor.markup.TextAttributes
-import com.intellij.openapi.util.TextRange
-import com.intellij.psi.PsiDocumentManager
+import com.intellij.openapi.util.Key
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.siblings
 import com.intellij.psi.util.startOffset
 import com.intellij.ui.LightweightHint
+import com.intellij.ui.paint.useCopy
 import com.intellij.util.ui.GraphicsUtil
 import org.intellij.plugins.markdown.editor.tables.TableFormattingUtils.isSoftWrapping
 import org.intellij.plugins.markdown.editor.tables.actions.TableActionKeys
 import org.intellij.plugins.markdown.editor.tables.actions.TableActionPlaces
 import org.intellij.plugins.markdown.editor.tables.selectColumn
 import org.intellij.plugins.markdown.editor.tables.ui.presentation.GraphicsUtils.clearOvalOverEditor
-import org.intellij.plugins.markdown.editor.tables.ui.presentation.GraphicsUtils.useCopy
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTable
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableRow
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableSeparatorRow
 import org.intellij.plugins.markdown.lang.psi.util.hasType
+import org.jetbrains.annotations.ApiStatus
 import java.awt.Dimension
 import java.awt.FontMetrics
 import java.awt.Graphics2D
@@ -45,9 +42,14 @@ import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.MouseEvent
 import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArraySet
 import javax.swing.SwingUtilities
 
-internal class HorizontalBarPresentation(private val editor: Editor, private val table: MarkdownTable): BasePresentation() {
+@ApiStatus.Internal
+class HorizontalBarPresentation(private val editor: Editor, private val table: MarkdownTable): BasePresentation() {
+  init {
+    register(editor, this)
+  }
   private data class BoundsState(
     val width: Int,
     val height: Int,
@@ -55,43 +57,38 @@ internal class HorizontalBarPresentation(private val editor: Editor, private val
   )
 
   private var lastSelectedIndex: Int? = null
-  private var boundsState = emptyBoundsState
+  private var boundsState: BoundsState? = null
 
-  init {
-    val document = editor.document
-    PsiDocumentManager.getInstance(table.project).performForCommittedDocument(document) {
-      invokeLater(ModalityState.stateForComponent(editor.contentComponent)) {
-        if (!isInvalid && !table.isSoftWrapping(editor)) {
-          val calculated = calculateCurrentBoundsState(document)
-          boundsState = calculated
-          fireSizeChanged(Dimension(0, 0), Dimension(calculated.width, calculated.height))
-        }
-      }
-    }
+  private fun obtainBounds(): BoundsState {
+    return boundsState ?: calculateCurrentBoundsState().also { boundsState = it }
   }
 
   private val barsModel
-    get() = boundsState.barsModel
+    get() = boundsState?.barsModel ?: emptyList()
 
   private val isInvalid
     get() = !table.isValid || editor.isDisposed
 
-  override val width
-    get() = boundsState.width
+  private fun refresh() {
+    val previous = boundsState ?: return
+    boundsState = null
+    fireUpdateEvent(Dimension(previous.width, previous.height))
+  }
 
-  override val height
-    get() = boundsState.height
+  override val width: Int
+    get() = obtainBounds().width
+
+  override val height: Int
+    get() = obtainBounds().height
 
   override fun paint(graphics: Graphics2D, attributes: TextAttributes) {
-    runReadAction {
-      if (isInvalid) {
-        return@runReadAction
-      }
-      graphics.useCopy { local ->
-        GraphicsUtil.setupAntialiasing(local)
-        GraphicsUtil.setupRoundedBorderAntialiasing(local)
-        paintBars(local)
-      }
+    if (editor.isDisposed || barsModel.isEmpty()) {
+      return
+    }
+    graphics.useCopy { local ->
+      GraphicsUtil.setupAntialiasing(local)
+      GraphicsUtil.setupRoundedBorderAntialiasing(local)
+      paintBars(local)
     }
   }
 
@@ -113,23 +110,28 @@ internal class HorizontalBarPresentation(private val editor: Editor, private val
     updateSelectedIndexIfNeeded(null)
   }
 
-  private fun calculateCurrentBoundsState(document: Document): BoundsState {
-    if (isInvalid) {
+  private fun calculateCurrentBoundsState(): BoundsState {
+    if (isInvalid || table.isSoftWrapping(editor)) {
       return emptyBoundsState
     }
-    //val document = obtainCommittedDocument(table) ?: return emptyBoundsState
+    val header = table.headerRow ?: return emptyBoundsState
     val fontsMetrics = obtainFontMetrics(editor)
-    val width = calculateRowWidth(fontsMetrics, document)
-    val barsModel = buildBarsModel(fontsMetrics, document)
+    val width = calculateRowWidth(header)
+    val barsModel = buildBarsModel(header, fontsMetrics)
     return BoundsState(width, barHeight, barsModel)
   }
 
-  private fun calculateRowWidth(fontMetrics: FontMetrics, document: Document): Int {
-    if (isInvalid) {
+  private fun calculateRowWidth(header: MarkdownTableRow): Int {
+    val range = header.textRange
+    if (editor.offsetToXY(range.startOffset).y != editor.offsetToXY(range.endOffset).y) {
       return 0
     }
-    val header = table.headerRow ?: return 0
-    return fontMetrics.stringWidth(document.getText(header.textRange))
+    return (renderedX(range.endOffset) - renderedX(range.startOffset)).coerceAtLeast(0)
+  }
+
+  private fun renderedX(offset: Int): Int {
+    return editor.offsetToXY(offset, false, false).x +
+           editor.inlayModel.getInlineElementsInRange(offset, offset).sumOf { it.widthInPixels }
   }
 
   private fun updateSelectedIndexIfNeeded(index: Int?) {
@@ -140,14 +142,13 @@ internal class HorizontalBarPresentation(private val editor: Editor, private val
     }
   }
 
-  private fun buildBarsModel(fontMetrics: FontMetrics, document: Document): List<Rectangle> {
-    val header = requireNotNull(table.headerRow)
-    val positions = calculatePositions(header, document, fontMetrics)
+  private fun buildBarsModel(header: MarkdownTableRow, fontMetrics: FontMetrics): List<Rectangle> {
+    val positions = calculatePositions(header, fontMetrics)
     val sectors = buildSectors(positions)
     return sectors.map { (offset, width) -> Rectangle(offset - barHeight / 2, 0, width + barHeight, barHeight) }
   }
 
-  private fun calculatePositions(header: MarkdownTableRow, document: Document, fontMetrics: FontMetrics): List<Int> {
+  private fun calculatePositions(header: MarkdownTableRow, fontMetrics: FontMetrics): List<Int> {
     require(barHeight % 2 == 0) { "barHeight value should be even" }
     val separators = header.firstChild.siblings(forward = true, withSelf = true)
       .filter { it.hasType(MarkdownTokenTypes.TABLE_SEPARATOR) && it !is MarkdownTableSeparatorRow }
@@ -159,8 +160,7 @@ internal class HorizontalBarPresentation(private val editor: Editor, private val
     var lastOffset = firstOffset
     result.add(position)
     for (offset in separators.drop(1)) {
-      val length = fontMetrics.stringWidth(document.getText(TextRange(lastOffset, offset)))
-      position += length
+      position += renderedX(offset) - renderedX(lastOffset)
       result.add(position)
       lastOffset = offset
     }
@@ -269,6 +269,22 @@ internal class HorizontalBarPresentation(private val editor: Editor, private val
   }
 
   companion object {
+    private val KEY = Key.create<MutableSet<WeakReference<HorizontalBarPresentation>>>("markdown.table.horizontal.bar.presentations")
+
+    private fun register(editor: Editor, presentation: HorizontalBarPresentation) {
+      val presentations = getExisting(editor) ?: CopyOnWriteArraySet()
+      editor.putUserData(KEY, presentations)
+      presentations.add(WeakReference(presentation))
+    }
+
+    private fun getExisting(editor: Editor): MutableSet<WeakReference<HorizontalBarPresentation>>? = editor.getUserData(KEY)
+
+    fun refresh(editor: Editor) {
+      val references = getExisting(editor) ?: return
+      references.removeIf { it.get() == null }
+      references.mapNotNull { it.get() }.forEach(HorizontalBarPresentation::refresh)
+    }
+
     private val columnActionGroup
       get() = ActionManager.getInstance().getAction("Markdown.TableColumnActions") as ActionGroup
 

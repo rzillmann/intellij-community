@@ -1,11 +1,9 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.intellij.build.impl
 
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.util.io.Decompressor
 import io.opentelemetry.api.trace.Span
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.JvmArchitecture
@@ -28,7 +26,7 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.setLastModifiedTime
 import kotlin.time.Duration.Companion.hours
 
-internal suspend fun buildNsisInstaller(
+internal fun buildNsisInstaller(
   winDistPath: Path,
   productInfoJsonFile: Path,
   additionalDirectoryToInclude: Path,
@@ -48,80 +46,79 @@ internal suspend fun buildNsisInstaller(
   val uninstallerFileName = "Uninstall-${context.applicationInfo.productCode}-${arch.dirName}.exe"
   Span.current().setAttribute(installerFileName, installerFileName)
 
-  withContext(Dispatchers.IO) {
-    val box = context.paths.tempDir.resolve("winInstaller${suffix}")
+  val useBigNsis = context.options.useNsisBigInstaller ?: customizer.useBigNsisInstaller
 
-    val (nsisDir, nsisBin) = prepareNsis(context, box)
+  val box = context.paths.tempDir.resolve("winInstaller${suffix}")
 
-    val nsiConfDir = box.resolve("nsi-conf")
-    Files.createDirectories(nsiConfDir)
-    NioFiles.copyRecursively(context.paths.communityHomeDir.resolve("build/conf/nsis"), nsiConfDir)
+  val (nsisDir, nsisBin) = prepareNsis(context, box, useBigNsis)
 
-    if (OsFamily.currentOs != OsFamily.WINDOWS) {
-      val ideaNsiPath = nsiConfDir.resolve("idea.nsi")
-      Files.writeString(ideaNsiPath, BuildUtils.replaceAll(
-        text = Files.readString(ideaNsiPath),
-        replacements = mapOf($$"${IMAGES_LOCATION}\\" to $$"${IMAGES_LOCATION}/"),
-        marker = "")
+  val nsiConfDir = box.resolve("nsi-conf")
+  Files.createDirectories(nsiConfDir)
+  NioFiles.copyRecursively(context.paths.communityHomeDir.resolve("build/conf/nsis"), nsiConfDir)
+
+  if (OsFamily.currentOs != OsFamily.WINDOWS) {
+    val ideaNsiPath = nsiConfDir.resolve("idea.nsi")
+    Files.writeString(ideaNsiPath, BuildUtils.replaceAll(
+      text = Files.readString(ideaNsiPath),
+      replacements = mapOf($$"${IMAGES_LOCATION}\\" to $$"${IMAGES_LOCATION}/"),
+      marker = "")
+    )
+  }
+
+  val generator = NsisFileListGenerator()
+  generator.addDirectory(context.paths.distAllDir)
+  generator.addDirectory(winDistPath)
+  generator.addDirectory(additionalDirectoryToInclude)
+  generator.addDirectory(runtimeDir)
+  generator.generateInstallerFile(nsiConfDir.resolve("idea_win.nsh"))
+  generator.generateUninstallerFile(nsiConfDir.resolve("un_idea_win.nsh"))
+
+  prepareConfigurationFiles(nsiConfDir, uninstallerFileName, customizer, context, arch)
+  for (file in customizer.customNsiConfigurationFiles) {
+    val copy = nsiConfDir.resolve(file.fileName)
+    Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING)
+    copy.setLastModifiedTime(FileTime.from(context.options.buildDateInSeconds, TimeUnit.SECONDS))
+  }
+
+  val nsiLogDir = context.paths.buildOutputDir.resolve("log/nsi${suffix}")
+  NioFiles.deleteRecursively(nsiLogDir)
+  NioFiles.copyRecursively(nsiConfDir, nsiLogDir)
+
+  spanBuilder("run NSIS tool to build .exe installer for Windows").use {
+    val timeout = 2.hours
+    if (OsFamily.currentOs == OsFamily.WINDOWS) {
+      runProcess(
+        args = listOf(
+          nsisBin.toString(),
+          "/V2",
+          "/DCOMMUNITY_DIR=${communityHome}",
+          "/DIPR=${customizer.associateIpr}",
+          "/DOUT_DIR=${context.paths.artifactDir}",
+          "/DOUT_FILE=${installerFileName}",
+          "${nsiConfDir}/idea.nsi",
+        ),
+        workingDir = box,
+        timeout = timeout,
+        attachStdOutToException = true,
       )
     }
-
-    val generator = NsisFileListGenerator()
-    generator.addDirectory(context.paths.distAllDir)
-    generator.addDirectory(winDistPath)
-    generator.addDirectory(additionalDirectoryToInclude)
-    generator.addDirectory(runtimeDir)
-    generator.generateInstallerFile(nsiConfDir.resolve("idea_win.nsh"))
-    generator.generateUninstallerFile(nsiConfDir.resolve("un_idea_win.nsh"))
-
-    prepareConfigurationFiles(nsiConfDir, uninstallerFileName, customizer, context, arch)
-    for (file in customizer.customNsiConfigurationFiles) {
-      val copy = nsiConfDir.resolve(file.fileName)
-      Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING)
-      copy.setLastModifiedTime(FileTime.from(context.options.buildDateInSeconds, TimeUnit.SECONDS))
-    }
-
-    val nsiLogDir = context.paths.buildOutputDir.resolve("log/nsi${suffix}")
-    NioFiles.deleteRecursively(nsiLogDir)
-    NioFiles.copyRecursively(nsiConfDir, nsiLogDir)
-
-    spanBuilder("run NSIS tool to build .exe installer for Windows").use {
-      val timeout = 2.hours
-      if (OsFamily.currentOs == OsFamily.WINDOWS) {
-        @Suppress("SpellCheckingInspection")
-        runProcess(
-          args = listOf(
-            nsisBin.toString(),
-            "/V2",
-            "/DCOMMUNITY_DIR=${communityHome}",
-            "/DIPR=${customizer.associateIpr}",
-            "/DOUT_DIR=${context.paths.artifactDir}",
-            "/DOUT_FILE=${installerFileName}",
-            "${nsiConfDir}/idea.nsi",
-          ),
-          workingDir = box,
-          timeout = timeout,
-          attachStdOutToException = true,
-        )
-      }
-      else {
-        @Suppress("SpellCheckingInspection")
-        runProcess(
-          args = listOf(
-            nsisBin.toString(),
-            "-V2",
-            "-DCOMMUNITY_DIR=${communityHome}",
-            "-DIPR=${customizer.associateIpr}",
-            "-DOUT_DIR=${context.paths.artifactDir}",
-            "-DOUT_FILE=${installerFileName}",
-            "${nsiConfDir}/idea.nsi",
-          ),
-          workingDir = box,
-          timeout = timeout,
-          additionalEnvVariables = mapOf("NSISDIR" to nsisDir.toString(), "LC_CTYPE" to "C.UTF-8"),
-          attachStdOutToException = true,
-        )
-      }
+    else {
+      @Suppress("SpellCheckingInspection")
+      runProcess(
+        args = listOf(
+          nsisBin.toString(),
+          "-V2",
+          "-DCOMMUNITY_DIR=${communityHome}",
+          "-DIPR=${customizer.associateIpr}",
+          "-DOUT_DIR=${context.paths.artifactDir}",
+          "-DOUT_FILE=${installerFileName}",
+          "${nsiConfDir}/idea.nsi",
+        ),
+        workingDir = box,
+        timeout = timeout,
+        additionalEnvVariables = mapOf("NSISDIR" to nsisDir.toString(), "LC_CTYPE" to "C.UTF-8"),
+        attachStdOutToException = true,
+      )
     }
   }
 
@@ -133,9 +130,7 @@ internal suspend fun buildNsisInstaller(
   context.notifyArtifactBuilt(installerFile)
 
   val installerProductInfoJsonFile = installerFile.resolveProductInfoJsonSibling()
-  withContext(Dispatchers.IO) {
-    copyFile(productInfoJsonFile, installerProductInfoJsonFile)
-  }
+  copyFile(productInfoJsonFile, installerProductInfoJsonFile)
   context.notifyArtifactBuilt(installerProductInfoJsonFile)
 
   if (customizer.publishUninstaller) {
@@ -147,24 +142,26 @@ internal suspend fun buildNsisInstaller(
   return installerFile
 }
 
-private suspend fun prepareNsis(context: BuildContext, tempDir: Path): Pair<Path, Path> {
+private fun prepareNsis(context: BuildContext, tempDir: Path, useBig: Boolean): Pair<Path, Path> {
   val nsisDir = context.options.useLocalNSIS?.let { Path.of(it) } ?: run {
-    val nsisVersion = context.dependenciesProperties.property("nsisBuild")
-    val nsisUrl = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/org/jetbrains/intellij/deps/nsis/NSIS-${nsisVersion}.zip"
-    val nsisZip = downloadFileToCacheLocation(nsisUrl, context.paths.communityHomeDirRoot)
+    // NSISBI ships the same layout as stock NSIS, so only the name and version differ.
+    val artifact = if (useBig) "NSISBI" else "NSIS"
+    val nsisVersion = context.dependenciesProperties.property(if (useBig) "nsisbiBuild" else "nsisBuild")
+    val nsisUrl = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/org/jetbrains/intellij/deps/${artifact.lowercase()}/${artifact}-${nsisVersion}.zip"
+    val nsisZip = downloadFileToCacheLocation(nsisUrl, context.paths.communityHomeDirRoot, context.httpSession)
     Decompressor.Zip(nsisZip).withZipExtensions().extract(tempDir)
     val nsisDir = tempDir.resolve("NSIS")
     require(nsisDir.isDirectory()) { "'${nsisDir.fileName}' is missing from ${nsisUrl}" }
     nsisDir
   }
   val ext = if (OsFamily.currentOs == OsFamily.WINDOWS) ".exe" else "-${OsFamily.currentOs.dirName}-${JvmArchitecture.currentJvmArch.dirName}"
-  @Suppress("SpellCheckingInspection") val nsisBin = nsisDir.resolve("Bin/makensis${ext}")
+  val nsisBin = nsisDir.resolve("Bin/makensis${ext}")
   require(nsisBin.isRegularFile()) { "'${nsisDir.fileName}' is missing" }
   NioFiles.setExecutable(nsisBin)
   return nsisDir to nsisBin
 }
 
-private suspend fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileName: String, customizer: WindowsDistributionCustomizer, context: BuildContext, arch: JvmArchitecture) {
+private fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileName: String, customizer: WindowsDistributionCustomizer, context: BuildContext, arch: JvmArchitecture) {
   val expectedArch = when (arch) {  // https://learn.microsoft.com/en-us/windows/win32/sysinfo/image-file-machine-constants
     JvmArchitecture.x64 -> 0x8664  // IMAGE_FILE_MACHINE_AMD64
     JvmArchitecture.aarch64 -> 0xAA64  // IMAGE_FILE_MACHINE_ARM64
@@ -174,7 +171,7 @@ private suspend fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileN
     else customizer.fileAssociations.joinToString(separator = ",") { if (it.startsWith(".")) it else ".${it}" }
   val appInfo = context.applicationInfo
   val uninstallFeedbackPage = if (appInfo.isEAP) null else customizer.getUninstallFeedbackPageUrl(appInfo)
-  val installDirAndShortcutName = customizer.getNameForInstallDirAndDesktopShortcut(appInfo, context.buildNumber)
+  val installDirAndShortcutName = customizer.getNameForInstallDirAndDesktopShortcut(context)
   val fileVersionNum = amendVersionNumber(context.buildNumber.replace(".SNAPSHOT", ".0"))
   val productVersionNum = amendVersionNumber(appInfo.majorVersion + '.' + appInfo.minorVersion)
   val versionString = if (appInfo.isEAP) context.buildNumber else "${appInfo.majorVersion}.${appInfo.minorVersion}"
@@ -189,7 +186,7 @@ private suspend fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileN
       "'${signTool}' '%1'"
     }
     OsFamily.currentOs == OsFamily.WINDOWS -> {
-      "COPY /B /Y \$\\\"%1\$\\\" \$\\\"${uninstallerCopy}\$\\\""
+      $$"COPY /B /Y $\\\"%1$\\\" $\\\"$${uninstallerCopy}$\\\""
     }
     else -> {
       "cp -f '%1' '${uninstallerCopy}'"
@@ -203,7 +200,6 @@ private suspend fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileN
     !define MANUFACTURER "$${appInfo.shortCompanyName}"
     !define MUI_PRODUCT "$${customizer.getFullNameIncludingEdition(appInfo)}"
     !define MUI_PRODUCT_ALT "$${customizer.getAlternativeFullNameIncludingEdition(appInfo) ?: ""}"
-    !define PRODUCT_FULL_NAME "$${customizer.getFullNameIncludingEditionAndVendor(appInfo)}"
     !define PRODUCT_EXE_FILE "$${context.productProperties.baseFileName}64.exe"
     !define PRODUCT_ICON_FILE "install.ico"
     !define PRODUCT_UNINSTALL_ICON_FILE "uninstall.ico"
@@ -227,16 +223,11 @@ private suspend fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileN
 
 private fun amendVersionNumber(base: String): String = base + ".0".repeat(3 - base.count { it == '.' })
 
-private suspend fun prepareSignTool(nsiConfDir: Path, context: BuildContext, uninstallerCopy: Path): Path {
+private fun prepareSignTool(nsiConfDir: Path, context: BuildContext, uninstallerCopy: Path): Path {
   val toolFile =
     context.proprietaryBuildTools.signTool.commandLineClient(context, OsFamily.currentOs, JvmArchitecture.currentJvmArch)
     ?: error("No command line sign tool is configured")
-  val extensions = BuildOptions.WIN_SIGN_OPTIONS
-                     .takeIf { it.any() }
-                     ?.entries?.asSequence()
-                     ?.map { "${it.key}=${it.value}" }
-                     ?.joinToString(prefix = " -extensions ", separator = ",")
-                   ?: ""
+  val extensions = BuildOptions.WIN_SIGN_OPTIONS.takeIf { it.any() }?.entries?.joinToString(prefix = " -extensions ", separator = ",") { "${it.key}=${it.value}" } ?: ""
   val scriptFile = Files.writeString(nsiConfDir.resolve("sign-tool.cmd"), when (OsFamily.currentOs) {
     // moving the file back and forth is required for NSIS to fail if signing didn't happen
     OsFamily.WINDOWS -> """

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -60,7 +61,7 @@ class PyInvalidEscapeSequenceInspection : PyInspection() {
             continue
           }
 
-          while (curValidEscape?.let { it.last < charIndex } == true) {
+          while (curValidEscape != null && curValidEscape.last < charIndex) {
             curValidEscape = if (validEscapes.hasNext()) validEscapes.next() else null
           }
           if (curValidEscape?.contains(charIndex) == true) {

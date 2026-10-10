@@ -2,13 +2,17 @@
 
 package org.jetbrains.kotlin.idea.groovy
 
+import com.intellij.modcommand.ActionContext
+import com.intellij.modcommand.ModCommand
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.DependencyScope
 import com.intellij.openapi.roots.ExternalLibraryDescriptor
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.codeStyle.CodeStyleManager
 import com.intellij.psi.util.PsiTreeUtil
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.idea.base.codeInsight.CliArgumentStringBuilder.buildArgumentString
@@ -27,13 +31,20 @@ import org.jetbrains.kotlin.idea.configuration.getRepositoryForVersion
 import org.jetbrains.kotlin.idea.configuration.isRepositoryConfigured
 import org.jetbrains.kotlin.idea.configuration.toGradleCompileScope
 import org.jetbrains.kotlin.idea.configuration.toGroovyRepositorySnippet
+import org.jetbrains.kotlin.idea.gradle.configuration.GradlePropertiesFileFacade
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.COMPILER_OPTIONS
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.DefinedKotlinPluginManagementVersion
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.FOOJAY_RESOLVER_CONVENTION_NAME
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.FOOJAY_RESOLVER_NAME
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleBuildScriptManipulator
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleBuildScriptSupport
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleBuildScriptSupport.Companion.TEST_IMPLEMENTATION
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleBuildScriptSupport.Companion.TEST_LIB_ID
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleRepositoryInheritanceChecker
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleVersionInfo
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.GradleVersionProvider
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.KaptGradleDependenciesManipulator
+import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.SettingsRepositoriesMode
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.SettingsScriptBuilder
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.assertApplicableInMultiplatform
 import org.jetbrains.kotlin.idea.gradleCodeInsightCommon.canBeConfigured
@@ -64,6 +75,7 @@ import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.GrRefere
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.expressions.path.GrMethodCallExpression
 import org.jetbrains.plugins.groovy.lang.psi.api.util.GrStatementOwner
 import org.jetbrains.plugins.groovy.lang.psi.impl.GroovyPsiElementFactoryImpl
+import org.jetbrains.plugins.groovy.lang.psi.impl.booleanValue
 
 internal class GroovyGradleBuildScriptSupport : GradleBuildScriptSupport {
     override fun createManipulator(file: PsiFile, preferNewSyntax: Boolean): GroovyBuildScriptManipulator? {
@@ -83,23 +95,40 @@ class GroovyBuildScriptManipulator(
     override val scriptFile: GroovyFile,
     override val preferNewSyntax: Boolean
 ) : GradleBuildScriptManipulator<GroovyFile> {
-    override fun isApplicable(file: PsiFile) = file is GroovyFile
+    override val kaptDependenciesManipulator: KaptGradleDependenciesManipulator? by lazy {
+        GroovyKaptGradleDependenciesManipulator.createIfApplicable(scriptFile)
+    }
+
+    override fun isApplicable(file: PsiFile): Boolean = file is GroovyFile
+
+    override fun usesOldSyntax(kotlinPluginName: String): Boolean {
+        val fileText = runReadAction { scriptFile.text }
+        return containsDirective(fileText, getApplyPluginDirective(kotlinPluginName)) &&
+                fileText.contains("org.jetbrains.kotlin")
+    }
 
     private val gradleVersion = GradleVersionProvider.fetchGradleVersion(scriptFile)
 
     override fun isConfiguredWithOldSyntax(kotlinPluginName: String): Boolean {
-        val fileText = runReadAction { scriptFile.text }
-        return containsDirective(fileText, getApplyPluginDirective(kotlinPluginName)) &&
-                fileText.contains("org.jetbrains.kotlin") &&
-                fileText.contains("kotlin-stdlib")
+        return usesOldSyntax(kotlinPluginName) && !hasKotlinPluginApplyFalse()
     }
 
     override fun isConfigured(kotlinPluginExpression: String): Boolean {
-        val fileText = runReadAction { scriptFile.text }
         val pluginsBlockText = runReadAction { scriptFile.getBlockByName("plugins")?.text ?: "" }
-        return (containsDirective(pluginsBlockText, kotlinPluginExpression)) &&
-                fileText.contains("org.jetbrains.kotlin") &&
-                fileText.contains("kotlin-stdlib")
+        return containsDirective(pluginsBlockText, kotlinPluginExpression) && !hasKotlinPluginApplyFalse()
+    }
+
+    override fun hasKotlinPluginApplyFalse(): Boolean {
+        val pluginsBlock = scriptFile.getBlockByName("plugins") ?: return false
+        val kotlinPluginExpression = pluginsBlock.findKotlinPluginExpression()
+        val applyExpression = kotlinPluginExpression?.applyExpression ?: return false
+        return applyExpression.arguments.firstOrNull().booleanValue() == false
+    }
+
+    override fun hasRepositoryConfiguredInScope(scopeNames: List<String>): Boolean = scopeNames.any { scopeName ->
+        val scopeBlock = scriptFile.getBlockByName(scopeName) ?: return@any false
+        val repositoriesBlock = scopeBlock.getBlockByName("repositories") ?: return@any false
+        isRepositoryConfigured(repositoriesBlock.text)
     }
 
     override fun PsiElement.getAllVariableStatements(variableName: String): List<PsiElement> {
@@ -125,7 +154,6 @@ class GroovyBuildScriptManipulator(
     override fun configureBuildScripts(
         kotlinPluginName: String,
         kotlinPluginExpression: String,
-        stdlibArtifactName: String,
         addVersion: Boolean,
         version: IdeKotlinVersion,
         jvmTarget: String?,
@@ -135,7 +163,7 @@ class GroovyBuildScriptManipulator(
 
         val useNewSyntax = useNewSyntax(kotlinPluginName, gradleVersion)
         if (useNewSyntax) {
-            val pluginsBlock = scriptFile.getPluginsBlock()
+            val pluginsBlock = scriptFile.getOrCreatePluginsBlock()
             val existingVersionExpression = pluginsBlock.findKotlinPluginExpression()
             if (existingVersionExpression?.applyExpression != null) {
                 // Cannot properly handle apply expression, delete and recreate statement
@@ -146,17 +174,15 @@ class GroovyBuildScriptManipulator(
                     "$kotlinPluginExpression version '${version.artifactVersion}'"
                 } else kotlinPluginExpression
             )
-            scriptFile.getRepositoriesBlock().apply {
-                val repository = getRepositoryForVersion(version)
-                val gradleFacade = KotlinGradleFacade.getInstance()
-                if (repository != null && gradleFacade != null) {
-                    scriptFile.module?.getBuildScriptSettingsPsiFile()?.let {
-                        changedFiles.storeOriginalFileContent(it)
-                        with(GradleBuildScriptSupport.getManipulator(it)) {
-                            addPluginRepository(repository)
-                            addMavenCentralPluginRepository()
-                            addPluginRepository(DEFAULT_GRADLE_PLUGIN_REPOSITORY)
-                        }
+            val repository = getRepositoryForVersion(version)
+            val gradleFacade = KotlinGradleFacade.getInstance()
+            if (repository != null && gradleFacade != null) {
+                scriptFile.module?.getBuildScriptSettingsPsiFile()?.let { settingsFile ->
+                    changedFiles.storeOriginalFileContent(settingsFile)
+                    with(GradleBuildScriptSupport.getManipulator(settingsFile)) {
+                        addPluginRepository(repository)
+                        addMavenCentralPluginRepository()
+                        addPluginRepository(DEFAULT_GRADLE_PLUGIN_REPOSITORY)
                     }
                 }
             }
@@ -178,21 +204,71 @@ class GroovyBuildScriptManipulator(
             }
         }
 
-        scriptFile.getRepositoriesBlock().apply {
-            addRepository(version)
-            addMavenCentralIfMissing()
+        val settingsFile = scriptFile.module?.getTopLevelBuildScriptSettingsPsiFile()
+        val settingsManipulator = settingsFile?.let(GradleBuildScriptSupport::findManipulator)
+
+        // Repositories declared in dependencyResolutionManagement take precedence only when
+        // repositoriesMode is PREFER_SETTINGS or FAIL_ON_PROJECT_REPOS.
+        val repositoriesMode = settingsManipulator?.getSettingsRepositoriesMode()
+
+        if (
+            repositoriesMode == SettingsRepositoriesMode.PREFER_SETTINGS ||
+            repositoriesMode == SettingsRepositoriesMode.FAIL_ON_PROJECT_REPOS
+        ) {
+            // Add dependency repositories to settings.gradle(.kts).
+            changedFiles.storeOriginalFileContent(settingsFile)
+            settingsManipulator.addDependencyRepositories(version)
+        } else {
+            // Otherwise, add dependency repositories to the project build script.
+            val inheritedRepositoryConfigured = GradleRepositoryInheritanceChecker.hasRepositoryConfiguredInHierarchy(scriptFile)
+            if (getRepositoryForVersion(version) != null || !inheritedRepositoryConfigured) {
+                scriptFile.getOrCreateRepositoriesBlock().apply {
+                    addRepository(version)
+                    if (!inheritedRepositoryConfigured) addMavenCentralIfMissing()
+                }
+            }
         }
 
-        scriptFile.getDependenciesBlock().apply {
-            addExpressionOrStatementInBlockIfNeeded(
-                getGroovyDependencySnippet(stdlibArtifactName, !useNewSyntax, gradleVersion),
-                isStatement = false,
-                isFirst = false
-            )
+        // Add test dependency - for KMP projects, add to commonTest source set; otherwise to top-level dependencies
+        if (usesNewMultiplatform()) {
+            scriptFile.getOrCreateKotlinBlock()
+                .getOrCreateSourceSetsBlock()
+                .addKotlinTestDependencyToCommonTest()
+        } else {
+            scriptFile.getOrCreateDependenciesBlock().apply {
+                val style = if (useNewSyntax) {
+                    KotlinDependencyStyle.LEGACY_WITHOUT_VERSION
+                } else {
+                    KotlinDependencyStyle.LEGACY_WITH_VERSION
+                }
+                addLastExpressionInBlockIfNeeded(getKotlinTestLibraryDependencySnippet(TEST_IMPLEMENTATION, style))
+            }
         }
 
         scriptFile.configureToolchainOrKotlinCompilerOptions(jvmTarget, version, gradleVersion, changedFiles)
 
+    }
+
+    override fun configurePluginInPluginsGroup(
+        kotlinPluginExpression: String,
+        addVersion: Boolean,
+        version: IdeKotlinVersion,
+        applyFalse: Boolean,
+        changedFiles: ChangedConfiguratorFiles
+    ) {
+        changedFiles.storeOriginalFileContent(scriptFile)
+
+        val pluginsBlock = scriptFile.getOrCreatePluginsBlock()
+        pluginsBlock.addLastExpressionInBlockIfNeeded(pluginExpression(kotlinPluginExpression, addVersion, version, applyFalse))
+    }
+
+    override fun configurePluginOptions(kotlinPluginName: String, changedFiles: ChangedConfiguratorFiles, vararg options: String) {
+        scriptFile.apply {
+            val block = getBlockOrCreate(kotlinPluginName)
+            for (option in options) {
+                block.addLastExpressionInBlockIfNeeded(option)
+            }
+        }
     }
 
     override fun configureProjectBuildScript(kotlinPluginName: String, version: IdeKotlinVersion): Boolean {
@@ -274,12 +350,34 @@ class GroovyBuildScriptManipulator(
     }
 
     override fun findKotlinPluginManagementVersion(): DefinedKotlinPluginManagementVersion? {
-        val block = scriptFile.getBlockByName("pluginManagement")?.getBlockByName("plugins") ?: return null
-        val kotlinVersionPart = block.findPluginExpressions("org.jetbrains.kotlin.jvm")?.versionExpression ?: return null
-        val kotlinVersionExpression = kotlinVersionPart.arguments.singleOrNull() ?: return null
+        val pluginsBlock = scriptFile
+            .getBlockByName("pluginManagement")
+            ?.getBlockByName("plugins")
+            ?: return null
+
+        val versionExpression = pluginsBlock
+            .findPluginExpressions("org.jetbrains.kotlin.jvm")
+            ?.versionExpression
+            ?.arguments
+            ?.singleOrNull()
+            ?: return null
+
         return DefinedKotlinPluginManagementVersion(
-            parsedVersion = IdeKotlinVersion.opt(kotlinVersionExpression.text.extractTextFromQuotes())
+            parsedVersion = versionExpression.resolveKotlinPluginVersion()
         )
+    }
+
+    private fun GrExpression.resolveKotlinPluginVersion(): IdeKotlinVersion? {
+        IdeKotlinVersion.opt(text.extractTextFromQuotes())?.let { return it }
+
+        val baseDir = scriptFile.virtualFile.parent?.path ?: return null
+        val propertyKey = extractGroovyGradlePropertyKey() ?: return null
+
+        val propertyValue = GradlePropertiesFileFacade(baseDir)
+            .readPropertyFromGradleProperties(propertyKey)
+            ?: return null
+
+        return IdeKotlinVersion.opt(propertyValue)
     }
 
     override fun changeLanguageFeatureConfiguration(
@@ -289,8 +387,8 @@ class GroovyBuildScriptManipulator(
     ): PsiElement? {
         if (usesNewMultiplatform()) {
             state.assertApplicableInMultiplatform()
-            val kotlinBlock = scriptFile.getKotlinBlock()
-            val sourceSetsBlock = kotlinBlock.getSourceSetsBlock()
+            val kotlinBlock = scriptFile.getOrCreateKotlinBlock()
+            val sourceSetsBlock = kotlinBlock.getOrCreateSourceSetsBlock()
             val allBlock = sourceSetsBlock.getBlockOrCreate("all")
             allBlock.addLastExpressionInBlockIfNeeded("languageSettings.enableLanguageFeature(\"${feature.name}\")")
             return allBlock.statements.lastOrNull()
@@ -342,40 +440,50 @@ class GroovyBuildScriptManipulator(
             libraryDescriptor.preferredVersion ?: libraryDescriptor.maxVersion ?: libraryDescriptor.minVersion
         )
 
-        if (targetModule != null && usesNewMultiplatform()) {
+        val dependenciesBlock = if (targetModule != null && usesNewMultiplatform()) {
             scriptFile
-                .getKotlinBlock()
-                .getSourceSetsBlock()
+                .getOrCreateKotlinBlock()
+                .getOrCreateSourceSetsBlock()
                 .getBlockOrCreate(targetModule.name.takeLastWhile { it != '.' })
-                .getDependenciesBlock()
-                .addLastExpressionInBlockIfNeeded(dependencyString)
+                .getOrCreateDependenciesBlock()
         } else {
-            scriptFile.getDependenciesBlock().apply {
-                addLastExpressionInBlockIfNeeded(dependencyString)
-            }
+            scriptFile.getOrCreateDependenciesBlock()
         }
+
+        dependenciesBlock.addLastExpressionInBlockIfNeeded(dependencyString)
+        val codeStyleManager = CodeStyleManager.getInstance(scriptFile.project)
+        codeStyleManager.reformat(dependenciesBlock.parent, true)
     }
 
-    override fun getKotlinStdlibVersion(): String? {
-        val versionProperty = "\$kotlin_version"
-        scriptFile.getBlockByName("buildScript")?.let {
-            if (it.text.contains("ext.kotlin_version = ")) {
-                return versionProperty
-            }
-        }
+    override fun addKotlinLibraryToModuleBuildScriptModCommand(
+        targetModule: Module?,
+        scope: DependencyScope,
+        libraryDescriptor: ExternalLibraryDescriptor
+    ): ModCommand {
+        val actionContext = ActionContext(scriptFile.project, scriptFile, 0, TextRange(0, scriptFile.textLength), null)
+        return ModCommand.psiUpdate(actionContext) {
+            val file = it.getWritable(scriptFile)
 
-        val dependencies = scriptFile.getBlockByName("dependencies")?.statements
-        val stdlibArtifactPrefix = "org.jetbrains.kotlin:kotlin-stdlib:"
-        dependencies?.forEach { dependency ->
-            val dependencyText = dependency.text
-            val startIndex = dependencyText.indexOf(stdlibArtifactPrefix) + stdlibArtifactPrefix.length
-            val endIndex = dependencyText.length - 1
-            if (startIndex != -1 && endIndex != -1) {
-                return dependencyText.substring(startIndex, endIndex)
-            }
-        }
+            val dependencyString = String.format(
+                "%s \"%s:%s:%s\"",
+                scope.toGradleCompileScope(scriptFile.isAndroidModule()),
+                libraryDescriptor.libraryGroupId,
+                libraryDescriptor.libraryArtifactId,
+                libraryDescriptor.preferredVersion ?: libraryDescriptor.maxVersion ?: libraryDescriptor.minVersion
+            )
 
-        return null
+            val dependenciesBlock = if (targetModule != null && usesNewMultiplatform()) {
+                file
+                    .getOrCreateKotlinBlock()
+                    .getOrCreateSourceSetsBlock()
+                    .getBlockOrCreate(targetModule.name.takeLastWhile { it != '.' })
+                    .getOrCreateDependenciesBlock()
+            } else {
+                file.getOrCreateDependenciesBlock()
+            }
+
+            dependenciesBlock.addLastExpressionInBlockIfNeeded(dependencyString)
+        }
     }
 
     override fun addFoojayPlugin(changedFiles: ChangedConfiguratorFiles, foojayVersion: String) {
@@ -393,7 +501,7 @@ class GroovyBuildScriptManipulator(
 
     override fun addFoojayPlugin(settingsFile: PsiFile, foojayVersion: String) {
         if (settingsFile !is GroovyFile) return
-        val pluginBlock = settingsFile.getSettingsPluginsBlock()
+        val pluginBlock = settingsFile.getOrCreateSettingsPluginsBlock()
         if (pluginBlock.text.contains(FOOJAY_RESOLVER_NAME)) return
         pluginBlock.addLastStatementInBlockIfNeeded("id '$FOOJAY_RESOLVER_CONVENTION_NAME' version '$foojayVersion'")
     }
@@ -407,6 +515,31 @@ class GroovyBuildScriptManipulator(
 
     override fun addMavenCentralPluginRepository() {
         addPluginRepositoryExpression("mavenCentral()")
+    }
+
+    override fun getSettingsRepositoriesMode(): SettingsRepositoriesMode {
+        return scriptFile.getBlockByName("dependencyResolutionManagement")
+            ?.getSettingsRepositoriesMode()
+            ?: SettingsRepositoriesMode.PREFER_PROJECT
+    }
+
+    override fun addMavenCentralDependencyRepository() {
+        addDependencyRepositoryExpression(MAVEN_CENTRAL)
+    }
+
+    override fun addDependencyRepository(repository: RepositoryDescription) {
+        addDependencyRepositoryExpression(repository.toGroovyRepositorySnippet())
+    }
+
+    private fun addDependencyRepositoryExpression(expression: String) {
+        val dependencyResolutionManagement =
+            requireNotNull(scriptFile.getBlockByName("dependencyResolutionManagement")) {
+                "Expected dependencyResolutionManagement block"
+            }
+
+        dependencyResolutionManagement
+            .getBlockOrCreate("repositories")
+            .addLastExpressionInBlockIfNeeded(expression)
     }
 
     override fun addPluginRepository(repository: RepositoryDescription) {
@@ -428,12 +561,12 @@ class GroovyBuildScriptManipulator(
     }
 
     override fun addKotlinToolchain(targetVersionNumber: String) {
-        scriptFile.getKotlinBlock()
+        scriptFile.getOrCreateKotlinBlock()
             .addFirstExpressionInBlockIfNeeded("jvmToolchain($targetVersionNumber)")
     }
 
     override fun addKotlinExtendedDslToolchain(targetVersionNumber: String) {
-        scriptFile.getKotlinBlock().getBlockOrCreate("jvmToolchain")
+        scriptFile.getOrCreateKotlinBlock().getBlockOrCreate("jvmToolchain")
             .addFirstExpressionInBlockIfNeeded("languageVersion = JavaLanguageVersion.of($targetVersionNumber)")
     }
 
@@ -456,7 +589,7 @@ class GroovyBuildScriptManipulator(
         val firstChar = withoutParens.firstOrNull() ?: return this
         val lastChar = withoutParens.lastOrNull() ?: return this
         return if (firstChar == lastChar && (firstChar == '"' || firstChar == '\'')) {
-            return withoutParens.removeSurrounding(firstChar.toString())
+            withoutParens.removeSurrounding(firstChar.toString())
         } else withoutParens
     }
 
@@ -473,7 +606,7 @@ class GroovyBuildScriptManipulator(
         return if (usesNewMultiplatform()) {
             // For multiplatform projects, we configure the language level for all sourceSets
             // Note: It does not allow only targeting test sourceSets
-            val kotlinBlock = gradleFile.getKotlinBlock()
+            val kotlinBlock = gradleFile.getOrCreateKotlinBlock()
             val sourceSetsBlock = kotlinBlock.getBlockOrCreate("sourceSets")
             val allBlock = sourceSetsBlock.getBlockOrCreate("all")
             val languageSettingsBlock = allBlock.getBlockOrCreate("languageSettings")
@@ -503,7 +636,7 @@ class GroovyBuildScriptManipulator(
         ) -> GrStatement
     ): PsiElement? {
         if (usesNewMultiplatform()) { // Probably, this branch is NOT used in IDEA nowadays
-            val kotlinBlock = gradleFile.getKotlinBlock()
+            val kotlinBlock = gradleFile.getOrCreateKotlinBlock()
             val kotlinTargets = kotlinBlock.getBlockOrCreate("targets")
             val targetNames = mutableListOf<String>()
 
@@ -549,7 +682,7 @@ class GroovyBuildScriptManipulator(
         for (stmt in kotlinBlock.statements) {
             if ((stmt as? GrAssignmentExpression)?.lValue?.text == "kotlinOptions.$parameterName") {
                 return stmt.replaceIt(/* insideKotlinOptions = */ true, /* precomputedReplacement = */ null,
-                                      /* insideCompilerOptions = */ false
+                    /* insideCompilerOptions = */ false
                 )
             }
         }
@@ -623,7 +756,7 @@ class GroovyBuildScriptManipulator(
             /*
             If we didn't find, we try to find it in the `compilerOptions {`
              */
-            var compilerOptionsBlock = outerDslBlock.getBlockByName("compilerOptions")
+            var compilerOptionsBlock = outerDslBlock.getBlockByName(COMPILER_OPTIONS)
             if (compilerOptionsBlock != null) {
                 foundAndReplaced = compilerOptionsBlock.findAndReplaceCompilerOption(
                     parameterName,
@@ -632,7 +765,7 @@ class GroovyBuildScriptManipulator(
                     replaceIt = replaceIt,
                 )
             } else {
-                compilerOptionsBlock = outerDslBlock.createBlock("compilerOptions")
+                compilerOptionsBlock = outerDslBlock.createBlock(COMPILER_OPTIONS)
             }
 
             if (!foundAndReplaced) {
@@ -739,18 +872,61 @@ class GroovyBuildScriptManipulator(
         }
     }
 
+    /** How to express a Kotlin ([KOTLIN_GROUP_ID]) dependency in the generated Groovy snippet. */
+    private enum class KotlinDependencyStyle {
+        /** KMP source set, e.g. `commonTest.dependencies { }`: `implementation kotlin("test")`. */
+        SOURCE_SET_ACCESSOR,
+
+        /** Legacy `apply plugin`, needs `ext.kotlin_version`: `testImplementation "...:kotlin-test:$kotlin_version"`. */
+        LEGACY_WITH_VERSION,
+
+        /** Modern `plugins {}`, non-multiplatform: `testImplementation 'org.jetbrains.kotlin:kotlin-test'`. */
+        LEGACY_WITHOUT_VERSION
+    }
+
     private fun getGroovyDependencySnippet(
         artifactName: String,
-        withVersion: Boolean,
+        scope: String,
+        style: KotlinDependencyStyle,
         gradleVersion: GradleVersionInfo
     ): String {
-        val configuration = gradleVersion.scope("implementation")
-        return "$configuration \"org.jetbrains.kotlin:$artifactName${if (withVersion) ":\$kotlin_version" else ""}\""
+        val configuration = gradleVersion.scope(scope)
+        return when (style) {
+            KotlinDependencyStyle.SOURCE_SET_ACCESSOR -> {
+                val moduleName = artifactName.removePrefix("kotlin-")
+                "$configuration kotlin(\"$moduleName\")"
+            }
+
+            KotlinDependencyStyle.LEGACY_WITH_VERSION ->
+                // Double quotes are needed for $kotlin_version to be correctly interpolated and picked-up
+                $$"$$configuration \"org.jetbrains.kotlin:$$artifactName:$kotlin_version\""
+
+            KotlinDependencyStyle.LEGACY_WITHOUT_VERSION ->
+                "$configuration 'org.jetbrains.kotlin:$artifactName'"
+        }
+    }
+
+    private fun pluginExpression(
+        pluginName: String,
+        addVersion: Boolean,
+        version: IdeKotlinVersion,
+        applyFalse: Boolean
+    ): String = buildString {
+        append(pluginName)
+        if (addVersion) {
+            append(" version '")
+            append(version.artifactVersion)
+            append('\'')
+        }
+        if (applyFalse) {
+            append(" apply false")
+        }
     }
 
     private fun getApplyPluginDirective(pluginName: String) = "apply plugin: '$pluginName'"
 
     private fun containsDirective(fileText: String, directive: String): Boolean {
+        if (directive.isBlank()) return false
         return fileText.contains(directive)
                 || fileText.contains(directive.replace("\"", "'"))
                 || fileText.contains(directive.replace("'", "\""))
@@ -778,29 +954,73 @@ class GroovyBuildScriptManipulator(
     }
 
     private fun GrStatementOwner.getBuildScriptRepositoriesBlock(): GrClosableBlock =
-        getBuildScriptBlock().getRepositoriesBlock()
+        getBuildScriptBlock().getOrCreateRepositoriesBlock()
 
     private fun GrStatementOwner.getBuildScriptDependenciesBlock(): GrClosableBlock =
-        getBuildScriptBlock().getDependenciesBlock()
+        getBuildScriptBlock().getOrCreateDependenciesBlock()
 
     private fun GrClosableBlock.addMavenCentralIfMissing(): Boolean =
         if (!isRepositoryConfigured(text)) addLastExpressionInBlockIfNeeded(MAVEN_CENTRAL) else false
 
-    private fun GrStatementOwner.getRepositoriesBlock() = getBlockOrCreate("repositories")
+    private fun GrStatementOwner.getOrCreateRepositoriesBlock() = getBlockOrCreate("repositories")
 
-    private fun GrStatementOwner.getDependenciesBlock(): GrClosableBlock = getBlockOrCreate("dependencies")
+    private fun GrStatementOwner.getOrCreateDependenciesBlock(): GrClosableBlock = getBlockOrCreate("dependencies")
 
-    private fun GrStatementOwner.getKotlinBlock(): GrClosableBlock = getBlockOrCreate("kotlin")
+    private fun GrClosableBlock.addKotlinTestDependencyToCommonTest(): Boolean {
+        val dependencySnippet = getKotlinTestLibraryDependencySnippet(
+            scope = GradleBuildScriptSupport.IMPLEMENTATION,
+            style = KotlinDependencyStyle.SOURCE_SET_ACCESSOR,
+        )
 
-    private fun GrStatementOwner.getSourceSetsBlock(): GrClosableBlock = getBlockOrCreate("sourceSets")
-
-    private fun GrClosableBlock.addOrReplaceExpression(snippet: String, predicate: (GrStatement) -> Boolean) {
-        statements.firstOrNull(predicate)?.let { stmt ->
-            stmt.replaceWithStatementFromText(snippet)
-            return
+        // commonTest { }
+        getBlockByName("commonTest")?.let { commonTestBlock ->
+            return commonTestBlock.getOrCreateDependenciesBlock().addKotlinTestDependencyIfMissing(dependencySnippet)
         }
-        addLastExpressionInBlockIfNeeded(snippet)
+
+        // commonTest.dependencies { }
+        getQualifiedBlockByName("commonTest", "dependencies")?.let { commonTestDependenciesBlock ->
+            return commonTestDependenciesBlock.addKotlinTestDependencyIfMissing(dependencySnippet)
+        }
+
+        // Default: create commonTest { dependencies { } }
+        return getBlockOrCreate("commonTest")
+            .getOrCreateDependenciesBlock()
+            .addKotlinTestDependencyIfMissing(dependencySnippet)
     }
+
+    private fun GrClosableBlock.addKotlinTestDependencyIfMissing(dependencySnippet: String): Boolean {
+        val alreadyPresent = statements.any { it.isKotlinTestDependency() }
+        return !alreadyPresent && addLastExpressionInBlockIfNeeded(dependencySnippet)
+    }
+
+    private fun GrStatement.isKotlinTestDependency(): Boolean {
+        // unwrap `implementation(...)` / `testImplementation(...)` etc. to the inner call/argument
+        val call = this as? GrMethodCall ?: return false
+        val arg = call.expressionArguments.singleOrNull() ?: return false
+
+        return when (arg) {
+            // kotlin("test") / kotlin('test') as the dependency notation
+            is GrMethodCallExpression -> {
+                val invoked = arg.invokedExpression as? GrReferenceExpression
+                invoked?.referenceName == "kotlin" &&
+                        arg.expressionArguments.singleOrNull()?.text?.extractTextFromQuotes() == "test"
+            }
+            // "org.jetbrains.kotlin:kotlin-test:..." / 'org.jetbrains.kotlin:kotlin-test'
+            else -> arg.text.extractTextFromQuotes().startsWith("$KOTLIN_GROUP_ID:$TEST_LIB_ID")
+        }
+    }
+
+    private fun getKotlinTestLibraryDependencySnippet(scope: String, style: KotlinDependencyStyle): String =
+        getGroovyDependencySnippet(
+            artifactName = TEST_LIB_ID,
+            scope = scope,
+            style = style,
+            gradleVersion
+        )
+
+    private fun GrStatementOwner.getOrCreateKotlinBlock(): GrClosableBlock = getBlockOrCreate("kotlin")
+
+    private fun GrStatementOwner.getOrCreateSourceSetsBlock(): GrClosableBlock = getBlockOrCreate("sourceSets")
 
     private fun getGroovyApplyPluginDirective(pluginName: String) = "apply plugin: '$pluginName'"
 
@@ -851,6 +1071,17 @@ class GroovyBuildScriptManipulator(
                 ?.let { it.closureArguments[0] }
         }
 
+        private fun PsiElement.getQualifiedBlockByName(qualifierName: String, methodName: String): GrClosableBlock? {
+            return getChildrenOfType<GrMethodCallExpression>()
+                .filter { it.closureArguments.isNotEmpty() }
+                .find { methodCall ->
+                    val invokedExpression = methodCall.invokedExpression as? GrReferenceExpression ?: return@find false
+                    invokedExpression.referenceName == methodName &&
+                            invokedExpression.qualifierExpression?.text == qualifierName
+                }
+                ?.let { it.closureArguments[0] }
+        }
+
         fun GrStatementOwner.getBlockOrCreate(
             name: String,
             customInsert: GrStatementOwner.(newBlock: PsiElement) -> Boolean = { false }
@@ -878,17 +1109,17 @@ class GroovyBuildScriptManipulator(
             return getBlockByName(name)!!
         }
 
-        fun GrStatementOwner.getBlockOrPrepend(name: String) = getBlockOrCreate(name) { newBlock ->
+        fun GrStatementOwner.getBlockOrPrepend(name: String): GrClosableBlock = getBlockOrCreate(name) { newBlock ->
             addAfter(newBlock, null)
             true
         }
 
-        fun GrStatementOwner.getPluginsBlock() = getBlockOrCreate("plugins") { newBlock ->
+        fun GrStatementOwner.getOrCreatePluginsBlock(): GrClosableBlock = getBlockOrCreate("plugins") { newBlock ->
             addAfter(newBlock, getBlockByName("buildscript"))
             true
         }
 
-        fun GrStatementOwner.getSettingsPluginsBlock() = getBlockOrCreate("plugins") { newBlock ->
+        fun GrStatementOwner.getOrCreateSettingsPluginsBlock(): GrClosableBlock = getBlockOrCreate("plugins") { newBlock ->
             val beforeBlock = getBlockByName("buildscript") ?: getBlockByName("pluginManagement")
             addAfter(newBlock, beforeBlock?.parent)
             true

@@ -3,6 +3,7 @@ package com.intellij.formatting.visualLayer
 
 import com.intellij.application.options.CodeStyle
 import com.intellij.codeInsight.documentation.render.DocRenderItemUpdater
+import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.codeInspection.incorrectFormatting.FormattingChanges
 import com.intellij.codeInspection.incorrectFormatting.detectFormattingChanges
 import com.intellij.formatting.visualLayer.VisualFormattingLayerElement.BlockInlay
@@ -10,12 +11,13 @@ import com.intellij.formatting.visualLayer.VisualFormattingLayerElement.Folding
 import com.intellij.formatting.visualLayer.VisualFormattingLayerElement.InlineInlay
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.editor.CustomWrapModel
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.ex.FoldingModelEx
 import com.intellij.openapi.editor.ex.util.EditorScrollingPositionKeeper
 import com.intellij.openapi.editor.impl.LineSet
 import com.intellij.openapi.util.Disposer
-import com.intellij.psi.PsiDocumentManager
 import org.jetbrains.annotations.ApiStatus
 import kotlin.math.min
 
@@ -41,8 +43,8 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
         oldInlineInlays.forEach(Disposer::dispose)
         oldBlockInlays.forEach(Disposer::dispose)
 
-        newInlineInlays.forEach { it.applyToEditor(editor) }
-        newBlockInlays.forEach { it.applyToEditor(editor) }
+        newInlineInlays.forEach { it.insertInlineInlay(editor) }
+        newBlockInlays.forEach { it.insertBlockInlay(editor) }
       }
     }
 
@@ -55,8 +57,19 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
 
         elements.asSequence()
           .filterIsInstance<Folding>()
-          .forEach { it.applyToEditor(editor) }
+          .forEach { it.insertFolding(editor) }
       }, true, false)
+
+    val customWrapModel = editor.customWrapModel
+    customWrapModel.runBatchMutation {
+      customWrapModel.getWraps()
+        .filter { it.getUserData(visualFormattingElementKey) == true }
+        .forEach { removeWrap(it) }
+
+      elements.asSequence()
+        .filterIsInstance<VisualFormattingLayerElement.Wrap>()
+        .forEach { it.insertWrap(this) }
+    }
 
     // IJPL-165293 -- the height of rendered docs should be recomputed if we've changed indentation size
     DocRenderItemUpdater.updateRenderers(editor, false)
@@ -65,7 +78,7 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
   override fun collectVisualFormattingLayerElements(editor: Editor): List<VisualFormattingLayerElement> {
     if (!ApplicationManager.getApplication().isUnitTestMode && editor.document.isWritable) return emptyList()
     val project = editor.project ?: return emptyList()
-    val file = PsiDocumentManager.getInstance(project).getPsiFile(editor.document) ?: return emptyList()
+    val file = EditorContextManager.getPsiFileForEditor(editor, project) ?: return emptyList()
     val codeStyleSettings = editor.visualFormattingLayerCodeStyleSettings ?: return emptyList()
 
     var formattingChanges: FormattingChanges? = null
@@ -93,7 +106,7 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
                                  formattedTextLineSet: LineSet,
                                  mismatch: FormattingChanges.WhitespaceMismatch,
                                  tabSize: Int): Sequence<VisualFormattingLayerElement?> = sequence {
-    val originalText = document.text
+    val originalText = document.immutableCharSequence
 
     val originalFirstLine = document.getLineNumber(mismatch.preFormatRange.startOffset)
     val replacementFirstLine = formattedTextLineSet.findLineIndex(mismatch.postFormatRange.startOffset)
@@ -105,6 +118,17 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
     // This case needs soft wraps to visually split the existing line.
     // Not supported by API yet, so we will just skip it for now.
     if (1 == n && n < m) {
+      // We do not render changes to trailing whitespace in wrapped lines ==> we only need to consider the last line of replacement
+      val lastFormattedLineIndex = formattedTextLineSet.findLineIndex(mismatch.postFormatRange.endOffset)
+      val lastFormattedLineStart = formattedTextLineSet.getLineStart(lastFormattedLineIndex)
+      val (columns, _) = countColumnsWithinLine(
+        sequence = formattedText,
+        lineStartOffset = lastFormattedLineStart,
+        fromOffset = lastFormattedLineStart,
+        untilOffset = mismatch.postFormatRange.endOffset,
+        tabSize = tabSize
+      )
+      yield(VisualFormattingLayerElement.Wrap(mismatch.preFormatRange.endOffset, columns))
       return@sequence
     }
 
@@ -136,8 +160,10 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
                            formattedText, replacementLineStartOffset, replacementStartOffset, replacementEndOffset,
                            tabSize))
 
-      // add block inlay for M - N lines after firstLine, might be empty.
-      yield(blockInlay(document.getLineStartOffset(originalFirstLine + 1), m - n))
+      // add block inlay for M - N lines after firstLine. When N = M, firstLine can be the last line of the document.
+      if (m > n) {
+        yield(BlockInlay(document.getLineStartOffset(originalFirstLine + 1), m - n))
+      }
     }
 
 
@@ -218,11 +244,6 @@ class VisualFormattingLayerServiceImpl : VisualFormattingLayerService() {
       }
     }
   }
-
-  private fun blockInlay(offset: Int, lines: Int): VisualFormattingLayerElement? {
-    if (lines == 0) return null
-    return BlockInlay(offset, lines)
-  }
 }
 
 private fun countColumnsWithinLine(sequence: CharSequence,
@@ -259,4 +280,41 @@ private fun countColumns(sequence: CharSequence,
     }
   }
   return Pair(cols, containsTabs)
+}
+
+private fun InlineInlay.insertInlineInlay(editor: Editor) {
+  editor.inlayModel
+    .addInlineElement(
+      offset,
+      false,
+      // Visual formatting inlays should always be displayed as part of the preceding whitespace
+      Integer.MAX_VALUE,
+      InlayPresentation(editor, length)
+    )
+}
+
+private fun BlockInlay.insertBlockInlay(editor: Editor) {
+  editor.inlayModel
+    .addBlockElement(
+      offset,
+      true,
+      true,
+      0,
+      InlayPresentation(editor, lines, vertical = true)
+    )
+}
+
+private fun Folding.insertFolding(editor: Editor) {
+  (editor.foldingModel as? FoldingModelEx)
+    ?.createFoldRegion(offset, offset + length, "", null, true)
+    ?.apply {
+      putUserData(visualFormattingElementKey, true)
+    }
+}
+
+private fun VisualFormattingLayerElement.Wrap.insertWrap(mutator: CustomWrapModel.Mutator) {
+  mutator.addWrap(offset, indent)
+    ?.apply {
+      putUserData(visualFormattingElementKey, true)
+    }
 }

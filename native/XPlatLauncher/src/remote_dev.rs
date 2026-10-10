@@ -1,15 +1,16 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 use std::collections::HashMap;
+use std::env;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::env;
 
 use anyhow::{bail, Context, Result};
 #[allow(unused_imports)]
 use log::{debug, error, info};
 
 use crate::docker::is_running_in_docker;
+use crate::managed_vm_options::load_for_launch;
 use crate::*;
 
 pub struct RemoteDevLaunchConfiguration {
@@ -38,10 +39,8 @@ impl LaunchConfiguration for RemoteDevLaunchConfiguration {
         }
 
         let remote_dev_properties = self.get_remote_dev_properties()?;
-        for p in remote_dev_properties {
-            let key = p.key.as_str();
-            let value = p.value.as_str();
-            vm_options.push(format!("-D{key}={value}"));
+        for property in remote_dev_properties {
+            vm_options.push(format!("-D{}={}", property.key, property.value));
         }
 
         if let Some(command) = self.get_args().first() {
@@ -60,6 +59,20 @@ impl LaunchConfiguration for RemoteDevLaunchConfiguration {
             }
         }
 
+        let normal_backend = self
+            .get_args()
+            .first()
+            .is_some_and(|command| matches!(command.as_str(), "remoteDevHost" | "serverMode"));
+        if normal_backend {
+            let managed_vm_options = load_for_launch(
+                &vm_options,
+                &self.default.user_config_dir,
+                &self.default.ide_home,
+            )?;
+            debug!("Collected {} managed VM options", managed_vm_options.len());
+            vm_options.extend(managed_vm_options);
+        }
+
         Ok(vm_options)
     }
 
@@ -71,11 +84,15 @@ impl LaunchConfiguration for RemoteDevLaunchConfiguration {
         self.default.get_class_path()
     }
 
-    fn prepare_for_launch(&self) -> Result<(PathBuf, &str)> {
-        init_env_vars(&self.default).context("Preparing environment variables")?;
+    fn should_redirect_stdout(&self) -> bool {
+        self.default.should_redirect_stdout()
+    }
 
-        preload_native_libs(&self.default.ide_home).context("Preloading native libraries")?;
-        self.default.prepare_for_launch()
+    fn prepare_for_launch(&self, is_musl: bool) -> Result<(PathBuf, &str, Option<PathBuf>)> {
+        init_env_vars(&self.default).context("Preparing environment variables")?;
+        let extra_libs = preload_native_libs(&self.default.ide_home, is_musl).context("Preloading native libraries")?;
+        let (jre_home, main_class, _) = self.default.prepare_for_launch(is_musl)?;
+        Ok((jre_home, main_class, extra_libs))
     }
 }
 
@@ -194,8 +211,8 @@ impl RemoteDevLaunchConfiguration {
             // TODO: remove once all of this is disabled for remote dev
             ("ide.show.tips.on.startup.default.value", "false"),
 
-            // Prevent CWM plugin from being disabled, as it's required for Remote Dev
-            ("idea.required.plugins.id", "com.jetbrains.codeWithMe"),
+            // Prevent Remote Development plugin from being disabled
+            ("idea.required.plugins.id", "com.jetbrains.remoteDevelopment"),
 
             // Automatic updates are not supported by Remote Development
             // It should be done manually by selecting the correct IDE version in JetBrains Gateway
@@ -347,6 +364,7 @@ fn get_known_intellij_commands() -> HashMap<&'static str, IjStarterCommand> {
         ("warm-up", IjStarterCommand {ij_command: "warmup".to_string(), is_project_path_required: true, is_arguments_required: true}),
         ("invalidate-caches", IjStarterCommand {ij_command: "invalidateCaches".to_string(), is_project_path_required: false, is_arguments_required: false}),
         ("installPlugins", IjStarterCommand {ij_command: "installPlugins".to_string(), is_project_path_required: false, is_arguments_required: true}),
+        ("provisionTbeBackend", IjStarterCommand {ij_command: "provisionTbeBackend".to_string(), is_project_path_required: false, is_arguments_required: false}),
         ("stop", IjStarterCommand {ij_command: "exit".to_string(), is_project_path_required: false, is_arguments_required: false}),
         ("registerBackendLocationForGateway", IjStarterCommand {ij_command: "registerBackendLocationForGateway".to_string(), is_project_path_required: false, is_arguments_required: false}),
         ("help", IjStarterCommand{ij_command: "".to_string(), is_project_path_required: false, is_arguments_required: false}),
@@ -459,13 +477,13 @@ fn parse_bool_env_var_optional(var_name: &str) -> Result<Option<bool>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn preload_native_libs(_ide_home_dir: &Path) -> Result<()> {
+fn preload_native_libs(_ide_home_dir: &Path, _: bool) -> Result<Option<PathBuf>> {
     // We don't ship self-contained libraries outside of Linux
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(target_os = "linux")]
-fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
+fn preload_native_libs(ide_home_dir: &Path, is_musl: bool) -> Result<Option<PathBuf>> {
     use libloading::os::unix::Library;
     use std::collections::BTreeSet;
     use std::fs::File;
@@ -474,7 +492,8 @@ fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
 
     let use_libs = parse_bool_env_var("REMOTE_DEV_SERVER_USE_SELF_CONTAINED_LIBS", true)?;
     if !use_libs {
-        return Ok(())
+        debug!("Loading self-contained libraries skipped");
+        return Ok(None)
     }
 
     debug!("Loading self-contained libraries");
@@ -485,12 +504,17 @@ fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
     let self_contained_dir = &ide_home_dir.join("plugins/remote-dev-server/selfcontained/");
     if !self_contained_dir.is_dir() {
         error!("Self-contained dir not found at {self_contained_dir:?}. Only OS-provided libraries will be used.");
-        return Ok(());
+        return Ok(None);
     }
 
-    let libs_dir = &self_contained_dir.join("lib");
+    let libs_dir = self_contained_dir.join("lib");
     if !libs_dir.is_dir() {
         bail!("Self-contained dir is present at {self_contained_dir:?}, but lib dir is missing at {libs_dir:?}")
+    }
+
+    if is_musl && env::var_os("_IJ_PREV_LD_LIBRARY_PATH").is_none() {
+      debug!("musl patch is not yet applied");
+      return Ok(Some(libs_dir.clone()));
     }
 
     let lib_load_order_file = &self_contained_dir.join(if full_set { "lib-load-order" } else { "lib-load-order-limited" });
@@ -501,7 +525,7 @@ fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
     let mut provided_libs = BTreeSet::new();
     let filter_extensions = ["hmac".to_string()];
 
-    for f in std::fs::read_dir(libs_dir)? {
+    for f in std::fs::read_dir(&libs_dir)? {
         let entry = f?;
         let file_name = entry.file_name();
         let file_extension = entry.path().extension().map(|ext| ext.to_string_lossy().to_string());
@@ -540,8 +564,8 @@ fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
         };
 
         unsafe {
-            let lib = Library::open(lib_file.to_str(), libc::RTLD_LAZY | libc::RTLD_GLOBAL)?;
-
+            let load_name = if is_musl { Some(soname.as_ref()) } else { lib_file.to_str() };
+            let lib = Library::open(load_name, libc::RTLD_LAZY | libc::RTLD_GLOBAL)?;
             // handle intentionally lost to keep the library loaded; RTLD_NODELETE is non-POSIX
             mem::forget(lib)
         }
@@ -575,7 +599,7 @@ fn preload_native_libs(ide_home_dir: &Path) -> Result<()> {
 
     debug!("All self-contained libraries ({}) were loaded", ordered_libs_to_load.len());
 
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(target_os = "linux")]
@@ -583,4 +607,16 @@ fn is_wsl2() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|x| x.contains("WSL2"))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_known_intellij_commands;
+
+    #[test]
+    fn exposes_only_the_current_backend_provisioning_command() {
+        let commands = get_known_intellij_commands();
+        assert!(commands.contains_key("provisionTbeBackend"));
+        assert!(!commands.contains_key("installTbeBackendPlugins"));
+    }
 }

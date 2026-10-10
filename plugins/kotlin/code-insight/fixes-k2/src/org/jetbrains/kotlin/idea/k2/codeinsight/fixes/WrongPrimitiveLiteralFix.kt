@@ -4,13 +4,17 @@ package org.jetbrains.kotlin.idea.k2.codeinsight.fixes
 import com.intellij.modcommand.ActionContext
 import com.intellij.modcommand.ModPsiUpdater
 import com.intellij.modcommand.Presentation
-import com.intellij.modcommand.PsiUpdateModCommandAction
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.evaluation.evaluate
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.idea.base.psi.replaced
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.base.util.reformatted
+import org.jetbrains.kotlin.idea.codeinsight.api.applicable.intentions.KotlinPsiUpdateModCommandAction
 import org.jetbrains.kotlin.name.FqNameUnsafe
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiFactory
@@ -33,10 +37,12 @@ private data class PrimitiveLiteralData(
     val fixedExpression: String
 )
 
-private fun KaSession.preparePrimitiveLiteral(element: KtExpression, type: KaType): PrimitiveLiteralData {
+context(session: KaSession)
+private fun preparePrimitiveLiteral(element: KtExpression, type: KaType): PrimitiveLiteralData {
     val typeName = type.expandedSymbol?.classId?.asSingleFqName()?.toUnsafe()
-    val expectedTypeIsFloat = type.isFloatType
-    val expectedTypeIsDouble = type.isDoubleType
+    val typeClassId = type.classId
+    val expectedTypeIsFloat = typeClassId == KaStandardTypeClassIds.FLOAT
+    val expectedTypeIsDouble = typeClassId == KaStandardTypeClassIds.DOUBLE
     val expectedTypeIsUnsigned = isUNumberType(type)
 
     val constValue =
@@ -60,7 +66,7 @@ private fun KaSession.preparePrimitiveLiteral(element: KtExpression, type: KaTyp
                 append(element.text.trimEnd('l', 'L', 'u'))
             }
 
-            if (type.isLongType) {
+            if (typeClassId == KaStandardTypeClassIds.LONG) {
                 append('L')
             }
         }
@@ -81,15 +87,15 @@ private fun toLong(constValue: Any?): Long? = when (constValue) {
 class WrongPrimitiveLiteralFix private constructor(
     element: KtExpression,
     private val primitiveLiteral: PrimitiveLiteralData,
-) : PsiUpdateModCommandAction<KtExpression>(element) {
+) : KotlinPsiUpdateModCommandAction.ElementContextless<KtExpression>(element) {
 
     companion object {
+        context(session: KaSession)
         internal fun createIfAvailable(
             element: KtExpression,
-            type: KaType,
-            analysisSession: KaSession,
+            type: KaType
         ): WrongPrimitiveLiteralFix? {
-            val primitiveLiteral = with(analysisSession) { preparePrimitiveLiteral(element, type) }
+            val primitiveLiteral = preparePrimitiveLiteral(element, type)
             with(primitiveLiteral) {
                 if (constValue == null) return null
                 val longValue = toLong(constValue) ?: return null
@@ -109,7 +115,7 @@ class WrongPrimitiveLiteralFix private constructor(
     }
 
     override fun getFamilyName(): String = KotlinBundle.message("change.to.correct.primitive.type")
-    override fun getPresentation(context: ActionContext, element: KtExpression): Presentation =
+    override fun getActionPresentation(context: ActionContext, element: KtExpression): Presentation =
         Presentation.of(KotlinBundle.message("change.to.0", primitiveLiteral.fixedExpression))
 
     override fun invoke(

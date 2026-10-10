@@ -13,6 +13,7 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.ui.ActiveComponent;
 import com.intellij.ui.ExperimentalUI;
 import com.intellij.ui.JBSplitter;
+import com.intellij.ui.RealClickDetector;
 import com.intellij.ui.popup.HintUpdateSupply;
 import com.intellij.ui.speedSearch.ListWithFilter;
 import com.intellij.util.Consumer;
@@ -368,9 +369,17 @@ public class PopupChooserBuilder<T> implements IPopupChooserBuilder<T> {
 
     if (myCloseOnEnter || myItemChosenRunnable != null) {
       myChooserComponent.addMouseListener(new MouseAdapter() {
+        // Protection against "pressed elsewhere, released here," happens on Fedora+Wayland.
+        private final RealClickDetector realClickDetector = new RealClickDetector();
+
+        @Override
+        public void mousePressed(MouseEvent e) {
+          realClickDetector.mousePressed();
+        }
+
         @Override
         public void mouseReleased(MouseEvent e) {
-          if (UIUtil.isActionClick(e, MouseEvent.MOUSE_RELEASED) && !UIUtil.isSelectionButtonDown(e) && !e.isConsumed()) {
+          if (realClickDetector.isRealClick() && UIUtil.isActionClick(e, MouseEvent.MOUSE_RELEASED) && !UIUtil.isSelectionButtonDown(e) && !e.isConsumed()) {
             if (myCloseOnEnter) {
               closePopup(e, true);
             }
@@ -387,7 +396,7 @@ public class PopupChooserBuilder<T> implements IPopupChooserBuilder<T> {
       registerClosePopupKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), true);
     }
     else if (myItemChosenRunnable != null) {
-      registerKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), __ -> myItemChosenRunnable.run());
+      registerKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), _ -> myItemChosenRunnable.run());
     }
     for (KeyStroke keystroke : myAdditionalKeystrokes) {
       registerClosePopupKeyboardAction(keystroke, true);

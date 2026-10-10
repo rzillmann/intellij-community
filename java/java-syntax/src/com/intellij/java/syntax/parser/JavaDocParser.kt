@@ -41,7 +41,7 @@ class JavaDocParser(
   private var closingStatusList: MutableList<Boolean> = mutableListOf() // true for all '{' opening an inline tag
 
   fun parseJavadocReference(parser: JavaParser) {
-    parser.referenceParser.parseJavaCodeReference(builder, true, true, false, false)
+    parser.referenceParser.parseJavaCodeReference(builder, true, true, false, true)
     swallowTokens()
   }
 
@@ -114,7 +114,7 @@ class JavaDocParser(
         }
 
         if (tokenType === JavaDocSyntaxTokenType.DOC_INLINE_TAG_END) {
-          val shouldClose = closingStatusList.removeLast()
+          val shouldClose = closingStatusList.removeAt(closingStatusList.lastIndex)
           if (shouldClose) {
             setBraceScope(getBraceScope() - 1)
             builder.advanceLexer()
@@ -171,7 +171,7 @@ class JavaDocParser(
     else if (tokenType === JavaDocSyntaxTokenType.DOC_LBRACKET) {
       parseMarkdownReferenceOrLink()
     }
-    else if (tokenType === JavaDocSyntaxTokenType.DOC_COMMENT_DATA || (isWhiteSpace(tokenType) && !isEolToken(tokenType, builder.tokenText))) {
+    else if (COMMENT_DATA_TOKENS.contains(tokenType) || (isWhiteSpace(tokenType) && !isEolToken(tokenType, builder.tokenText))) {
       parseCommentData()
     }
     else {
@@ -349,13 +349,17 @@ class JavaDocParser(
 
     // Parse the reference itself
     builder.advanceLexer()
-    parseMarkdownReference()
-    builder.advanceLexer()
-
-    tag.done(JavaDocSyntaxElementType.DOC_MARKDOWN_REFERENCE_LINK)
+    if (parseMarkdownReference()) {
+      builder.advanceLexer()
+      tag.done(JavaDocSyntaxElementType.DOC_MARKDOWN_REFERENCE_LINK)
+    }
+    else {
+      tag.drop()
+    }
   }
 
-  private fun parseMarkdownReference() {
+  /** @return Whether the reference managed to get parsed */
+  private fun parseMarkdownReference(): Boolean {
     val moduleMarker = parseModuleRef(builder.mark())
     var referenceParsed = false
     var referenceEnded = false
@@ -363,7 +367,7 @@ class JavaDocParser(
 
     if (getTokenType() === JavaDocSyntaxTokenType.DOC_RBRACKET) {
       if (moduleMarker == null) {
-        return
+        return false
       }
       referenceEnded = true
     }
@@ -376,9 +380,13 @@ class JavaDocParser(
       if (builder.lookAhead(1) == JavaDocSyntaxTokenType.DOC_LPAREN) {
         isMethodFieldOrRef = true
       }
+      else if (!REFERENCE_LINK_EOC_EXPECTED_TOKENS.contains(builder.lookAhead(1))) {
+        // Additional unexpected data: "[String unlawfulData]"
+        refStart.rollbackTo()
+        return false
+      }
       else {
-        builder.remapCurrentToken(JavaDocSyntaxElementType.DOC_REFERENCE_HOLDER)
-        builder.advanceLexer()
+        parseMaybeGenericType(true)
       }
     }
 
@@ -404,21 +412,35 @@ class JavaDocParser(
 
         // Only the first data element count as a type in links like [#foo(int arg1, int arg2)]
         var dataSinceComma = false
+        var spaceCount = 0
         
         while (!builder.eof()) {
           val type = getTokenType()
           if (type === JavaDocSyntaxTokenType.DOC_COMMENT_DATA) {
+            if (isWhiteSpace(builder.rawLookup(1))) {
+              spaceCount++
+            }
+            if (spaceCount >= 2) {
+              // Unexpected data: [#foo(int desc unexpectedData)]
+              subValue.drop()
+              fakeCollapse(refStart, JavaDocSyntaxTokenType.DOC_COMMENT_DATA)
+              return false
+            }
+              
             if(!dataSinceComma) {
               dataSinceComma = true
-              builder.remapCurrentToken(JavaDocSyntaxElementType.DOC_TYPE_HOLDER)
+              parseMaybeGenericType(false)
+            }
+            else {
+              builder.advanceLexer()
             }
           }
           else if (type !== JavaDocSyntaxTokenType.DOC_COMMA) {
             break
           } else {
             dataSinceComma = false
+            builder.advanceLexer()
           }
-          builder.advanceLexer()
         }
 
         if (getTokenType() === JavaDocSyntaxTokenType.DOC_RPAREN) {
@@ -463,6 +485,8 @@ class JavaDocParser(
     if (getTokenType() !== JavaDocSyntaxTokenType.DOC_RBRACKET) {
       findInlineToken(JavaDocSyntaxTokenType.DOC_RBRACKET)
     }
+
+    return true
   }
 
   /** Simple parse function that will wrap a Markdown link in an element */
@@ -656,8 +680,7 @@ class JavaDocParser(
     }
     else if (tokenType === JavaDocSyntaxTokenType.DOC_TAG_VALUE_TOKEN) {
       val refStart = builder.mark()
-      builder.remapCurrentToken(JavaDocSyntaxElementType.DOC_REFERENCE_HOLDER)
-      builder.advanceLexer()
+      parseMaybeGenericType(true)
 
       if (getTokenType() === JavaDocSyntaxTokenType.DOC_TAG_VALUE_SHARP_TOKEN) {
         parseMethodRef(refStart)
@@ -683,6 +706,46 @@ class JavaDocParser(
     }
 
     moduleMarker?.done(JavaDocSyntaxElementType.DOC_TAG_VALUE_ELEMENT)
+  }
+
+  /** Attempt to parse a class with a potential generic type attached to it (e.g. `List<String>`, `Map<String, String>`) */
+  private fun parseMaybeGenericType(isReferenceHolder: Boolean) {
+    val refStart = builder.mark()
+    val newElement = if (isReferenceHolder) JavaDocSyntaxElementType.DOC_REFERENCE_HOLDER else JavaDocSyntaxElementType.DOC_TYPE_HOLDER
+
+    if (getTokenType() !== JavaDocSyntaxTokenType.DOC_TAG_VALUE_TOKEN && getTokenType() !== JavaDocSyntaxTokenType.DOC_COMMENT_DATA) {
+      refStart.rollbackTo()
+      return
+    }
+
+    builder.remapCurrentToken(newElement)
+    builder.advanceLexer()
+
+    if (LT_TOKENS.contains(getTokenType())) {
+      var nesting = 1
+      while (!isEolToken(builder.tokenType, builder.tokenText)) {
+        builder.advanceLexer()
+        if (DATA_IN_GENERICS_TOKENS.contains(builder.tokenType))
+          continue
+        if (LT_TOKENS.contains(builder.tokenType)) {
+          nesting++
+          continue
+        }
+        if (GT_TOKENS.contains(builder.tokenType)) {
+          nesting--
+          if (nesting == 0) {
+            builder.advanceLexer()
+            break
+          }
+          continue
+        }
+
+        // Disallowed token, break regardless of the nesting
+        break
+      }
+    }
+
+    refStart.collapse(newElement)
   }
 
   private fun parseModuleRef(
@@ -737,8 +800,7 @@ class JavaDocParser(
       while (TAG_VALUES_SET.contains(getTokenType().also { tokenType = it })) {
         when (tokenType) {
           JavaDocSyntaxTokenType.DOC_TAG_VALUE_TOKEN -> {
-            builder.remapCurrentToken(JavaDocSyntaxElementType.DOC_TYPE_HOLDER)
-            builder.advanceLexer()
+            parseMaybeGenericType(false)
 
             while (TAG_VALUES_SET.contains(getTokenType().also { tokenType = it }) && tokenType !== JavaDocSyntaxTokenType.DOC_TAG_VALUE_COMMA && tokenType !== JavaDocSyntaxTokenType.DOC_TAG_VALUE_RPAREN
             ) {
@@ -876,7 +938,23 @@ private val COMMENT_DATA_TOKENS: SyntaxElementTypeSet = syntaxElementTypeSetOf(
   JavaDocSyntaxTokenType.DOC_TAG_VALUE_SLASH,
   JavaDocSyntaxTokenType.DOC_COMMA,
   JavaDocSyntaxTokenType.DOC_SHARP, JavaDocSyntaxTokenType.DOC_DOUBLE_SHARP,
+  JavaDocSyntaxTokenType.DOC_LT, JavaDocSyntaxTokenType.DOC_GT,
 )
+
+/** Represent the expected token at the caret for Markdown link `[Class<caret>#method()]` */
+private val REFERENCE_LINK_EOC_EXPECTED_TOKENS: SyntaxElementTypeSet = syntaxElementTypeSetOf(
+  JavaDocSyntaxTokenType.DOC_RBRACKET, JavaDocSyntaxTokenType.DOC_LT,
+  JavaDocSyntaxTokenType.DOC_SHARP, JavaDocSyntaxTokenType.DOC_DOUBLE_SHARP,
+)
+
+/** Represent the allowed base tokens when parsing generics */
+private val DATA_IN_GENERICS_TOKENS: SyntaxElementTypeSet = syntaxElementTypeSetOf(
+  JavaDocSyntaxTokenType.DOC_TAG_VALUE_TOKEN, JavaDocSyntaxTokenType.DOC_COMMENT_DATA,
+  JavaDocSyntaxTokenType.DOC_TAG_VALUE_COMMA, JavaDocSyntaxTokenType.DOC_COMMA,
+  JavaDocSyntaxTokenType.DOC_SPACE, SyntaxTokenTypes.WHITE_SPACE
+)
+private val LT_TOKENS: SyntaxElementTypeSet = syntaxElementTypeSetOf(JavaDocSyntaxTokenType.DOC_LT, JavaDocSyntaxTokenType.DOC_TAG_VALUE_LT)
+private val GT_TOKENS: SyntaxElementTypeSet = syntaxElementTypeSetOf(JavaDocSyntaxTokenType.DOC_GT, JavaDocSyntaxTokenType.DOC_TAG_VALUE_GT)
 
 private const val SEE_TAG = "@see"
 private const val LINK_TAG = "@link"

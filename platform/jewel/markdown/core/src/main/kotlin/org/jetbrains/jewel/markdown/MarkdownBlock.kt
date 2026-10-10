@@ -5,9 +5,11 @@ import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.GenerateDataFunctions
 import org.jetbrains.jewel.foundation.code.MimeType
 
+/** Represents a block-level element in a parsed Markdown document. */
 @ApiStatus.Experimental
 @ExperimentalJewelApi
 public sealed interface MarkdownBlock {
+    /** A block quote containing one or more nested [MarkdownBlock] children. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     @GenerateDataFunctions
@@ -28,11 +30,14 @@ public sealed interface MarkdownBlock {
         override fun toString(): String = "BlockQuote(children=$children)"
     }
 
+    /** A block-level code element containing raw source [content]. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     public sealed interface CodeBlock : MarkdownBlock {
+        /** The raw source content of the code block. */
         public val content: String
 
+        /** A code block delimited by four spaces or a tab of indentation, holding the raw [content]. */
         @ApiStatus.Experimental
         @ExperimentalJewelApi
         @GenerateDataFunctions
@@ -51,6 +56,10 @@ public sealed interface MarkdownBlock {
             override fun toString(): String = "IndentedCodeBlock(content='$content')"
         }
 
+        /**
+         * A code block delimited by backtick or tilde fences, holding the raw [content] and an optional [language]
+         * identifier.
+         */
         @ApiStatus.Experimental
         @ExperimentalJewelApi
         @GenerateDataFunctions
@@ -59,13 +68,14 @@ public sealed interface MarkdownBlock {
             public val language: String?,
             @Suppress("UNUSED_PARAMETER", "ConstructorParameterNaming") _dummy: Boolean = false,
         ) : CodeBlock {
-            @Suppress("UnusedPrivateProperty")
+            @Suppress("UnusedPrivateProperty", "DEPRECATION")
             @Deprecated("Kept strictly for binary compatibility.", level = DeprecationLevel.HIDDEN)
             public constructor(
                 content: String,
                 mimeType: MimeType?,
             ) : this(content = content, language = null, _dummy = false)
 
+            @Suppress("DEPRECATION")
             @Deprecated("mimeType has been discontinued in favor of `language`.")
             public val mimeType: MimeType? = MimeType.Known.fromMarkdownLanguageName(language.orEmpty())
 
@@ -83,7 +93,7 @@ public sealed interface MarkdownBlock {
 
             override fun hashCode(): Int {
                 var result = content.hashCode()
-                result = 31 * result + (language?.hashCode() ?: 0)
+                result = 31 * result + language.hashCode()
                 return result
             }
 
@@ -91,8 +101,10 @@ public sealed interface MarkdownBlock {
         }
     }
 
+    /** A custom extension block that is not part of the standard Markdown specification. */
     @ApiStatus.Experimental @ExperimentalJewelApi public interface CustomBlock : MarkdownBlock
 
+    /** A heading at the given [level] (1–6) with inline [inlineContent]. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     @GenerateDataFunctions
@@ -121,30 +133,16 @@ public sealed interface MarkdownBlock {
         override fun toString(): String = "Heading(inlineContent=$inlineContent, level=$level)"
     }
 
-    @ApiStatus.Experimental
-    @ExperimentalJewelApi
-    @GenerateDataFunctions
-    public class HtmlBlock(public val content: String) : MarkdownBlock {
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (javaClass != other?.javaClass) return false
-
-            other as HtmlBlock
-
-            return content == other.content
-        }
-
-        override fun hashCode(): Int = content.hashCode()
-
-        override fun toString(): String = "HtmlBlock(content='$content')"
-    }
-
+    /** A raw HTML block, with [content] holding the literal HTML source as written in the Markdown. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     public sealed interface ListBlock : MarkdownBlock, WithChildBlocks {
+        /** The list items contained in this list. */
         override val children: List<ListItem>
+        /** Whether the list is tight (no blank lines between items). */
         public val isTight: Boolean
 
+        /** An ordered (numbered) list, starting from [startFrom] and using [delimiter] after each number. */
         @ApiStatus.Experimental
         @ExperimentalJewelApi
         @GenerateDataFunctions
@@ -193,6 +191,7 @@ public sealed interface MarkdownBlock {
             }
         }
 
+        /** An unordered (bulleted) list whose items are preceded by [marker]. */
         @ApiStatus.Experimental
         @ExperimentalJewelApi
         @GenerateDataFunctions
@@ -231,6 +230,7 @@ public sealed interface MarkdownBlock {
         }
     }
 
+    /** A single item within a [ListBlock], containing nested [children] blocks at the given nesting [level]. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     @GenerateDataFunctions
@@ -261,8 +261,10 @@ public sealed interface MarkdownBlock {
         override fun toString(): String = "ListItem(children=$children, level=$level)"
     }
 
+    /** A thematic break (horizontal rule) used to separate sections of content. */
     @ApiStatus.Experimental @ExperimentalJewelApi public data object ThematicBreak : MarkdownBlock
 
+    /** A paragraph of inline content. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     @GenerateDataFunctions
@@ -283,13 +285,16 @@ public sealed interface MarkdownBlock {
         override fun toString(): String = "Paragraph(inlineContent=$inlineContent)"
     }
 
+    /** A [MarkdownBlock] decorated with additional HTML [attributes] parsed from an attribute block. */
     @ApiStatus.Experimental
     @ExperimentalJewelApi
     @GenerateDataFunctions
     public class HtmlBlockWithAttributes(
+        /** The wrapped [MarkdownBlock] content that the HTML [attributes] apply to. */
         public val mdBlock: MarkdownBlock,
         public val attributes: Map<String, String>,
     ) : MarkdownBlock, WithChildBlocks {
+        /** The wrapped [mdBlock] as a single-element list. */
         override val children: List<MarkdownBlock>
             get() = listOf(mdBlock)
 

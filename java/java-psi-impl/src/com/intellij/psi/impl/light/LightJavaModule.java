@@ -1,10 +1,11 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.impl.light;
 
 import com.intellij.lang.java.JavaLanguage;
 import com.intellij.navigation.ItemPresentation;
 import com.intellij.navigation.ItemPresentationProviders;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.NotNullLazyValue;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
@@ -31,7 +32,10 @@ import com.intellij.psi.ResolveState;
 import com.intellij.psi.impl.source.resolve.JavaResolveUtil;
 import com.intellij.psi.javadoc.PsiDocComment;
 import com.intellij.psi.scope.PsiScopeProcessor;
+import com.intellij.psi.util.CachedValue;
+import com.intellij.psi.util.CachedValueProvider;
 import com.intellij.psi.util.PsiUtil;
+import com.intellij.util.CachedValueImpl;
 import com.intellij.util.IncorrectOperationException;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -50,6 +54,8 @@ import java.util.regex.Pattern;
 import static com.intellij.util.ObjectUtils.notNull;
 
 public final class LightJavaModule extends LightElement implements PsiJavaModule {
+  private static final Key<CachedValue<String>> CLAIMED_MODULE_NAME_KEY = Key.create("LightJavaModule.claimedModuleName");
+
   private final LightJavaModuleReferenceElement myRefElement;
   private final VirtualFile myRoot;
   private final NotNullLazyValue<List<PsiPackageAccessibilityStatement>> myExports = NotNullLazyValue.atomicLazy(this::findExports);
@@ -294,13 +300,20 @@ public final class LightJavaModule extends LightElement implements PsiJavaModule
   }
 
   public static @Nullable String claimedModuleName(@NotNull VirtualFile manifest) {
-    try (InputStream stream = manifest.getInputStream()) {
-      return new Manifest(stream).getMainAttributes().getValue(AUTO_MODULE_NAME);
+    CachedValue<String> cached = manifest.getUserData(CLAIMED_MODULE_NAME_KEY);
+    if (cached == null) {
+      cached = new CachedValueImpl<>(() -> {
+        try (InputStream stream = manifest.getInputStream()) {
+          return CachedValueProvider.Result.create(new Manifest(stream).getMainAttributes().getValue(AUTO_MODULE_NAME), manifest);
+        }
+        catch (IOException e) {
+          Logger.getInstance(LightJavaModule.class).warn(manifest.getPath(), e);
+          return CachedValueProvider.Result.create(null, manifest);
+        }
+      });
+      manifest.putUserData(CLAIMED_MODULE_NAME_KEY, cached);
     }
-    catch (IOException e) {
-      Logger.getInstance(LightJavaModule.class).warn(manifest.getPath(), e);
-      return null;
-    }
+    return cached.getValue();
   }
 
   /**

@@ -3,11 +3,13 @@ package com.intellij.openapi.progress.impl;
 
 import com.intellij.codeWithMe.ClientId;
 import com.intellij.concurrency.ContextAwareRunnable;
+import com.intellij.diagnostic.ProgressIndicatorDumper;
 import com.intellij.diagnostic.ThreadDumper;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.application.ThreadingSupport;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.application.ex.ApplicationEx;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
@@ -40,8 +42,10 @@ import com.intellij.util.SystemProperties;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.containers.ConcurrentLongObjectMap;
 import com.intellij.util.containers.Java11Shim;
+import com.intellij.util.containers.MultiMap;
 import com.intellij.util.ui.EDT;
 import io.opentelemetry.api.trace.Span;
+import kotlinx.coroutines.Job;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.ApiStatus.Obsolete;
 import org.jetbrains.annotations.NotNull;
@@ -51,7 +55,10 @@ import org.jetbrains.annotations.VisibleForTesting;
 
 import javax.swing.JComponent;
 import java.io.StringWriter;
+import java.lang.management.LockInfo;
+import java.lang.management.ThreadInfo;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,6 +76,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static com.intellij.openapi.application.ModalityKt.currentThreadContextModality;
 import static com.intellij.openapi.progress.impl.ProgressManagerScopeKt.ProgressManagerScope;
@@ -87,21 +95,35 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   // THashMap is avoided here because of tombstones overhead
   private static final Map<ProgressIndicator, Set<Thread>> threadsUnderIndicator = new HashMap<>(); // guarded by threadsUnderIndicator
   // the active indicator for the thread id
-  private static final ConcurrentLongObjectMap<ProgressIndicator> currentIndicators =
-    Java11Shim.Companion.createConcurrentLongObjectMap();
+  private static final ConcurrentLongObjectMap<ProgressIndicator> currentIndicators = Java11Shim.Companion.createConcurrentLongObjectMap();
   // top-level indicators for the thread id
-  private static final ConcurrentLongObjectMap<ProgressIndicator> threadTopLevelIndicators =
-    Java11Shim.Companion.createConcurrentLongObjectMap();
+  private static final ConcurrentLongObjectMap<ProgressIndicator> threadTopLevelIndicators = Java11Shim.Companion.createConcurrentLongObjectMap();
   // threads which are running under canceled indicator
   private static final Set<Thread> threadsUnderCanceledIndicator = new HashSet<>(); // guarded by threadsUnderIndicator
 
-  @TestOnly
+  /**
+   * Whether {@code thread} is known to run under a canceled indicator, which is what makes
+   * {@link ProgressManager#checkCanceled()} throw on it. Intended for diagnostics: a thread that runs under a canceled
+   * indicator without being in this set cannot observe its own cancellation.
+   */
   @ApiStatus.Internal
   public static boolean hasThreadUnderCanceledIndicator(@NotNull Thread thread) {
-   return threadsUnderCanceledIndicator.contains(thread);
+    synchronized (threadsUnderIndicator) {
+      return threadsUnderCanceledIndicator.contains(thread);
+    }
   }
 
   private static volatile @NotNull CheckCanceledBehavior ourCheckCanceledBehavior = CheckCanceledBehavior.NONE;
+
+  /**
+   * The name of the currently effective {@link CheckCanceledBehavior}, for diagnostics. It explains what
+   * {@link ProgressManager#checkCanceled()} does right now: with {@code NONE} or {@code ONLY_HOOKS} it does not consult
+   * the thread's progress indicator at all, so a canceled indicator cannot make it throw.
+   */
+  @ApiStatus.Internal
+  public static @NotNull String getCheckCanceledBehaviorName() {
+    return ourCheckCanceledBehavior.name();
+  }
 
   private enum CheckCanceledBehavior {
     /**
@@ -128,6 +150,10 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
    * ProgressIndicator -> count of this indicator occurrences in this multiset.
    */
   private static final Map<ProgressIndicator, AtomicInteger> nonStandardIndicators = new ConcurrentHashMap<>();
+
+  public CoreProgressManager() {
+    ProgressIndicatorDumper.INSTANCE.setProgressIndicatorDumper(() -> getProgressStateRepresentation());
+  }
 
   // must be under threadsUnderIndicator lock
   private void startBackgroundNonStandardIndicatorsPing() {
@@ -160,6 +186,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
     synchronized (threadsUnderIndicator) {
       stopBackgroundNonStandardIndicatorsPing();
     }
+    ProgressIndicatorDumper.INSTANCE.removeProgressIndicatorDumper();
   }
 
   @ApiStatus.Internal
@@ -170,17 +197,14 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   }
 
   @ApiStatus.Internal
-  public boolean runCheckCanceledHooks(@Nullable ProgressIndicator indicator) {
-    return false;
-  }
-  @ApiStatus.Internal
   protected boolean hasCheckCanceledHooks() {
     return false;
   }
 
   @Override
   protected void doCheckCanceled() throws ProcessCanceledException {
-    if (isInNonCancelableSection()) {
+    Job job = Cancellation.currentJob();
+    if (Cancellation.isInNonCancelableSection(job)) {
       try {
         CheckCanceledBehavior behavior = ourCheckCanceledBehavior;
         if (behavior != CheckCanceledBehavior.NONE) {
@@ -195,7 +219,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
     }
 
     try {
-      Cancellation.ensureActive();
+      Cancellation.ensureActive(job);
     }
     catch (ProcessCanceledException e) {
       fireCanceledByJobEvent();
@@ -517,7 +541,9 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
 
   // from any: bg
   private void runAsynchronously(@NotNull Task.Backgroundable task) {
-    if (LOG.isDebugEnabled()) LOG.debug("CoreProgressManager#runAsynchronously, " + task, new Throwable());
+    if (LOG.isDebugEnabled()) {
+      LOG.debug("CoreProgressManager#runAsynchronously, " + task, new Throwable());
+    }
     if (EDT.isCurrentThreadEdt()) {
       runProcessWithProgressAsynchronously(task);
     }
@@ -557,7 +583,9 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   @Deprecated
   protected void startTask(@NotNull Task task, @NotNull ProgressIndicator indicator, @Nullable Runnable continuation) {
     try {
-      if (LOG.isDebugEnabled()) LOG.debug("Starting task '" + task + "' under progress: " + indicator, new Throwable());
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Starting task '" + task + "' under progress: " + indicator, new Throwable());
+      }
       task.run(indicator);
     }
     finally {
@@ -644,7 +672,9 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   // NEW: no assert; bg or calling ...
   @Obsolete
   protected boolean runProcessWithProgressSynchronously(@NotNull Task task) {
-    if (LOG.isDebugEnabled()) LOG.debug("CoreProgressManager#runProcessWithProgressSynchronously, " + task, new Throwable());
+    if (LOG.isDebugEnabled()) {
+      LOG.debug("CoreProgressManager#runProcessWithProgressSynchronously, " + task, new Throwable());
+    }
     Ref<Throwable> exceptionRef = new Ref<>();
     Runnable taskContainer = () -> {
       try {
@@ -686,7 +716,9 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   public void runProcessWithProgressInCurrentThread(@NotNull Task task,
                                                     @NotNull ProgressIndicator progressIndicator,
                                                     @NotNull ModalityState modalityState) {
-    if (LOG.isDebugEnabled()) LOG.debug("CoreProgressManager#runProcessWithProgressInCurrentThread, " + task, new Throwable());
+    if (LOG.isDebugEnabled()) {
+      LOG.debug("CoreProgressManager#runProcessWithProgressInCurrentThread, " + task, new Throwable());
+    }
     if (progressIndicator instanceof Disposable) {
       Disposer.register(ApplicationManager.getApplication(), (Disposable)progressIndicator);
     }
@@ -746,6 +778,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
     }, progress);
   }
 
+  @SuppressWarnings("UseRunReadActionBlockingShortcut")
   @Override
   public boolean runInReadActionWithWriteActionPriority(@NotNull Runnable action, @Nullable ProgressIndicator indicator) {
     ApplicationManager.getApplication().runReadAction(action);
@@ -763,12 +796,14 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
       }
     }
 
-    ProgressIndicator oldIndicator = getProgressIndicator();
+    Thread currentThread = Thread.currentThread();
+    // read the raw per-thread indicator: an overridden getProgressIndicator() may return a fallback,
+    // and restoring it instead of null would leave the entry in threadTopLevelIndicators forever
+    ProgressIndicator oldIndicator = getCurrentIndicator(currentThread);
     if (progress == oldIndicator) {
       return process.compute();
     }
 
-    Thread currentThread = Thread.currentThread();
     long threadId = currentThread.getId();
     setCurrentIndicator(threadId, progress);
     try {
@@ -856,7 +891,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   }
 
   @ApiStatus.Internal
-  public final void updateShouldCheckCanceled() {
+  protected final void updateShouldCheckCanceled() {
     synchronized (threadsUnderIndicator) {
       boolean hasCanceledIndicator = !threadsUnderCanceledIndicator.isEmpty();
       ourCheckCanceledBehavior = !hasCheckCanceledHooks() && !hasCanceledIndicator ? CheckCanceledBehavior.NONE :
@@ -914,7 +949,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   public <T, E extends Throwable> T computePrioritized(@NotNull ThrowableComputable<T, E> computable) throws E {
     Thread thread = Thread.currentThread();
     boolean prioritize;
-    if (isCurrentThreadPrioritized()) {
+    if (myPrioritizedThreads.contains(thread)) {
       prioritize = false;
     }
     else {
@@ -1084,7 +1119,7 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
       return contextModality;
     }
 
-    ProgressManager progressManager = ProgressManager.getInstanceOrNull();
+    ProgressManager progressManager = getInstanceOrNull();
     ModalityState progressModality = progressManager == null ? null : progressManager.getCurrentProgressModality();
     return progressModality == null ? ModalityState.nonModal() : progressModality;
   }
@@ -1143,8 +1178,9 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   public static void assertUnderProgress(@NotNull ProgressIndicator indicator) {
     synchronized (threadsUnderIndicator) {
       Set<Thread> threads = threadsUnderIndicator.get(indicator);
-      if (threads == null || !threads.contains(Thread.currentThread())) {
-        ProgressIndicator current = threadTopLevelIndicators.get(Thread.currentThread().getId());
+      Thread thread = Thread.currentThread();
+      if (threads == null || !threads.contains(thread)) {
+        ProgressIndicator current = threadTopLevelIndicators.get(thread.getId());
         LOG.error("Must be executed under progress indicator: " + indicator + " but the process is running under "+current+" indicator instead. Please see e.g. ProgressManager.runProcess()");
       }
     }
@@ -1165,31 +1201,164 @@ public class CoreProgressManager extends ProgressManager implements Disposable {
   }
 
   /**
+   * The maximum number of links that a chain walk follows. A thread dump must not hang on a cyclic chain.
+   */
+  private static final int MAX_INDICATOR_CHAIN_LENGTH = 64;
+
+  /**
    * A utility method for diagnosing state of progress indicator in monitoring facilities, like JStack
    */
-  @ApiStatus.Internal
-  public String getProgressStateRepresentation() {
+  private static @NotNull String getProgressStateRepresentation() {
     synchronized (threadsUnderIndicator) {
       StringBuilder result = new StringBuilder();
+      result.append("ProgressManager.checkCanceled behavior: ").append(ourCheckCanceledBehavior.name()).append('\n')
+        .append("  with NONE or ONLY_HOOKS checkCanceled never consults the thread indicator\n")
+        .append("threads marked under a canceled indicator: ").append(threadsUnderCanceledIndicator.size()).append('\n')
+        .append(threadsUnderIndicator.size()).append(" indicators registered:\n");
+      MultiMap<Thread, ProgressIndicator> threadIndicators = new MultiMap<>();
       for (Map.Entry<ProgressIndicator, Set<Thread>> entry : threadsUnderIndicator.entrySet()) {
         ProgressIndicator indicator = entry.getKey();
         Set<Thread> threads = entry.getValue();
-        result.append("Indicator ").append(renderProgressIndicator(indicator)).append(" corresponds to the following threads:\n");
         for (Thread thread : threads) {
-          result.append(" - ").append(thread).append(";\n");
+          threadIndicators.putValue(thread, indicator);
+        }
+      }
+      Map<Long, ThreadInfo> threadInfos = Arrays.stream(ThreadDumper.getThreadInfos()).collect(Collectors.toMap(info -> info.getThreadId(), info -> info));
+      ThreadingSupport threadingSupport = ApplicationManager.getApplication().getThreadingSupport();
+      boolean writeActionPending = threadingSupport.isWriteActionPending();
+      boolean writeActionInProgress = threadingSupport.isWriteActionInProgress();
+      for (Map.Entry<Thread, Collection<ProgressIndicator>> entry : threadIndicators.toHashMap().entrySet()) {
+        Thread thread = entry.getKey();
+        Collection<ProgressIndicator> indicators = entry.getValue();
+        long threadId = thread.getId();
+        ProgressIndicator current = currentIndicators.get(threadId);
+        ProgressIndicator topLevel = threadTopLevelIndicators.get(threadId);
+        List<String> readActionStatus = threadingSupport.dumpSomeDiagnosticInfo(thread);
+        // Membership in `threadsUnderCanceledIndicator` is what lets ProgressManager.checkCanceled() throw here.
+        // A thread that owns a canceled indicator without that membership cannot observe its own cancellation.
+        boolean canThrow = threadsUnderCanceledIndicator.contains(thread);
+        boolean ownsCanceledIndicator = false;
+        for (ProgressIndicator indicator : indicators) {
+          if (indicator.isCanceled()) {
+            ownsCanceledIndicator = true;
+            break;
+          }
+        }
+        result.append(readableThreadInfo(threadInfos.get(threadId))).append('\n');
+        if (!readActionStatus.isEmpty() || writeActionPending || writeActionInProgress) {
+          result.append("    rw action status:").append(readActionStatus);
+          if (writeActionPending || writeActionInProgress) {
+            result.append("(writeActionPending:").append(writeActionPending)
+              .append(", writeActionInProgress:").append(writeActionInProgress).append(')');
+          }
+          result.append('\n');
+        }
+        if (current != null) {
+          result.append("    current indicator: ").append(current).append('\n');
+        }
+        if (current != topLevel) {
+          result.append("    top level indicator: ").append(topLevel).append('\n');
+        }
+        if (current instanceof WrappedProgressIndicator) {
+          result.append("    current indicator chain: ").append(indicatorChain(current)).append('\n');
+        }
+        result.append("    checkCanceled can throw here: ").append(canThrow).append('\n');
+        if (ownsCanceledIndicator && !canThrow) {
+          result.append("    !!! ").append(CANCELLATION_UNOBSERVED_MARKER).append('\n');
+        }
+        if (!indicators.isEmpty()) {
+          result.append("    owns ").append(indicators.size()).append(" indicators:\n");
+        }
+        for (ProgressIndicator indicator : indicators) {
+          result.append("       ").append(indicator).append('(').append(indicator.getClass())
+            .append(" canceled: ").append(indicator.isCanceled())
+            .append(", running:").append(indicator.isRunning())
+            .append(", on the current chain: ").append(isOnCurrentChain(threadId, indicator))
+            .append(")\n");
         }
       }
       return result.toString();
     }
   }
 
-  private static String renderProgressIndicator(ProgressIndicator indicator) {
-    String presentationBuilder = indicator.toString() +
-                                 " (canceled: " +
-                                 indicator.isCanceled() +
-                                 ", running:" +
-                                 indicator.isRunning() +
-                                 ")";
-    return presentationBuilder;
+  /**
+   * The text that marks a thread which owns a canceled indicator and still cannot observe the cancellation.
+   * It uses the same term as {@code ScanningStallKind.CANCELLATION_UNOBSERVED}.
+   */
+  @ApiStatus.Internal
+  public static final String CANCELLATION_UNOBSERVED_MARKER =
+    "CANCELLATION_UNOBSERVED: the thread owns a canceled indicator and is not marked";
+
+  /**
+   * Renders the wrapper chain of {@code indicator} in the order that {@link #indicatorCanceled} walks it.
+   * <p>
+   * Each link shows its identity only. A per-link canceled flag would mislead the reader, because
+   * {@code ProgressWrapper.isCanceled()} walks the whole chain. Every link reports true once the root
+   * indicator is canceled.
+   */
+  @ApiStatus.Internal
+  public static @NotNull String indicatorChain(@Nullable ProgressIndicator indicator) {
+    if (indicator == null) {
+      return "null";
+    }
+    StringBuilder result = new StringBuilder();
+    ProgressIndicator current = indicator;
+    for (int i = 0; current != null && i < MAX_INDICATOR_CHAIN_LENGTH; i++) {
+      if (i != 0) {
+        result.append(" -> ");
+      }
+      Class<?> indicatorClass = current.getClass();
+      String name = indicatorClass.getSimpleName();
+      result.append(name.isEmpty() ? indicatorClass.getName() : name).append('@').append(System.identityHashCode(current));
+      current = nextInChain(current);
+    }
+    if (current != null) {
+      result.append(" -> ...");
+    }
+    return result.toString();
+  }
+
+  /**
+   * Whether {@code indicator} is on the chain that {@link #indicatorCanceled} walks for this thread.
+   * The cancellation of an indicator that is off the chain leaves the thread unmarked.
+   */
+  private static boolean isOnCurrentChain(long threadId, @NotNull ProgressIndicator indicator) {
+    ProgressIndicator current = currentIndicators.get(threadId);
+    for (int i = 0; current != null && i < MAX_INDICATOR_CHAIN_LENGTH; i++) {
+      if (current == indicator) {
+        return true;
+      }
+      current = nextInChain(current);
+    }
+    return false;
+  }
+
+  private static @Nullable ProgressIndicator nextInChain(@NotNull ProgressIndicator indicator) {
+    return indicator instanceof WrappedProgressIndicator ? ((WrappedProgressIndicator)indicator).getOriginalProgressIndicator() : null;
+  }
+
+  private static String readableThreadInfo(@Nullable ThreadInfo info) {
+    if (info == null) return "";
+    String sb = info.getThreadName() + " Id=" + info.getThreadId() + " " + info.getThreadState();
+    if (info.getLockName() != null) {
+      sb += " on " + info.getLockName();
+    }
+    if (info.getLockOwnerName() != null) {
+      sb += " owned by \"" + info.getLockOwnerName() + "\" Id=" + info.getLockOwnerId();
+    }
+    if (info.isSuspended()) {
+      sb += " (suspended)";
+    }
+    if (info.isInNative()) {
+      sb += " (in native)";
+    }
+    LockInfo[] locks = info.getLockedSynchronizers();
+    if (locks.length > 0) {
+      sb += "\n\tNumber of locked synchronizers = " + locks.length + '\n';
+      for (LockInfo li : locks) {
+        sb += "\t- " + li + '\n';
+      }
+    }
+    return sb;
   }
 }

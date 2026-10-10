@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi
 
 class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
@@ -55,6 +56,7 @@ class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
       PyKnownDecorator.PYTEST_FIXTURES_FIXTURE,
       PyKnownDecorator.ENUM_MEMBER,
       PyKnownDecorator.ENUM_NONMEMBER,
+      PyKnownDecorator.DISJOINT_BASE,
       PyKnownDecorator.DISJOINT_BASE_EXT,
     )
   }

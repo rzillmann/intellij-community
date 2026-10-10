@@ -4,6 +4,7 @@ package com.intellij.openapi.application.impl;
 import com.intellij.diagnostic.LoadingState;
 import com.intellij.model.SideEffectGuard;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ModalityStateListener;
@@ -16,6 +17,7 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Condition;
 import com.intellij.openapi.util.Conditions;
+import com.intellij.openapi.util.EmptyRunnable;
 import com.intellij.openapi.util.Ref;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ConcurrencyUtil;
@@ -29,7 +31,6 @@ import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.Stack;
 import com.intellij.util.ui.EDT;
-import kotlin.jvm.Volatile;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -59,10 +60,8 @@ public final class LaterInvocator {
   private static final Map<Project, List<Dialog>> projectToModalEntities = new WeakHashMap<>(); // accessed in EDT only
   private static final Map<Project, Stack<ModalityState>> projectToModalEntitiesStack = new WeakHashMap<>(); // accessed in EDT only
   private static final Stack<ModalityStateEx> ourModalityStack = new Stack<>((ModalityStateEx)ModalityState.nonModal());// guarded by ourModalityStack
-  private static final EventDispatcher<ModalityStateListener> ourModalityStateMulticaster =
-    EventDispatcher.create(ModalityStateListener.class);
-  @Volatile
-  private static NonBlockingFlushQueue ourNonBlockingEdtQueue = null;
+  private static final EventDispatcher<ModalityStateListener> ourModalityStateMulticaster = EventDispatcher.create(ModalityStateListener.class);
+  private volatile static NonBlockingFlushQueue ourNonBlockingEdtQueue;
 
   public static void initializeNonBlockingFlushQueue(@NotNull ThreadingSupport threadingSupport) {
     ourNonBlockingEdtQueue = new NonBlockingFlushQueue(threadingSupport);
@@ -71,6 +70,15 @@ public final class LaterInvocator {
   public static void addModalityStateListener(@NotNull ModalityStateListener listener, @NotNull Disposable parentDisposable) {
     if (!ourModalityStateMulticaster.getListeners().contains(listener)) {
       ourModalityStateMulticaster.addListener(listener, parentDisposable);
+    }
+  }
+
+  private static void fireBeforeModalityStateChanged(boolean entering, @NotNull Object modalEntity) {
+    ourModalityStateMulticaster.getMulticaster().beforeModalityStateChanged(entering, modalEntity);
+
+    Application app = ApplicationManager.getApplication();
+    if (app != null) {
+      app.getMessageBus().syncPublisher(ModalityStateListener.TOPIC).beforeModalityStateChanged(entering, modalEntity);
     }
   }
 
@@ -119,6 +127,20 @@ public final class LaterInvocator {
   @RequiresBackgroundThread
   @ApiStatus.Internal
   public static void invokeAndWait(@NotNull ModalityState modalityState, boolean wrapWithLocks, final @NotNull Runnable runnable) {
+    invokeAndWait(modalityState, wrapWithLocks, runnable, EmptyRunnable.getInstance());
+  }
+
+  /**
+   * @param onDiscarded is run if, and only if, {@code runnable} is abandoned before it started to execute, which happens when the
+   *                    current thread stops waiting because of cancellation. It gives the caller a chance to release the resources
+   *                    attached to the abandoned {@code runnable} - see {@link ApplicationImpl#doInvokeAndWait}.
+   */
+  @RequiresBackgroundThread
+  @ApiStatus.Internal
+  public static void invokeAndWait(@NotNull ModalityState modalityState,
+                                   boolean wrapWithLocks,
+                                   final @NotNull Runnable runnable,
+                                   final @NotNull Runnable onDiscarded) {
     final AtomicReference<Runnable> runnableRef = new AtomicReference<>(runnable);
     final Semaphore semaphore = new Semaphore();
     semaphore.down();
@@ -154,7 +176,19 @@ public final class LaterInvocator {
       }
     }
     catch (Throwable e) {
-      runnableRef.set(null);
+      if (runnableRef.getAndSet(null) != null) {
+        // We won the race against `runnable1`: the runnable is still queued and will never be executed now.
+        // Notify the caller so that it can release what is attached to the runnable. In particular,
+        // `ApplicationImpl.doInvokeAndWait` has to cancel the structured concurrency child job captured for the runnable:
+        // `ContextRunnable` completes that job only when it is actually executed, so an abandoned runnable would otherwise
+        // leave behind a job which blocks completion of its parent forever.
+        try {
+          onDiscarded.run();
+        }
+        catch (Throwable secondary) {
+          e.addSuppressed(secondary);
+        }
+      }
       throw e;
     }
     if (!exception.isNull()) {
@@ -187,7 +221,7 @@ public final class LaterInvocator {
       LOG.debug("enterModal:" + modalEntity);
     }
 
-    ourModalityStateMulticaster.getMulticaster().beforeModalityStateChanged(true, modalEntity);
+    fireBeforeModalityStateChanged(true, modalEntity);
 
     ourModalEntities.add(modalEntity);
     synchronized (ourModalityStack) {
@@ -208,7 +242,7 @@ public final class LaterInvocator {
       LOG.debug("enterModal:" + dialog.getName() + " ; for project: " + project.getName());
     }
 
-    ourModalityStateMulticaster.getMulticaster().beforeModalityStateChanged(true, dialog);
+    fireBeforeModalityStateChanged(true, dialog);
 
     List<Dialog> modalEntitiesList = projectToModalEntities.computeIfAbsent(project, __->ContainerUtil.createLockFreeCopyOnWriteList());
     modalEntitiesList.add(dialog);
@@ -240,7 +274,7 @@ public final class LaterInvocator {
       LOG.debug("leaveModal:" + dialog.getName() + " ; for project: " + project.getName());
     }
 
-    ourModalityStateMulticaster.getMulticaster().beforeModalityStateChanged(false, dialog);
+    fireBeforeModalityStateChanged(false, dialog);
 
     int index = ourModalEntities.indexOf(dialog);
 
@@ -281,7 +315,7 @@ public final class LaterInvocator {
     }
 
     Cancellation.executeInNonCancelableSection(() -> {
-      ourModalityStateMulticaster.getMulticaster().beforeModalityStateChanged(false, modalEntity);
+      fireBeforeModalityStateChanged(false, modalEntity);
 
       int index = ourModalEntities.indexOf(modalEntity);
       LOG.assertTrue(index >= 0);

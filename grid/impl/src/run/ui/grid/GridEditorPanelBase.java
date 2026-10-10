@@ -19,6 +19,7 @@ import com.intellij.openapi.actionSystem.CustomShortcutSet;
 import com.intellij.openapi.actionSystem.DataSink;
 import com.intellij.openapi.actionSystem.PlatformCoreDataKeys;
 import com.intellij.openapi.actionSystem.UiDataProvider;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors;
@@ -52,6 +53,7 @@ import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.ui.EditorTextField;
+import com.intellij.ui.RemoteTransferUIManager;
 import com.intellij.ui.awt.RelativePoint;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
@@ -136,6 +138,7 @@ public abstract class GridEditorPanelBase extends JPanel
     }, myGrid);
 
     add(clearFieldLabel, BorderLayout.EAST);
+    RemoteTransferUIManager.forbidBeControlizationInLux(myEditor, null);
     add(myEditor.getComponent(), BorderLayout.CENTER);
   }
 
@@ -281,8 +284,11 @@ public abstract class GridEditorPanelBase extends JPanel
   @Override
   public void apply() {
     GridFilteringModel model = myGrid.getDataHookup().getFilteringModel();
+    boolean shouldClearPendingChanges = myGrid.getDataHookup().getMutator() != null && myGrid.getDataHookup().getMutator().hasPendingChanges();
     if (model != null && myGrid.isSafeToReload()) {
-      myGrid.getDataHookup().getLoader().applyFilterAndSorting(new GridRequestSource(new GridEditorPanelRequestPlace(this, myGrid)));
+      GridRequestSource source = GridRequestSource.create(new GridEditorPanelRequestPlace(this, myGrid));
+      source.setMutatedDataLocally(shouldClearPendingChanges);
+      myGrid.getDataHookup().getLoader().applyFilterAndSorting(source);
     }
   }
 
@@ -327,10 +333,11 @@ public abstract class GridEditorPanelBase extends JPanel
       DataGrid grid = getDataGrid(e.getDataContext());
       GridEditorPanel panel = grid == null ? null : myGetPanel.fun(grid);
       if (panel == null) return;
-      actionPerformed(panel, e.getProject());
+      // The editor document belongs to the grid, so PSI must be resolved in the grid's project.
+      actionPerformed(panel, grid.getProject());
     }
 
-    protected abstract void actionPerformed(@NotNull GridEditorPanel panel, @Nullable Project project);
+    protected abstract void actionPerformed(@NotNull GridEditorPanel panel, @NotNull Project project);
   }
 
   protected static class CancelAction extends FilterFieldAction {
@@ -339,7 +346,7 @@ public abstract class GridEditorPanelBase extends JPanel
     }
 
     @Override
-    protected void actionPerformed(@NotNull GridEditorPanel panel, @Nullable Project project) {
+    protected void actionPerformed(@NotNull GridEditorPanel panel, @NotNull Project project) {
       JComponent component = panel.getGridPreferredFocusedComponent();
       IdeFocusManager.findInstanceByComponent(component).requestFocus(component, true);
     }
@@ -351,7 +358,7 @@ public abstract class GridEditorPanelBase extends JPanel
     }
 
     @Override
-    protected void actionPerformed(@NotNull GridEditorPanel panel, @Nullable Project project) {
+    protected void actionPerformed(@NotNull GridEditorPanel panel, @NotNull Project project) {
       if (isValidTextEntered(panel.getEditor().getDocument(), project)) {
         panel.apply();
       }
@@ -360,13 +367,15 @@ public abstract class GridEditorPanelBase extends JPanel
       }
     }
 
-    private static boolean isValidTextEntered(Document document, Project project) {
-      String filter = document.getText();
-      if (StringUtil.isEmptyOrSpaces(filter) || isComment(filter)) {
-        return true;
-      }
-      PsiFile psi = PsiDocumentManager.getInstance(project).getPsiFile(document);
-      return psi == null || psi.getLanguage().getID().equals("GenericSQL") || !PsiTreeUtil.hasErrorElements(psi);
+    private static boolean isValidTextEntered(@NotNull Document document, @NotNull Project project) {
+      return ReadAction.computeBlocking(() -> {
+        String filter = document.getText();
+        if (StringUtil.isEmptyOrSpaces(filter) || isComment(filter)) {
+          return true;
+        }
+        PsiFile psi = PsiDocumentManager.getInstance(project).getPsiFile(document);
+        return psi == null || psi.getLanguage().getID().equals("GenericSQL") || !PsiTreeUtil.hasErrorElements(psi);
+      });
     }
 
     private static void showInvalidFilterCriteriaBalloon(@NotNull GridEditorPanel panel,
@@ -386,7 +395,7 @@ public abstract class GridEditorPanelBase extends JPanel
     }
 
     @Override
-    protected void actionPerformed(@NotNull GridEditorPanel panel, @Nullable Project project) {
+    protected void actionPerformed(@NotNull GridEditorPanel panel, @NotNull Project project) {
       panel.showHistoryPopup();
     }
   }

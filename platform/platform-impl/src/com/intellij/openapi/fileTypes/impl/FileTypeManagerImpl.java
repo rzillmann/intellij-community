@@ -309,6 +309,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   @TestOnly
   @ApiStatus.Internal
   public void listenAsyncVfsEvents() {
+    // do not use MyAsyncVfsListener because it calls wrong FileTypeManagerImpl instance
     VirtualFileManager.getInstance().addAsyncFileListenerBackgroundable(detectionService::prepareChange, this);
   }
 
@@ -389,6 +390,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
 
     PluginAdvertiserExtensionsStateService pluginAdvertiserExtensionsStateService =
       PluginAdvertiserExtensionsStateService.Companion.getInstance();
+    pluginAdvertiserExtensionsStateService.clearLocalPlugins(PluginManagerCore.CORE_ID);
     for (StandardFileType pair : standardFileTypes.values()) {
       if (schemeManager.findSchemeByName(pair.fileType.getName()) == null) {
         registerFileTypeWithoutNotification(pair.fileType,
@@ -475,7 +477,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
 
   private void removeFromDuplicates(@NotNull FileType type, @NotNull PluginDescriptor pluginDescriptor) {
     fileTypesPerPlugin
-      .computeIfAbsent(pluginDescriptor, __ -> ConcurrentCollectionFactory.createConcurrentSet())
+      .computeIfAbsent(pluginDescriptor, _ -> ConcurrentCollectionFactory.createConcurrentSet())
       .removeIf(descriptor -> descriptor.fileType().equals(type));
   }
 
@@ -915,15 +917,9 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
     FileType temporarilyFixedFileType = getTemporarilyFixedFileType(virtualFile);
     if (temporarilyFixedFileType != null) return temporarilyFixedFileType;
 
-    FileTypeOverrider[] overriders = fileTypeOverriderCache;
-    if (overriders == null) {
-      fileTypeOverriderCache = overriders = FileTypeOverrider.EP_NAME.getExtensions();
-    }
-    for (FileTypeOverrider overrider : overriders) {
-      FileType overriddenFileType = overrider.getOverriddenFileType(virtualFile);
-      if (overriddenFileType != null) {
-        return overriddenFileType;
-      }
+    FileType overriddenFileType = getByOverrides(virtualFile);
+    if (overriddenFileType != null) {
+      return overriddenFileType;
     }
 
     FileType fileType = getByFile(virtualFile);
@@ -942,6 +938,23 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
       cached.fileTypes().put(vfid.getId(), result);
     }
     return result;
+  }
+
+  private @Nullable FileType getByOverrides(@NotNull VirtualFile virtualFile) {
+    FileTypeOverrider[] overriders = fileTypeOverriderCache;
+    if (overriders == null) {
+      overriders = FileTypeOverrider.EP_NAME.getExtensions();
+      fileTypeOverriderCache = overriders;
+    }
+
+    for (FileTypeOverrider overrider : overriders) {
+      FileType overriddenFileType = overrider.getOverriddenFileType(virtualFile);
+      if (overriddenFileType != null) {
+        return overriddenFileType;
+      }
+    }
+
+    return null;
   }
 
   private FileType getTemporarilyFixedFileType(@NotNull VirtualFile file) {
@@ -1620,7 +1633,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   }
 
   private void checkFileTypeNamesUniqueness(@NotNull FileTypeWithDescriptor newDescriptor) {
-    fileTypesPerPlugin.computeIfAbsent(newDescriptor.pluginDescriptor(), __ -> ConcurrentHashMap.newKeySet()).add(newDescriptor);
+    fileTypesPerPlugin.computeIfAbsent(newDescriptor.pluginDescriptor(), _ -> ConcurrentHashMap.newKeySet()).add(newDescriptor);
     if (ApplicationManager.getApplication().isUnitTestMode()) {
       checkUnique();
     }

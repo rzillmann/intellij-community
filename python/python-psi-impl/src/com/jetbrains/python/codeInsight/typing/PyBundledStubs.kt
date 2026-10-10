@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.typing
 
 import com.intellij.openapi.vfs.StandardFileSystems
@@ -16,10 +17,7 @@ object PyBundledStubs {
    * The actual bundled stubs directory.
    */
   val root: VirtualFile? by lazy {
-    var helpersPath = PythonHelpersLocator.findPathStringInHelpers(BUNDLED_STUBS_PATH)
-    if (helpersPath.isEmpty()) {
-      return@lazy null
-    }
+    val helpersPath = PythonHelpersLocator.findPathStringInHelpers(BUNDLED_STUBS_PATH)
     StandardFileSystems.local().findFileByPath(helpersPath)
   }
 

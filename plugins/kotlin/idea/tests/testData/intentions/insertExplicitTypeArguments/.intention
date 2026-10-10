@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.InsertExplicitTypeArgumentsIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.InsertExplicitTypeArgumentsIntention

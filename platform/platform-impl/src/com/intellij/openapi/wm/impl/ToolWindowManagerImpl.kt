@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("ReplaceGetOrSet", "ReplacePutWithAssignment", "OverridingDeprecatedMember", "ReplaceNegatedIsEmptyWithIsNotEmpty",
                "PrivatePropertyName")
-@file:OptIn(FlowPreview::class)
 
 package com.intellij.openapi.wm.impl
 
@@ -26,12 +25,14 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.components.ComponentManagerEx
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginDescriptor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.impl.EditorsSplitters
+import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.options.advanced.AdvancedSettings
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
@@ -53,15 +54,18 @@ import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.WINDOW_INFO_DEFAULT_TOOL_WINDOW_PANE_ID
 import com.intellij.openapi.wm.WindowInfo
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.ex.ProjectFrameTypeService
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener.ToolWindowManagerEventType
 import com.intellij.openapi.wm.safeToolWindowPaneId
+import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.serviceContainer.NonInjectable
 import com.intellij.toolWindow.InternalDecoratorImpl
 import com.intellij.toolWindow.PreparedRegisterToolWindowTask
+import com.intellij.toolWindow.ProjectFrameToolWindowLayoutService
 import com.intellij.toolWindow.RegisterToolWindowResult
 import com.intellij.toolWindow.ToolWindowButtonManager
 import com.intellij.toolWindow.ToolWindowDefaultLayoutManager
@@ -69,11 +73,13 @@ import com.intellij.toolWindow.ToolWindowEntry
 import com.intellij.toolWindow.ToolWindowEventSource
 import com.intellij.toolWindow.ToolWindowPane
 import com.intellij.toolWindow.ToolWindowPaneNewButtonManager
+import com.intellij.toolWindow.ToolWindowPaneOldButtonManager
 import com.intellij.toolWindow.ToolWindowProperty
 import com.intellij.toolWindow.ToolWindowSetInitializer
 import com.intellij.toolWindow.ToolWindowStripeManager
 import com.intellij.toolWindow.ToolWindowToolbar
 import com.intellij.toolWindow.bringOwnerToFront
+import com.intellij.toolWindow.extendedToolWindowsUi.ToolWindowStripeExtension
 import com.intellij.toolWindow.findIconFromBean
 import com.intellij.toolWindow.getShowingComponentToRequestFocus
 import com.intellij.toolWindow.getStripeTitleSupplier
@@ -82,7 +88,6 @@ import com.intellij.toolWindow.isUltrawideLayout
 import com.intellij.ui.ComponentUtil
 import com.intellij.ui.ExperimentalUI
 import com.intellij.util.BitUtil
-import com.intellij.util.EventDispatcher
 import com.intellij.util.SingleAlarm
 import com.intellij.util.SystemProperties
 import com.intellij.util.cancelOnDispose
@@ -93,7 +98,6 @@ import com.intellij.util.ui.EDT
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.launch
@@ -112,10 +116,26 @@ import java.util.function.Supplier
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JFrame
+import javax.swing.JPanel
 import javax.swing.JRootPane
+import kotlin.coroutines.EmptyCoroutineContext
 
 private val LOG = logger<ToolWindowManagerImpl>()
 private val performShowInSeparateTask = System.getProperty("idea.toolwindow.show.separate.task", "false").toBoolean()
+
+/**
+ * Whether the editor area has claimed the focus of the editor that was just closed, because its empty state is that area's focus target.
+ *
+ * The claimed component is mounted a creation delay later, so focusing a tool window by default here would take focus the empty state is
+ * about to be given — and take it visibly, only to lose it again. A claim that ends up with nothing to focus calls
+ * [ToolWindowManagerImpl.focusToolWindowByDefault] itself, so standing down cannot leave the frame without a focus owner.
+ */
+@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+private fun emptyEditorAreaClaimsClosedEditorFocus(project: Project): Boolean {
+  val fileEditorManager = project.serviceIfCreated<FileEditorManager>() as? FileEditorManagerImpl ?: return false
+  // the init job is awaited because `splitters` reaches `mainSplitters`, which exists only once that job has completed
+  return fileEditorManager.initJob.isCompleted && fileEditorManager.splitters.isEmptyStateFocusRequestPending()
+}
 
 private typealias Mutation = ((WindowInfoImpl) -> Unit)
 
@@ -126,7 +146,6 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   private val isEdtRequired: Boolean,
   @JvmField internal val coroutineScope: CoroutineScope,
 ) : ToolWindowManagerEx(), Disposable {
-  private val dispatcher = EventDispatcher.create(ToolWindowManagerListener::class.java)
 
   private val state: ToolWindowManagerState by lazy(LazyThreadSafetyMode.NONE) { project.service() }
 
@@ -140,6 +159,7 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   internal val activeStack = ActiveStack()
   private val sideStack = SideStack()
   internal val toolWindowPanes = LinkedHashMap<String, ToolWindowPane>()
+  internal var projectFrameTypeId: String? = null
   private val notifications = ToolWindowManagerNotifications(this)
   private val decorators = ToolWindowManagerDecorators(this)
 
@@ -181,18 +201,12 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
         delay = SystemProperties.getIntProperty("actionSystem.keyGestureDblClickTime", 300),
         coroutineScope = coroutineScope,
       )
-      val projectFrameLayoutProfile = resolveProjectFrameToolWindowLayoutProfile(project = project, isNewUi = isNewUi)
-      if (state.noStateLoaded) {
-        loadDefault(projectFrameLayoutProfile)
-      }
       @Suppress("LeakingThis")
       state.scheduledLayout.afterChange(this) { dl ->
         dl?.let { toolWindowSetInitializer.scheduleSetLayout(it) }
       }
       state.scheduledLayout.get()?.let { toolWindowSetInitializer.scheduleSetLayout(it) }
-      applyProjectFrameLayoutPolicy(projectFrameLayoutProfile) { layout ->
-        toolWindowSetInitializer.scheduleSetLayout(layout)
-      }
+      // the frame-type layout profile is resolved in `doInit`, once `projectFrameTypeId` is known
     }
   }
 
@@ -207,6 +221,43 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
      */
     @JvmField
     val PARENT_COMPONENT: Key<JComponent> = Key.create("tool.window.parent.component")
+
+    /**
+     * Registers the tool window [toolWindowId] with [component] in a new tool window manager of [project].
+     * The manager uses the old stripe buttons and the default layout, and [disposable] disposes it.
+     */
+    @TestOnly
+    @ApiStatus.Internal
+    fun registerLocalToolWindowForTest(
+      project: Project,
+      toolWindowId: String,
+      disposable: Disposable,
+      component: JComponent = JPanel(),
+    ): ToolWindowImpl {
+      val paneId = WINDOW_INFO_DEFAULT_TOOL_WINDOW_PANE_ID
+      val buttonManager = ToolWindowPaneOldButtonManager(paneId)
+      val manager = object : ToolWindowManagerImpl(
+        project = project,
+        isNewUi = false,
+        isEdtRequired = false,
+        coroutineScope = (project as ComponentManagerEx).getCoroutineScope(),
+      ) {
+        override fun getButtonManager(toolWindow: ToolWindow): ToolWindowButtonManager = buttonManager
+      }
+
+      val layoutManager = ToolWindowDefaultLayoutManager(isNewUi = false)
+      layoutManager.noStateLoaded()
+      manager.setLayoutOnInit(layoutManager.getLayoutCopy())
+      Disposer.register(disposable, manager)
+
+      return manager.registerToolWindow(
+        task = RegisterToolWindowTaskData(
+          id = toolWindowId,
+          component = component,
+        ),
+        buttonManager = buttonManager,
+      ).toolWindow
+    }
 
     @JvmStatic
     @ApiStatus.Internal
@@ -383,16 +434,25 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
     }
   }
 
+  /**
+   * [onDefaultPaneToolWindowsRegistered] runs once on the EDT after the tool windows of the default pane are registered.
+   * At this time, [invokeLater] still puts a task in the queue of the pending tasks.
+   */
   internal suspend fun init(
     pane: ToolWindowPane,
     reopeningEditorJob: Job,
     taskListDeferred: Deferred<List<RegisterToolWindowTaskData>>,
+    projectFrameTypeId: String? = null,
+    onDefaultPaneToolWindowsRegistered: (() -> Unit)? = null,
   ) {
+    this.projectFrameTypeId = projectFrameTypeId
     doInit(
       pane = pane,
       connection = project.messageBus.connect(coroutineScope),
       reopeningEditorJob = reopeningEditorJob,
       taskListDeferred = taskListDeferred,
+      projectFrameTypeId = projectFrameTypeId,
+      onDefaultPaneToolWindowsRegistered = onDefaultPaneToolWindowsRegistered,
     )
   }
 
@@ -403,7 +463,26 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
     connection: SimpleMessageBusConnection,
     reopeningEditorJob: Job,
     taskListDeferred: Deferred<List<RegisterToolWindowTaskData>>?,
+    projectFrameTypeId: String? = this.projectFrameTypeId,
+    onDefaultPaneToolWindowsRegistered: (() -> Unit)? = null,
   ) {
+    this.projectFrameTypeId = projectFrameTypeId
+
+    // resolved here rather than in the constructor: the layout profile is keyed by frame type, and
+    // `projectFrameTypeId` is only known now. `initUi` below consumes whatever layout we schedule.
+    val projectFrameLayoutProfile = resolveProjectFrameToolWindowLayoutProfile(
+      projectFrameTypeId = projectFrameTypeId,
+      project = project,
+      isNewUi = isNewUi,
+    )
+    if (state.noStateLoaded) {
+      // `noStateLoaded` is set exactly when no layout was scheduled, so this cannot overwrite a restored one
+      loadDefault(projectFrameLayoutProfile)
+    }
+    applyProjectFrameLayoutPolicy(projectFrameLayoutProfile) { layout ->
+      toolWindowSetInitializer.scheduleSetLayout(layout)
+    }
+
     withContext(ModalityState.any().asContextElement()) {
       val defaultPaneInitialization = launch(Dispatchers.EDT) {
         this@ToolWindowManagerImpl.projectFrame = pane.frame
@@ -418,9 +497,12 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
         // but we still need to initialize the tool windows themselves.
         toolWindowPanes.put(pane.paneId, pane)
       }
-      connection.subscribe(ToolWindowManagerListener.TOPIC, dispatcher.multicaster)
       defaultPaneInitialization.join()
-      toolWindowSetInitializer.initUi(reopeningEditorJob, taskListDeferred)
+      toolWindowSetInitializer.initUi(
+        reopeningEditorJob = reopeningEditorJob,
+        taskListDeferred = taskListDeferred,
+        onDefaultPaneToolWindowsRegistered = onDefaultPaneToolWindowsRegistered,
+      )
     }
 
     connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
@@ -432,7 +514,7 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
         coroutineScope.launch(Dispatchers.EDT) {
           @Suppress("DEPRECATION")
           focusManager.doWhenFocusSettlesDown(ExpirableRunnable.forProject(project) {
-            if (!FileEditorManager.getInstance(project).hasOpenFiles()) {
+            if (!FileEditorManager.getInstance(project).hasOpenFiles() && !emptyEditorAreaClaimsClosedEditorFocus(project)) {
               focusToolWindowByDefault()
             }
           })
@@ -450,6 +532,10 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   }
 
   suspend fun initToolWindow(bean: ToolWindowEP, plugin: PluginDescriptor) {
+    if (isToolWindowRegistrationSuppressed(bean.id)) {
+      return
+    }
+
     val condition = bean.getCondition(plugin)
     if (condition != null && !condition.value(project)) {
       return
@@ -485,6 +571,21 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
     project.messageBus.syncPublisher(ToolWindowManagerListener.TOPIC).toolWindowsRegistered(listOf(bean.id), this)
   }
 
+  internal fun isToolWindowRegistrationSuppressed(toolWindowId: String): Boolean {
+    return service<ProjectFrameToolWindowLayoutService>().isToolWindowRegistrationSuppressed(
+      profileId = getProjectFrameToolWindowLayoutProfileId(),
+      toolWindowId = toolWindowId,
+    )
+  }
+
+  internal fun getSuppressedToolWindowIds(): Set<String> {
+    return service<ProjectFrameToolWindowLayoutService>().getSuppressedToolWindowIds(getProjectFrameToolWindowLayoutProfileId())
+  }
+
+  private fun getProjectFrameToolWindowLayoutProfileId(): String? {
+    return service<ProjectFrameTypeService>().getToolWindowLayoutProfileId(projectFrameTypeId)
+  }
+
   private fun getDefaultToolWindowPaneIfInitialized(): ToolWindowPane {
     return toolWindowPanes.get(WINDOW_INFO_DEFAULT_TOOL_WINDOW_PANE_ID)
            ?: throw IllegalStateException("You must not register toolwindow programmatically so early. " +
@@ -513,31 +614,26 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
     }
   }
 
-  private fun loadDefault(
-    projectFrameLayoutProfile: ProjectFrameToolWindowLayoutProfile? = resolveProjectFrameToolWindowLayoutProfile(
-      project = project,
-      isNewUi = isNewUi,
-    ),
-  ) {
+  private fun loadDefault(projectFrameLayoutProfile: ProjectFrameToolWindowLayoutProfile?) {
     val layout = projectFrameLayoutProfile?.profile?.layout ?: ToolWindowDefaultLayoutManager.getInstance().getLayoutCopy()
     toolWindowSetInitializer.scheduleSetLayout(layout)
-  }
-
-  @Deprecated("Use {@link ToolWindowManagerListener#TOPIC}", level = DeprecationLevel.ERROR)
-  override fun addToolWindowManagerListener(listener: ToolWindowManagerListener) {
-    dispatcher.addListener(listener)
   }
 
   override fun activateEditorComponent() {
     EditorsSplitters.focusDefaultComponentInSplittersIfPresent(project)
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   open fun activateToolWindow(id: String, runnable: Runnable?, autoFocusContents: Boolean, source: ToolWindowEventSource? = null) {
     val activity = UiActivity.Focus("toolWindow:$id")
     UiActivityMonitor.getInstance().addActivity(project, activity, ModalityState.nonModal())
 
-    activateToolWindow(entry = idToEntry.get(id)!!,
+    val entry = idToEntry.get(id)
+    if (entry == null) {
+      LOG.error(Throwable("No entry found for the tool window $id"))
+      return
+    }
+    activateToolWindow(entry = entry,
                        info = getRegisteredMutableInfoOrLogError(id),
                        autoFocusContents = autoFocusContents,
                        source = source)
@@ -559,7 +655,7 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   ) {
     LOG.debug { "activateToolWindow($entry)" }
 
-    if (isUnifiedToolWindowSizesEnabled()) {
+    if (isUnifiedToolWindowSizesEnabled() && canUseUnifiedWeight(info)) {
       info.weight = layoutState.getUnifiedAnchorWeight(info.anchor)
       LOG.debug { "Activated tool window: ${info.id}, using ${info.anchor} unified weight of ${info.weight}" }
     }
@@ -602,6 +698,20 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
 
   private fun isUnifiedToolWindowSizesEnabled(): Boolean = !isIndependentToolWindowResizeEnabled()
 
+  private fun canUseUnifiedWeight(info: WindowInfoImpl): Boolean {
+    if (!info.isDocked || !info.anchor.isUltrawideLayout()) {
+      return true
+    }
+    return layoutState.getInfos().values.none {
+      it.id != info.id &&
+      it.isVisible &&
+      it.isDocked &&
+      it.safeToolWindowPaneId == info.safeToolWindowPaneId &&
+      it.anchor == info.anchor &&
+      it.isSplit != info.isSplit
+    }
+  }
+
   private fun isIndependentToolWindowResizeEnabled(): Boolean {
     return if (isNewUi) {
       UISettings.getInstance().rememberSizeForEachToolWindowNewUI
@@ -623,7 +733,8 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   }
 
   // mutate operation must use info from layout and not from decorator
-  internal fun getRegisteredMutableInfoOrLogError(id: String): WindowInfoImpl {
+  @ApiStatus.Internal
+  fun getRegisteredMutableInfoOrLogError(id: String): WindowInfoImpl {
     var info = layoutState.getInfo(id)
     if (info == null) {
       val entry = idToEntry.get(id) ?: throw IllegalStateException("window with id=\"$id\" isn't registered")
@@ -979,6 +1090,15 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
 
   internal fun registerToolWindow(task: RegisterToolWindowTaskData, buttonManager: ToolWindowButtonManager): ToolWindowEntry {
     val layout = layoutState
+    if (isNewUi && layout.getInfo(task.id) == null && task.id in ToolWindowDefaultLayoutManager.getInstance().getFactoryDefaultSeedIds()) {
+      val factoryDefault = ToolWindowDefaultLayoutManager.getInstance().getFactoryDefaultLayoutCopy()
+      for (otherInfo in seedFromFactoryDefault(layout = layout, ids = listOf(task.id), factoryDefault = factoryDefault)) {
+        val otherId = otherInfo.id ?: continue
+        if (otherId != task.id) {
+          idToEntry.get(otherId)?.toolWindow?.setWindowInfoSilently(otherInfo.copy())
+        }
+      }
+    }
     val existingInfo = layout.getInfo(task.id)
     val preparedTask = PreparedRegisterToolWindowTask(
       task = task,
@@ -1021,6 +1141,11 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
         info.order = layout.getNextOrder(paneId = info.safeToolWindowPaneId, anchor = task.anchor)
         layout.addInfo(task.id, info)
       }
+    }
+
+    // The new UI (without a ToolWindowStripeExtension) does not have top stripes, and their presence is considered an error
+    if (isNewUi && info.anchor == ToolWindowAnchor.TOP && !ToolWindowStripeExtension.exists) {
+      info.anchor = ToolWindowAnchor.LEFT
     }
 
     val disposable = Disposer.newDisposable(task.id)
@@ -1421,7 +1546,8 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
 
   override fun invokeLater(runnable: Runnable) {
     if (!toolWindowSetInitializer.addToPendingTasksIfNotInitialized(runnable)) {
-      coroutineScope.launch(Dispatchers.UiWithModelAccess + ModalityState.nonModal().asContextElement()) {
+      val startUpContextElement = FUSProjectHotStartUpMeasurer.getStartUpContextElementToPass() ?: EmptyCoroutineContext
+      coroutineScope.launch(Dispatchers.UiWithModelAccess + ModalityState.nonModal().asContextElement() + startUpContextElement) {
         runnable.run()
       }
     }
@@ -1438,7 +1564,7 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
 
   fun getToolWindowButton(toolWindowId: String): JComponent? = notifications.getToolWindowButton(toolWindowId)
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   override fun closeBalloons() {
     notifications.closeBalloons()
   }
@@ -1448,7 +1574,7 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
   override val isEditorComponentActive: Boolean
     get() = state.isEditorComponentActive
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun setToolWindowAnchor(id: String, anchor: ToolWindowAnchor) {
     setToolWindowAnchor(id = id, anchor = anchor, order = -1)
   }
@@ -1861,7 +1987,14 @@ open class ToolWindowManagerImpl @NonInjectable @TestOnly internal constructor(
     fireStateChanged(ToolWindowManagerEventType.MovedOrResized, toolWindow)
   }
 
-  private fun focusToolWindowByDefault() {
+  /**
+   * Focuses the most recently active visible tool window, where the editor area has nothing to hand focus to.
+   *
+   * Also called from the editor area itself, for a claim on the focus of an emptied area that could not be kept — see
+   * [EditorsSplitters.requestEmptyStateFocusWhenPresented].
+   */
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  internal fun focusToolWindowByDefault() {
     var toFocus: ToolWindowEntry? = null
     for (each in activeStack.stack) {
       if (each.readOnlyWindowInfo.isVisible) {

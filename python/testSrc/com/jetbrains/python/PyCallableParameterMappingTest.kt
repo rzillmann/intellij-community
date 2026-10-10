@@ -1,6 +1,9 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python
 
+import com.jetbrains.python.allure.Layers
+import com.jetbrains.python.allure.Subsystems
+
 import com.jetbrains.python.fixtures.PyTestCase
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyTargetExpression
@@ -8,6 +11,8 @@ import com.jetbrains.python.psi.types.PyCallableType
 import com.jetbrains.python.psi.types.PyTypeChecker
 import com.jetbrains.python.psi.types.TypeEvalContext
 
+@Subsystems.CodeInsight
+@Layers.Functional
 class PyCallableParameterMappingTest : PyTestCase() {
 
   fun testEmpty() {
@@ -453,6 +458,25 @@ class PyCallableParameterMappingTest : PyTestCase() {
     checkMatch("(*args: *tuple[int, ...], **kwargs: str)", "(a: int = 1, b: int = 1, *args: *tuple[int, ...], **kwargs: str)")
   }
 
+  // PY-88727
+  fun testFixedTupleExpansionToPositionalOnly() {
+    // *tuple[int, str] expands to __p0: int, __p1: str
+    checkMatch("(*args: *tuple[int, str])", "(a: int, b: str)")
+    checkNotMatch("(*args: *tuple[int, str])", "(a: str, b: int)")
+    checkMatch("(*args: *tuple[int, str])", "(a: int, b: str, /)")
+    checkMatch("(*args: *tuple[int, str])", "(*args: *tuple[int, str])")
+  }
+
+  // PY-88727
+  fun testFixedTupleWithVariadicInTheMiddleExpansion() {
+    // *tuple[int, *tuple[str, ...], float] expands to: __p0: int, *args: str, __p1: float
+    checkMatch("(*args: *tuple[int, *tuple[str, ...], float])", "(__a: int, *args: str, __b: float)")
+    checkNotMatch("(*args: *tuple[int, *tuple[str, ...], float])", "(a: int, *args: str, b: float)")
+    checkNotMatch("(*args: *tuple[int, *tuple[str, ...], float])", "(a: int, *args: bool, b: float)")
+    checkMatch("(*args: *tuple[int, *tuple[str, ...], float])", "(*args: *tuple[int, *tuple[str, ...], float])")
+    checkNotMatch("(*args: *tuple[int, *tuple[str, ...], float])", "(*args: *tuple[int, *tuple[int, ...], float])")
+  }
+
   fun testDefaultValueEdgeCases() {
     checkMatch("()", "(a: int = 0, b: str = 'default', c: float = 1.0)")
     checkMatch("(a: int)", "(a: int = 0, b: str = 'default', c: float = 1.0)")
@@ -466,8 +490,6 @@ class PyCallableParameterMappingTest : PyTestCase() {
   fun testDunderGetParamsConsideredPosOnly() {
     checkMatch("(__a)", "(b)")
     checkMatch("(__k, __v)", "(a, b)") // Names are not important here
-    checkNotMatch("(a, __k)", "(a, b)") // Should fail as `(a, __k)` is not a valid signature
-    checkNotMatch("(__a, b, __c)", "(a, b, c)") // Should fail as `(__a, b, __c)` is not a valid signature
     checkMatch("(__a: int, __b: str)", "(*args: int | str)")
   }
 

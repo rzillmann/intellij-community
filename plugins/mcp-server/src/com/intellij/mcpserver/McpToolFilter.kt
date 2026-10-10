@@ -61,10 +61,10 @@ sealed interface McpToolFilter {
    * Masks without a prefix are treated as allow patterns.
    * Masks are applied in order, and the last matching mask determines the result.
    *
-   * Example: `-*,+com.intellij.mcpserver.toolsets.general.*,-*.get_file_text_by_path`
+   * Example: `-*,+com.intellij.mcpserver.toolsets.general.*,-*.read_file`
    * - First disallows all tools
    * - Then allows all tools under `com.intellij.mcpserver.toolsets.general`
-   * - Then disallows the specific tool `get_file_text_by_path` from any package
+   * - Then disallows the specific tool `read_file` from any package
    *
    * @param maskList comma-separated list of mask patterns with +/- prefixes
    */
@@ -77,14 +77,19 @@ sealed interface McpToolFilter {
 
     companion object {
       /**
-       * Creates a MaskBased filter from a mask list string.
+       * Creates a tool filter from a mask list string.
        *
        * @param maskList comma-separated list of mask patterns with +/- prefixes
-       * @return a new MaskBased filter that denies all if maskList is empty, or AllowAll if null/blank
+       * @return [AllowAll] when [maskList] is `null` (no filter configured — expose all tools),
+       *         [ProhibitAll] when it is an explicitly empty/blank string (deny all),
+       *         otherwise a [MaskBased] filter built from the patterns.
        */
       fun fromMaskList(maskList: String?): McpToolFilter {
-        if (maskList.isNullOrBlank()) {
-          return ProhibitAll // Empty mask = deny all
+        if (maskList == null) {
+          return AllowAll // No filter configured = expose all tools
+        }
+        if (maskList.isBlank()) {
+          return ProhibitAll // Explicitly empty mask = deny all
         }
         return MaskBased(maskList)
       }

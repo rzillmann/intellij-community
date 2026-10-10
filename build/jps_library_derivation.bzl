@@ -96,14 +96,16 @@ def local_path_to_jar_target(rel_path, is_community_only, community_root_rel):
     selection in dependency.kt:234-248.
 
     Priority order (same as Kotlin):
-      1. Under ultimate lib root (lib/)          → @ultimate_lib//<parent>:<file>
-      2. Under community lib root                → @lib//<parent>:<file>
-      3. Under community root (ultimate mode)    → @community//<parent>:<file>
-      4. Otherwise (project root)                → //<parent>:<file>
+      1. Under community lib/kotlin-snapshot/    → @lib//:<path under lib/>
+      2. Under ultimate lib root (lib/)          → @ultimate_lib//<parent>:<file>
+      3. Under community lib root                → @lib//<parent>:<file>
+      4. Under community root (ultimate mode)    → @community//<parent>:<file>
+      5. Otherwise (project root)                → //<parent>:<file>
 
     For community-only mode, community root IS the project root, so:
-      1. Under lib/                              → @lib//<parent>:<file>
-      2. Otherwise                               → //<parent>:<file>
+      1. Under lib/kotlin-snapshot/              → @lib//:<path under lib/>
+      2. Under lib/                              → @lib//<parent>:<file>
+      3. Otherwise                               → //<parent>:<file>
 
     Args:
         rel_path: project-root-relative path (after stripping $PROJECT_DIR$/)
@@ -117,7 +119,12 @@ def local_path_to_jar_target(rel_path, is_community_only, community_root_rel):
     if is_community_only:
         # Community-only: project root IS community root
         lib_prefix = "lib/"
-        if rel_path.startswith(lib_prefix):
+
+        # kt-master development places snapshot Kotlin libraries as a maven repo under lib/kotlin-snapshot,
+        # whose BUILD file stays at lib/ (dependency.kt getLocalLibBazelFileDir, lib.kt libraryJarTargets).
+        if rel_path.startswith(lib_prefix + "kotlin-snapshot/"):
+            return "@lib//:" + rel_path[len(lib_prefix):]
+        elif rel_path.startswith(lib_prefix):
             lib_rel = rel_path[len(lib_prefix):]
             return _path_to_label("@lib", lib_rel)
         else:
@@ -127,7 +134,9 @@ def local_path_to_jar_target(rel_path, is_community_only, community_root_rel):
         community_lib_prefix = community_root_rel + "/lib/" if community_root_rel else "lib/"
         ultimate_lib_prefix = "lib/"
 
-        if rel_path.startswith(community_lib_prefix):
+        if rel_path.startswith(community_lib_prefix + "kotlin-snapshot/"):
+            return "@lib//:" + rel_path[len(community_lib_prefix):]
+        elif rel_path.startswith(community_lib_prefix):
             lib_rel = rel_path[len(community_lib_prefix):]
             return _path_to_label("@lib", lib_rel)
         elif rel_path.startswith(ultimate_lib_prefix):
@@ -258,101 +267,69 @@ def _get_library_name(lib_el, lib_xml_path):
         fail("<library> missing required 'name' attribute in %s" % lib_xml_path)
     return lib_name
 
+# Direct children of <library> we tolerate. Only <CLASSES> contributes URLs;
+# the rest are ignored content (IDE-only metadata, source/javadoc roots).
+# Anything outside this set — including <jarDirectory> — fails parsing.
+_ALLOWED_LIBRARY_CHILDREN = ("CLASSES", "JAVADOC", "SOURCES", "ANNOTATIONS", "properties")
+
 def _parse_library_element(lib_el, lib_xml_path):
     """Parse a .idea/libraries/*.xml file in a single pass.
 
-    Extracts the library name and all jar URL references from one XML parse.
+    Walks direct children of <library> and asserts each is in a known set;
+    unexpected children fail with a clear message rather than being silently
+    ignored. <CLASSES> roots are required to be <root url="..."/>.
 
     Returns struct with:
       - name: library name from <library name="..."> attribute
       - maven_urls: list of $MAVEN_REPOSITORY$ URLs (for Maven jar targets)
-      - local_urls: list of $PROJECT_DIR$ URLs (for local jar targets, non-directory)
-      - jar_directory_urls: list of $PROJECT_DIR$ directory URLs (need expansion via ctx)
-      - unsupported_urls: list of CLASSES root URLs that this derivation does not understand
+      - local_urls: list of $PROJECT_DIR$ URLs (for local jar targets)
     """
     lib_name = _get_library_name(lib_el, lib_xml_path)
 
-    classes_els = xml.find_elements_by_tag_name(lib_el, "CLASSES")
-    if not classes_els:
-        # No CLASSES is valid for source-only / javadoc-only libraries
-        return struct(name = lib_name, maven_urls = [], local_urls = [], jar_directory_urls = [])
-
-    # Collect jar directory URLs for expansion
-    jar_dir_url_set = {}
-    for jd in xml.find_elements_by_tag_name(lib_el, "jarDirectory"):
-        jd_url = xml.get_attribute(jd, "url")
-        if not jd_url:
-            fail("<jarDirectory> missing required 'url' attribute in library '%s' (%s)" % (lib_name, lib_xml_path))
-        jar_dir_url_set[jd_url] = True
-
     maven_urls = []
     local_urls = []
-    jar_directory_urls = []
-    unsupported_urls = []
 
-    for root_el in xml.find_elements_by_tag_name(classes_els[0], "root"):
-        url = xml.get_attribute(root_el, "url")
-        if not url:
-            fail("<root> missing required 'url' attribute in CLASSES in library '%s' (%s)" % (lib_name, lib_xml_path))
-
-        if "$MAVEN_REPOSITORY$" in url:
-            maven_urls.append(url)
-        elif "$PROJECT_DIR$" in url:
-            # Check if this root URL matches a jarDirectory URL
-            # jarDirectory URLs use file:// scheme, CLASSES roots may use jar:// or file://
-            if url in jar_dir_url_set:
-                jar_directory_urls.append(url)
-            else:
-                local_urls.append(url)
-        else:
-            unsupported_urls.append(url)
+    for child in xml.get_child_elements(lib_el):
+        tag = xml.get_tag_name(child)
+        if tag == "CLASSES":
+            for root_el in xml.get_child_elements(child):
+                root_tag = xml.get_tag_name(root_el)
+                if root_tag != "root":
+                    fail("Unexpected <%s> under <CLASSES> in library '%s' (%s); only <root> is allowed" %
+                         (root_tag, lib_name, lib_xml_path))
+                url = xml.get_attribute(root_el, "url")
+                if not url:
+                    fail("<root> missing required 'url' attribute in CLASSES in library '%s' (%s)" %
+                         (lib_name, lib_xml_path))
+                if "$MAVEN_REPOSITORY$" in url:
+                    maven_urls.append(url)
+                elif "$PROJECT_DIR$" in url:
+                    local_urls.append(url)
+                else:
+                    fail("Unsupported CLASSES root URL in library '%s' (%s): %s" %
+                         (lib_name, lib_xml_path, url))
+        elif tag not in _ALLOWED_LIBRARY_CHILDREN:
+            fail("Unsupported <%s> element in library '%s' (%s); allowed direct children of <library>: %s" %
+                 (tag, lib_name, lib_xml_path, ", ".join(_ALLOWED_LIBRARY_CHILDREN)))
 
     return struct(
         name = lib_name,
         maven_urls = maven_urls,
         local_urls = local_urls,
-        jar_directory_urls = jar_directory_urls,
-        unsupported_urls = unsupported_urls,
     )
 
-def _expand_jar_directory(ctx, project_root, url, context):
-    """Expand a jar directory URL to individual jar file paths.
-
-    Uses ctx.path().readdir() to list jar files, mirroring JPS's
-    JpsOrderRootType.COMPILED resolution of <jarDirectory> elements.
-
-    Args:
-        ctx: repository rule context (for filesystem access)
-        project_root: Path to the project root
-        url: file:// URL with $PROJECT_DIR$
-
-    Returns:
-        list of project-relative jar file paths
-    """
-    rel_path = _extract_project_relative_path(url)
-    if rel_path == None:
-        fail("Expected $PROJECT_DIR$ in %s: %s" % (context, url))
-    rel_path = _normalize_path(rel_path, context)
-
-    dir_path = project_root.get_child(rel_path)
-    jar_files = []
-    for entry in dir_path.readdir():
-        name = str(entry).split("/")[-1]
-        if name.endswith(".jar"):
-            jar_files.append(rel_path + "/" + name)
-
-    return sorted(jar_files)
-
-def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
-                           is_community_only, community_root_rel):
+def derive_library_targets(
+        ctx,
+        library_xmls,
+        iml_data_list,
+        is_community_only,
+        community_root_rel):
     """Derive all library jar targets from project and module libraries.
 
     This is the main entry point called from repo rule implementations.
-    It needs ctx for jar directory expansion via filesystem access.
 
     Args:
-        ctx: repository rule context
-        project_root: Path to the project root
+        ctx: repository rule context (used for env var lookup)
         library_xmls: list of structs with (xml_content, xml_rel_path) from .idea/libraries/
         iml_data_list: list of structs with (module_name, iml_dir_rel, iml_rel_path, is_community, parsed_iml)
         is_community_only: whether in community-only mode
@@ -361,13 +338,39 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
     Returns:
         sorted list of unique jar target labels
     """
+    return derive_library_target_index(
+        ctx = ctx,
+        library_xmls = library_xmls,
+        iml_data_list = iml_data_list,
+        is_community_only = is_community_only,
+        community_root_rel = community_root_rel,
+    ).all
+
+def derive_library_target_index(
+        ctx,
+        library_xmls,
+        iml_data_list,
+        is_community_only,
+        community_root_rel):
+    """[derive_library_targets], plus the owner each jar target came from.
+
+    The dev-distribution plan names the libraries a platform fragment may resolve by *name* - a project library name,
+    or the module that declares a module library - because only this converter knows what those become as labels.
+    Answering that needs the attribution the flat list throws away.
+
+    Returns:
+        struct with `all` (sorted list of unique jar target labels), `by_project_library` (project library name to
+        sorted labels) and `by_module` (module name to sorted labels of the module libraries it declares)
+    """
     targets = {}  # dict used as set
+    by_project_library = {}
+    by_module = {}
 
     # Cooperative Kotlin development mode: when set, Maven libraries with filenames
     # ending in -<version>.jar are treated as snapshots and redirected to repo//snapshots:.
     # Mirrors dependency.kt:120-123 (isKotlinDevVersionAsSnapshotOutsideOfTree).
-    # Only checked for project-level libraries (not module-level), matching the Kotlin
-    # generator behavior where module-level libs don't trigger this path.
+    # Applied to both project-level and module-level libraries, matching the Kotlin
+    # generator, which handles the snapshot redirect for every JpsLibraryDependency.
     kotlin_dev_snapshot_version = ctx.getenv("JPS_TO_BAZEL_TREAT_KOTLIN_DEV_VERSION_AS_SNAPSHOT")
 
     # Repo for project-level Maven libraries:
@@ -385,6 +388,7 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
     for iml_data in iml_data_list:
         for lib_ref in iml_data.parsed_iml.project_library_refs:
             all_referenced_libs[lib_ref] = True
+
             # For ultimate mode: track whether any community module references each lib
             if not is_community_only and iml_data.is_community:
                 lib_community_status[lib_ref] = True
@@ -399,9 +403,6 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
 
         parsed = _parse_library_element(lib_el, lib_xml.xml_rel_path)
 
-        if parsed.unsupported_urls:
-            fail("Unsupported CLASSES root URL in library '%s' (%s): %s" % (parsed.name, lib_xml.xml_rel_path, parsed.unsupported_urls[0]))
-
         # Determine repo for Maven URLs
         if project_lib_repo != None:
             repo = project_lib_repo
@@ -414,9 +415,12 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
         is_snapshot_outside_of_tree = is_snapshot_version(parsed.maven_urls)
         is_kotlin_dev_version_as_snapshot_outside_of_tree = is_kotlin_dev_version_as_snapshot(parsed.maven_urls, kotlin_dev_snapshot_version)
 
+        own = by_project_library.setdefault(lib_name, {})
+
         for url in parsed.maven_urls:
             target = maven_url_to_jar_target(url, repo, is_snapshot_outside_of_tree or is_kotlin_dev_version_as_snapshot_outside_of_tree)
             targets[target] = True
+            own[target] = True
 
         for url in parsed.local_urls:
             rel_path = _extract_project_relative_path(url)
@@ -426,13 +430,7 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
             rel_path = _normalize_path(rel_path, "local library URL in %s" % lib_xml.xml_rel_path)
             target = local_path_to_jar_target(rel_path, is_community_only, community_root_rel)
             targets[target] = True
-
-        # Expand jar directories
-        for url in parsed.jar_directory_urls:
-            jar_paths = _expand_jar_directory(ctx, project_root, url, "jarDirectory in %s" % lib_xml.xml_rel_path)
-            for jar_path in jar_paths:
-                target = local_path_to_jar_target(jar_path, is_community_only, community_root_rel)
-                targets[target] = True
+            own[target] = True
 
     # Module-level libraries (from .iml files)
     # Container determined by module's is_community status.
@@ -440,14 +438,15 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
     # JPS resolves $MODULE_DIR$ via JpsPathUtil.urlToNioPath() (dependency.kt:427).
     for iml_data in iml_data_list:
         module_repo = "@lib" if (is_community_only or iml_data.is_community) else "@ultimate_lib"
+        own = by_module.setdefault(iml_data.module_name, {})
 
         for module_lib in iml_data.parsed_iml.module_libraries:
             maven_urls = [u for u in module_lib.jar_urls if "$MAVEN_REPOSITORY$" in u]
             is_snapshot_outside_of_tree = is_snapshot_version(maven_urls)
+            is_kotlin_dev_version_as_snapshot_outside_of_tree = is_kotlin_dev_version_as_snapshot(maven_urls, kotlin_dev_snapshot_version)
             for url in module_lib.jar_urls:
                 if "$MAVEN_REPOSITORY$" in url:
-                    target = maven_url_to_jar_target(url, module_repo, is_snapshot_outside_of_tree)
-                    targets[target] = True
+                    target = maven_url_to_jar_target(url, module_repo, is_snapshot_outside_of_tree or is_kotlin_dev_version_as_snapshot_outside_of_tree)
                 elif "$PROJECT_DIR$" in url:
                     rel_path = _extract_project_relative_path(url)
                     if rel_path == None:
@@ -455,16 +454,20 @@ def derive_library_targets(ctx, project_root, library_xmls, iml_data_list,
                              (url, iml_data.module_name))
                     rel_path = _normalize_path(rel_path, "module-library URL in %s" % iml_data.iml_rel_path)
                     target = local_path_to_jar_target(rel_path, is_community_only, community_root_rel)
-                    targets[target] = True
                 elif "$MODULE_DIR$" in url:
                     rel_path = _resolve_module_dir_path(url, iml_data.iml_dir_rel, iml_data.iml_rel_path)
                     if rel_path == None:
                         fail("Failed to resolve $MODULE_DIR$ in module library URL: %s (module=%s)" %
                              (url, iml_data.module_name))
                     target = local_path_to_jar_target(rel_path, is_community_only, community_root_rel)
-                    targets[target] = True
                 else:
                     fail("Unsupported module-library CLASSES root in %s (module=%s): %s" %
                          (iml_data.iml_rel_path, iml_data.module_name, url))
+                targets[target] = True
+                own[target] = True
 
-    return sorted(targets.keys())
+    return struct(
+        all = sorted(targets.keys()),
+        by_project_library = {name: sorted(owned.keys()) for name, owned in by_project_library.items()},
+        by_module = {name: sorted(owned.keys()) for name, owned in by_module.items()},
+    )

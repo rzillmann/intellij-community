@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl.references;
 
 import com.intellij.codeInsight.lookup.LookupElement;
@@ -23,6 +23,7 @@ import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PySubscriptionExpression;
 import com.jetbrains.python.psi.PyTypedElement;
 import com.jetbrains.python.psi.PyUtil;
+import com.jetbrains.python.psi.impl.PyCallExpressionHelper;
 import com.jetbrains.python.psi.impl.PyKeywordArgumentProvider;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
 import com.jetbrains.python.psi.resolve.QualifiedResolveResult;
@@ -30,6 +31,7 @@ import com.jetbrains.python.psi.search.PySuperMethodsSearch;
 import com.jetbrains.python.psi.types.PyCallableParameter;
 import com.jetbrains.python.psi.types.PyCallableType;
 import com.jetbrains.python.psi.types.PyClassType;
+import com.jetbrains.python.psi.types.PyOverloadType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeUtil;
 import com.jetbrains.python.psi.types.TypeEvalContext;
@@ -43,6 +45,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import static com.jetbrains.python.psi.PyUtil.as;
+import static com.jetbrains.python.psi.types.PyTypeUtilKt.isUnknown;
 
 public final class KeywordArgumentCompletionUtil {
   public static void collectFunctionArgNames(PyElement element,
@@ -53,8 +56,8 @@ public final class KeywordArgumentCompletionUtil {
     if (callExpr != null) {
       PyExpression callee = callExpr.getCallee();
       if (callee instanceof PyReferenceExpression && element.getParent() == callExpr.getArgumentList()) {
-        PyType calleeType = context.getType(callee);
-        if (calleeType == null) {
+        PyType calleeType = PyCallExpressionHelper.getCalleeType(callee, PyResolveContext.defaultContext(context));
+        if (isUnknown(calleeType)) {
           final PyTypedElement implicit = as(getElementByChain((PyReferenceExpression)callee, context), PyTypedElement.class);
           if (implicit != null) {
             calleeType = context.getType(implicit);
@@ -65,6 +68,7 @@ public final class KeywordArgumentCompletionUtil {
           .map(PyKeywordArgument::getKeyword)
           .toSet();
         final List<LookupElement> extra = PyTypeUtil.toStream(calleeType)
+          .flatMap(type -> type instanceof PyOverloadType overloadType ? overloadType.getItems().stream() : StreamEx.of(type))
           .select(PyCallableType.class)
           .flatMap(type -> collectParameterNamesFromType(type, callExpr, context).stream())
           .filter(it -> !namedArgsAlready.contains(it))
@@ -81,7 +85,7 @@ public final class KeywordArgumentCompletionUtil {
                                                                      @NotNull TypeEvalContext context) {
     List<String> result = new ArrayList<>();
     if (type.isCallable()) {
-      final List<PyCallableParameter> parameters = type.getParameters(context);
+      List<PyCallableParameter> parameters = type.getUnpackedParameters(context);
       if (parameters != null) {
         int indexOfPySlashParameter = getIndexOfPySlashParameter(parameters);
         for (PyCallableParameter parameter : parameters.subList(indexOfPySlashParameter + 1, parameters.size())) {

@@ -5,6 +5,7 @@ import com.intellij.ide.plugins.CustomPluginRepositoryService
 import com.intellij.ide.plugins.PluginEnabler
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.plugins.api.PluginDto
+import com.intellij.ide.plugins.marketplace.ApplyPluginsStateResult
 import com.intellij.ide.plugins.marketplace.CheckErrorsResult
 import com.intellij.ide.plugins.marketplace.IdeCompatibleUpdate
 import com.intellij.ide.plugins.marketplace.InitSessionResult
@@ -13,25 +14,32 @@ import com.intellij.ide.plugins.marketplace.PluginReviewComment
 import com.intellij.ide.plugins.marketplace.PluginSearchResult
 import com.intellij.ide.plugins.marketplace.SetEnabledStateResult
 import com.intellij.ide.plugins.newui.DefaultUiPluginManagerController
+import com.intellij.ide.plugins.newui.CustomPluginRepository
 import com.intellij.ide.plugins.newui.PluginInstallationState
-import com.intellij.ide.plugins.newui.PluginManagerSessionService
+import com.intellij.ide.plugins.newui.PluginSource
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.updateSettings.impl.PluginUpdateSource
 import com.intellij.openapi.updateSettings.impl.UpdateSettings
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.platform.pluginManager.shared.rpc.PluginManagerApi
+import com.intellij.platform.pluginManager.shared.rpc.CustomPluginRepositoryLoadResultDto
+import com.intellij.platform.pluginManager.shared.rpc.PluginInventoryDto
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.project.findProjectOrNull
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
-@IntellijInternalApi
 class BackendPluginManagerApi : PluginManagerApi {
+  override suspend fun getPluginInventory(): PluginInventoryDto {
+    val snapshot = DefaultUiPluginManagerController.getPluginInventory()
+    return PluginInventoryDto(
+      runtimePlugins = snapshot.runtimePlugins.map { entry -> PluginDto.fromModel(entry.model, true) },
+      stagedPlugins = snapshot.stagedPlugins.map { entry -> PluginDto.fromModel(entry.model, true) },
+    )
+  }
+
   override suspend fun getPlugins(): List<PluginDto> {
     return DefaultUiPluginManagerController.getPlugins().map { PluginDto.fromModel(it) }
   }
@@ -50,10 +58,6 @@ class BackendPluginManagerApi : PluginManagerApi {
 
   override suspend fun getInstalledPlugins(): List<PluginDto> {
     return DefaultUiPluginManagerController.getInstalledPlugins().map { PluginDto.fromModel(it, true) }
-  }
-
-  override suspend fun getUpdates(): List<PluginDto> {
-    return DefaultUiPluginManagerController.getUpdates().map { PluginDto.fromModel(it) }
   }
 
   override suspend fun setEnabledState(sessionId: String, pluginIds: List<PluginId>, enable: Boolean) {
@@ -142,6 +146,20 @@ class BackendPluginManagerApi : PluginManagerApi {
     }
   }
 
+  override suspend fun getCustomPluginRepositoryIds(): List<String> {
+    return DefaultUiPluginManagerController.getCustomPluginRepositories().map { it.id }
+  }
+
+  override suspend fun loadCustomPluginRepository(repositoryId: String): CustomPluginRepositoryLoadResultDto {
+    val repository = CustomPluginRepository(repositoryId, PluginSource.LOCAL)
+    val result = DefaultUiPluginManagerController.loadCustomPluginRepository(repository)
+    return CustomPluginRepositoryLoadResultDto(
+      plugins = result.plugins.map { PluginDto.fromModel(it) },
+      error = result.error,
+      httpStatusCode = result.httpStatusCode,
+    )
+  }
+
   override suspend fun enableRequiredPlugins(sessionId: String, pluginId: PluginId): Set<PluginId> {
     return DefaultUiPluginManagerController.enableRequiredPlugins(sessionId, pluginId)
   }
@@ -158,6 +176,10 @@ class BackendPluginManagerApi : PluginManagerApi {
     return withContext(Dispatchers.EDT) {
       DefaultUiPluginManagerController.enablePlugins(sessionId, ids, bool, id?.findProjectOrNull())
     }
+  }
+
+  override suspend fun disablePluginsWithDependencies(pluginIds: List<PluginId>, projectId: ProjectId?): ApplyPluginsStateResult {
+    return DefaultUiPluginManagerController.disablePluginsWithDependencies(pluginIds, projectId?.findProjectOrNull())
   }
 
   override suspend fun markPluginsAsDisabled(pluginIds: List<PluginId>) {
@@ -193,8 +215,12 @@ class BackendPluginManagerApi : PluginManagerApi {
     return DefaultUiPluginManagerController.getAllPluginsTags()
   }
 
+  override suspend fun getMarketplaceTagCounts(): Map<String, Int> {
+    return DefaultUiPluginManagerController.getMarketplaceTagCounts()
+  }
+
   override suspend fun getAllVendors(): Set<String> {
-    return DefaultUiPluginManagerController.getAllVendors()
+    return DefaultUiPluginManagerController.getMarketplaceVendors()
   }
 
   override suspend fun updateDescriptorsForInstalledPlugins() {
@@ -208,43 +234,6 @@ class BackendPluginManagerApi : PluginManagerApi {
 
   override suspend fun getLastCompatiblePluginUpdate(allIds: Set<PluginId>, throwExceptions: Boolean, buildNumber: String?): List<IdeCompatibleUpdate> {
     return DefaultUiPluginManagerController.getLastCompatiblePluginUpdate(allIds, throwExceptions, buildNumber)
-  }
-
-  override suspend fun isNeedUpdate(pluginId: PluginId): Boolean {
-    return DefaultUiPluginManagerController.isNeedUpdate(pluginId)
-  }
-
-  override suspend fun subscribeToUpdatesCount(sessionId: String): Flow<Int?> {
-    return channelFlow {
-      DefaultUiPluginManagerController.connectToUpdateServiceWithCounter(sessionId) {
-        trySend(it)
-      }
-      awaitClose()
-    }
-  }
-
-  override suspend fun subscribeToPluginUpdates(sessionId: String): Flow<List<PluginDto>> {
-    return channelFlow {
-      val session = PluginManagerSessionService.getInstance().getSession(sessionId)
-      session?.updateService?.calculateUpdates { result ->
-        val pluginDtos = result?.map { PluginDto.fromModel(it) } ?: emptyList()
-        trySend(pluginDtos)
-      }
-      awaitClose()
-    }
-  }
-
-  override suspend fun recalculatePluginUpdates(sessionId: String) {
-    PluginManagerSessionService.getInstance().getSession(sessionId)?.updateService?.recalculateUpdates()
-  }
-
-  override suspend fun disposeUpdaterService(sessionId: String) {
-    PluginManagerSessionService.getInstance().getSession(sessionId)?.updateService?.dispose()
-  }
-
-
-  override suspend fun notifyUpdateFinished(sessionId: String) {
-    PluginManagerSessionService.getInstance().getSession(sessionId)?.updateService?.finishUpdate()
   }
 
   override suspend fun checkPluginCanBeDownloaded(plugin: PluginDto): Boolean {
@@ -262,5 +251,33 @@ class BackendPluginManagerApi : PluginManagerApi {
 
   override suspend fun isPluginEnabled(pluginId: PluginId): Boolean {
     return DefaultUiPluginManagerController.isPluginEnabled(pluginId)
+  }
+
+  override suspend fun getPendingPluginUpdateSource(sessionId: String, pluginId: PluginId): PluginUpdateSource? {
+    return DefaultUiPluginManagerController.getPendingPluginUpdateSource(sessionId, pluginId)
+  }
+
+  override suspend fun getPendingPluginUpdateSources(sessionId: String, pluginIds: List<PluginId>): Map<PluginId, PluginUpdateSource> {
+    return DefaultUiPluginManagerController.getPendingPluginUpdateSources(sessionId, pluginIds)
+  }
+
+  override suspend fun setPendingPluginUpdateSourceInSession(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    DefaultUiPluginManagerController.setPendingPluginUpdateSourceInSession(sessionId, pluginId, pluginUpdateSource)
+  }
+
+  override suspend fun persistPluginUpdateSource(sessionId: String, pluginId: PluginId, pluginUpdateSource: PluginUpdateSource?) {
+    DefaultUiPluginManagerController.persistPluginUpdateSource(sessionId, pluginId, pluginUpdateSource)
+  }
+
+  override suspend fun isPluginUpdateSourceVisibleInUI(): Boolean {
+    return DefaultUiPluginManagerController.isPluginUpdateSourceVisibleInUI()
+  }
+
+  override suspend fun isMissingUpdateSourceWarningEnabled(): Boolean {
+    return DefaultUiPluginManagerController.isMissingUpdateSourceWarningEnabled()
+  }
+
+  override suspend fun getAllPluginUpdateSources(): List<PluginUpdateSource> {
+    return DefaultUiPluginManagerController.getAllPluginUpdateSources()
   }
 }

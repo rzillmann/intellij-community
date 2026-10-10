@@ -2,6 +2,7 @@
 
 package com.jetbrains.performancePlugin.remotedriver.xpath
 
+import com.intellij.util.ReflectionUtil
 import com.intellij.util.createDocumentBuilder
 import com.jetbrains.performancePlugin.remotedriver.dataextractor.TextParser
 import com.jetbrains.performancePlugin.remotedriver.dataextractor.TextToKeyCache
@@ -134,12 +135,7 @@ class XpathDataModelCreator(val onlyVisibleComponents: Boolean = true) {
         }
       }
 
-    val accessibleName = try {
-      accessibleContext?.accessibleName
-    }
-    catch (e: NullPointerException) {
-      null
-    }
+    val accessibleName = getAccessibleName(this)
     if (accessibleName != null) {
       element.setAttribute("accessiblename", accessibleName)
       TextToKeyCache.findKey(accessibleName)?.apply { element.setAttribute("accessiblename.key", this) }
@@ -241,15 +237,26 @@ class XpathDataModelCreator(val onlyVisibleComponents: Boolean = true) {
     "com.intellij.openapi.wm.impl.status.TextPanel"
   )
 
+  @Suppress("UNUSED_PARAMETER")
+  private fun getAccessibleName(component: Component): String? {
+    if (component is JComponent && component::class.java.name in componentsWithBlockingModalTextSupplier) return null
+    return try {
+      component.accessibleContext?.accessibleName
+    }
+    catch (e: NullPointerException) {
+      null
+    }
+  }
+
   private fun getTooltipText(component: Component): String? {
     if (component is JComponent) {
       if (component::class.java.name in componentsWithBlockingModalTextSupplier) return null
       return try {
         component.toolTipText
         ?: component.getClientProperty("JComponent.helpTooltip")?.let {
-          it.javaClass.getDeclaredField("title").apply {
-            isAccessible = true
-          }.get(it)?.let { title ->
+          ReflectionUtil.findFieldInHierarchy(it.javaClass) { field ->
+            field.name == "title"
+          }?.get(it)?.let { title ->
             when (title) {
               is String -> title
               is Supplier<*> -> title.get()?.toString()

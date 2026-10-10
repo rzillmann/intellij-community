@@ -5,9 +5,16 @@ import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelExecApi
 import com.intellij.platform.eel.EelPosixApi
 import com.intellij.platform.eel.EelWindowsApi
+import com.intellij.platform.eel.channels.EelReceiveChannel
+import com.intellij.platform.eel.channels.EelSendChannel
+import com.intellij.platform.eel.path.EelPath
+import com.intellij.platform.ijent.fs.IjentExecPosixApi
+import com.intellij.platform.ijent.fs.IjentExecWindowsApi
 import com.intellij.platform.ijent.fs.IjentFileSystemApi
 import com.intellij.platform.ijent.fs.IjentFileSystemPosixApi
 import com.intellij.platform.ijent.fs.IjentFileSystemWindowsApi
+import org.jetbrains.annotations.ApiStatus
+import java.util.UUID
 
 /**
  * Provides access to an IJent process running on some machine.
@@ -49,6 +56,10 @@ sealed interface IjentApi : EelApi, AutoCloseable {
    */
   suspend fun waitUntilExit()
 
+  /** Sends a side-effect-free request containing [data] and returns IJent's response. */
+  @ApiStatus.Internal
+  suspend fun testRequest(data: String = ""): String
+
   /** Docs: [com.intellij.platform.eel.EelExecApi] */
   override val exec: EelExecApi
 
@@ -57,10 +68,25 @@ sealed interface IjentApi : EelApi, AutoCloseable {
 
 interface IjentPosixApi : IjentApi, EelPosixApi {
   override val fs: IjentFileSystemPosixApi
+  override val exec: IjentExecPosixApi
   override val tunnels: IjentTunnelsPosixApi
+
+  suspend fun requestHyperVTransports(vmId: UUID): Boolean  // TODO Make API look like with Unix sockets
+
+  @ApiStatus.Internal
+  suspend fun requestUnixSockets(): IjentTransportUnixSockets?
+
+  class IjentTransportUnixSockets(val grpcSocketPath: EelPath, val binarySocketPath: EelPath?)  // TODO Rename
+
+  @ApiStatus.Internal
+  fun addGrpcChannel(input: EelReceiveChannel, output: EelSendChannel)
+
+  @ApiStatus.Internal
+  fun addSpecialChannel(input: EelReceiveChannel, output: EelSendChannel)
 }
 
 interface IjentWindowsApi : IjentApi, EelWindowsApi {
   override val fs: IjentFileSystemWindowsApi
+  override val exec: IjentExecWindowsApi
   override val tunnels: IjentTunnelsWindowsApi
 }

@@ -29,7 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
-import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 @ApiStatus.Internal
 const val COLLECT_LOGS_NOTIFICATION_GROUP: String = "Collect Zipped Logs"
@@ -40,7 +40,7 @@ internal class CollectZippedLogsAction : AnAction(), DumbAware {
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
   override fun actionPerformed(e: AnActionEvent) = perform(e.project)
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun perform(project: Project?) {
     val doNotShowDialog = PropertiesComponent.getInstance().getBoolean(CONFIRMATION_DIALOG)
     if (!doNotShowDialog) {
@@ -66,7 +66,7 @@ internal class CollectZippedLogsAction : AnAction(), DumbAware {
     }
   }
 
-  private suspend fun collectLogs(project: Project? = null) {
+  private suspend fun collectLogs(project: Project?) {
     try {
       val logs = if (project == null) {
         withContext(Dispatchers.EDT) {
@@ -94,7 +94,8 @@ internal class CollectZippedLogsAction : AnAction(), DumbAware {
         ).notify(project)
       }
     }
-    catch (e: IOException) {
+    catch (e: CancellationException) { throw e }
+    catch (e: Exception) {
       thisLogger().warn(e)
       Notification(
         COLLECT_LOGS_NOTIFICATION_GROUP,

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.intention.impl;
 
 import com.intellij.codeInsight.PsiEquivalenceUtil;
@@ -40,6 +40,7 @@ import com.intellij.psi.util.PsiUtil;
 import com.intellij.util.ThreeState;
 import com.intellij.util.containers.ContainerUtil;
 import com.siyeh.ig.psiutils.ClassUtils;
+import com.siyeh.ig.psiutils.CommentTracker;
 import com.siyeh.ig.psiutils.EqualityCheck;
 import com.siyeh.ig.psiutils.ExpressionUtils;
 import one.util.streamex.IntStreamEx;
@@ -57,23 +58,17 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-import static com.intellij.util.ObjectUtils.tryCast;
-
 public final class ExtractSetFromComparisonChainAction implements ModCommandAction {
   private static final String GUAVA_IMMUTABLE_SET = "com.google.common.collect.ImmutableSet";
   private static final String INITIALIZER_FORMAT_GUAVA = GUAVA_IMMUTABLE_SET + ".of({0})";
   private static final String INITIALIZER_FORMAT_JAVA2 =
-    CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(" +
-    "new " + CommonClassNames.JAVA_UTIL_HASH_SET +
+    CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(new " + CommonClassNames.JAVA_UTIL_HASH_SET +
     "(" + CommonClassNames.JAVA_UTIL_ARRAYS + ".asList(new {1}[] '{'{0}'}')))";
   private static final String INITIALIZER_FORMAT_JAVA5 =
-    CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(" +
-    "new " + CommonClassNames.JAVA_UTIL_HASH_SET + "<{1}>" +
+    CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(new " + CommonClassNames.JAVA_UTIL_HASH_SET + "<{1}>" +
     "(" + CommonClassNames.JAVA_UTIL_ARRAYS + ".asList({0})))";
   private static final String INITIALIZER_FORMAT_JAVA9 = CommonClassNames.JAVA_UTIL_SET + ".of({0})";
-  private static final String INITIALIZER_ENUM_SET =
-    CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(" +
-    "java.util.EnumSet.of({0}))";
+  private static final String INITIALIZER_ENUM_SET = CommonClassNames.JAVA_UTIL_COLLECTIONS + ".unmodifiableSet(java.util.EnumSet.of({0}))";
 
   private final @NotNull ThreeState myProcessDuplicates;
 
@@ -98,7 +93,10 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
       return ModCommand.chooseAction(JavaBundle.message("intention.extract.set.from.comparison.chain.popup.title"),
                                      new ExtractSetFromComparisonChainAction(false), new ExtractSetFromComparisonChainAction(true));
     }
-    LinkedHashSet<String> suggestions = getSuggestions(comparisons);
+    PsiElement brace = containingClass.getLBrace();
+    assert brace != null;
+    PsiElement place = brace.getNextSibling();
+    List<String> suggestions = getSuggestions(comparisons, place);
 
     return ModCommand.psiUpdate(containingClass, (cls, updater) -> {
       Project project = cls.getProject();
@@ -202,7 +200,7 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
     return JavaBundle.message("intention.extract.set.from.comparison.chain.family");
   }
 
-  private static @NotNull LinkedHashSet<String> getSuggestions(List<ExpressionToConstantComparison> comparisons) {
+  private static @NotNull List<String> getSuggestions(List<ExpressionToConstantComparison> comparisons, PsiElement place) {
     PsiExpression stringExpression = comparisons.getFirst().myExpression;
     Project project = stringExpression.getProject();
     JavaCodeStyleManager manager = JavaCodeStyleManager.getInstance(project);
@@ -221,10 +219,15 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
       .limit(5)
       .map(StringUtil::pluralize)
       .forEach(suggestions::add);
-    if(comparisons.getFirst().myType.equalsToText(CommonClassNames.JAVA_LANG_STRING)) {
+    if (comparisons.getFirst().myType.equalsToText(CommonClassNames.JAVA_LANG_STRING)) {
       suggestions.add("STRINGS");
     }
-    return suggestions;
+    List<String> result = new ArrayList<>();
+    for (String suggestion : suggestions) {
+      String uniqueName = manager.suggestUniqueVariableName(suggestion, place, true);
+      result.add(uniqueName);
+    }
+    return result;
   }
 
   private static StreamEx<ExpressionToConstantComparison> comparisons(PsiElement element) {
@@ -285,26 +288,26 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
       return new ExpressionToConstantReplacementContext(this, updater);
     }
 
-    private @Nullable PsiElement replace(@NotNull PsiField field) {
-      Project project = field.getProject();
+    private void replace(@NotNull PsiField field) {
       PsiClass containingClass = field.getContainingClass();
-      if (containingClass == null) return null;
-      String name = field.getName();
-      PsiExpression disjunction = tryCast(myFirstComparison.getParent(), PsiPolyadicExpression.class);
-      if (disjunction == null) return null;
+      if (containingClass == null || !(myFirstComparison.getParent() instanceof PsiPolyadicExpression disjunction)) return;
       int startOffset = myFirstComparison.getStartOffsetInParent();
       int endOffset = myLastComparison.getStartOffsetInParent() + myLastComparison.getTextLength();
       String origText = disjunction.getText();
+      String name = field.getName();
+      Project project = field.getProject();
       String fieldReference = PsiResolveHelper.getInstance(project).resolveReferencedVariable(name, disjunction) == field ?
                               name : containingClass.getQualifiedName() + "." + name;
       String replacementText = origText.substring(0, startOffset) +
                                fieldReference + ".contains(" + myExpression.getText() + ")" +
                                origText.substring(endOffset);
       PsiExpression replacement = JavaPsiFacade.getElementFactory(project).createExpressionFromText(replacementText, disjunction);
-      if (replacement instanceof PsiMethodCallExpression && disjunction.getParent() instanceof PsiParenthesizedExpression) {
-        disjunction = (PsiExpression)disjunction.getParent();
+      if (replacement instanceof PsiMethodCallExpression && disjunction.getParent() instanceof PsiParenthesizedExpression parent) {
+        new CommentTracker().replaceAndRestoreComments(parent, replacement);
       }
-      return disjunction.replace(replacement);
+      else {
+        new CommentTracker().replaceAndRestoreComments(disjunction, replacement);
+      }
     }
   }
 
@@ -336,8 +339,7 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
       if (check != null) {
         return fromComparison(candidate, check.getLeft(), check.getRight());
       }
-      PsiBinaryExpression binOp = tryCast(candidate, PsiBinaryExpression.class);
-      if (binOp != null && JavaTokenType.EQEQ.equals(binOp.getOperationTokenType())) {
+      if (candidate instanceof PsiBinaryExpression binOp && JavaTokenType.EQEQ.equals(binOp.getOperationTokenType())) {
         return fromComparison(candidate, binOp.getLOperand(), binOp.getROperand());
       }
       return null;
@@ -351,16 +353,12 @@ public final class ExtractSetFromComparisonChainAction implements ModCommandActi
     }
 
     private static @Nullable ExpressionToConstantComparison tryExtract(PsiExpression candidate, PsiExpression constant, PsiExpression nonConstant) {
-      String constantValue = tryCast(ExpressionUtils.computeConstantExpression(constant), String.class);
-      if (constantValue != null) {
+      if (ExpressionUtils.computeConstantExpression(constant) instanceof String constantValue) {
         return new ExpressionToConstantComparison(candidate, nonConstant, constant, constantValue);
       }
-      PsiReferenceExpression ref = tryCast(PsiUtil.skipParenthesizedExprDown(constant), PsiReferenceExpression.class);
-      if (ref != null) {
-        PsiEnumConstant enumConstant = tryCast(ref.resolve(), PsiEnumConstant.class);
-        if (enumConstant != null) {
-          return new ExpressionToConstantComparison(candidate, nonConstant, ref, enumConstant.getName());
-        }
+      if (PsiUtil.skipParenthesizedExprDown(constant) instanceof PsiReferenceExpression ref
+          && ref.resolve() instanceof PsiEnumConstant enumConstant) {
+        return new ExpressionToConstantComparison(candidate, nonConstant, ref, enumConstant.getName());
       }
       return null;
     }

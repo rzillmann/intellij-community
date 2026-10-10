@@ -8,8 +8,13 @@ these steps:
 
 1. Make sure your commit message first line starts with `[JEWEL-<Jewel YouTrack Id>] `, and squash all the changes in a
    single commit
-2. Prefix the PR title with `[JEWEL-<Jewel YouTrack Id>] `, add the `jewel` label, assign yourself and pick at least two
+2. Prefix the PR title with `[JEWEL-<Jewel YouTrack Id>] `, add the `jewel` label, assign yourself and request three
    reviewers from the Jewel team
+   * The reviewer roster is published at [jewel-ui.dev/data/maintainers.json](https://jewel-ui.dev/data/maintainers.json)
+   * Always request three reviewers, but note that how many approvals are needed to merge depends on the change: one
+     Jewel team approval is enough for a small or simple change, or for one confined to `platform/jewel`; anything else
+     needs two approvals, at least one of them from a JetBrains maintainer
+   * See the [approval rules](jewel-contribution-guide.md#approval-rules) for the details
 3. Avoid creating pull requests from chains of feature branches (branching from feature branches) if at all possible, as
    this can create issues when cherry-picking for a release
    * If this can't be avoided, open the PR as a draft
@@ -18,26 +23,28 @@ these steps:
 4. Before pushing, run all the GitHub CI checks locally and fix any issues that are found
 5. Ensure impacted public APIs are properly covered by KDocs and the docs are up to date
 6. Run the `ApiCheckTest` to make sure the API dumps are up to date
-7. Ensure there are no breaking changes in stable APIs (they look like removed lines in `api-dump.txt` files), and try
-   to avoid or at least minimise changes in experimental APIs too (see `api-dump-experimental.txt` files)
-8. Check that there are no new issues reported by Metalava either, with `scripts/metalava-signatures.main.kts validate`;
-   if any is found, update the baseline files accordingly with the `--update-baseline` parameter.
+7. Ensure there are no binary compatibility breakages and avoid source compatibility breakages in stable APIs where practical. See the
+   [API compatibility guide](api-compatibility.md) for the expected compatibility-preserving patterns and the Metalava workflow.
+8. Check that there are no new issues reported by Metalava either, with `./scripts/metalava-signatures.main.kts validate`
+   from the Jewel root; if an intentional API change is reported, update the API dumps, and if a finding should be
+   suppressed instead, update the baseline files with the `--update-baseline` parameter. See the
+   [API compatibility guide](api-compatibility.md).
 9. If your PR has any user-visible changes, add release notes to the bottom of the PR description using this template:
 
    ```
    ## Release notes
-   
+
    ### ⚠️ Important Changes
-    * 
-   
+    *
+
    ### New features
-    * 
-   
+    *
+
    ### Bug fixes
-    * 
-   
+    *
+
    ### Deprecated API
-    *   
+    *
    ```
 
    Remove the sections you do not need. Use the [existing release notes](https://github.com/JetBrains/intellij-community/blob/master/platform/jewel/RELEASE%20NOTES.md)
@@ -88,7 +95,7 @@ There are multiple tests ensuring the quality of the Community project. Changes 
 during safe-push if not done correctly, and prevent automated merging.
 
 1. New module dependencies have to be included in the list of 3p libraries with their licenses, which is stored in
-   [`CommunityLibraryLicenses.kt`](../../build-scripts/src/org/jetbrains/intellij/build/CommunityLibraryLicenses.kt).
+   [`CommunityLibraryLicenses.kt`](../../build-scripts/licenses/src/CommunityLibraryLicenses.kt).
    * If you're adding a new artefact from an existing library, as a separate JPS library, you need to add it to the
      existing library entry, using the `additionalLibraryNames()` API
    * For example, we already have an entry for Compose Multiplatform; if we need a new dependency that's not part of the

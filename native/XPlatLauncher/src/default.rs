@@ -70,9 +70,10 @@ impl LaunchConfiguration for DefaultLaunchConfiguration {
             *vm_option = vm_option
                 .replace(USER_HOME_MACRO, &user_home_path)
                 .replace(IDE_HOME_MACRO, &ide_home_path)
-                .replace(IDE_CACHE_DIR_MACRO, &ide_caches_path); 
+                .replace(IDE_CACHE_DIR_MACRO, &ide_caches_path);
         }
 
+        vm_options.push(jvm_property!("idea.home.path", ide_home_path));
         vm_options.push(jvm_property!("ide.native.launcher", "true"));
 
         Ok(vm_options)
@@ -91,9 +92,17 @@ impl LaunchConfiguration for DefaultLaunchConfiguration {
         Ok(class_path)
     }
 
-    fn prepare_for_launch(&self) -> Result<(PathBuf, &str)> {
+    fn should_redirect_stdout(&self) -> bool {
+        if let Some(marker_arg) = &self.launch_info.stdioRedirectArg {
+            self.args.contains(marker_arg)
+        } else {
+            false
+        }
+    }
+
+    fn prepare_for_launch(&self, _: bool) -> Result<(PathBuf, &str, Option<PathBuf>)> {
         let jre_home = self.locate_runtime()?.strip_ns_prefix()?;
-        Ok((jre_home, &self.launch_info.mainClass))
+        Ok((jre_home, &self.launch_info.mainClass, None))
     }
 }
 
@@ -243,7 +252,7 @@ impl DefaultLaunchConfiguration {
         debug!("[1] Reading main VM options file: {:?}", self.vm_options_path);
         let (dist_vm_options, corrupted) = read_vm_options(&self.vm_options_path)?;
         if corrupted {
-            bail!("Invalid character ('\\0') found in VM options file: {}", &self.vm_options_path.display());
+            bail!("Invalid character ('\\0') found in VM options file: {}", self.vm_options_path.display());
         }
 
         debug!("[2] Looking for user VM options file");
@@ -401,6 +410,7 @@ pub fn compute_launch_info(product_info: &ProductInfo, command_name: Option<&Str
                     launch_data.additionalJvmArguments.clone()
                 },
                 mainClass: custom_command_data.mainClass.clone().unwrap_or(launch_data.mainClass.clone()),
+                stdioRedirectArg: custom_command_data.stdioRedirectArg.clone(),
                 customCommands: None
             },
             custom_env_var_base_name: custom_command_data.envVarBaseName.clone(),
@@ -448,6 +458,6 @@ fn traverse_parents(mut candidate: PathBuf) -> Result<Option<(PathBuf, PathBuf)>
             return Ok(Some((candidate, product_info_path)))
         }
     }
-    
+
     Ok(None)
 }

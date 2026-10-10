@@ -3,6 +3,7 @@
 
 package com.intellij.platform.workspace.jps.entities
 
+import com.intellij.platform.workspace.jps.entities.impl.SourceRootOrderEntityImpl
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
@@ -21,7 +22,8 @@ interface SourceRootOrderEntityBuilder : WorkspaceEntityBuilder<SourceRootOrderE
 }
 
 internal object SourceRootOrderEntityType : EntityType<SourceRootOrderEntity, SourceRootOrderEntityBuilder>() {
-  override val entityClass: Class<SourceRootOrderEntity> get() = SourceRootOrderEntity::class.java
+  override val entityImplClass: Class<*> get() = SourceRootOrderEntityImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = SourceRootOrderEntityImpl.Builder::class.java
   operator fun invoke(
     orderOfSourceRoots: List<VirtualFileUrl>,
     entitySource: EntitySource,

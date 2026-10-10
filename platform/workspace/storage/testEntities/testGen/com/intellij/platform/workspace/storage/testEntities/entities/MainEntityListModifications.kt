@@ -6,9 +6,10 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.MainEntityListImpl
 
 @GeneratedCodeApiVersion(3)
 interface MainEntityListBuilder : WorkspaceEntityBuilder<MainEntityList> {
@@ -17,7 +18,8 @@ interface MainEntityListBuilder : WorkspaceEntityBuilder<MainEntityList> {
 }
 
 internal object MainEntityListType : EntityType<MainEntityList, MainEntityListBuilder>() {
-  override val entityClass: Class<MainEntityList> get() = MainEntityList::class.java
+  override val entityImplClass: Class<*> get() = MainEntityListImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = MainEntityListImpl.Builder::class.java
   operator fun invoke(
     x: String,
     entitySource: EntitySource,
@@ -38,7 +40,6 @@ fun MutableEntityStorage.modifyMainEntityList(
 
 var MainEntityListBuilder.child: List<AttachedEntityListBuilder>
   by WorkspaceEntity.extensionBuilder(AttachedEntityList::class.java)
-
 
 @JvmOverloads
 @JvmName("createMainEntityList")

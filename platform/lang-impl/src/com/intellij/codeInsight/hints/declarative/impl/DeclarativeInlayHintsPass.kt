@@ -36,6 +36,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import org.jetbrains.annotations.ApiStatus
 import java.util.function.IntFunction
 
+@ApiStatus.Internal
 class DeclarativeInlayHintsPass(
   private val rootElement: PsiElement,
   private val editor: Editor,
@@ -104,11 +105,12 @@ class DeclarativeInlayHintsPass(
     positionKeeper.restorePosition(false)
   }
 
+  @ApiStatus.Internal
   companion object {
     @ApiStatus.Internal
     val passSourceId: String = DeclarativeInlayHintsPass::class.java.name
 
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     @ApiStatus.Internal
     fun applyInlayData(
       editor: Editor,
@@ -146,7 +148,7 @@ class DeclarativeInlayHintsPass(
      * [document] must be unchanged from when [inlayData] were collected
      */
     @ApiStatus.Internal
-    @RequiresReadLock
+    @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
     fun preprocessCollectedInlayData(inlayData: List<InlayData>, document: Document): PreprocessedInlayData {
       val inlinePlans = mutableListOf<Plan.Inline>()
       val eolPlans = mutableListOf<Plan.Eol>()

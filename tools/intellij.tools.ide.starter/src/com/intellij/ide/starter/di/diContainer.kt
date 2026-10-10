@@ -3,8 +3,8 @@ package com.intellij.ide.starter.di
 import com.intellij.ide.starter.buildTool.BuildTool
 import com.intellij.ide.starter.ci.CIServer
 import com.intellij.ide.starter.ci.NoCIServer
-import com.intellij.ide.starter.ci.teamcity.NoOpCodeOwnerResolver
 import com.intellij.ide.starter.ci.teamcity.CodeOwnerResolver
+import com.intellij.ide.starter.ci.teamcity.NoOpCodeOwnerResolver
 import com.intellij.ide.starter.community.PublicIdeDownloader
 import com.intellij.ide.starter.config.ConfigurationStorage
 import com.intellij.ide.starter.config.ScrambleToolProvider
@@ -18,15 +18,15 @@ import com.intellij.ide.starter.ide.IdeDownloader
 import com.intellij.ide.starter.ide.JBRDownloader
 import com.intellij.ide.starter.ide.StarterJBRDownloader
 import com.intellij.ide.starter.ide.installer.IdeInstallerFactory
-import com.intellij.ide.starter.models.IdeProduct
-import com.intellij.ide.starter.models.IdeProductImp
+import com.intellij.ide.starter.models.IdeInfo
+import com.intellij.ide.starter.models.IdeProductInit
 import com.intellij.ide.starter.path.GlobalPaths
 import com.intellij.ide.starter.path.StarterGlobalPaths
 import com.intellij.ide.starter.plugins.PluginConfigurator
 import com.intellij.ide.starter.report.AllurePath
 import com.intellij.ide.starter.report.ErrorReporter
 import com.intellij.ide.starter.report.ErrorReporterToCI
-import com.intellij.ide.starter.report.FailureDetailsOnCI
+import com.intellij.ide.starter.report.DetailsOnCI
 import com.intellij.ide.starter.report.publisher.ReportPublisher
 import com.intellij.ide.starter.report.publisher.impl.ConsoleTestResultPublisher
 import com.intellij.ide.starter.runner.CurrentTestMethod
@@ -35,6 +35,8 @@ import com.intellij.ide.starter.runner.IDEProcess
 import com.intellij.ide.starter.runner.LocalIDEProcess
 import com.intellij.ide.starter.runner.NoOpDevBuildServerRunner
 import com.intellij.ide.starter.runner.RemDevTestContainer
+import com.intellij.ide.starter.runner.NoTestAborter
+import com.intellij.ide.starter.runner.TestAborter
 import com.intellij.ide.starter.runner.TestContainer
 import com.intellij.ide.starter.runner.TestContainerImpl
 import com.intellij.ide.starter.runner.targets.LocalOnlyTargetResolver
@@ -49,6 +51,7 @@ import org.kodein.di.bindProvider
 import org.kodein.di.bindSingleton
 import java.net.URI
 import java.nio.file.Path
+import java.util.ServiceLoader
 
 /**
  * Reinitialize / override bindings for this DI container in your module before executing tests
@@ -66,7 +69,7 @@ private var _di = DI {
   bindSingleton<GlobalPaths> { StarterGlobalPaths() }
   bindSingleton<CIServer> { NoCIServer }
   bindSingleton<ErrorReporter> { ErrorReporterToCI }
-  bindSingleton<FailureDetailsOnCI> { object : FailureDetailsOnCI {} }
+  bindSingleton<DetailsOnCI> { object : DetailsOnCI {} }
   bindFactory<IDETestContext, PluginConfigurator> { testContext: IDETestContext -> PluginConfigurator(testContext) }
   bindSingleton<IdeDownloader> { PublicIdeDownloader() }
   bindSingleton<IdeInstallerFactory> { IdeInstallerFactory() }
@@ -83,7 +86,6 @@ private var _di = DI {
 
   bindSingleton<List<ReportPublisher>> { listOf(ConsoleTestResultPublisher) }
 
-  bindSingleton<IdeProduct> { IdeProductImp }
   bindSingleton<CurrentTestMethod> { CurrentTestMethod }
   bindSingleton<ConfigurationStorage> { ConfigurationStorage(this, starterConfigurationStorageDefaults) }
   bindSingleton<TestTelemetryService> { NoopTestTelemetryService() }
@@ -102,6 +104,18 @@ private var _di = DI {
   bindSingleton<ScrambleToolProvider> { object : ScrambleToolProvider {} }
   bindSingleton<DevBuildServerRunner> { NoOpDevBuildServerRunner }
   bindSingleton<CodeOwnerResolver> { NoOpCodeOwnerResolver }
+  bindSingleton<TestAborter> {
+    ServiceLoader.load(TestAborter::class.java, TestAborter::class.java.classLoader).firstOrNull() ?: NoTestAborter
+  }
+
+  // Discover and bind all IDE product IdeInfo via ServiceLoader
+  val ideProducts = ServiceLoader.load(IdeProductInit::class.java, IdeProductInit::class.java.classLoader).toList()
+  if (ideProducts.isNotEmpty()) {
+    logOutput("Initializing IDE products: ${ideProducts.joinToString { it.javaClass.name }}")
+    for (productInit in ideProducts) {
+      bindSingleton<IdeInfo>(tag = productInit.ideInfoType) { productInit.ideInfo }
+    }
+  }
 }.apply {
   logOutput("Starter DI was initialized")
 }
@@ -113,7 +127,7 @@ var di: DI = _di
     synchronized(lock) {
       field = value
       logOutput(
-        """Starter DI was updated by: 
+        """Starter DI was updated by:
         |${Thread.currentThread().stackTrace.copyOfRange(2, 5).joinToString(separator = "\n") { "- $it" }}"""
           .trimMargin()
       )

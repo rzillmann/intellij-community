@@ -66,24 +66,10 @@ def test_tensor_with_dtype():
 
 # 5
 def test_define_format_function():
-    assert numpy_based_tables_helpers.__define_format_function(None) is None
-    assert numpy_based_tables_helpers.__define_format_function('null') is None
-    assert numpy_based_tables_helpers.__define_format_function('garbage') is None
-    assert numpy_based_tables_helpers.__define_format_function(1) is None
-
-    format_to_result = {
-        "%.2f": (1.1, "1.10"),
-        "%.12f": (1.1, "1.100000000000"),
-        "%.2e": (1.1, "1.10e+00"),
-        "%d": (1.1, "1"),
-        "%d garbage": (1.1, "1 garbage"),
-    }
-
-    for format_str, (float_value, expected_result) in format_to_result.items():
-        formatter = numpy_based_tables_helpers.__define_format_function(format_str)
-        assert formatter is not None
-        assert callable(formatter)
-        assert formatter(float_value) == expected_result
+    """
+    Is checked by [test_pydev_tensorflow_with_pandas.py::test_define_format_function]
+    """
+    pass
 
 
 def __check_info_torch_tensor(arr, file):
@@ -158,14 +144,14 @@ def test_get_data_float_values_d(setup_torch_tensor_with_floats):
 
 
 # 11
-def test_get_data_float_values_d_garbage(setup_torch_tensor_with_floats):
+def test_get_data_ignores_invalid_format(setup_torch_tensor_with_floats):
     tensor = setup_torch_tensor_with_floats
-    actual = numpy_based_tables_helpers.get_data(tensor, False, 0, 5, format="%d garbage")
+    with pd.option_context("display.float_format", None):
+        expected = numpy_based_tables_helpers.get_data(tensor, False, 0, 5)
+        actual = numpy_based_tables_helpers.get_data(tensor, False, 0, 5, format="%d garbage")
 
-    __read_expected_from_file_and_compare_with_actual(
-        actual=actual,
-        expected_file='test_data/numpy_based_with_pandas/torch_with_pandas/' + test_data_directory + '/get_data_float_values_d_garbage.txt'
-    )
+        assert actual == expected
+        assert pd.get_option("display.float_format") is None
 
 
 # 12

@@ -17,6 +17,8 @@ import org.kodein.di.direct
 import org.kodein.di.instance
 import java.nio.file.Path
 
+private const val NATIVE_FRONTEND_COMMANDS_MIN_BUILD = 243
+
 fun IDETestContext.isRemDevContext() = this is IDERemDevTestContext
 fun IDETestContext.asRemDevContext(): IDERemDevTestContext = this as IDERemDevTestContext
 
@@ -81,6 +83,26 @@ class IDERemDevTestContext private constructor(
     super.wipeWorkspaceState()
   }
 
+  /**
+   * Adds the specified [domains] to the list of trusted domains using frontend IDE context.
+   * This is useful to avoid the "Remote host wants to open the following URL" confirmation dialog.
+   */
+  fun setupTrustedDomains(domains: List<String>): IDERemDevTestContext {
+    val domainsXml = domains.joinToString("\n") {
+      "<option value=\"$it\" />"
+    }
+    frontendIDEContext.writeConfigFile("options/trusted-domains.xml", """
+      <application>
+        <component name="trustedDomains">
+          <option name="trustedDomains">
+            $domainsXml
+          </option>
+        </component>
+      </application>
+    """)
+    return this
+  }
+
   companion object {
 
     fun from(backendContext: IDETestContext, frontendCtx: IDETestContext): IDERemDevTestContext {
@@ -102,10 +124,11 @@ class IDERemDevTestContext private constructor(
 
 val IDETestContext.frontendTestCase: TestCase<out ProjectInfoSpec>
   get() {
-    // This path is used in resolveIDE -> com.intellij.ide.starter.ide.LinuxIdeDistribution.installIde
     val executableFileName = when {
-      SystemInfo.isLinux && ConfigurationStorage.useInstaller() -> "jetbrains_client.sh"
-      SystemInfo.isWindows && ConfigurationStorage.useInstaller() -> "jetbrains_client"
+      !ConfigurationStorage.useInstaller() || ide.isMajorBuildVersionAtLeast(NATIVE_FRONTEND_COMMANDS_MIN_BUILD) ->
+        this.testCase.ideInfo.executableFileName
+      SystemInfo.isLinux -> "jetbrains_client.sh"
+      SystemInfo.isWindows -> "jetbrains_client"
       else -> this.testCase.ideInfo.executableFileName
     }
 
@@ -134,4 +157,3 @@ fun IDERemDevTestContext.setFrontendEventLogsMetadataCustomPath(path: Path = pat
   }
   return this
 }
-

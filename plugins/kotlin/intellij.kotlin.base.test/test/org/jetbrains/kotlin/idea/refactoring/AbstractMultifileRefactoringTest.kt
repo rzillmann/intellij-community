@@ -8,7 +8,7 @@ import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
@@ -17,7 +17,7 @@ import com.intellij.psi.PsiManager
 import com.intellij.refactoring.BaseRefactoringProcessor
 import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.PlatformTestUtil
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginModeProvider
+
 import org.jetbrains.kotlin.idea.test.KotlinLightCodeInsightFixtureTestCase
 import org.jetbrains.kotlin.idea.test.KotlinLightProjectDescriptor
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils
@@ -71,7 +71,7 @@ abstract class AbstractMultifileRefactoringTest : KotlinLightCodeInsightFixtureT
         PsiDocumentManager.getInstance(myFixture.project).commitAllDocuments()
 
         val afterDir = File(testFile.parentFile, "after")
-        val afterVFile = LocalFileSystem.getInstance().findFileByIoFile(afterDir)?.apply {
+        val afterVFile = StandardFileSystems.local().findFileByPath(afterDir.absolutePath)?.apply {
             refreshRecursively(this)
         } ?: error("`after` directory not found")
 
@@ -103,7 +103,7 @@ fun runRefactoringTest(
 
     val conflictFile = (alternativeConflicts
         ?.let { File(File(path).parentFile, alternativeConflicts) }?.takeIf { it.exists() }
-        ?: File(File(path).parentFile, "conflicts.k2.txt").takeIf { KotlinPluginModeProvider.Companion.isK2Mode() && it.exists() }
+        ?: File(File(path).parentFile, "conflicts.k2.txt").takeIf { it.exists() }
         ?: File(File(path).parentFile, "conflicts.txt")).normalize()
 
     val mainFile = rootDir.findFileByRelativePath(mainFilePath)!!
@@ -126,6 +126,7 @@ fun runRefactoringTest(
         assert(!conflictFile.exists()) { "Conflict file $conflictFile should not exist" }
     } catch (e: BaseRefactoringProcessor.ConflictsInTestsException) {
         KotlinTestUtils.assertEqualsToFile(conflictFile, e.messages.sorted().joinToString("\n"))
+        PsiDocumentManager.getInstance(project).commitDocument(document)
 
         BaseRefactoringProcessor.ConflictsInTestsException.withIgnoredConflicts<Throwable> {
             // Run refactoring again with ConflictsInTestsException suppressed

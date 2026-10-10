@@ -52,32 +52,31 @@ inline fun macCustomizer(projectHome: Path, configure: MacCustomizerBuilder.() -
 /**
  * Builder class for creating [MacDistributionCustomizer] instances using a DSL.
  */
+@Suppress("unused")
 @MacCustomizerDsl
 class MacCustomizerBuilder @PublishedApi internal constructor(private val projectHome: Path) {
   /**
-   * Path to .icns file containing product bundle icons, relative to projectHome.
+   * Path to an .icns file containing product bundle icons, relative to [projectHome].
    * Specify as a relative string path (e.g., "build/resources/icon.icns").
-   * Will be automatically resolved against projectHome during build.
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var icnsPath: String? = null
 
   /**
-   * Path to .icns file for EAP builds, relative to projectHome.
+   * Path to an .icns file for EAP builds, relative to [projectHome].
    * If null, [icnsPath] will be used.
-   * Specify as a relative string path - will be resolved against projectHome during build.
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var icnsPathForEAP: String? = null
 
   /**
-   * Path to alternative .icns file in macOS Big Sur style, relative to projectHome.
-   * Specify as a relative string path - will be resolved against projectHome during build.
+   * Path to an alternative .icns file in macOS Big Sur style, relative to [projectHome].
    */
   @Deprecated("BigSur-style icons are now used by default")
   var icnsPathForAlternativeIcon: String? = null
 
   /**
-   * Path to alternative .icns file in macOS Big Sur style for EAP, relative to projectHome.
-   * Specify as a relative string path - will be resolved against projectHome during build.
+   * Path to an alternative .icns file in macOS Big Sur style for EAP, relative to [projectHome].
    */
   @Deprecated("BigSur-style icons are now used by default")
   var icnsPathForAlternativeIconForEAP: String? = null
@@ -89,22 +88,27 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
   var bundleIdentifier: String? = null
 
   /**
-   * Path to image which will be injected into the .dmg file, relative to projectHome.
-   * Specify as a relative string path - will be resolved against projectHome during build.
+   * Path to the .dmg background image (in the TIFF format), relative to [projectHome].
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var dmgImagePath: String? = null
 
   /**
-   * Path to image which will be injected into .dmg file for EAP builds, relative to projectHome.
+   * Path to the .dmg background image (in the TIFF format) for EAP builds, relative to [projectHome].
    * If null, [dmgImagePath] will be used.
-   * Specify as a relative string path - will be resolved against projectHome during build.
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var dmgImagePathForEAP: String? = null
 
   /**
    * The minimum version of macOS where the product is allowed to be installed.
    */
   var minOSXVersion: String = "10.13"
+
+  /**
+   * The UDIF format of the .dmg artifact. See [MacDistributionCustomizer.dmgImageFormat].
+   */
+  var dmgImageFormat: String = "ULFO"
 
   /**
    * String with declarations of additional file types that should be automatically opened by the application.
@@ -143,7 +147,7 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
   var extraExecutables: PersistentList<String> = persistentListOf()
 
   // Method override handlers (stored as lambdas)
-  private var copyAdditionalFilesHandler: (suspend (Path, JvmArchitecture, BuildContext) -> Unit)? = null
+  private var copyAdditionalFilesHandler: ((Path, JvmArchitecture, BuildContext) -> Unit)? = null
   private var rootDirectoryNameHandler: ((ApplicationInfoProperties, String) -> String)? = null
   private var customIdeaPropertiesHandler: ((ApplicationInfoProperties) -> Map<String, String>)? = null
   private var binariesToSignHandler: ((BuildContext, JvmArchitecture) -> List<String>)? = null
@@ -152,13 +156,13 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
 
   /**
    * Gets the current copyAdditionalFiles handler for wrapping purposes.
-   * @return the current handler, or null if none is set
+   * @return the current handler, or `null` if none is set
    */
-  fun getCopyAdditionalFilesHandler(): (suspend (Path, JvmArchitecture, BuildContext) -> Unit)? = copyAdditionalFilesHandler
+  fun getCopyAdditionalFilesHandler(): ((Path, JvmArchitecture, BuildContext) -> Unit)? = copyAdditionalFilesHandler
 
   /**
    * Gets the current distributionUUID handler for checking if one is set.
-   * @return the current handler, or null if none is set
+   * @return the current handler, or `null` if none is set
    */
   fun getDistributionUUIDHandler(): ((BuildContext, UUID?) -> UUID)? = distributionUUIDHandler
 
@@ -166,46 +170,38 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
    * Adds custom logic for copying additional files to the macOS distribution.
    * This handler is called after the base copyAdditionalFiles logic.
    *
-   * @param handler Lambda receiving context, targetDir, and arch
+   * @see [ProductProperties.copyAdditionalOsSpecificFiles]
    */
-  fun copyAdditionalFiles(handler: suspend (targetDir: Path, arch: JvmArchitecture, context: BuildContext) -> Unit) {
-    this.copyAdditionalFilesHandler = handler
+  fun copyAdditionalFiles(handler: (targetDir: Path, arch: JvmArchitecture, context: BuildContext) -> Unit) {
+    copyAdditionalFilesHandler = handler
   }
 
   /**
    * Sets a custom application bundle name (<name>.app).
-   *
-   * @param handler Lambda receiving ApplicationInfoProperties and buildNumber, returning the root directory name
    */
   fun rootDirectoryName(handler: (ApplicationInfoProperties, String) -> String) {
-    this.rootDirectoryNameHandler = handler
+    rootDirectoryNameHandler = handler
   }
 
   /**
-   * Sets custom properties to be added to bin/idea.properties file.
-   *
-   * @param handler Lambda receiving ApplicationInfoProperties and returning a map of properties
+   * Sets custom properties to be added to the `bin/idea.properties` file.
    */
   fun customIdeaProperties(handler: (ApplicationInfoProperties) -> Map<String, String>) {
-    this.customIdeaPropertiesHandler = handler
+    customIdeaPropertiesHandler = handler
   }
 
   /**
    * Sets which binaries should be signed.
-   *
-   * @param handler Lambda receiving BuildContext and JvmArchitecture, returning a list of relative paths
    */
   fun binariesToSign(handler: (BuildContext, JvmArchitecture) -> List<String>) {
-    this.binariesToSignHandler = handler
+    binariesToSignHandler = handler
   }
 
   /**
    * Sets a custom UUID generator for the distribution.
-   *
-   * @param handler Lambda receiving BuildContext and current UUID, returning the distribution UUID
    */
   fun distributionUUID(handler: (BuildContext, UUID?) -> UUID) {
-    this.distributionUUIDHandler = handler
+    distributionUUIDHandler = handler
   }
 
   /**
@@ -218,36 +214,37 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
    *   base + listOf("bin/custom/$arch/tool")
    * }
    * ```
-   *
-   * @param handler Lambda receiving base patterns, includeRuntime flag, arch, and context, returning a sequence of patterns
    */
   fun executableFilePatterns(handler: (basePatterns: Sequence<String>, Boolean, JvmArchitecture, BuildContext) -> Sequence<String>) {
-    this.executableFilePatternsHandler = handler
+    executableFilePatternsHandler = handler
   }
 
   /**
    * Builds the [MacDistributionCustomizer] with the configured settings.
    * Automatically prefixes relative paths with projectHome.
    */
-  fun build(): MacDistributionCustomizer {
-    return MacDistributionCustomizerImpl(builder = this, projectHome = projectHome)
-  }
+  fun build(): MacDistributionCustomizer = MacDistributionCustomizerImpl(builder = this, projectHome)
 
   private class MacDistributionCustomizerImpl(
     private val builder: MacCustomizerBuilder,
     private val projectHome: Path,
   ) : MacDistributionCustomizer() {
     init {
+      @Suppress("DEPRECATION")
       builder.icnsPath?.let { icnsPath = projectHome.resolve(it) }
+      @Suppress("DEPRECATION")
       builder.icnsPathForEAP?.let { icnsPathForEAP = projectHome.resolve(it) }
       @Suppress("DEPRECATION")
       builder.icnsPathForAlternativeIcon?.let { icnsPathForAlternativeIcon = projectHome.resolve(it) }
       @Suppress("DEPRECATION")
       builder.icnsPathForAlternativeIconForEAP?.let { icnsPathForAlternativeIconForEAP = projectHome.resolve(it) }
       builder.bundleIdentifier?.let { bundleIdentifier = it }
+      @Suppress("DEPRECATION")
       builder.dmgImagePath?.let { dmgImagePath = projectHome.resolve(it) }
+      @Suppress("DEPRECATION")
       builder.dmgImagePathForEAP?.let { dmgImagePathForEAP = projectHome.resolve(it) }
       minOSXVersion = builder.minOSXVersion
+      dmgImageFormat = builder.dmgImageFormat
       additionalDocTypes = builder.additionalDocTypes
       fileAssociations = builder.fileAssociations
       urlSchemes = builder.urlSchemes
@@ -257,8 +254,9 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
       extraExecutables = builder.extraExecutables
     }
 
-    override suspend fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
+    override fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
       super.copyAdditionalFiles(context = context, targetDir = targetDir, arch = arch)
+      context.productProperties.copyAdditionalOsSpecificFiles(targetDir, OsFamily.MACOS, arch, context)
       builder.copyAdditionalFilesHandler?.invoke(targetDir, arch, context)
     }
 
@@ -287,47 +285,6 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
   }
 }
 
-/**
- * Creates a [MacDistributionCustomizer] with Community edition defaults using a builder DSL.
- *
- * Example usage:
- * ```kotlin
- * communityMacCustomizer(projectHome) {
- *   // Override or extend Community defaults
- *   urlSchemes += "myscheme"
- * }
- * ```
- */
-inline fun communityMacCustomizer(projectHome: Path, configure: MacCustomizerBuilder.() -> Unit = {}): MacDistributionCustomizer {
-  return macCustomizer(projectHome) {
-    // Set Community defaults
-    icnsPath = "build/conf/ideaCE/mac/images/idea.icns"
-    icnsPathForEAP = "build/conf/ideaCE/mac/images/communityEAP.icns"
-    urlSchemes = listOf("idea")
-    associateIpr = true
-    fileAssociations = FileAssociation.from("java", "groovy", "kt", "kts")
-    bundleIdentifier = "com.jetbrains.intellij.ce"
-    dmgImagePath = "build/conf/ideaCE/mac/images/dmg_background.tiff"
-    
-    rootDirectoryName { appInfo, buildNumber ->
-      if (appInfo.isEAP) {
-        "IntelliJ IDEA ${appInfo.majorVersion}.${appInfo.minorVersionMainPart} CE EAP.app"
-      }
-      else {
-        "IntelliJ IDEA CE.app"
-      }
-    }
-    
-    executableFilePatterns { base, includeRuntime, arch, context ->
-      val kotlinExecutables = org.jetbrains.intellij.build.kotlin.KotlinBinaries.kotlinCompilerExecutables
-      (base + kotlinExecutables).filterNot { it == "plugins/**/*.sh" }
-    }
-    
-    // Apply user configuration
-    configure()
-  }
-}
-
 open class MacDistributionCustomizer {
   companion object {
     /**
@@ -341,11 +298,13 @@ open class MacDistributionCustomizer {
    *
    * Reference: [Apple Icon Image Format](https://en.wikipedia.org/wiki/Apple_Icon_Image_format).
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var icnsPath: Path? = null
 
   /**
    * Path to an .icns file for EAP builds (if `null`, [icnsPath] will be used).
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var icnsPathForEAP: Path? = null
 
   /**
@@ -361,7 +320,7 @@ open class MacDistributionCustomizer {
   var icnsPathForAlternativeIconForEAP: Path? = null
 
   /**
-   * Relative paths to files in macOS distribution which should take 'executable' permissions.
+   * Relative paths to files in the macOS distribution which should have 'executable' permissions.
    */
   var extraExecutables: PersistentList<String> = persistentListOf()
 
@@ -377,12 +336,20 @@ open class MacDistributionCustomizer {
   /**
    * Path to an image which will be injected into the .dmg file.
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var dmgImagePath: Path? = null
 
   /**
    * The minimum version of macOS where the product is allowed to be installed.
    */
   var minOSXVersion: String = "10.13"
+
+  /**
+   * The UDIF format of the .dmg artifact, as `hdiutil convert -format` accepts it.
+   * The default ULFO (lzfse) mounts fast. ULMO (lzma) is about 20% smaller, and it mounts on macOS 10.15 or later only.
+   * External tools that parse the .dmg, such as Toolbox Lite-Gen and the patch builder, read only the ULFO format.
+   */
+  var dmgImageFormat: String = "ULFO"
 
   /**
    * String with declarations of additional file types that should be automatically opened by the application.
@@ -428,13 +395,14 @@ open class MacDistributionCustomizer {
   var binFilesFilter: Predicate<Path> = Predicate { true }
 
   /**
-   * Relative paths to files in macOS distribution which should be signed.
+   * Relative paths to files in the macOS distribution that should be signed.
    */
   open fun getBinariesToSign(context: BuildContext, arch: JvmArchitecture): List<String> = listOf()
 
   /**
    * Path to an image which will be injected into .dmg file for EAP builds (if `null` dmgImagePath will be used).
    */
+  @Deprecated("Use ProductProperties.imagesDirectoryPath instead")
   var dmgImagePathForEAP: Path? = null
 
   /**
@@ -459,7 +427,7 @@ open class MacDistributionCustomizer {
   /**
    * Override this method to copy additional files to the macOS distribution of the product.
    */
-  open suspend fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
+  open fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
     bundleRepairUtility(os = OsFamily.MACOS, arch = arch, distributionDir = targetDir, context = context)
   }
 

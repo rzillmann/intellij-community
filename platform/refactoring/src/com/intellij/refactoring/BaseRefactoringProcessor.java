@@ -170,7 +170,7 @@ public abstract class BaseRefactoringProcessor implements Runnable {
   private static final Logger LOG = Logger.getInstance(BaseRefactoringProcessor.class);
   private static boolean PREVIEW_IN_TESTS = true;
 
-  protected final Project myProject;
+  protected final @NotNull Project myProject;
   protected final @NotNull SearchScope myRefactoringScope;
 
   private RefactoringTransaction myTransaction;
@@ -399,7 +399,7 @@ public abstract class BaseRefactoringProcessor implements Runnable {
     Factory<UsageSearcher> factory = () -> new UsageInfoSearcherAdapter() {
       @Override
       public void generate(final @NotNull Processor<? super Usage> processor) {
-        ApplicationManager.getApplication().runReadAction(() -> {
+        ReadAction.runBlocking(() -> {
           for (int i = 0; i < elements.length; i++) {
             elements[i] = targets[i].getElement();
           }
@@ -553,8 +553,7 @@ public abstract class BaseRefactoringProcessor implements Runnable {
     final UsageTarget[] targets = PsiElement2UsageTargetAdapter.convert(initialElements, true);
     final Ref<Usage[]> convertUsagesRef = new Ref<>();
     if (!ProgressManager.getInstance().runProcessWithProgressSynchronously(
-      () -> ApplicationManager.getApplication().runReadAction(
-        () -> convertUsagesRef.set(UsageInfo2UsageAdapter.convert(usageInfos))),
+      () -> ReadAction.runBlocking(() -> convertUsagesRef.set(UsageInfo2UsageAdapter.convert(usageInfos))),
       RefactoringBundle.message("refactoring.preprocess.usages.progress"), true, myProject)) return;
 
     if (convertUsagesRef.isNull()) return;
@@ -642,7 +641,7 @@ public abstract class BaseRefactoringProcessor implements Runnable {
           if (!DumbService.getInstance(myProject).isUsableInCurrentContext(helper)) continue;
 
           Object operation = ReadAction.computeBlocking(() -> {
-            return helper.prepareOperation(writableUsageInfos, ContainerUtil.filter(allElements, e -> e != null));
+            return helper.prepareOperation(writableUsageInfos, ContainerUtil.filter(allElements, e -> e != null), refactoringId);
           });
           preparedData.put(helper, operation);
         }

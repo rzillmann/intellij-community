@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.ExpandBooleanExpressionIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.ExpandBooleanExpressionIntention

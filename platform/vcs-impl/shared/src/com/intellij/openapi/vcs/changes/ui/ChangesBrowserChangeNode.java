@@ -3,7 +3,6 @@
 package com.intellij.openapi.vcs.changes.ui;
 
 import com.intellij.openapi.application.AccessToken;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vcs.FilePath;
@@ -21,6 +20,7 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.swing.Icon;
 
+import static com.intellij.ide.impl.ProjectUtil.isRealProject;
 import static com.intellij.util.FontUtil.spaceAndThinSpace;
 
 public class ChangesBrowserChangeNode extends ChangesBrowserNode<Change> implements TreeLinkMouseListener.HaveTooltip {
@@ -50,37 +50,35 @@ public class ChangesBrowserChangeNode extends ChangesBrowserNode<Change> impleme
 
   @Override
   public void render(@NotNull ChangesBrowserNodeRenderer renderer, boolean selected, boolean expanded, boolean hasFocus) {
-    ReadAction.run(() -> {
-      Change change = getUserObject();
-      FilePath filePath = ChangesUtil.getFilePath(change);
-      VirtualFile file = filePath.getVirtualFile();
+    Change change = getUserObject();
+    FilePath filePath = ChangesUtil.getFilePath(change);
+    VirtualFile file = filePath.getVirtualFile();
 
-      if (myDecorator != null) {
-        myDecorator.preDecorate(change, renderer, renderer.isShowFlatten());
-      }
+    if (myDecorator != null) {
+      myDecorator.preDecorate(change, renderer, renderer.isShowFlatten());
+    }
 
-      renderer.appendFileName(file, filePath.getName(), change.getFileStatus().getColor());
+    renderer.appendFileName(file, filePath.getName(), change.getFileStatus().getColor());
 
-      if (myAdditionalText != null) {
-        renderer.append(spaceAndThinSpace() + myAdditionalText, SimpleTextAttributes.REGULAR_ATTRIBUTES);
-      }
+    if (myAdditionalText != null) {
+      renderer.append(spaceAndThinSpace() + myAdditionalText, SimpleTextAttributes.REGULAR_ATTRIBUTES);
+    }
 
-      if (renderer.isShowFlatten()) {
-        appendParentPath(renderer, filePath.getParentPath());
-      }
+    if (renderer.isShowFlatten()) {
+      appendParentPath(renderer, filePath.getParentPath());
+    }
 
-      appendSwitched(renderer, file);
+    appendSwitched(renderer, file);
 
-      if (!renderer.isShowFlatten() && getFileCount() != 1 || getDirectoryCount() != 0) {
-        appendCount(renderer);
-      }
+    if (!renderer.isShowFlatten() && getFileCount() != 1 || getDirectoryCount() != 0) {
+      appendCount(renderer);
+    }
 
-      setIcon(change, filePath, renderer);
+    setIcon(change, filePath, renderer);
 
-      if (myDecorator != null) {
-        myDecorator.decorate(change, renderer, renderer.isShowFlatten());
-      }
-    });
+    if (myDecorator != null) {
+      myDecorator.decorate(change, renderer, renderer.isShowFlatten());
+    }
   }
 
   private void setIcon(@NotNull Change change, @NotNull FilePath filePath, @NotNull ChangesBrowserNodeRenderer renderer) {
@@ -93,7 +91,7 @@ public class ChangesBrowserChangeNode extends ChangesBrowserNode<Change> impleme
   }
 
   private void appendSwitched(@NotNull ChangesBrowserNodeRenderer renderer, @Nullable VirtualFile file) {
-    if (file != null && myProject != null && !myProject.isDefault() && !myProject.isDisposed()) {
+    if (file != null && myProject != null && isRealProject(myProject) && !myProject.isDisposed()) {
       String branch = ChangesTreeCompatibilityProvider.getInstance().getSwitchedBranch(myProject, file);
       if (branch != null) {
         String switchedToBranch = "[" + VcsBundle.message("changes.switched.to.branch.name", branch) + "]";

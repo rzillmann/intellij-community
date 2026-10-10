@@ -1,9 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 
 package org.jetbrains.kotlin.j2k.k2;
 
 import com.intellij.testFramework.TestDataPath;
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode;
 import org.jetbrains.kotlin.idea.base.test.TestRoot;
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners;
 import org.jetbrains.kotlin.idea.test.KotlinTestUtils;
@@ -20,14 +19,13 @@ import org.junit.runner.RunWith;
 @RunWith(JUnit3RunnerWithInners.class)
 @TestMetadata("../../shared/tests/testData/multiFile")
 public class K2JavaToKotlinConverterMultiFileTestGenerated extends AbstractK2JavaToKotlinConverterMultiFileTest {
-    @java.lang.Override
-    @org.jetbrains.annotations.NotNull
-    public final KotlinPluginMode getPluginMode() {
-        return KotlinPluginMode.K2;
-    }
-
     private void runTest(String testDataFilePath) throws Exception {
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
+    }
+
+    @TestMetadata("AllOpenFieldToProperty")
+    public void testAllOpenFieldToProperty() throws Exception {
+        runTest("../../shared/tests/testData/multiFile/AllOpenFieldToProperty/");
     }
 
     @TestMetadata("AnnotationDoesNotLoseImport")
@@ -75,9 +73,19 @@ public class K2JavaToKotlinConverterMultiFileTestGenerated extends AbstractK2Jav
         runTest("../../shared/tests/testData/multiFile/JavaUsageOfBothFieldAndAccessor/");
     }
 
+    @TestMetadata("Jsr305PackageDefault")
+    public void testJsr305PackageDefault() throws Exception {
+        runTest("../../shared/tests/testData/multiFile/Jsr305PackageDefault/");
+    }
+
     @TestMetadata("KT11952")
     public void testKT11952() throws Exception {
         runTest("../../shared/tests/testData/multiFile/KT11952/");
+    }
+
+    @TestMetadata("MethodReferenceToGetter")
+    public void testMethodReferenceToGetter() throws Exception {
+        runTest("../../shared/tests/testData/multiFile/MethodReferenceToGetter/");
     }
 
     @TestMetadata("OverrideFieldToPrimaryConstructorProperty")
@@ -88,6 +96,11 @@ public class K2JavaToKotlinConverterMultiFileTestGenerated extends AbstractK2Jav
     @TestMetadata("OverridePropertyAndUseAnotherPropertyOfSupertypeCompanion")
     public void testOverridePropertyAndUseAnotherPropertyOfSupertypeCompanion() throws Exception {
         runTest("../../shared/tests/testData/multiFile/OverridePropertyAndUseAnotherPropertyOfSupertypeCompanion/");
+    }
+
+    @TestMetadata("PackageNullMarked")
+    public void testPackageNullMarked() throws Exception {
+        runTest("../../shared/tests/testData/multiFile/PackageNullMarked/");
     }
 
     @TestMetadata("ProtectedVisibility")

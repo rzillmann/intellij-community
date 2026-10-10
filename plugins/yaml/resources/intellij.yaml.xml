@@ -1,8 +1,37 @@
 <idea-plugin visibility="public">
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+  <dependencies>
+    <module name="intellij.libraries.fastutil"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.stream"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.codeStyle"/>
+    <module name="intellij.platform.codeStyle.impl"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.refactoring"/>
+    <module name="intellij.platform.syntax.psi"/>
+    <module name="intellij.platform.syntax.util"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.yaml.syntax"/>
+  </dependencies>
+  <!-- endregion -->
   <extensions defaultExtensionNs="com.intellij">
     <langCodeStyleSettingsProvider implementation="org.jetbrains.yaml.settingsSync.YAMLLanguageCodeStyleSettingsProvider"/>
 
-    <colorSettingsPage implementation="org.jetbrains.yaml.YAMLColorsPage"/>
+    <colorSettings implementation="org.jetbrains.yaml.YAMLColorsPage"
+                   bundle="messages.YAMLBundle" key="color.settings.yaml.name"/>
     <lang.parserDefinition language="yaml" implementationClass="org.jetbrains.yaml.YAMLParserDefinition"/>
     <fileType name="YAML" implementationClass="org.jetbrains.yaml.YAMLFileType" fieldName="YML" language="yaml"
               extensions="yaml;yml"/>
@@ -33,12 +62,16 @@
     <applicationService serviceImplementation="org.jetbrains.yaml.smart.YAMLEditorOptions"/>
     <applicationSettings service="org.jetbrains.yaml.smart.YAMLEditorOptions"/>
     <applicationService serviceImplementation="org.jetbrains.yaml.folding.YAMLFoldingSettings"/>
-    <codeFoldingOptionsProvider instance="org.jetbrains.yaml.folding.YAMLFoldingOptionsProvider" id="YAML" order="after Android,after C++,after Dart,after General,after Go,after Handlebars,after JAVA,after JavaScript,after JPAQL,after JSON,after Kubernetes,after LinkerScript,after Markdown,after ObjectiveC,after PHP,after Python,after Ruby,after Rust,after SQL,after Swift,after XML"/>
+    <codeFoldingOptionsProvider instance="org.jetbrains.yaml.folding.YAMLFoldingOptionsProvider" id="YAML" order="after Android,after C++,after General,after Go,after Handlebars,after JAVA,after JavaScript,after JPAQL,after JSON,after Kubernetes,after LinkerScript,after Markdown,after ObjectiveC,after PHP,after Python,after Ruby,after Rust,after SQL,after Swift,after XML"/>
     <rdct.remoteSettingProvider implementation="org.jetbrains.yaml.smart.YAMLRemoteSettingInfoProvider"/>
     <editorSmartKeysConfigurable instance="org.jetbrains.yaml.smart.YAMLSmartOptionsProvider"
                                  id="editor.preferences.yamlOptions"
                                  bundle="messages.YAMLBundle"
                                  key="yaml.smartkeys.option.title"/>
     <copyPastePreProcessor implementation="org.jetbrains.yaml.smart.YAMLCopyPasteProcessor"/>
+    <applicationSettings service="org.jetbrains.yaml.folding.YAMLFoldingSettings"/>
+    <syntax.elementTypeConverter language="yaml" implementationClass="org.jetbrains.yaml.YamlElementTypeConverterFactory" />
+    <syntax.elementTypeConverter language="yaml" implementationClass="org.jetbrains.yaml.YamlFileElementTypeConverterFactory" />
+    <syntax.syntaxDefinition language="yaml" implementationClass="com.intellij.yaml.syntax.YamlSyntaxDefinitionExtension" />
   </extensions>
 </idea-plugin>  

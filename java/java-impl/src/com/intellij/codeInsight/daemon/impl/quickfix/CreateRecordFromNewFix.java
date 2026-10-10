@@ -6,7 +6,6 @@ import com.intellij.codeInsight.ExpectedTypesProvider;
 import com.intellij.codeInsight.TailTypes;
 import com.intellij.codeInsight.template.Expression;
 import com.intellij.codeInsight.template.TemplateBuilder;
-import com.intellij.codeInsight.template.TemplateBuilderImpl;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.JavaPsiFacade;
@@ -39,8 +38,10 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 public class CreateRecordFromNewFix extends CreateClassFromNewFix {
   public CreateRecordFromNewFix(PsiNewExpression newExpression) {
@@ -52,13 +53,14 @@ public class CreateRecordFromNewFix extends CreateClassFromNewFix {
     return CreateClassKind.RECORD;
   }
 
-  @NotNull
   @Override
-  TemplateBuilderImpl createConstructorTemplate(PsiClass aClass, PsiNewExpression newExpression, PsiExpressionList argList) {
-    TemplateBuilderImpl templateBuilder = new TemplateBuilderImpl(aClass);
+  @Nullable PsiElement setupConstructor(@NotNull PsiClass aClass,
+                                        @NotNull PsiNewExpression newExpression,
+                                        @NotNull PsiExpressionList argList,
+                                        @NotNull TemplateBuilder builder) {
     PsiRecordHeader header = aClass.getRecordHeader();
-    setupRecordComponents(header, templateBuilder, argList, getTargetSubstitutor(newExpression));
-    return templateBuilder;
+    setupRecordComponents(header, builder, argList, getTargetSubstitutor(newExpression));
+    return null;
   }
 
   static void setupRecordComponents(@Nullable PsiRecordHeader header, @NotNull TemplateBuilder builder,
@@ -102,6 +104,7 @@ public class CreateRecordFromNewFix extends CreateClassFromNewFix {
       }
     }
     List<ComponentData> components = new ArrayList<>();
+    Set<String> usedNames = new HashSet<>();
     //255 is the maximum number of record components
     for (int i = 0; i < Math.min(elements.length, 255); i++) {
       PsiCaseLabelElement element = elements[i];
@@ -113,6 +116,7 @@ public class CreateRecordFromNewFix extends CreateClassFromNewFix {
       if (names.length == 0) {
         names = new String[]{"c" + i};
       }
+      names = CreateFromUsageUtils.uniqueNames(names, usedNames);
 
       type = CreateFromUsageUtils.getParameterTypeByArgumentType(type, psiManager, resolveScope);
       components.add(new ComponentData(type, names));

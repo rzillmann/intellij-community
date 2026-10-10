@@ -7,11 +7,13 @@ import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.components.impl.stores.stateStore
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.roots.OrderRootType
+import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.platform.diagnostic.telemetry.helpers.MillisecondsMeasurer
 import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.workspace.jps.JpsGlobalFileEntitySource
 import com.intellij.platform.workspace.jps.entities.LibraryEntity
+import com.intellij.platform.workspace.jps.entities.LibraryTableId
 import com.intellij.platform.workspace.jps.entities.SdkEntity
 import com.intellij.platform.workspace.jps.serialization.impl.ApplicationStoreJpsContentReader
 import com.intellij.platform.workspace.jps.serialization.impl.ELEMENT_ADDITIONAL
@@ -27,13 +29,13 @@ import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrlManager
 import com.intellij.util.containers.ContainerUtil
-import com.intellij.workspaceModel.ide.JpsGlobalModelLoadedListener
 import com.intellij.workspaceModel.ide.JpsGlobalModelSynchronizer
 import com.intellij.workspaceModel.ide.impl.GlobalWorkspaceModel
 import com.intellij.workspaceModel.ide.impl.jpsMetrics
 import com.intellij.workspaceModel.ide.impl.legacyBridge.sdk.SdkBridgeImpl.Companion.sdkMap
 import com.intellij.workspaceModel.ide.legacyBridge.GlobalEntityBridgeAndEventHandler
 import io.opentelemetry.api.metrics.Meter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -88,14 +90,13 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
     mutableStorage: MutableEntityStorage,
     initialEntityStorage: VersionedEntityStorage,
     loadedFromCache: Boolean,
-  ): () -> Unit = jpsLoadInitialStateMs.addMeasuredTime {
+  ): () -> Job = jpsLoadInitialStateMs.addMeasuredTime {
     if (loadedFromCache) {
+      removeLibrariesOfUnregisteredCustomTables(mutableStorage)
       val callback = bridgesInitializationCallback(
         eelMachine,
-        environmentName = environmentName,
         mutableStorage = mutableStorage,
         initialEntityStorage = initialEntityStorage,
-        notifyListeners = false,
       )
 
       return@addMeasuredTime {
@@ -107,13 +108,28 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
       }
     }
     else {
-      loadGlobalEntitiesToEmptyStorage(
+      val callback = loadGlobalEntitiesToEmptyStorage(
         eelMachine,
         environmentName = environmentName,
         mutableStorage = mutableStorage,
         initialEntityStorage = initialEntityStorage,
         initializeBridges = true,
       )
+      return@addMeasuredTime { callback(); CompletableDeferred(Unit) }
+    }
+  }
+
+  private fun removeLibrariesOfUnregisteredCustomTables(mutableStorage: MutableEntityStorage) {
+    val registeredLevels = LibraryTablesRegistrar.getInstance().customLibraryTables.mapTo(HashSet()) { it.tableLevel }
+    val orphans = mutableStorage.entities(LibraryEntity::class.java).filter { entity ->
+      val tableId = entity.tableId
+      tableId is LibraryTableId.GlobalLibraryTableId
+      && tableId.level != LibraryTablesRegistrar.APPLICATION_LEVEL
+      && tableId.level !in registeredLevels
+    }.toList()
+    for (entity in orphans) {
+      LOG.info("Remove the cached library '${entity.name}': the custom library table '${entity.tableId.level}' is not registered")
+      mutableStorage.removeEntity(entity)
     }
   }
 
@@ -133,11 +149,11 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
     val globalWorkspaceModels = GlobalWorkspaceModel.getInstances()
     for (globalWorkspaceModel in globalWorkspaceModels) {
       setVirtualFileUrlManager(globalWorkspaceModel.getVirtualFileUrlManager())
-      val entityStorage = globalWorkspaceModel.currentSnapshot
       val serializers = createSerializers(globalWorkspaceModel.internalEnvironmentName)
+      val (entityStorage, entitiesToSave) = readEntitiesToSave(globalWorkspaceModel, serializers)
       val contentWriter = (ApplicationManager.getApplication().stateStore as ApplicationStoreJpsContentReader).createContentWriter()
-      for (serializer in serializers) {
-        serializeEntities(entityStorage, serializer, contentWriter)
+      for ((serializer, entities) in serializers.zip(entitiesToSave)) {
+        saveEntities(entities, entityStorage, serializer, contentWriter)
       }
       contentWriter.saveSession()
     }
@@ -156,37 +172,51 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
         environmentName = globalWorkspaceModel.internalEnvironmentName,
       ) as JpsFileEntityTypeSerializer<WorkspaceEntity>
       val contentWriter = (ApplicationManager.getApplication().stateStore as ApplicationStoreJpsContentReader).createContentWriter()
-      val entityStorage = globalWorkspaceModel.currentSnapshot
-      serializeEntities(entityStorage, sdkSerializer, contentWriter)
+      val (entityStorage, entitiesToSave) = readEntitiesToSave(globalWorkspaceModel, listOf(sdkSerializer))
+      saveEntities(entitiesToSave.single(), entityStorage, sdkSerializer, contentWriter)
       contentWriter.saveSession()
     }
   }
 
-  private fun serializeEntities(
-    entityStorage: EntityStorage, serializer: JpsFileEntityTypeSerializer<WorkspaceEntity>,
+  private fun readEntitiesToSave(
+    globalWorkspaceModel: GlobalWorkspaceModel,
+    serializers: List<JpsFileEntityTypeSerializer<WorkspaceEntity>>,
+  ): Pair<EntityStorage, List<List<WorkspaceEntity>>> {
+    val entityStorage = globalWorkspaceModel.currentSnapshot
+    return entityStorage to serializers.map { selectEntitiesToSave(entityStorage, it) }
+  }
+
+  private fun selectEntitiesToSave(
+    entityStorage: EntityStorage,
+    serializer: JpsFileEntityTypeSerializer<WorkspaceEntity>,
+  ): List<WorkspaceEntity> {
+    val entities = entityStorage.entities(serializer.mainEntityClass)
+    return when (serializer.mainEntityClass) {
+      LibraryEntity::class.java -> {
+        // We need to filter custom libraries, they will be serialized by the client code and not by the platform
+        entities.filter { it.entitySource is JpsGlobalFileEntitySource }.toList()
+      }
+      SdkEntity::class.java -> {
+        filterValidSdkEntitiesAssertingUnexpectedAdditionalDataModification(entityStorage)
+      }
+      else -> entities.toList()
+    }
+  }
+
+  private fun saveEntities(
+    entities: List<WorkspaceEntity>,
+    entityStorage: EntityStorage,
+    serializer: JpsFileEntityTypeSerializer<WorkspaceEntity>,
     contentWriter: JpsAppFileContentWriter,
   ) {
-    val entities = entityStorage.entities(serializer.mainEntityClass)
     LOG.info("Saving global entities ${serializer.mainEntityClass.name} to files")
 
-    val filteredEntities =
-      when (serializer.mainEntityClass) {
-        LibraryEntity::class.java -> {
-          // We need to filter custom libraries, they will be serialized by the client code and not by the platform
-          entities.filter { it.entitySource is JpsGlobalFileEntitySource }.toList()
-        }
-        SdkEntity::class.java -> {
-          filterValidSdkEntitiesAssertingUnexpectedAdditionalDataModification(entityStorage)
-        }
-        else -> entities.toList()
-      }
-
-    if (filteredEntities.isEmpty()) {
+    if (entities.isEmpty()) {
       // Remove empty files
       serializer.deleteObsoleteFile(serializer.fileUrl.url, contentWriter)
     }
     else {
-      serializer.saveEntities(filteredEntities, emptyMap(), entityStorage, contentWriter)
+      serializer.saveEntities(entities, emptyMap(), entityStorage, contentWriter)
     }
   }
 
@@ -283,8 +313,6 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
         builder.replaceBySource({ it is JpsGlobalFileEntitySource }, mutableStorage)
       }
     }
-    // Notify the listeners that synchronization process completed
-    ApplicationManager.getApplication().messageBus.syncPublisher(JpsGlobalModelLoadedListener.LOADED).loaded(environmentName)
   }
 
   private fun loadGlobalEntitiesToEmptyStorage(
@@ -308,13 +336,17 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
       newEntities.exception?.let { throw it }
     }
     val callback = if (initializeBridges) {
-      bridgesInitializationCallback(eelMachine, environmentName, mutableStorage, initialEntityStorage, true)
+      bridgesInitializationCallback(eelMachine, mutableStorage, initialEntityStorage)
     }
     else {
       { }
     }
     loadedFromDisk[environmentName] = true
     return callback
+  }
+
+  override fun dropCaches() {
+    loadedFromDisk.clear()
   }
 
   private fun createSerializers(environmentName: InternalEnvironmentName): List<JpsFileEntityTypeSerializer<WorkspaceEntity>> {
@@ -325,19 +357,13 @@ open class JpsGlobalModelSynchronizerImpl(private val coroutineScope: CoroutineS
 
   private fun bridgesInitializationCallback(
     eelMachine: EelMachine,
-    environmentName: InternalEnvironmentName,
     mutableStorage: MutableEntityStorage,
     initialEntityStorage: VersionedEntityStorage,
-    notifyListeners: Boolean,
   ): () -> Unit {
     val callbacks = GlobalEntityBridgeAndEventHandler.getAllGlobalEntityHandlers(eelMachine)
       .map { it.initializeBridgesAfterLoading(mutableStorage, initialEntityStorage) }
     return {
       callbacks.forEach { it.invoke() }
-      if (notifyListeners) {
-        // Notify the listeners that synchronization process completed
-        ApplicationManager.getApplication().messageBus.syncPublisher(JpsGlobalModelLoadedListener.LOADED).loaded(environmentName)
-      }
     }
   }
 

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.refactoring
 
 import com.intellij.lang.java.JavaLanguage
@@ -23,20 +23,22 @@ import com.intellij.usageView.UsageInfo
 import com.intellij.util.containers.MultiMap
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.isFunctionType
-import org.jetbrains.kotlin.analysis.api.components.isFunctionalInterface
-import org.jetbrains.kotlin.analysis.api.components.isSuspendFunctionType
-import org.jetbrains.kotlin.analysis.api.components.resolveToCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaErrorCallInfo
-import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleFunctionCall
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
-import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
+import org.jetbrains.kotlin.analysis.api.resolution.calls
+import org.jetbrains.kotlin.analysis.api.resolution.function
+import org.jetbrains.kotlin.analysis.api.resolution.successful
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
+import org.jetbrains.kotlin.analysis.api.resolution.variable
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.analysis.api.types.isFunctionType
+import org.jetbrains.kotlin.analysis.api.types.isFunctionalInterface
+import org.jetbrains.kotlin.analysis.api.types.isSuspendFunctionType
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinOptimizeImportsFacility
 import org.jetbrains.kotlin.idea.base.projectStructure.RootKindFilter
 import org.jetbrains.kotlin.idea.base.projectStructure.matches
-import org.jetbrains.kotlin.idea.refactoring.memberInfo.KtPsiClassWrapper
+import org.jetbrains.kotlin.idea.base.psi.deleteValueArgument
 import org.jetbrains.kotlin.idea.util.application.isUnitTestMode
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.FqName
@@ -56,6 +58,7 @@ import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtModifierListOwner
@@ -72,6 +75,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
+import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.psiUtil.allChildren
 import org.jetbrains.kotlin.psi.psiUtil.containingClass
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
@@ -86,6 +90,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 import org.jetbrains.kotlin.psi.psiUtil.quoteIfNeeded
 import org.jetbrains.kotlin.psi.psiUtil.siblings
 import org.jetbrains.kotlin.psi.unpackFunctionLiteral
+import org.jetbrains.kotlin.resolution.KtResolvableCall
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import java.util.Collections
 import kotlin.math.min
@@ -93,7 +98,7 @@ import kotlin.math.min
 /**
  * Get the element that specifies the name of [this] element.
  */
-fun PsiElement.nameDeterminant() = when {
+fun PsiElement.nameDeterminant(): PsiNamedElement = when {
     this is KtConstructor<*> -> containingClass() ?: error("Constructor had no containing class")
     this is PsiMethod && isConstructor -> containingClass ?: error("Constructor had no containing class")
     else -> this
@@ -136,7 +141,6 @@ fun KtClass.isOpen(): Boolean = hasModifier(KtTokens.OPEN_KEYWORD) || this.isAbs
 fun PsiElement.isInterfaceClass(): Boolean = when (this) {
     is KtClass -> isInterface()
     is PsiClass -> isInterface
-    is KtPsiClassWrapper -> psiClass.isInterface
     else -> false
 }
 
@@ -163,6 +167,11 @@ fun KtCallExpression.isComplexCallWithLambdaArgument(): Boolean = when {
     valueArguments.count { it.getArgumentExpression()?.unpackFunctionLiteral() != null } > 1 -> true
     else -> false
 }
+
+fun KtSimpleNameExpression.updateSimpleName(changeInfo: ChangeInfo): PsiElement? =
+    if (changeInfo.isNameChanged) {
+        getReferencedNameElement().replace(KtPsiFactory(project).createExpression(changeInfo.newName))
+    } else null
 
 fun KtCallExpression.moveFunctionLiteralOutsideParentheses(moveCaretTo: ((Int) -> Unit)? = null) {
     assert(lambdaArguments.isEmpty())
@@ -203,7 +212,7 @@ fun KtCallExpression.moveFunctionLiteralOutsideParentheses(moveCaretTo: ((Int) -
         argumentList.delete()
         calleeExpression?.let { moveCaretTo?.invoke(it.endOffset) }
     } else {
-        argumentList.removeArgument(argument)
+        argumentList.deleteValueArgument(argument)
         if (arguments.size > 1) {
             arguments[arguments.size - 2]?.let { moveCaretTo?.invoke(it.endOffset) }
         }
@@ -271,8 +280,8 @@ fun <ListType : KtElement> replaceListPsiAndKeepDelimiters(
     return originalList
 }
 
-context(_: KaSession)
 @ApiStatus.Internal
+context(_: KaSession)
 fun KtCallExpression.canMoveLambdaOutsideParentheses(
     skipComplexCalls: Boolean = true
 ): Boolean {
@@ -292,29 +301,28 @@ fun KtCallExpression.canMoveLambdaOutsideParentheses(
     val callee = calleeExpression
     if (callee !is KtNameReferenceExpression) return true
 
-    val resolveCall = callee.resolveToCall() ?: return false
-    val call = resolveCall.successfulFunctionCallOrNull()
+    val resolutionAttempt = (callee as? KtResolvableCall)?.tryResolveCall()
+    val call = resolutionAttempt?.successful
+    val functionCall = call?.function
 
     fun KaType.isFunctionalType(): Boolean = this is KaTypeParameterType || isSuspendFunctionType || isFunctionType || isFunctionalInterface
 
-    if (call == null) {
-        val paramType = resolveCall.successfulVariableAccessCall()?.partiallyAppliedSymbol?.symbol?.returnType
+    if (functionCall == null) {
+        val paramType = call?.variable?.symbol?.returnType
         if (paramType != null && paramType.isFunctionalType()) {
             return true
         }
-        val calls =
-            (resolveCall as? KaErrorCallInfo)?.candidateCalls?.filterIsInstance<KaSimpleFunctionCall>() ?:
-            emptyList()
 
+        val calls = resolutionAttempt?.calls?.filterIsInstance<KaFunctionCall<*>>() ?: emptyList()
         return calls.isEmpty() || calls.all { functionalCall ->
-            val lastParameter = functionalCall.partiallyAppliedSymbol.signature.valueParameters.lastOrNull()
+            val lastParameter = functionalCall.signature.valueParameters.lastOrNull()
             val lastParameterType = lastParameter?.returnType
             lastParameterType != null && lastParameterType.isFunctionalType()
         }
     }
 
-    val lastParameter = call.argumentMapping[lastLambdaExpression]
-        ?: lastLambdaExpression.parentLabeledExpression()?.let(call.argumentMapping::get)
+    val lastParameter = functionCall.valueArgumentMapping[lastLambdaExpression]
+        ?: lastLambdaExpression.parentLabeledExpression()?.let(functionCall.valueArgumentMapping::get)
         ?: return false
 
     if (lastParameter.symbol.isVararg) {
@@ -322,7 +330,7 @@ fun KtCallExpression.canMoveLambdaOutsideParentheses(
         return false
     }
 
-    return if (lastParameter.symbol != call.partiallyAppliedSymbol.signature.valueParameters.lastOrNull()?.symbol) {
+    return if (lastParameter.symbol != functionCall.signature.valueParameters.lastOrNull()?.symbol) {
         false
     } else {
         lastParameter.returnType.isFunctionalType()
@@ -510,4 +518,20 @@ fun PsiElement.removeOverrideModifier() {
             }?.delete()
         }
     }
+}
+
+/**
+ * Computes [block] and removes any possible redundant imports that would be added during this operation, not touching any existing
+ * redundant imports.
+ */
+fun <T> modifyPsiWithOptimizedImports(file: KtFile, block: () -> T): T {
+    fun unusedImports(): Set<KtImportDirective> =
+        KotlinOptimizeImportsFacility.getInstance().analyzeImports(file)?.unusedImports?.toSet().orEmpty()
+
+    val unusedImportsBefore = unusedImports()
+    val result = block()
+    val afterUnusedImports = unusedImports()
+    val importsToRemove = afterUnusedImports - unusedImportsBefore
+    importsToRemove.forEach(PsiElement::delete)
+    return result
 }

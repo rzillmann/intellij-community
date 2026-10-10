@@ -1,20 +1,18 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.ijent
 
-import com.intellij.openapi.components.serviceAsync
 import com.intellij.platform.eel.EelPlatform
+import com.intellij.platform.eel.EelUnavailableException
 import org.jetbrains.annotations.ApiStatus.Internal
+import org.jetbrains.annotations.Nls
 import java.nio.file.Path
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Gets the path to the IJent binary. See [getIjentBinary].
  */
 @Internal
 interface IjentExecFileProvider {
-  companion object {
-    suspend fun getInstance(): IjentExecFileProvider = serviceAsync()
-  }
-
   /**
    * Gets the path to the IJent binary. Suggests to install the plugin via dialog windows, so the method may work unpredictably long.
    */
@@ -22,11 +20,33 @@ interface IjentExecFileProvider {
   suspend fun getIjentBinary(targetPlatform: EelPlatform): Path
 }
 
-class IjentMissingBinary(platform: EelPlatform) : Exception("Failed to get an IJent binary for $platform") {
-  override fun getLocalizedMessage(): String = IjentBundle.message("failed.to.get.ijent.binary")
+/**
+ * Replaces the modal progress that [IjentExecFileProvider] shows while it provisions the IJent binary.
+ * A caller puts this element into the coroutine context to show the progress in its own UI.
+ *
+ * The IJent session is shared between callers, so only the element of the caller that starts the session takes effect.
+ */
+@Internal
+interface IjentProvisioningProgress : CoroutineContext.Element {
+  /**
+   * Runs [task] and shows [text] as its progress.
+   * A cancellation by the user throws [kotlinx.coroutines.CancellationException].
+   */
+  suspend fun <T> withProgress(text: @Nls String, task: suspend () -> T): T
+
+  override val key: CoroutineContext.Key<*> get() = Key
+
+  companion object Key : CoroutineContext.Key<IjentProvisioningProgress>
 }
 
-internal class DefaultIjentExecFileProvider : IjentExecFileProvider {
-  override suspend fun getIjentBinary(targetPlatform: EelPlatform): Nothing =
-    throw IjentMissingBinary(targetPlatform)
+@Suppress("HardCodedStringLiteral") // Internal diagnostic message, not user-facing UI text.
+class IjentMissingBinary private constructor(message: String, cause: Throwable?) : EelUnavailableException.Conclusive(message, cause) {
+  constructor(
+    platform: EelPlatform,
+    cause: String? = null,
+  ) : this("Failed to get an IJent binary for $platform" + cause?.let { ": $cause" }, null)
+
+  override fun copyForCaller(): EelUnavailableException = IjentMissingBinary(message, this)
+
+  override fun toString(): String = "${javaClass.name}: $message"
 }

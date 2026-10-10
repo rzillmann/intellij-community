@@ -5,7 +5,9 @@ import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.impl.LookupImpl
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.terminal.completion.spec.ShellCompletionSuggestion
+import com.intellij.terminal.frontend.fus.TerminalCommandCompletionStatistics
 import com.intellij.terminal.frontend.view.impl.TerminalInput
+import org.jetbrains.plugins.terminal.block.completion.TerminalCompletionUtil.CURSOR_MARKER
 import org.jetbrains.plugins.terminal.session.ShellName
 import org.jetbrains.plugins.terminal.view.TerminalOutputModel
 
@@ -36,9 +38,7 @@ internal fun insertTerminalCompletionItem(
   // First step - remove characters after cursor (if any)
   // Move right and then backspace to delete text after cursor
   if (optimizedInfo.afterPrefixReplacementLength > 0) {
-    repeat(optimizedInfo.afterPrefixReplacementLength) {
-      terminalInput.sendRight()
-    }
+    terminalInput.sendRight(times = optimizedInfo.afterPrefixReplacementLength)
     terminalInput.sendBytes(ByteArray(optimizedInfo.afterPrefixReplacementLength) { Ascii.DEL })
   }
 
@@ -51,14 +51,13 @@ internal fun insertTerminalCompletionItem(
   // Third step - insert the completion item
   val realInsertValue = optimizedInfo.insertValue.replace(CURSOR_MARKER, "")
   terminalInput.sendString(realInsertValue)
+  lookup.editor.getUserData(TerminalCommandCompletionStatistics.KEY)?.recordPopupInserted(realInsertValue.length - charsToRemove - optimizedInfo.afterPrefixReplacementLength)
 
   // Fourth step - move the cursor to the custom position if it is specified
   val cursorOffset = optimizedInfo.insertValue.indexOf(CURSOR_MARKER)
   if (cursorOffset != -1) {
     val delta = realInsertValue.length - cursorOffset
-    repeat(delta) {
-      terminalInput.sendLeft()
-    }
+    terminalInput.sendLeft(times = delta)
   }
 }
 
@@ -66,6 +65,20 @@ internal fun insertTerminalCompletionItem(
  * Calculates the insertion information taking into account escaping of special characters depending on the shell.
  */
 private fun calculateInsertionInfo(
+  process: TerminalCommandCompletionProcess,
+  suggestion: ShellCompletionSuggestion,
+  typedPrefixLength: Int,
+  initialBeforeReplacementLength: Int,
+  initialAfterReplacementLength: Int,
+): CompletionItemInsertionInfo {
+  val info = doCalculateInsertionInfo(process, suggestion, typedPrefixLength,
+                                     initialBeforeReplacementLength, initialAfterReplacementLength)
+  // The unix shell branch escapes a control character itself, so nothing is removed there.
+  // Every other branch can return one, and it must never reach the shell.
+  return info.copy(insertValue = info.insertValue.removeControlCharacters())
+}
+
+private fun doCalculateInsertionInfo(
   process: TerminalCommandCompletionProcess,
   suggestion: ShellCompletionSuggestion,
   typedPrefixLength: Int,
@@ -85,7 +98,7 @@ private fun calculateInsertionInfo(
   }
 
   val shellName = process.context.shellName
-  if (!needsEscaping(shellName, baseInsertValue)) {
+  if (!needsShellEscaping(shellName, baseInsertValue.replace(CURSOR_MARKER, ""))) {
     return CompletionItemInsertionInfo(baseInsertValue, initialBeforeReplacementLength, initialAfterReplacementLength)
   }
 
@@ -104,8 +117,8 @@ private fun calculateInsertionInfo(
     // PowerShell prefers escaping by wrapping the token into quotes.
     // Let's wrap the whole token into single quotes.
     val addCursor = !baseInsertValue.contains(CURSOR_MARKER)
-    val escapedTokenText = tokenText.replace("'", "''")
-    val escapedBaseInsertValue = baseInsertValue.replace("'", "''")
+    val escapedTokenText = escapePowerShellSingleQuoted(tokenText)
+    val escapedBaseInsertValue = escapePowerShellSingleQuoted(baseInsertValue)
     val insertValue = "'${escapedTokenText}${escapedBaseInsertValue}${if (addCursor) CURSOR_MARKER else ""}'"
     val beforeReplacementLength = tokenText.length
     val textAfterCursor =
@@ -115,23 +128,21 @@ private fun calculateInsertionInfo(
   }
   else {
     // Unix shells prefer escaping by adding backslashes before the special characters
-    val insertValue = buildString {
-      val cursorIndex = baseInsertValue.indexOf(CURSOR_MARKER)
-      val valueNoCursor = baseInsertValue.replace(CURSOR_MARKER, "")
-      for (ind in 0 until valueNoCursor.length) {
-        val ch = valueNoCursor[ind]
-        if (ind == cursorIndex) {
-          append(CURSOR_MARKER)
-        }
-        if (ch in UNIX_SHELLS_CHARS_TO_ESCAPE) {
-          append("\\")
-        }
-        append(ch)
-      }
-    }
+    val insertValue = escapeUnixArgumentWithCursor(baseInsertValue)
 
     return CompletionItemInsertionInfo(insertValue, initialBeforeReplacementLength, initialAfterReplacementLength)
   }
+}
+
+private fun escapeUnixArgumentWithCursor(value: String): String {
+  val cursorIndex = value.indexOf(CURSOR_MARKER)
+  val valueNoCursor = value.replace(CURSOR_MARKER, "")
+  if (cursorIndex == -1) {
+    return escapeUnixShellArgument(valueNoCursor)
+  }
+  return escapeUnixShellArgument(valueNoCursor.substring(0, cursorIndex)) +
+         CURSOR_MARKER +
+         escapeUnixShellArgument(valueNoCursor.substring(cursorIndex))
 }
 
 private fun optimizeInsertionInfo(
@@ -176,11 +187,6 @@ private fun doOptimizeInsertionInfo(
   return CompletionItemInsertionInfo(newInsertValue, newBeforeReplacementLength, newAfterReplacementLength)
 }
 
-private fun needsEscaping(shellName: ShellName, value: String): Boolean {
-  val charsToEscape = if (ShellName.isPowerShell(shellName)) POWERSHELL_CHARS_TO_ESCAPE else UNIX_SHELLS_CHARS_TO_ESCAPE
-  return value.replace(CURSOR_MARKER, "").any { it in charsToEscape }
-}
-
 /** For debugging purposes */
 private fun TerminalOutputModel.getCursorLineContext(): String {
   val cursorLine = getLineByOffset(cursorOffset)
@@ -205,11 +211,5 @@ private fun String.isEscaped(): Boolean {
   return isSurroundedBy("'") && !removeSurrounding("'").contains("'")
          || isSurroundedBy("\"") && !removeSurrounding("\"").contains("\"")
 }
-
-private const val CURSOR_MARKER = "{cursor}"
-
-private const val POWERSHELL_CHARS_TO_ESCAPE = " \n\t\r`$'\"(){}[]<>|;&,@#"
-
-private const val UNIX_SHELLS_CHARS_TO_ESCAPE = " \n\t\r`$'\"(){}[]<>|;&*?\\"
 
 private val LOG = fileLogger()

@@ -10,20 +10,21 @@ import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.util.NlsSafe
+import com.intellij.python.sdk.backend.pythonInterpreterAsync
 import com.intellij.util.CatchingConsumer
 import com.intellij.webcore.packaging.InstalledPackage
 import com.intellij.webcore.packaging.PackageVersionComparator
 import com.intellij.webcore.packaging.RepoPackage
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.isCondaVirtualEnv
+import com.jetbrains.python.onFailure
 import com.jetbrains.python.packaging.common.PythonPackageDetails
 import com.jetbrains.python.packaging.common.PythonSimplePackageDetails
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
 import com.jetbrains.python.packaging.management.ui.installPackageBackground
-import com.jetbrains.python.packaging.pyRequirementVersionSpec
-import com.jetbrains.python.packaging.repository.PyPIPackageRepository
-import com.jetbrains.python.packaging.repository.PyPackageRepository
+import com.jetbrains.python.packaging.management.ui.notify
+import com.intellij.python.requirements.pyRequirementVersionSpec
 import com.jetbrains.python.packaging.requirement.PyRequirementRelation
 import com.jetbrains.python.packaging.toolwindow.PyPackagingToolWindowService
 import com.jetbrains.python.packaging.ui.PyPackageManagementService
@@ -32,17 +33,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPackageManagementService(project, sdk), Disposable {
+internal class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPackageManagementService(project, sdk), Disposable {
 
   private val scope = project.service<PyPackagingToolWindowService>().serviceScope
 
-  private val manager: PythonPackageManager
-    get() = PythonPackageManager.forSdk(project, sdk)
+  // The old API is sync, but every method runs its work in a coroutine or a blocking runner, so it detects the
+  // interpreter there.
+  private suspend fun manager(): PythonPackageManager = PythonPackageManager.forPythonInterpreter(project, sdk.pythonInterpreterAsync())
 
-  private val repositoryManager
-    get() = manager.repositoryManager
-  private val managerUI: PythonPackageManagerUI
-    get() = PythonPackageManagerUI.forSdk(project, sdk)
+  private suspend fun repositoryManager() = manager().repositoryManager
+
+  private suspend fun managerUI(): PythonPackageManagerUI = PythonPackageManagerUI.forPackageManager(manager())
 
   var useConda: Boolean = true
   val isConda: Boolean
@@ -50,7 +51,7 @@ class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPacka
 
   override fun getInstalledPackagesList(): List<InstalledPackage> {
     val packages = runWithModalBlockingOrInBackground(project, PyBundle.message("python.packaging.list.packages")) {
-      manager.listInstalledPackages()
+      manager().listInstalledPackages()
     }
     return packages.map { InstalledPackage(it.name, it.version) }
   }
@@ -58,26 +59,29 @@ class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPacka
 
   override fun getAllPackages(): List<RepoPackage> {
     runBlockingMaybeCancellable {
-      repositoryManager.initCaches()
+      repositoryManager()
+        .initCaches()
+        .onFailure {
+          it.notify(project)
+        }
     }
     return getAllPackagesCached()
   }
 
-  private fun createRepoPackage(pkg: String, repository: PyPackageRepository): RepoPackage {
-    val repositoryUrl = repository.repositoryUrl.takeIf { it != PyPIPackageRepository.repositoryUrl }
-    return RepoPackage(pkg, repositoryUrl, null)
-  }
-
   override fun getAllPackagesCached(): List<RepoPackage> {
-    val packages = repositoryManager.repositories.flatMap { repo ->
-      repo.getPackages().map { createRepoPackage(it, repo) }
+    val packages = runWithModalBlockingOrInBackground(project, PyBundle.message("python.packaging.list.packages")) {
+      manager().listInstalledPackages()
     }
-    return packages
+    return packages.map { RepoPackage(it.name, null, null) }
   }
 
   override fun reloadAllPackages(): List<RepoPackage> {
     return runBlockingCancellable {
-      repositoryManager.refreshCaches()
+      repositoryManager()
+        .refreshCaches()
+        .onFailure {
+          it.notify(project)
+        }
       allPackages
     }
   }
@@ -92,21 +96,21 @@ class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPacka
   ) {
     scope.launch(Dispatchers.IO + ModalityState.current().asContextElement()) {
       val versionSpec = version?.let { pyRequirementVersionSpec(PyRequirementRelation.EQ, version) }
-      managerUI.installPackageBackground(repoPackage.name, versionSpec, listOfNotNull(extraOptions))
+      managerUI().installPackageBackground(repoPackage.name, versionSpec, listOfNotNull(extraOptions))
     }
   }
 
 
   override fun uninstallPackages(installedPackages: List<InstalledPackage>, listener: Listener) {
     scope.launch(Dispatchers.IO + ModalityState.current().asContextElement()) {
-      managerUI.uninstallPackagesBackground(installedPackages.map<InstalledPackage, @NlsSafe String> { it.name })
+      managerUI().uninstallPackagesBackground(installedPackages.map<InstalledPackage, @NlsSafe String> { it.name })
     }
   }
 
 
   override fun fetchPackageVersions(packageName: String, consumer: CatchingConsumer<in List<String>, in Exception>) {
     scope.launch(Dispatchers.IO + ModalityState.current().asContextElement()) {
-      when (val result = repositoryManager.getPackageDetails(packageName, null)) {
+      when (val result = repositoryManager().getPackageDetails(packageName, null)) {
         is com.jetbrains.python.Result.Success -> consumer.consume(result.result.availableVersions.sortedWith(PackageVersionComparator.VERSION_COMPARATOR.reversed()))
         is com.jetbrains.python.Result.Failure -> consumer.consume(Exception(result.error.message))
       }
@@ -115,7 +119,7 @@ class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPacka
 
   override fun fetchPackageDetails(packageName: String, consumer: CatchingConsumer<in String, in Exception>) {
     scope.launch(Dispatchers.IO + ModalityState.current().asContextElement()) {
-      when (val result = repositoryManager.getPackageDetails(packageName, null)) {
+      when (val result = repositoryManager().getPackageDetails(packageName, null)) {
         is com.jetbrains.python.Result.Success -> consumer.consume(buildDescription(result.result))
         is com.jetbrains.python.Result.Failure -> consumer.consume(Exception(result.error.message))
       }
@@ -128,7 +132,7 @@ class PythonPackageManagementServiceBridge(project: Project, sdk: Sdk) : PyPacka
 
   override fun fetchLatestVersion(pkg: InstalledPackage, consumer: CatchingConsumer<in String, in Exception>) {
     scope.launch(Dispatchers.IO + ModalityState.current().asContextElement()) {
-      val latestVersion = repositoryManager.getLatestVersion(pkg.name, null)?.presentableText
+      val latestVersion = repositoryManager().getLatestVersion(pkg.name, null)?.presentableText
       consumer.consume(latestVersion)
     }
   }

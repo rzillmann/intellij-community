@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.actions
 
 import com.intellij.icons.AllIcons
@@ -13,6 +13,7 @@ import com.intellij.ide.lightEdit.LightEditCompatible
 import com.intellij.ide.lightEdit.LightEditFeatureUsagesUtil
 import com.intellij.ide.lightEdit.LightEditService
 import com.intellij.ide.lightEdit.LightEditUtil
+import com.intellij.ide.TrustedFiles
 import com.intellij.ide.util.PsiNavigationSupport
 import com.intellij.idea.ActionsBundle
 import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -33,29 +34,35 @@ import com.intellij.openapi.fileTypes.ex.FileTypeChooser
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.impl.welcomeScreen.FlatWelcomeFrame
 import com.intellij.openapi.wm.impl.welcomeScreen.NewWelcomeScreen
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeScreenActionsUtil
 import com.intellij.platform.PlatformProjectOpenProcessor
+import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.asNioPath
+import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.project.ProjectStoreOwner
 import com.intellij.projectImport.ProjectOpenProcessor.Companion.getImportProvider
 import com.intellij.util.SlowOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 
 open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRemoteBehaviorSpecification.BackendOnly {
+  @Suppress("CompanionObjectInExtension")
   companion object {
     @JvmStatic
     fun openFile(filePath: String, project: Project) {
-      val file = LocalFileSystem.getInstance().refreshAndFindFileByPath(filePath)
+      val file = StandardFileSystems.local().refreshAndFindFileByPath(filePath)
       if (file != null && file.isValid) {
         openFile(file, project)
       }
@@ -66,27 +73,45 @@ open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRe
       NonProjectFileWritingAccessProvider.allowWriting(listOf(file))
       if (LightEdit.owns(project)) {
         LightEditService.getInstance().openFile(file)
-        LightEditFeatureUsagesUtil.logFileOpen(project, LightEditFeatureUsagesUtil.OpenPlace.LightEditOpenAction)
+        LightEditFeatureUsagesUtil.logFileOpen(project, file, LightEditFeatureUsagesUtil.OpenPlace.LightEditOpenAction)
       }
       else {
         PsiNavigationSupport.getInstance().createNavigatable(project, file, -1).navigate(true)
       }
+    }
+
+    suspend fun openFileAsync(file: VirtualFile, project: Project) {
+      if (!prepareFileTypeForOpening(project, file)) {
+        return
+      }
+
+      withContext(Dispatchers.EDT) {
+        openFile(file, project)
+      }
+    }
+
+    private suspend fun prepareFileTypeForOpening(project: Project?, virtualFile: VirtualFile): Boolean {
+      LightEditUtil.markUnknownFileTypeAsPlainTextIfNeeded(project, virtualFile)
+      return (
+        readAction { virtualFile.fileType } != FileTypes.UNKNOWN ||
+        withContext(Dispatchers.EDT) { FileTypeChooser.associateFileType(virtualFile.name) } != null
+      )
     }
   }
 
   init {
     templatePresentation.isApplicationScope = true
   }
-  
+
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project
     var toSelect: VirtualFile? = null
     val defaultProjectDirectory = GeneralLocalSettings.getInstance().defaultProjectDirectory
     if (defaultProjectDirectory.isNotEmpty()) {
-      toSelect = VfsUtil.findFileByIoFile(File(defaultProjectDirectory), true)
+      toSelect = VfsUtil.findFile(Path.of(defaultProjectDirectory), true)
     }
     val descriptor = createFileChooserDescriptor(project, toSelect)
-    FileChooser.chooseFiles(descriptor, project, toSelect ?: pathToSelect) { files ->
+    FileChooser.chooseFiles(descriptor, project, toSelect ?: getPathToSelect(project)) { files ->
       for (file in files) {
         if (!descriptor.isFileSelectable(file)) {
           val message = IdeBundle.message("error.dir.contains.no.project", file.presentableUrl)
@@ -128,7 +153,6 @@ open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRe
 
       if (e.getData(WelcomeScreenActionsUtil.NON_MODAL_WELCOME_SCREEN) == true) {
         presentation.icon = AllIcons.Nodes.Folder
-        presentation.text = ActionsBundle.message("action.Tabbed.WelcomeScreen.NonModal.OpenProject.text")
       }
       else if (FlatWelcomeFrame.USE_TABBED_WELCOME_SCREEN) {
         presentation.icon = AllIcons.Welcome.Open
@@ -141,8 +165,22 @@ open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRe
     }
   }
 
-  protected val pathToSelect: VirtualFile?
-    get() = VfsUtil.getUserHomeDir()
+  private fun getPathToSelect(project: Project?): VirtualFile? {
+    val projectFilePath = project?.projectFile?.toNioPath() ?: return VfsUtil.getUserHomeDir()
+    val descriptor = projectFilePath.getEelDescriptor()
+    return if (descriptor is LocalEelDescriptor) {
+      VfsUtil.getUserHomeDir()
+    }
+    else {
+      runWithModalProgressBlocking(
+        owner = ModalTaskOwner.project(project),
+        title = IdeBundle.message("title.open.file.or.project"),
+      ) {
+        val userHome = descriptor.toEelApi().userInfo.home
+        VfsUtil.findFile(userHome.asNioPath(), true)
+      }
+    }
+  }
 
   override fun update(e: AnActionEvent) {
     if (NewWelcomeScreen.isNewWelcomeScreen(e)) {
@@ -194,22 +232,19 @@ open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRe
       }
     }
 
-    LightEditUtil.markUnknownFileTypeAsPlainTextIfNeeded(project, virtualFile)
-
-    readAction { virtualFile.fileType }.takeIf { it != FileTypes.UNKNOWN }
-    ?: withContext(Dispatchers.EDT) {
-      FileTypeChooser.associateFileType(virtualFile.name)
+    if (!prepareFileTypeForOpening(project, virtualFile)) {
+      return
     }
-    ?: return
 
     if (project == null || project.isDefault) {
       PlatformProjectOpenProcessor.createTempProjectAndOpenFileAsync(file, OpenProjectTask { projectToClose = project })
     }
     else {
       NonProjectFileWritingAccessProvider.allowWriting(listOf(virtualFile))
+      TrustedFiles.markExternallyOpened(virtualFile)
       if (LightEdit.owns(project)) {
         LightEditService.getInstance().openFile(virtualFile)
-        LightEditFeatureUsagesUtil.logFileOpen(project, LightEditFeatureUsagesUtil.OpenPlace.LightEditOpenAction)
+        LightEditFeatureUsagesUtil.logFileOpen(project, virtualFile, LightEditFeatureUsagesUtil.OpenPlace.LightEditOpenAction)
       }
       else {
         val navigatable = PsiNavigationSupport.getInstance().createNavigatable(project, virtualFile, -1)
@@ -219,22 +254,22 @@ open class OpenFileAction : AnAction(), DumbAware, LightEditCompatible, ActionRe
       }
     }
   }
-}
 
-private fun isFileEqualToProjectFile(file: Path, project: Project): Boolean {
-  if (project !is ProjectStoreOwner) {
-    return false
-  }
-  val storeDescriptor = project.componentStore.storeDescriptor
-  return file == storeDescriptor.presentableUrl
-}
-
-@Messages.YesNoCancelResult
-private suspend fun shouldOpenNewProject(project: Project?, file: VirtualFile): Int {
-  if (file.fileType is ProjectFileType) {
-    return Messages.YES
+  private fun isFileEqualToProjectFile(file: Path, project: Project): Boolean {
+    if (project !is ProjectStoreOwner) {
+      return false
+    }
+    val storeDescriptor = project.componentStore.storeDescriptor
+    return file == storeDescriptor.presentableUrl
   }
 
-  val provider = getImportProvider(file) ?: return Messages.CANCEL
-  return withContext(Dispatchers.EDT) { provider.askConfirmationForOpeningProject(file, project) }
+  @Messages.YesNoCancelResult
+  private suspend fun shouldOpenNewProject(project: Project?, file: VirtualFile): Int {
+    if (file.fileType is ProjectFileType) {
+      return Messages.YES
+    }
+
+    val provider = getImportProvider(file) ?: return Messages.CANCEL
+    return withContext(Dispatchers.EDT) { provider.askConfirmationForOpeningProject(file, project) }
+  }
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.util;
 
 import com.intellij.codeInsight.AnnotationUtil;
@@ -1034,12 +1034,11 @@ public final class PsiUtil extends PsiUtilCore {
    * @param element element to get the associated type from (return type for method, or variable type for variable)
    * @return the associated type; might be null
    */
-  public static @Nullable PsiType getTypeByPsiElement(@NotNull PsiElement element) {
+  public static @Nullable PsiType getTypeByPsiElement(@Nullable PsiElement element) {
     if (element instanceof PsiVariable) {
       return ((PsiVariable)element).getType();
     }
-    if (element instanceof PsiMethod) return ((PsiMethod)element).getReturnType();
-    return null;
+    return element instanceof PsiMethod ? ((PsiMethod)element).getReturnType() : null;
   }
 
   /**
@@ -1284,6 +1283,7 @@ public final class PsiUtil extends PsiUtilCore {
    * @return true if the feature is available in the PsiFile, the supplied element belongs to
    */
   public static boolean isAvailable(@NotNull JavaFeature feature, @NotNull PsiElement element) {
+    if (JavaFeature.isAssumed(feature)) return true;
     if (!feature.isSufficient(getLanguageLevel(element))) return false;
     if (!feature.canBeCustomized()) return true;
     PsiFile file = element.getContainingFile();
@@ -1606,10 +1606,11 @@ public final class PsiUtil extends PsiUtilCore {
     }
 
     if (containingFile instanceof JavaCodeFragment) {
-      PsiElement context = containingFile.getContext();
-      if (context instanceof PsiPackage) {
-        return StringUtil.isEmpty(((PsiPackage)context).getName());
+      JavaCodeFragment fragment = (JavaCodeFragment)containingFile;
+      if ("".equals(fragment.getPackageName())) {
+        return true;
       }
+      PsiElement context = containingFile.getContext();
       if (context != null && context != containingFile) {
         return isFromDefaultPackage(context);
       }
@@ -1810,7 +1811,7 @@ public final class PsiUtil extends PsiUtilCore {
     }
   }
 
-  /** @return Whether or not the element is part of a markdown javadoc comment */
+  /// @return Whether the element is part of a Markdown Javadoc comment
   @Contract(value = "null -> false", pure = true)
   public static boolean isInMarkdownDocComment(PsiElement element) {
     PsiDocComment docComment = PsiTreeUtil.getParentOfType(element, PsiDocComment.class);

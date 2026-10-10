@@ -1,4 +1,6 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.java.workspace.entities.impl
 
 import com.intellij.java.workspace.entities.ArtifactEntity
@@ -13,23 +15,14 @@ import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
-import com.intellij.platform.workspace.storage.impl.EntityLink
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.impl.extractOneToAbstractOneChild
-import com.intellij.platform.workspace.storage.impl.extractOneToManyChildren
-import com.intellij.platform.workspace.storage.impl.extractOneToOneChild
-import com.intellij.platform.workspace.storage.impl.updateOneToAbstractOneChildOfParent
-import com.intellij.platform.workspace.storage.impl.updateOneToManyChildrenOfParent
-import com.intellij.platform.workspace.storage.impl.updateOneToOneChildOfParent
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
-import com.intellij.platform.workspace.storage.instrumentation.MutableEntityStorageInstrumentation
+import com.intellij.platform.workspace.storage.instrumentation.instrumentation
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 
@@ -37,7 +30,6 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : ArtifactEntity, WorkspaceEntityBase(dataSource) {
-
   private companion object {
     internal val ROOTELEMENT_CONNECTION_ID: ConnectionId = ConnectionId.create(ArtifactEntity::class.java,
                                                                                CompositePackagingElementEntity::class.java,
@@ -51,7 +43,6 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
                                                                                                   true)
     private val connections =
       listOf<ConnectionId>(ROOTELEMENT_CONNECTION_ID, CUSTOMPROPERTIES_CONNECTION_ID, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)
-
   }
 
   override val symbolicId: ArtifactId = super.symbolicId
@@ -77,12 +68,15 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
       return dataSource.outputUrl
     }
   override val rootElement: CompositePackagingElementEntity?
-    get() = snapshot.extractOneToAbstractOneChild(ROOTELEMENT_CONNECTION_ID, this)
+    get() = snapshot.instrumentation.getOneChild(ROOTELEMENT_CONNECTION_ID, this) as? CompositePackagingElementEntity
   override val customProperties: List<ArtifactPropertiesEntity>
-    get() = snapshot.extractOneToManyChildren<ArtifactPropertiesEntity>(CUSTOMPROPERTIES_CONNECTION_ID, this)!!.toList()
+    @Suppress("UNCHECKED_CAST")
+    get() = (snapshot.instrumentation.getManyChildren(CUSTOMPROPERTIES_CONNECTION_ID,
+                                                      this) as? Sequence<ArtifactPropertiesEntity>)?.toList()
+            ?: error("Children list customProperties not found for ArtifactEntity")
   override val artifactOutputPackagingElement: ArtifactOutputPackagingElementEntity?
-    get() = snapshot.extractOneToOneChild(ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID, this)
-
+    get() = snapshot.instrumentation.getOneChild(ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID,
+                                                 this) as? ArtifactOutputPackagingElementEntity
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -93,34 +87,11 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
     return connections
   }
 
-
   internal class Builder(result: ArtifactEntityData?) : ModifiableWorkspaceEntityBase<ArtifactEntity, ArtifactEntityData>(result),
                                                         ArtifactEntity.Builder {
     internal constructor() : this(ArtifactEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity ArtifactEntity is already created in a different builder")
-        }
-      }
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-// After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-// Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-      index(this, "outputUrl", this.outputUrl)
-// Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -130,17 +101,6 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
       }
       if (!getEntityData().isArtifactTypeInitialized()) {
         error("Field ArtifactEntity#artifactType should be initialized")
-      }
-// Check initialization for list with ref type
-      if (_diff != null) {
-        if (_diff.extractOneToManyChildren<WorkspaceEntityBase>(CUSTOMPROPERTIES_CONNECTION_ID, this) == null) {
-          error("Field ArtifactEntity#customProperties should be initialized")
-        }
-      }
-      else {
-        if (this.entityLinks[EntityLink(true, CUSTOMPROPERTIES_CONNECTION_ID)] == null) {
-          error("Field ArtifactEntity#customProperties should be initialized")
-        }
       }
     }
 
@@ -155,10 +115,13 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
       if (this.name != dataSource.name) this.name = dataSource.name
       if (this.artifactType != dataSource.artifactType) this.artifactType = dataSource.artifactType
       if (this.includeInProjectBuild != dataSource.includeInProjectBuild) this.includeInProjectBuild = dataSource.includeInProjectBuild
-      if (this.outputUrl != dataSource?.outputUrl) this.outputUrl = dataSource.outputUrl
+      if (this.outputUrl != dataSource.outputUrl) this.outputUrl = dataSource.outputUrl
       updateChildToParentReferences(parents)
     }
 
+    override fun index() {
+      index(this, "outputUrl", this.outputUrl)
+    }
 
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
@@ -166,7 +129,6 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
     override var name: String
       get() = getEntityData().name
@@ -196,132 +158,33 @@ internal class ArtifactEntityImpl(private val dataSource: ArtifactEntityData) : 
         getEntityData(true).outputUrl = value
         changedProperty.add("outputUrl")
         val _diff = diff
-        if (_diff != null) index(this, "outputUrl", value)
+        if (_diff != null) {
+          index(this, "outputUrl", value)
+        }
       }
     override var rootElement: CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>?
-      get() {
-        val _diff = diff
-        return if (_diff != null) {
-          @OptIn(EntityStorageInstrumentationApi::class)
-          ((_diff as MutableEntityStorageInstrumentation).getOneChildBuilder(ROOTELEMENT_CONNECTION_ID,
-                                                                             this) as? CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>)
-          ?: (this.entityLinks[EntityLink(true,
-                                          ROOTELEMENT_CONNECTION_ID)] as? CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>)
-        }
-        else {
-          this.entityLinks[EntityLink(true,
-                                      ROOTELEMENT_CONNECTION_ID)] as? CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>
-        }
-      }
+      @Suppress("UNCHECKED_CAST")
+      get() = getChild(ROOTELEMENT_CONNECTION_ID) as? CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>?
       set(value) {
-        checkModificationAllowed()
-        val _diff = diff
-        if (_diff != null && value is ModifiableWorkspaceEntityBase<*, *> && value.diff == null) {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, ROOTELEMENT_CONNECTION_ID)] = this
-          }
-// else you're attaching a new entity to an existing entity that is not modifiable
-          _diff.addEntity(value as ModifiableWorkspaceEntityBase<WorkspaceEntity, *>)
-        }
-        if (_diff != null && (value !is ModifiableWorkspaceEntityBase<*, *> || value.diff != null)) {
-          _diff.updateOneToAbstractOneChildOfParent(ROOTELEMENT_CONNECTION_ID, this, value)
-        }
-        else {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, ROOTELEMENT_CONNECTION_ID)] = this
-          }
-// else you're attaching a new entity to an existing entity that is not modifiable
-          this.entityLinks[EntityLink(true, ROOTELEMENT_CONNECTION_ID)] = value
-        }
+        changeChild(value, ROOTELEMENT_CONNECTION_ID)
         changedProperty.add("rootElement")
       }
-
-    // List of non-abstract referenced types
-    var _customProperties: List<ArtifactPropertiesEntity>? = emptyList()
     override var customProperties: List<ArtifactPropertiesEntityBuilder>
-      get() {
-// Getter of the list of non-abstract referenced types
-        val _diff = diff
-        return if (_diff != null) {
-          @OptIn(EntityStorageInstrumentationApi::class)
-          ((_diff as MutableEntityStorageInstrumentation).getManyChildrenBuilders(CUSTOMPROPERTIES_CONNECTION_ID, this)!!
-            .toList() as List<ArtifactPropertiesEntityBuilder>) + (this.entityLinks[EntityLink(true,
-                                                                                               CUSTOMPROPERTIES_CONNECTION_ID)] as? List<ArtifactPropertiesEntityBuilder>
-                                                                   ?: emptyList())
-        }
-        else {
-          this.entityLinks[EntityLink(true, CUSTOMPROPERTIES_CONNECTION_ID)] as? List<ArtifactPropertiesEntityBuilder> ?: emptyList()
-        }
-      }
+      @Suppress("UNCHECKED_CAST")
+      get() = getChildren(CUSTOMPROPERTIES_CONNECTION_ID) as List<ArtifactPropertiesEntityBuilder>
       set(value) {
-// Setter of the list of non-abstract referenced types
-        checkModificationAllowed()
-        val _diff = diff
-        if (_diff != null) {
-          for (item_value in value) {
-            if (item_value is ModifiableWorkspaceEntityBase<*, *> && (item_value as? ModifiableWorkspaceEntityBase<*, *>)?.diff == null) {
-// Backref setup before adding to store
-              if (item_value is ModifiableWorkspaceEntityBase<*, *>) {
-                item_value.entityLinks[EntityLink(false, CUSTOMPROPERTIES_CONNECTION_ID)] = this
-              }
-// else you're attaching a new entity to an existing entity that is not modifiable
-              _diff.addEntity(item_value as ModifiableWorkspaceEntityBase<WorkspaceEntity, *>)
-            }
-          }
-          _diff.updateOneToManyChildrenOfParent(CUSTOMPROPERTIES_CONNECTION_ID, this, value)
-        }
-        else {
-          for (item_value in value) {
-            if (item_value is ModifiableWorkspaceEntityBase<*, *>) {
-              item_value.entityLinks[EntityLink(false, CUSTOMPROPERTIES_CONNECTION_ID)] = this
-            }
-// else you're attaching a new entity to an existing entity that is not modifiable
-          }
-          this.entityLinks[EntityLink(true, CUSTOMPROPERTIES_CONNECTION_ID)] = value
-        }
+        changeChildren(value, CUSTOMPROPERTIES_CONNECTION_ID)
         changedProperty.add("customProperties")
       }
-
     override var artifactOutputPackagingElement: ArtifactOutputPackagingElementEntityBuilder?
-      get() {
-        val _diff = diff
-        return if (_diff != null) {
-          @OptIn(EntityStorageInstrumentationApi::class)
-          ((_diff as MutableEntityStorageInstrumentation).getOneChildBuilder(ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID,
-                                                                             this) as? ArtifactOutputPackagingElementEntityBuilder)
-          ?: (this.entityLinks[EntityLink(true,
-                                          ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)] as? ArtifactOutputPackagingElementEntityBuilder)
-        }
-        else {
-          this.entityLinks[EntityLink(true, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)] as? ArtifactOutputPackagingElementEntityBuilder
-        }
-      }
+      get() = getChild(ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID) as? ArtifactOutputPackagingElementEntityBuilder?
       set(value) {
-        checkModificationAllowed()
-        val _diff = diff
-        if (_diff != null && value is ModifiableWorkspaceEntityBase<*, *> && value.diff == null) {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)] = this
-          }
-// else you're attaching a new entity to an existing entity that is not modifiable
-          _diff.addEntity(value as ModifiableWorkspaceEntityBase<WorkspaceEntity, *>)
-        }
-        if (_diff != null && (value !is ModifiableWorkspaceEntityBase<*, *> || value.diff != null)) {
-          _diff.updateOneToOneChildOfParent(ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID, this, value)
-        }
-        else {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)] = this
-          }
-// else you're attaching a new entity to an existing entity that is not modifiable
-          this.entityLinks[EntityLink(true, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)] = value
-        }
+        changeChild(value, ARTIFACTOUTPUTPACKAGINGELEMENT_CONNECTION_ID)
         changedProperty.add("artifactOutputPackagingElement")
       }
 
     override fun getEntityClass(): Class<ArtifactEntity> = ArtifactEntity::class.java
   }
-
 }
 
 @OptIn(WorkspaceEntityInternalApi::class)
@@ -330,29 +193,10 @@ internal class ArtifactEntityData : WorkspaceEntityData<ArtifactEntity>() {
   lateinit var artifactType: String
   var includeInProjectBuild: Boolean = false
   var outputUrl: VirtualFileUrl? = null
-
   internal fun isNameInitialized(): Boolean = ::name.isInitialized
   internal fun isArtifactTypeInitialized(): Boolean = ::artifactType.isInitialized
-
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<ArtifactEntity> {
-    val modifiable = ArtifactEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): ArtifactEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = ArtifactEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): ArtifactEntity = ArtifactEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<ArtifactEntity, *> = ArtifactEntityImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
     return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.java.workspace.entities.ArtifactEntity") as EntityMetadata
   }

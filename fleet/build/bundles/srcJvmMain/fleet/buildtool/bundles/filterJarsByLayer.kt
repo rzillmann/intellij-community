@@ -6,6 +6,7 @@ import org.slf4j.Logger
 import java.lang.module.ModuleFinder
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipInputStream
 import kotlin.collections.component1
 import kotlin.collections.component2
@@ -46,31 +47,29 @@ internal fun Map<LayerSelector, Set<Path>>.filterJarsByLayer(
   logger.info("Copying jars used in descriptor to '$outputDirectory'")
   return moduleJarsByLayer.mapValues { (layerSelector, moduleJars) ->
     moduleJars.map { jar ->
-      copyJarToOutputDirectory(jar, layerSelector, outputDirectory, logger)
+      val targetFileName = "${jar.moduleName}.jar"
+      logger.info("[${layerSelector.selector}] copying '$jar' to '$targetFileName'")
+      copyJarToOutputDirectory(jar, outputDirectory, targetFileName)
     }
   }
 }
+
 
 private fun filterConflictingJars(
   alreadyIncludedJars: Iterable<Path>,
   jars: Iterable<Path>,
   logger: Logger,
 ): Set<Path> {
-  val alreadyProvidedModuleFinder = ModuleFinder.of(
-    *alreadyIncludedJars.toList().toTypedArray(),
-  )
-
-  val (ok, conflicting) = jars.associateWith { jar ->
-    ModuleFinder.of(jar).findAll().single().descriptor().name()
-  }.entries.partition { (jar, moduleName) ->
+  // An empty jar leaves before its module name is derived: see the KDoc of `Path.moduleName`.
+  val alreadyIncludedJarModuleNames = alreadyIncludedJars.filterNot(::isEmptyJar).mapTo(mutableSetOf()) { jar -> jar.moduleName }
+  val (ok, conflicting) = jars.filterNot(::isEmptyJar).associateWith { jar -> jar.moduleName }.entries.partition { (jar, moduleName) ->
     logger.debug("Processing module '{}' from '{}'", moduleName, jar)
     val alreadyExisting = when (moduleName) {
       "annotations", "org.jetbrains.annotations" -> true // already provided by Kotlin?
       // TODO: is it actually an ok assumption?
-      "kotlin.stdlib.jdk8", "kotlin.stdlib.jdk7" -> alreadyProvidedModuleFinder.find("kotlin.stdlib").isPresent || alreadyProvidedModuleFinder.find(
-        moduleName).isPresent
+      "kotlin.stdlib.jdk8", "kotlin.stdlib.jdk7" -> "kotlin.stdlib" in alreadyIncludedJarModuleNames || moduleName in alreadyIncludedJarModuleNames
 
-      else -> alreadyProvidedModuleFinder.find(moduleName).isPresent
+      else -> moduleName in alreadyIncludedJarModuleNames
     }
     !alreadyExisting
   }
@@ -86,16 +85,14 @@ private fun filterConflictingJars(
     }")
   }
 
-  val filteredJars = filteredByModuleNameJars.filterNot(::isEmptyJar)
-
-  return filteredJars.toSet()
+  return filteredByModuleNameJars.toSet()
 }
 
-private fun isEmptyJar(jar: Path): Boolean {
+internal fun isEmptyJar(jar: Path): Boolean {
   ZipInputStream(jar.inputStream().buffered()).use { zipInputStream ->
     while (true) {
       val entry = zipInputStream.nextEntry ?: break
-      if (!entry.isDirectory && emptyJarContents.none { entry.name.endsWith(it, ignoreCase = true) }) {
+      if (!entry.isDirectory && emptyJarContents.none { entry.name.startsWith(it, ignoreCase = true) }) {
         return false // Found real content - return fast
       }
     }
@@ -103,14 +100,16 @@ private fun isEmptyJar(jar: Path): Boolean {
   }
 }
 
-private fun copyJarToOutputDirectory(jar: Path, layerSelector: LayerSelector, outputDirectory: Path, logger: Logger): Path {
-  val moduleName = ModuleFinder.of(jar).findAll().single().descriptor().name()
-  val target = outputDirectory.resolve("$moduleName.jar")
-  logger.info("[${layerSelector.selector}] copying '$jar' to '$target'")
+internal fun copyJarToOutputDirectory(
+  jar: Path,
+  outputDirectory: Path,
+  targetFileName: String,
+): Path {
+  val target = outputDirectory.resolve(targetFileName)
   try {
     jar.copyTo(target = target, overwrite = false)
   }
-  catch (e: FileAlreadyExistsException) {
+  catch (_: FileAlreadyExistsException) {
     when {
       sha256(target.readBytes()) == sha256(jar.readBytes()) -> {} // TODO: could we ensure this never has to be called? Technically such jar should be added once in the common layer instead of in frontend and workspace layers for example
       else -> error("two or more layers of this plugin refer to a different jar called '${jar.name}'")
@@ -118,3 +117,15 @@ private fun copyJarToOutputDirectory(jar: Path, layerSelector: LayerSelector, ou
   }
   return target
 }
+
+private val jarToModuleNameCache: MutableMap<Path, String> = ConcurrentHashMap<Path, String>()
+
+/**
+ * The module name the JDK derives for this jar.
+ *
+ * The caller drops an empty jar with [isEmptyJar] before it reads this property. An IntelliJ library wrapper jar
+ * holds only a descriptor, and its file name need not be a valid module name: `jvm-native-trusted-roots.jar`
+ * fails, because `native` is a keyword.
+ */
+internal val Path.moduleName: String
+  get() = jarToModuleNameCache.computeIfAbsent(this) { ModuleFinder.of(this).findAll().single().descriptor().name() }

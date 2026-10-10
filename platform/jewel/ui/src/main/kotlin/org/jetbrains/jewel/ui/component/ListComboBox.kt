@@ -33,7 +33,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.takeOrElse
 import androidx.compose.ui.window.PopupPositionProvider
-import kotlinx.coroutines.flow.filter
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
@@ -76,6 +77,7 @@ import org.jetbrains.jewel.ui.theme.popupContainerStyle
  * **Swing equivalent:**
  * [`ComboBox`](https://github.com/JetBrains/intellij-community/blob/master/platform/platform-api/src/com/intellij/openapi/ui/ComboBox.java)
  *
+ * @param T the type of items in the list.
  * @param items The list of items to display in the dropdown
  * @param selectedIndex The index of the currently selected item
  * @param onSelectedItemChange Called when an item is selected, with the new index
@@ -84,7 +86,8 @@ import org.jetbrains.jewel.ui.theme.popupContainerStyle
  * @param popupModifier Modifier to be applied to the popup of the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If unspecified, the height is automatically calculated
+ *   based on [org.jetbrains.jewel.ui.component.styling.ComboBoxMetrics.maxPopupRowCount]
  * @param maxPopupWidth The maximum width of the popup list. If not set, it will match the width of the combo box
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
@@ -115,6 +118,15 @@ public fun <T : Any> ListComboBox(
         rememberSelectableLazyListState(selectedIndex.takeIfInBoundsOrZero(items.indices)),
     itemContent: @Composable (item: T, isSelected: Boolean, isActive: Boolean) -> Unit,
 ) {
+    val effectiveMaxPopupHeight =
+        maxPopupHeight.takeOrElse {
+            calculatePopupHeight(
+                itemCount = items.size,
+                maxPopupRowCount = style.metrics.maxPopupRowCount,
+                popupContentPadding = style.metrics.popupContentPadding,
+            )
+        }
+
     ListComboBoxImpl(
         items = items,
         selectedIndex = selectedIndex,
@@ -124,7 +136,7 @@ public fun <T : Any> ListComboBox(
         popupModifier = popupModifier,
         enabled = enabled,
         outline = outline,
-        maxPopupHeight = maxPopupHeight,
+        maxPopupHeight = effectiveMaxPopupHeight,
         maxPopupWidth = maxPopupWidth,
         interactionSource = interactionSource,
         style = style,
@@ -158,6 +170,7 @@ public fun <T : Any> ListComboBox(
  * **Swing equivalent:**
  * [`ComboBox`](https://github.com/JetBrains/intellij-community/blob/master/platform/platform-api/src/com/intellij/openapi/ui/ComboBox.java)
  *
+ * @param T the type of items in the list.
  * @param items The list of items to display in the dropdown
  * @param selectedIndex The index of the currently selected item
  * @param onSelectedItemChange Called when an item is selected, with the new index
@@ -165,7 +178,8 @@ public fun <T : Any> ListComboBox(
  * @param modifier Modifier to be applied to the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If it's unspecified, it will allow the content to grow as
+ *   needed
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
  * @param onPopupVisibleChange Called when the popup visibility changes
@@ -241,8 +255,9 @@ public fun <T : Any> ListComboBox(
  * @param popupModifier Modifier to be applied to the popup of the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
- * @param maxPopupWidth The maximum width of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If unspecified, the height is automatically calculated
+ *   based on [org.jetbrains.jewel.ui.component.styling.ComboBoxMetrics.maxPopupRowCount]
+ * @param maxPopupWidth The maximum width of the popup list. If not set, it will match the width of the combo box
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
  * @param textStyle The typography style to be applied to the items
@@ -253,7 +268,7 @@ public fun <T : Any> ListComboBox(
  */
 @Composable
 public fun ListComboBox(
-    @Nls items: List<String>,
+    items: List<@Nls String>,
     selectedIndex: Int,
     onSelectedItemChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -270,6 +285,15 @@ public fun ListComboBox(
     listState: SelectableLazyListState =
         rememberSelectableLazyListState(selectedIndex.takeIfInBoundsOrZero(items.indices)),
 ) {
+    val effectiveMaxPopupHeight =
+        maxPopupHeight.takeOrElse {
+            calculatePopupHeight(
+                itemCount = items.size,
+                maxPopupRowCount = style.metrics.maxPopupRowCount,
+                popupContentPadding = style.metrics.popupContentPadding,
+            )
+        }
+
     ListComboBoxImpl(
         items = items,
         selectedIndex = selectedIndex,
@@ -278,7 +302,7 @@ public fun ListComboBox(
         modifier = modifier,
         enabled = enabled,
         outline = outline,
-        maxPopupHeight = maxPopupHeight,
+        maxPopupHeight = effectiveMaxPopupHeight,
         maxPopupWidth = maxPopupWidth,
         interactionSource = interactionSource,
         style = style,
@@ -323,7 +347,8 @@ public fun ListComboBox(
  * @param modifier Modifier to be applied to the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If it's unspecified, it will allow the content to grow as
+ *   needed
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
  * @param textStyle The typography style to be applied to the items
@@ -396,9 +421,12 @@ public fun ListComboBox(
  * @param selectedIndex The index of the currently selected item
  * @param onSelectedItemChange Called when the selected item changes, with the new index and item
  * @param modifier Modifier to be applied to the combo box
+ * @param popupModifier Modifier to be applied to the popup of the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If unspecified, the height is automatically calculated
+ *   based on [org.jetbrains.jewel.ui.component.styling.ComboBoxMetrics.maxPopupRowCount]
+ * @param maxPopupWidth The maximum width of the popup list. If not set, it will match the width of the combo box
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
  * @param textStyle The typography style to be applied to the items
@@ -409,7 +437,7 @@ public fun ListComboBox(
  */
 @Composable
 public fun EditableListComboBox(
-    items: List<String>,
+    items: List<@Nls String>,
     selectedIndex: Int,
     onSelectedItemChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -426,117 +454,31 @@ public fun EditableListComboBox(
     listState: SelectableLazyListState =
         rememberSelectableLazyListState(selectedIndex.takeIfInBoundsOrZero(items.indices)),
 ) {
-    val density = LocalDensity.current
-    var comboBoxSize by remember { mutableStateOf(DpSize.Zero) }
-
-    val textFieldState = rememberTextFieldState(items.getOrNull(selectedIndex).orEmpty())
-    var hoveredItemIndex by remember { mutableIntStateOf(-1) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(itemKeys) {
-        // Select the first item in the list when creating
-        listState.selectedKeys = setOf(itemKeys(selectedIndex, items.getOrNull(selectedIndex).orEmpty()))
-    }
-
-    fun setSelectedItem(index: Int) {
-        if (index >= 0 && index <= items.lastIndex) {
-            // Note: it's important to do the edit _before_ updating the list state,
-            // since updating the list state will cause another, asynchronous and
-            // potentially nested call to edit, which is not supported.
-            // This is because setting the selected keys on the SLC will eventually
-            // cause a call to this very function via SLC's onSelectedIndexesChange.
-            textFieldState.edit { replace(0, length, items[index]) }
-
-            if (listState.selectedKeys.size != 1 || itemKeys(index, items[index]) !in listState.selectedKeys) {
-                // This guard condition should also help avoid issues caused by side effects
-                // of setting new selected keys, as per the comment above.
-                listState.selectedKeys = setOf(itemKeys(index, items[index]))
-            }
-            onSelectedItemChange(index)
-            scope.launch { listState.lazyListState.scrollToIndex(index) }
-        } else {
-            listState.selectedKeys = emptySet()
-        }
-    }
-
-    val contentPadding = style.metrics.popupContentPadding
-    val popupMaxHeight = maxPopupHeight.takeOrElse { style.metrics.maxPopupHeight }
-
-    EditableComboBox(
-        textFieldState = textFieldState,
-        modifier =
-            modifier.onSizeChanged { comboBoxSize = with(density) { DpSize(it.width.toDp(), it.height.toDp()) } },
-        popupModifier = popupModifier,
-        maxPopupHeight = popupMaxHeight,
-        maxPopupWidth = maxPopupWidth.takeOrElse { comboBoxSize.width },
-        enabled = enabled,
-        outline = outline,
-        interactionSource = interactionSource,
-        style = style,
-        textStyle = textStyle,
-        onArrowDownPress = {
-            var currentSelectedIndex = listState.selectedItemIndex(items, itemKeys)
-
-            // When there is a preview-selected item, pressing down will actually change the
-            // selected value to the one underneath it (unless it's the last one)
-            if (hoveredItemIndex >= 0 && hoveredItemIndex < items.lastIndex) {
-                currentSelectedIndex = hoveredItemIndex
-                @Suppress("AssignedValueIsNeverRead")
-                hoveredItemIndex = -1
-            }
-
-            setSelectedItem((currentSelectedIndex + 1).coerceAtMost(items.lastIndex))
-        },
-        onArrowUpPress = {
-            var currentSelectedIndex = listState.selectedItemIndex(items, itemKeys)
-
-            // When there is a preview-selected item, pressing up will actually change the
-            // selected value to the one above it (unless it's the first one)
-            if (hoveredItemIndex > 0) {
-                currentSelectedIndex = hoveredItemIndex
-                @Suppress("AssignedValueIsNeverRead")
-                hoveredItemIndex = -1
-            }
-
-            setSelectedItem((currentSelectedIndex - 1).coerceAtLeast(0))
-        },
-        onEnterPress = {
-            val indexOfSelected = items.indexOf(textFieldState.text)
-            if (indexOfSelected != -1) {
-                setSelectedItem(indexOfSelected)
-            }
-        },
-        popupManager =
-            remember {
-                PopupManager(
-                    onPopupVisibleChange = {
-                        hoveredItemIndex = -1
-                        onPopupVisibleChange(it)
-                    },
-                    name = "EditableListComboBoxPopup",
-                )
-            },
-        popupContent = {
-            PopupContent(
-                items = items,
-                currentlySelectedIndex = selectedIndex,
-                previewSelectedItemIndex = hoveredItemIndex,
-                listState = listState,
-                contentPadding = contentPadding,
-                comboBoxSize = comboBoxSize,
-                onHoveredItemChange = {
-                    if (it >= 0 && hoveredItemIndex != it) {
-                        @Suppress("AssignedValueIsNeverRead")
-                        hoveredItemIndex = it
-                    }
-                },
-                onSelectedItemChange = ::setSelectedItem,
-                itemKeys = itemKeys,
-                itemContent = { _, item, isSelected, isActive ->
-                    SimpleListItem(text = item, selected = isSelected, active = isActive, iconContentDescription = item)
-                },
+    val effectiveMaxPopupHeight =
+        maxPopupHeight.takeOrElse {
+            calculatePopupHeight(
+                itemCount = items.size,
+                maxPopupRowCount = style.metrics.maxPopupRowCount,
+                popupContentPadding = style.metrics.popupContentPadding,
             )
-        },
+        }
+
+    EditableListComboBoxImpl(
+        items,
+        selectedIndex,
+        onSelectedItemChange,
+        style,
+        textStyle,
+        effectiveMaxPopupHeight,
+        interactionSource,
+        onPopupVisibleChange,
+        listState,
+        modifier,
+        popupModifier,
+        enabled,
+        outline,
+        maxPopupWidth,
+        itemKeys,
     )
 }
 
@@ -566,7 +508,8 @@ public fun EditableListComboBox(
  * @param modifier Modifier to be applied to the combo box
  * @param enabled Controls whether the combo box can be interacted with
  * @param outline The outline style to be applied to the combo box
- * @param maxPopupHeight The maximum height of the popup list
+ * @param maxPopupHeight The maximum height of the popup list. If it's unspecified, it will allow the content to grow as
+ *   needed
  * @param interactionSource Source of interactions for this combo box
  * @param style The visual styling configuration for the combo box
  * @param textStyle The typography style to be applied to the items
@@ -581,7 +524,7 @@ public fun EditableListComboBox(
     level = DeprecationLevel.HIDDEN,
 )
 public fun EditableListComboBox(
-    items: List<String>,
+    items: List<@Nls String>,
     selectedIndex: Int,
     onSelectedItemChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -674,17 +617,9 @@ internal fun <T : Any> ListComboBoxImpl(
             alignment = horizontalPopupAlignment,
             density = LocalDensity.current,
         ),
+    speedSearchState: SpeedSearchState? = null,
     itemContent: @Composable (index: Int, item: T, isSelected: Boolean, isActive: Boolean) -> Unit,
 ) {
-    LaunchedEffect(itemKeys) {
-        val item = items.getOrNull(selectedIndex)
-        if (item != null) {
-            listState.selectedKeys = setOf(itemKeys(selectedIndex, item))
-        } else {
-            listState.selectedKeys = emptySet()
-        }
-    }
-
     val density = LocalDensity.current
     var comboBoxSize by remember { mutableStateOf(DpSize.Zero) }
     var currentComboBoxSize by remember { mutableStateOf(DpSize.Zero) }
@@ -749,16 +684,36 @@ internal fun <T : Any> ListComboBoxImpl(
 
     val contentPadding = style.metrics.popupContentPadding
 
-    val popupMaxHeight = maxPopupHeight.takeOrElse { style.metrics.maxPopupHeight }
-
+    val currentOnPopupVisibleChange by rememberUpdatedState(onPopupVisibleChange)
     val popupManager = remember {
         PopupManager(
             onPopupVisibleChange = { visible ->
                 resetPreviewSelectedIndex()
-                onPopupVisibleChange(visible)
+                currentOnPopupVisibleChange(visible)
             },
             name = "ListComboBoxPopup",
         )
+    }
+
+    // Sync external selectedIndex changes to listState, but only when popup is closed
+    // to avoid disrupting the user's active browsing session when popup is open
+    LaunchedEffect(itemKeys, selectedIndex, popupManager.isPopupVisible.value) {
+        if (!popupManager.isPopupVisible.value) {
+            val item = items.getOrNull(selectedIndex)
+            if (item != null) {
+                listState.selectedKeys = setOf(itemKeys(selectedIndex, item))
+            } else {
+                listState.selectedKeys = emptySet()
+            }
+        }
+    }
+
+    // The ultimate question this side effect answers is: is the live preview still trustworthy, or is it
+    // just where the pointer happened to be before the user started typing?
+    LaunchedEffect(listState, speedSearchState) {
+        snapshotFlow { listState.selectedKeys to speedSearchState?.searchText }
+            .drop(1) // ignoring current value from snapshotFlow
+            .collect { resetPreviewSelectedIndex() }
     }
 
     fun commitSelectionFromHoverOrMapped() {
@@ -776,30 +731,29 @@ internal fun <T : Any> ListComboBoxImpl(
     }
 
     fun handlePopupKeyDown(event: androidx.compose.ui.input.key.KeyEvent): Boolean =
-        if (!popupManager.isPopupVisible.value) {
-            false
-        } else {
+        popupManager.isPopupVisible.value &&
             when (event.key) {
-                Key.MoveHome,
-                Key.Home -> selectHome()
+                Key.MoveHome -> selectHome()
                 Key.MoveEnd -> selectEnd()
                 Key.DirectionDown -> {
                     navigateDown()
                     true
                 }
+
                 Key.DirectionUp -> {
                     navigateUp()
                     true
                 }
+
                 Key.Enter,
                 Key.NumPadEnter -> {
                     commitSelectionFromHoverOrMapped()
                     popupManager.setPopupVisible(false)
                     true
                 }
+
                 else -> false
             }
-        }
 
     // This logic ensures that the popup size does not change based on the combo box size if the popup is visible
     LaunchedEffect(currentComboBoxSize, popupManager.isPopupVisible.value) {
@@ -813,12 +767,11 @@ internal fun <T : Any> ListComboBoxImpl(
             modifier
                 .onSizeChanged { currentComboBoxSize = with(density) { DpSize(it.width.toDp(), it.height.toDp()) } }
                 .onPreviewKeyEvent {
-                    if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    return@onPreviewKeyEvent handlePopupKeyDown(it)
+                    return@onPreviewKeyEvent it.type == KeyEventType.KeyDown && handlePopupKeyDown(it)
                 },
         popupModifier = popupModifier,
         enabled = enabled,
-        maxPopupHeight = popupMaxHeight,
+        maxPopupHeight = maxPopupHeight,
         maxPopupWidth = maxPopupWidth.takeOrElse { comboBoxSize.width },
         onArrowDownPress = down@{
                 if (popupManager.isPopupVisible.value) return@down
@@ -835,6 +788,7 @@ internal fun <T : Any> ListComboBoxImpl(
         horizontalPopupAlignment = horizontalPopupAlignment,
         popupStyle = popupStyle,
         popupPositionProvider = popupPositionProvider,
+        popupProperties = PopupProperties(focusable = false),
         labelContent = { labelContent(items.getOrNull(selectedIndex)) },
         popupContent = {
             PopupContent(
@@ -852,6 +806,138 @@ internal fun <T : Any> ListComboBoxImpl(
                 onSelectedItemChange = { index: Int -> setSelectedItem(index) },
                 itemKeys = itemKeys,
                 itemContent = { index, item, isSelected, isActive -> itemContent(index, item, isSelected, isActive) },
+            )
+        },
+    )
+}
+
+@Composable
+internal fun EditableListComboBoxImpl(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelectedItemChange: (Int) -> Unit,
+    style: ComboBoxStyle,
+    textStyle: TextStyle,
+    maxPopupHeight: Dp,
+    interactionSource: MutableInteractionSource,
+    onPopupVisibleChange: (visible: Boolean) -> Unit,
+    listState: SelectableLazyListState,
+    modifier: Modifier = Modifier,
+    popupModifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    outline: Outline = Outline.None,
+    maxPopupWidth: Dp = Dp.Unspecified,
+    itemKeys: (Int, String) -> Any,
+) {
+    val density = LocalDensity.current
+    var comboBoxSize by remember { mutableStateOf(DpSize.Zero) }
+
+    val textFieldState = rememberTextFieldState(items.getOrNull(selectedIndex).orEmpty())
+    var hoveredItemIndex by remember { mutableIntStateOf(-1) }
+    val scope = rememberCoroutineScope()
+
+    val popupManager = remember {
+        PopupManager(
+            onPopupVisibleChange = {
+                hoveredItemIndex = -1
+                onPopupVisibleChange(it)
+            },
+            name = "EditableListComboBoxPopup",
+        )
+    }
+
+    LaunchedEffect(itemKeys, selectedIndex, popupManager.isPopupVisible.value) {
+        if (!popupManager.isPopupVisible.value) {
+            val item = items.getOrNull(selectedIndex).orEmpty()
+            listState.selectedKeys = setOf(itemKeys(selectedIndex, item))
+            textFieldState.edit { replace(0, length, item) }
+        }
+    }
+
+    fun setSelectedItem(index: Int) {
+        if (index >= 0 && index <= items.lastIndex) {
+            // Note: it's important to do the edit _before_ updating the list state,
+            // since updating the list state will cause another, asynchronous and
+            // potentially nested call to edit, which is not supported.
+            // This is because setting the selected keys on the SLC will eventually
+            // cause a call to this very function via SLC's onSelectedIndexesChange.
+            textFieldState.edit { replace(0, length, items[index]) }
+
+            if (listState.selectedKeys.size != 1 || itemKeys(index, items[index]) !in listState.selectedKeys) {
+                // This guard condition should also help avoid issues caused by side effects
+                // of setting new selected keys, as per the comment above.
+                listState.selectedKeys = setOf(itemKeys(index, items[index]))
+            }
+            onSelectedItemChange(index)
+            scope.launch { listState.lazyListState.scrollToIndex(index) }
+        } else {
+            listState.selectedKeys = emptySet()
+        }
+    }
+
+    val contentPadding = style.metrics.popupContentPadding
+
+    EditableComboBox(
+        textFieldState = textFieldState,
+        modifier =
+            modifier.onSizeChanged { comboBoxSize = with(density) { DpSize(it.width.toDp(), it.height.toDp()) } },
+        popupModifier = popupModifier,
+        maxPopupHeight = maxPopupHeight,
+        maxPopupWidth = maxPopupWidth.takeOrElse { comboBoxSize.width },
+        enabled = enabled,
+        outline = outline,
+        interactionSource = interactionSource,
+        style = style,
+        textStyle = textStyle,
+        onArrowDownPress = {
+            var currentSelectedIndex = listState.selectedItemIndex(items, itemKeys)
+
+            // When there is a preview-selected item, pressing down will actually change the
+            // selected value to the one underneath it (unless it's the last one)
+            if (hoveredItemIndex >= 0 && hoveredItemIndex < items.lastIndex) {
+                currentSelectedIndex = hoveredItemIndex
+                hoveredItemIndex = -1
+            }
+
+            setSelectedItem((currentSelectedIndex + 1).coerceAtMost(items.lastIndex))
+        },
+        onArrowUpPress = {
+            var currentSelectedIndex = listState.selectedItemIndex(items, itemKeys)
+
+            // When there is a preview-selected item, pressing up will actually change the
+            // selected value to the one above it (unless it's the first one)
+            if (hoveredItemIndex > 0) {
+                currentSelectedIndex = hoveredItemIndex
+                hoveredItemIndex = -1
+            }
+
+            setSelectedItem((currentSelectedIndex - 1).coerceAtLeast(0))
+        },
+        onEnterPress = {
+            val indexOfSelected = items.indexOf(textFieldState.text)
+            if (indexOfSelected != -1) {
+                setSelectedItem(indexOfSelected)
+            }
+        },
+        popupManager = popupManager,
+        popupContent = {
+            PopupContent(
+                items = items,
+                currentlySelectedIndex = selectedIndex,
+                previewSelectedItemIndex = hoveredItemIndex,
+                listState = listState,
+                contentPadding = contentPadding,
+                comboBoxSize = comboBoxSize,
+                onHoveredItemChange = {
+                    if (it >= 0 && hoveredItemIndex != it) {
+                        hoveredItemIndex = it
+                    }
+                },
+                onSelectedItemChange = ::setSelectedItem,
+                itemKeys = itemKeys,
+                itemContent = { _, item, isSelected, isActive ->
+                    SimpleListItem(text = item, selected = isSelected, active = isActive, iconContentDescription = item)
+                },
             )
         },
     )
@@ -923,7 +1009,7 @@ private fun <T : Any> PopupContent(
 
     LaunchedEffect(Unit) {
         // Only run the call when the list is actually visible
-        val visibleItems = snapshotFlow { listState.visibleItemsRange }.filter { it.first >= 0 && it.last >= 0 }.first()
+        val visibleItems = snapshotFlow { listState.visibleItemsRange }.first { it.first >= 0 && it.last >= 0 }
 
         val indexToShow = currentlySelectedIndex.takeIfInBoundsOrZero(items.indices)
         if (indexToShow !in visibleItems) {
@@ -933,3 +1019,13 @@ private fun <T : Any> PopupContent(
 }
 
 internal fun Int.takeIfInBoundsOrZero(acceptedIndices: IntRange) = if (this in acceptedIndices) this else 0
+
+@Composable
+internal fun calculatePopupHeight(itemCount: Int, maxPopupRowCount: Int, popupContentPadding: PaddingValues): Dp {
+    // When it's an empty list, we still use maxPopupRowCount to mimic `BasicComboPopup` height calculation logic
+    val rowCount = if (itemCount == 0) maxPopupRowCount else minOf(maxPopupRowCount, itemCount)
+    val itemHeight = JewelTheme.globalMetrics.rowHeight
+    return (itemHeight * rowCount) +
+        popupContentPadding.calculateTopPadding() +
+        popupContentPadding.calculateBottomPadding()
+}

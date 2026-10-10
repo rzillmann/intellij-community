@@ -7,12 +7,15 @@ import com.intellij.codeInsight.hint.HintManager;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.colors.EditorColors;
+import com.intellij.openapi.progress.EmptyProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.PossiblyDumbAware;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.wm.WindowManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
+import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
 import com.intellij.util.Consumer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -37,7 +40,7 @@ public abstract class HighlightUsagesHandlerBase<T extends PsiElement> implement
   }
 
   public void highlightUsages() {
-    List<T> targets = getTargets();
+    List<T> targets = ProgressManager.getInstance().runProcess(()->getTargets(), new EmptyProgressIndicator());
     selectTargets(targets, targets1 -> {
       computeUsages(targets1);
       performHighlighting();
@@ -45,11 +48,12 @@ public abstract class HighlightUsagesHandlerBase<T extends PsiElement> implement
   }
 
   private void performHighlighting() {
-    boolean clearHighlights = HighlightUsagesHandler.isClearHighlights(myEditor);
+    Editor targetEditor = InjectedLanguageEditorUtil.getTopLevelEditor(myEditor);
+    boolean clearHighlights = HighlightUsagesHandler.isClearHighlights(targetEditor);
     HighlightUsagesHandler.highlightRanges(HighlightManager.getInstance(myFile.getProject()),
-                                           myEditor, EditorColors.SEARCH_RESULT_ATTRIBUTES, clearHighlights, myReadUsages);
+                                           targetEditor, EditorColors.SEARCH_RESULT_ATTRIBUTES, clearHighlights, myReadUsages);
     HighlightUsagesHandler.highlightRanges(HighlightManager.getInstance(myFile.getProject()),
-                                           myEditor, EditorColors.WRITE_SEARCH_RESULT_ATTRIBUTES, clearHighlights, myWriteUsages);
+                                           targetEditor, EditorColors.WRITE_SEARCH_RESULT_ATTRIBUTES, clearHighlights, myWriteUsages);
     if (!clearHighlights) {
       WindowManager.getInstance().getStatusBar(myFile.getProject()).setInfo(myStatusText);
 

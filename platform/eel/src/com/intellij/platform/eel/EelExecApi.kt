@@ -6,7 +6,7 @@ import com.intellij.platform.eel.channels.EelDelicateApi
 import com.intellij.platform.eel.channels.EelReceiveChannel
 import com.intellij.platform.eel.channels.EelSendChannel
 import com.intellij.platform.eel.path.EelPath
-import kotlinx.coroutines.CancellationException
+import com.intellij.platform.util.annotations.VisibleToClasses
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -15,7 +15,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.CheckReturnValue
-import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
 import java.util.Collections
 import java.util.WeakHashMap
@@ -23,17 +22,31 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Methods related to process execution: start a process, collect stdin/stdout/stderr of the process, etc.
+ * Process execution inside the environment: starting a process and accessing its standard streams (stdin, stdout, stderr).
+ *
+ * Use this instead of `ProcessBuilder` when the process belongs to the project environment — it runs the process *there* (in WSL,
+ * a container, …), not on the IDE host. Reach it via [EelApi.exec].
+ *
+ * [spawnProcess] is the entry point. It takes a builder (see [ExecuteProcessOptions]); configure it fluently and finish with `eelIt()`:
+ * ```kotlin
+ * val process = eel.exec.spawnProcess(exePath)
+ *   .args("--version")
+ *   .workingDirectory(projectRoot)
+ *   .eelIt()
+ * val exitCode = process.exitCode.await()
+ * ```
+ * The result is an [EelProcess] whose stdin/stdout/stderr and exit code are accessed through that handle.
+ *
+ * All arguments and paths must be valid *for the environment*, with no automatic host↔environment path mapping: if a value is a path
+ * the spawned process will read, pass the environment-side form (e.g. an [EelPath] / `asEelPath()`), not the host path.
+ *
+ * Besides spawning, this API also exposes the environment's executable lookup ([findExeFilesInPath]) and its environment variables
+ * ([environmentVariables]).
  */
 @ApiStatus.Experimental
 sealed interface EelExecApi {
   @get:ApiStatus.Experimental
   val descriptor: EelDescriptor
-
-  @Throws(ExecuteProcessException::class)
-  @ThrowsChecked(ExecuteProcessException::class)
-  @ApiStatus.Experimental
-  suspend fun spawnProcess(@GeneratedBuilder generatedBuilder: ExecuteProcessOptions): EelProcess
 
   /**
    * Executes the process, returning either an [EelProcess] or an error provided by the remote operating system.
@@ -42,8 +55,16 @@ sealed interface EelExecApi {
    *
    * The method may throw a RuntimeException only in critical cases like connection loss or a bug.
    *
-   * See [executeProcessBuilder]
+   * All arguments and all paths should be valid for the remote machine. F.i., if the IDE runs on Windows, but IJent runs on Linux,
+   * [ExecuteProcessOptions.workingDirectory] is the path on the Linux host. There's no automatic path mapping in this interface.
+   *
+   * See [ExecuteProcessOptions]
    */
+  @Throws(ExecuteProcessException::class)
+  @ThrowsChecked(ExecuteProcessException::class)
+  @ApiStatus.Experimental
+  suspend fun spawnProcess(@GeneratedBuilder generatedBuilder: ExecuteProcessOptions): EelProcess
+
   @CheckReturnValue
   @Deprecated("Use spawnProcess instead")
   @ApiStatus.Internal
@@ -60,8 +81,16 @@ sealed interface EelExecApi {
     }
   }
 
+  /**
+   * Options for [spawnProcess]: the executable plus how to run it (arguments, working directory, environment, terminal mode, lifetime).
+   *
+   * Normally built fluently via the [spawnProcess] builder rather than implemented directly.
+   */
   @ApiStatus.Experimental
   interface ExecuteProcessOptions {
+    /**
+     * Command-line arguments passed to the process, not including the executable itself.
+     */
     @get:ApiStatus.Experimental
     val args: List<String> get() = listOf()
 
@@ -99,14 +128,10 @@ sealed interface EelExecApi {
     @get:ApiStatus.Experimental
     val workingDirectory: EelPath? get() = null
 
-    // TODO: Use EelPath as soon as it will be merged
-    //  We cannot do it currently until IJPL-163265 is implemented
     /**
-     * An **absolute** path to the executable.
-     * TODO Or do relative paths also work?
+     * Either an *absolute* path to the executable file or a binary name.
      *
-     * All argument, all paths, should be valid for the remote machine. F.i., if the IDE runs on Windows, but IJent runs on Linux,
-     * [ExecuteProcessOptions.workingDirectory] is the path on the Linux host. There's no automatic path mapping in this interface.
+     * When it's a binary name, the corresponginf executable is searched in the environment variable `PATH`.
      */
     @get:ApiStatus.Experimental
     val exe: String
@@ -115,7 +140,8 @@ sealed interface EelExecApi {
   @Suppress("FunctionName")
   @ApiStatus.Internal
   @ApiStatus.Obsolete
-  fun `_private useEnvironmentVariableDefaultInFetchLoginShellEnvVariables`(): Boolean = false
+  @VisibleToClasses("com.intellij.platform.ijent.impl.base.GrpcIjentExecPosixApi")
+  suspend fun `_private useEnvironmentVariableDefaultInFetchLoginShellEnvVariables`(): EnvironmentVariablesOptions.Mode? = null
 
   /**
    * Use [environmentVariables] instead.
@@ -127,9 +153,12 @@ sealed interface EelExecApi {
   @ApiStatus.Experimental
   @ApiStatus.Obsolete
   suspend fun fetchLoginShellEnvVariables(): Map<String, String> {
-    if (`_private useEnvironmentVariableDefaultInFetchLoginShellEnvVariables`()) {
-      @Suppress("checkedExceptions")
-      return environmentVariables().eelIt().await()
+    when (val delegateToMode = `_private useEnvironmentVariableDefaultInFetchLoginShellEnvVariables`()) {
+      null -> {}
+      else -> {
+        @Suppress("checkedExceptions")
+        return environmentVariables().mode(delegateToMode).eelIt().await()
+      }
     }
 
     return when (this) {
@@ -200,6 +229,12 @@ sealed interface EelExecApi {
   fun environmentVariables(@GeneratedBuilder opts: EnvironmentVariablesOptions): EnvironmentVariablesDeferred
 
   /**
+   * Returns the path to the user's login shell on the Eel target.
+   */
+  @ApiStatus.Internal
+  suspend fun getUserLoginShell(): EelPath
+
+  /**
    * Indicates on the failure during fetching environment variables.
    * As an API user, you can't gracefully handle this error. You can either ignore it or show the message to the user as a critical error.
    * The message text may be localized with the locale of the remote machine.
@@ -216,29 +251,98 @@ sealed interface EelExecApi {
   @ApiStatus.Experimental
   class EnvironmentVariablesDeferred @ApiStatus.Internal constructor(
     @ApiStatus.Experimental
-    val deferred: Deferred<Map<String, String>>
+    val deferred: SafeDeferred<Map<String, String>>,
   ) {
+    @Deprecated("Inline me")
+    constructor(deferred: Deferred<Map<String, String>>) : this(SafeDeferred(deferred))
+
     @ApiStatus.Experimental
     @ThrowsChecked(EnvironmentVariablesException::class)
     suspend fun await(): Map<String, String> = try {
       deferred.await()
     }
-    catch (e: CancellationException) {
-      currentCoroutineContext().ensureActive()
-      throw RuntimeException("Environment variables fetching was cancelled", e)
+    catch (e: SafeDeferred.DeferredException) {
+      // A broken Eel fails the deferred with its own error, for example `EelUnavailableException`.
+      // The cause chain keeps this error.
+      throw when (val cause = e.cause) {
+        is EnvironmentVariablesException, is EelUnavailableException -> cause
+        else -> EnvironmentVariablesException(e.message ?: "Failed to get environment variables", e)
+      }
     }
   }
 
   interface EnvironmentVariablesOptions {
+    val mode: Mode get() = Mode.DEFAULT
+
     /**
      * The implementation MAY cache the environment variables by default because they rarely change in real life.
      * By setting this value to `true`, the cache will be refreshed, and the result will contain the freshest environment variables.
      *
      * Makes sense only for remote Eels (via IJent)
-     * or with such [EelExecPosixApi.PosixEnvironmentVariablesOptions.mode] that invoke a shell.
+     * or with such [mode] that invoke a shell.
      * In other cases this option has no effect.
      */
     val onlyActual: Boolean get() = false
+
+    enum class Mode {
+      /**
+       * Platform-defined fallback, never throws [EnvironmentVariablesException].
+       *
+       * * On remote POSIX Eel — like [LOGIN_NON_INTERACTIVE], but on error returns [MINIMAL] instead of throwing.
+       * * On remote Windows Eel — registry view (like [LOGIN_NON_INTERACTIVE]).
+       * * On local Windows/Linux — like [MINIMAL] (historical: the IDE rarely called the shell for env).
+       * * On local macOS — like [LOGIN_NON_INTERACTIVE] + [MINIMAL], with values cached at start (historical).
+       */
+      DEFAULT,
+
+      /**
+       * Fastest path: inherited environment of the IJent process, no shell, no registry.
+       * `PATH` is guaranteed; nothing else is.
+       *
+       * Never throws [EnvironmentVariablesException].
+       */
+      MINIMAL,
+
+      /**
+       * Fresh-logon snapshot.
+       *
+       * * On POSIX — non-interactive shell loading `~/.profile`, `~/.bashrc`, `~/.zshrc`, `/etc/profile` etc.
+       *   May skip parts of `~/.bashrc` (e.g. `[ -z "$PS1" ] && return` early-exits).
+       * * On Windows — registry view: `HKLM\...\Session Manager\Environment` merged with `HKCU\Environment`.
+       *   No shell profile.
+       *
+       * **Notice:** MAY throw [EnvironmentVariablesException].
+       */
+      LOGIN_NON_INTERACTIVE,
+
+      /**
+       *  **Use with caution, avoid when possible.**
+       *
+       * Full interactive shell session.
+       *
+       * * On POSIX — interactive shell loading `~/.profile`, `~/.bashrc`, `~/.zshrc`, `/etc/profile` etc.
+       *   Reads all environment variables unlike [LOGIN_NON_INTERACTIVE], but interactive shells aren't meant
+       *   to run without a user. Real-world cases that broke users:
+       *   * `ssh-add` in `~/.bashrc` waits for a passphrase — the shell hangs forever, IDE becomes unusable.
+       *   * `~/.bashrc` starts `screen` or `tmux` — the shell hangs forever.
+       *   * `~/.bashrc` starts `ssh-agent` — the OS gets polluted with unused agents.
+       *   * `~/.bashrc` calls `curl` for weather/news/jokes — CPU usage grows, IDE slows down.
+       * * On Windows — PowerShell with the user's `$PROFILE` loaded.
+       *   Falls back to the registry view if PowerShell is unavailable or fails within the timeout.
+       *
+       * **Notice:** MAY throw [EnvironmentVariablesException].
+       */
+      @EelDelicateApi
+      LOGIN_INTERACTIVE,
+
+      /**
+       * Like [LOGIN_INTERACTIVE], but uses the unified [LoginShellSpawner.spawnLoginShell] pipeline.
+       *
+       * **Notice:** MAY throw [EnvironmentVariablesException].
+       */
+      @ApiStatus.Internal
+      LOGIN_INTERACTIVE_VIA_SHELL,
+    }
   }
 
   /**
@@ -266,6 +370,15 @@ sealed interface EelExecApi {
    */
   @ApiStatus.Experimental
   suspend fun findExeFilesInPath(binaryName: String): List<EelPath>
+
+  /**
+   * Management of the processes running inside the environment: listing them, querying a single process by pid, and terminating them.
+   *
+   * On a POSIX environment this is an [EelProcessManagementPosixApi], on a Windows environment an [EelProcessManagementWindowsApi]
+   * (see [EelExecPosixApi.processManagement] / [EelExecWindowsApi.processManagement], which narrow the type accordingly).
+   */
+  @get:ApiStatus.Experimental
+  val processManagement: EelProcessManagementApi
 
   /**
    * Represents a callback script which can be called from command-line tools like `git`.
@@ -340,6 +453,11 @@ sealed interface EelExecApi {
      * using a self-explaining prefix makes the command line more readable and easier to debug.
      */
     val filePrefix: String get() = ""
+
+    /**
+     * Create an entrypoint executable file with an exact name.
+     */
+    val exactName: String? get() = null
 
     val lifecycle: ExternalCliLifecycle get() = ExternalCliLifecycle.Default
 
@@ -417,6 +535,9 @@ sealed interface EelExecApi {
   }
 }
 
+/**
+ * [EelExecApi] for a POSIX environment. Spawns an [EelPosixProcess] and exposes POSIX environment-variable options.
+ */
 @ApiStatus.Experimental
 interface EelExecPosixApi : EelExecApi {
   @ThrowsChecked(ExecuteProcessException::class)
@@ -428,84 +549,48 @@ interface EelExecPosixApi : EelExecApi {
     @GeneratedBuilder(PosixEnvironmentVariablesOptions::class) opts: EelExecApi.EnvironmentVariablesOptions,
   ): EelExecApi.EnvironmentVariablesDeferred
 
-  interface PosixEnvironmentVariablesOptions : EelExecApi.EnvironmentVariablesOptions {
-    val mode: Mode get() = Mode.DEFAULT
+  @get:ApiStatus.Experimental
+  override val processManagement: EelProcessManagementPosixApi
 
-    enum class Mode {
-      /**
-       * * On remote Eel it works like [LOGIN_NON_INTERACTIVE], but in case of an error it returns [MINIMAL] instead of throwing an exception.
-       * * On local Windows and Linux it always works like [MINIMAL]
-       *   because historically the IDE haven't called the shell for environment variables in most cases.
-       * * On local macOS it works like [LOGIN_NON_INTERACTIVE] + [MINIMAL], but it returns values cached at start
-       *   with no effect from the [onlyActual] option. This is the historical behaviour too.
-       *
-       * In this mode [EelExecApi.EnvironmentVariablesException] is not thrown.
-       */
-      DEFAULT,
-
-      /**
-       * The fastest way to get environment variables. It doesn't call shell scripts written by users.
-       * At least, the environment variable `PATH` exists, but it may differ from what the user has in their `~/.profile` written.
-       * No guarantee for other environment variables.
-       *
-       * In this mode [EelExecApi.EnvironmentVariablesException] is not thrown.
-       */
-      MINIMAL,
-
-      /**
-       * This mode executes a shell process supposed to load various profile scripts:
-       * `~/.profile`, `~/.bashrc`, `~/.zshrc`, `/etc/profile` and so on.
-       *
-       * This mode may load not all environment variables, depending on what's written in user's configs
-       * because default `~/.bashrc` files in some distros like Debian and Ubuntu contain strings like `[ -z "$PS1" ] && return`.
-       * Often people put their adjustments at the bottom of the profile file, and therefore their code is not executed in the non-interactive mode.
-       *
-       * **Notice:** In this mode [EelExecApi.EnvironmentVariablesException] MAY be thrown.
-       */
-      LOGIN_NON_INTERACTIVE,
-
-      /**
-       *  **Use with caution, avoid when possible.**
-       *
-       * This mode executes a shell process supposed to load various profile scripts:
-       * `~/.profile`, `~/.bashrc`, `~/.zshrc`, `/etc/profile` and so on.
-       *
-       * The implementation launches an interactive shell session, so it reads all environment variables unlike [LOGIN_NON_INTERACTIVE].
-       *
-       * However, it's not conventional to run interactive shells without having an actual user interaction.
-       * And no way for user interaction is provided.
-       *
-       * Here are some real cases reported by our users. They're not exceptional cases but rather usual things.
-       * In these cases this mode led to inability to fetch environment variables or high CPU consumption:
-       * * `ssh-add` in `~/.bashrc` waits for a key passphrase, and the shell process hangs forever, IDE becomes unusable.
-       * * `~/.bashrc` starts `screen` or `tmux`, the shell process hangs forever.
-       * * `~/.bashrc` starts `ssh-agent`, and the operating system quickly becomes polluted with lots of unused SSH agents.
-       * * `~/.bashrc` calls `curl` to write the current weather, news, jokes, etc. CPU consumption grows, IDE works slower.
-       *
-       * **Notice:** In this mode [EelExecApi.EnvironmentVariablesException] MAY be thrown.
-       */
-      @EelDelicateApi
-      LOGIN_INTERACTIVE,
-    }
-  }
+  interface PosixEnvironmentVariablesOptions : EelExecApi.EnvironmentVariablesOptions
 }
 
+/**
+ * [EelExecApi] for a Windows environment. Spawns an [EelWindowsProcess] and exposes Windows environment-variable options.
+ */
 @ApiStatus.Experimental
 interface EelExecWindowsApi : EelExecApi {
   @ThrowsChecked(ExecuteProcessException::class)
   @ApiStatus.Experimental
   override suspend fun spawnProcess(@GeneratedBuilder generatedBuilder: ExecuteProcessOptions): EelWindowsProcess
+
+  @ApiStatus.Experimental
+  override fun environmentVariables(
+    @GeneratedBuilder(WindowsEnvironmentVariablesOptions::class) opts: EelExecApi.EnvironmentVariablesOptions,
+  ): EelExecApi.EnvironmentVariablesDeferred
+
+  @get:ApiStatus.Experimental
+  override val processManagement: EelProcessManagementWindowsApi
+
+  interface WindowsEnvironmentVariablesOptions : EelExecApi.EnvironmentVariablesOptions
 }
 
+/**
+ * Returns the first executable named [exe] found in the environment's `PATH`, or `null` if none — like the Unix `which` command.
+ *
+ * Convenience over [findExeFilesInPath].
+ */
 @ApiStatus.Experimental
 suspend fun EelExecApi.where(exe: String): EelPath? {
   return this.findExeFilesInPath(exe).firstOrNull()
 }
 
+/** Convenience builder over `spawnProcess` for an executable given as an [EelPath], pre-filling [ExecuteProcessOptions.args]. */
 @ApiStatus.Experimental
 fun EelExecApi.spawnProcess(exe: EelPath, vararg args: String): EelExecApiHelpers.SpawnProcess =
   spawnProcess(exe.toString()).args(*args)
 
+/** Convenience builder over `spawnProcess` for an executable given by path or name, pre-filling [ExecuteProcessOptions.args]. */
 @ApiStatus.Experimental
 fun EelExecApi.spawnProcess(exe: String, vararg args: String): EelExecApiHelpers.SpawnProcess =
   spawnProcess(exe).args(*args)
@@ -541,8 +626,21 @@ suspend fun EelExecApi.getShell(): Pair<EelPath, String> {
   return Pair(EelPath.parse(shell, descriptor), cmdArg)
 }
 
+/**
+ * Prepare execution of [commands] in shell [getShell].
+ */
+@ApiStatus.Internal
+suspend fun EelExecApi.execInShell(vararg commands: String): EelExecApiHelpers.SpawnProcess {
+  val (shell, arg) = getShell()
+  return spawnProcess(shell, arg, *commands)
+}
+
 /** Hopefully, it's a temporary workaround. */
 @ApiStatus.Internal
+@VisibleToClasses(
+  "com.intellij.platform.eel.impl.local.EelLocalExecPosixApi",
+  "com.intellij.platform.eel.impl.local.EelLocalExecWindowsApi",
+)
 interface LocalEelExecApi
 
 /**
@@ -551,10 +649,10 @@ interface LocalEelExecApi
  * * `true` if the cache corresponds to a success record, false otherwise.
  */
 @ApiStatus.Internal
-@VisibleForTesting
+@VisibleToClasses("com.intellij.platform.ijent.functional.processes.EelExecApiTest")
 val cacheForObsoleteEnvVarExpireAt: MutableMap<EelDescriptor, Pair<Long, Boolean>> = Collections.synchronizedMap(WeakHashMap())
 
 // The previous implementation used the same timeout, and in the previous implementation it was chosen as a wild guess.
 @ApiStatus.Internal
-@VisibleForTesting
+@VisibleToClasses("com.intellij.platform.ijent.functional.processes.EelExecApiTest")
 var fetchLoginShellEnvVariablesCacheExpirationTime: Duration = 10.seconds

@@ -30,6 +30,7 @@ public class ThreadState {
   private String myExtraState;
   private boolean isDaemon;
   private boolean isVirtual;
+  private int similarThreadsCount = 1;
   private Long uniqueId;
   private Long threadContainerUniqueId;
   private String type;
@@ -174,7 +175,11 @@ public class ThreadState {
   public boolean isWaiting() {
     return "on object monitor".equals(myThreadStateDetail) ||
            myState.startsWith("waiting") ||
-           ("parking".equals(myThreadStateDetail) && !isSleeping());
+           ("parking".equals(myThreadStateDetail) && !isSleeping()) ||
+           (Thread.State.BLOCKED.name().equals(myJavaThreadState) ||
+            Thread.State.WAITING.name().equals(myJavaThreadState) ||
+            Thread.State.TIMED_WAITING.name().equals(myJavaThreadState)
+           );
   }
 
   public boolean isEDT() {
@@ -274,6 +279,16 @@ public class ThreadState {
 
   public void setVirtual(boolean virtual) {
     isVirtual = virtual;
+  }
+
+  @ApiStatus.Internal
+  public int getSimilarThreadsCount() {
+    return similarThreadsCount;
+  }
+
+  @ApiStatus.Internal
+  public void setSimilarThreadsCount(int count) {
+    similarThreadsCount = Math.max(count, 1);
   }
 
   public @Nullable Long getUniqueId() { return uniqueId; }

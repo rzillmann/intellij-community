@@ -1,35 +1,51 @@
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.libraries.guava` start
+content_module_jar(
+    libraries = ["@lib//:libraries-guava-_guava"],
+    module = ":guava",
+)
+### auto-generated section `dev intellij.libraries.guava` end
+
 ### auto-generated section `build intellij.libraries.guava` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "guava_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "guava",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.libraries.guava",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-guava-_guava"],
+    runtime_deps = ["@lib//:libraries-guava-_guava"],
 )
 
 jvm_library(
-  name = "guava",
-  module_name = "intellij.libraries.guava",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":guava_resources"],
-  exports = ["@lib//:guava"],
-  runtime_deps = ["@lib//:guava"]
-)
-
-jvm_library(
-  name = "guava_test_lib",
-  module_name = "intellij.libraries.guava",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  kotlinc_opts = "@community//:k8",
-  exports = ["@lib//:guava"],
-  runtime_deps = [":guava"]
+    name = "guava_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    kotlinc_opts = "@community//:k8",
+    module_name = "intellij.libraries.guava",
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-guava-_guava"],
+    runtime_deps = [":guava"],
 )
 ### auto-generated section `build intellij.libraries.guava` end
 
 ### auto-generated section `iml intellij.libraries.guava` start
-exports_files([
-  "intellij.libraries.guava.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.libraries.guava.iml",
+        "resources/intellij.libraries.guava.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.libraries.guava` end

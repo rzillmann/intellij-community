@@ -3,6 +3,7 @@ package com.intellij.openapi.vcs.impl.projectlevelman;
 
 import com.intellij.filename.UniqueNameBuilder;
 import com.intellij.ide.trustedProjects.TrustedProjects;
+import com.intellij.ide.welcomeScreen.WelcomeUtils;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
@@ -31,9 +32,10 @@ import com.intellij.openapi.vcs.impl.ProjectLevelVcsManagerImpl;
 import com.intellij.openapi.vcs.ui.VcsBalloonProblemNotifier;
 import com.intellij.openapi.vcs.util.paths.FilePathMapping;
 import com.intellij.openapi.vcs.util.paths.VirtualFileMapping;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileSystem;
 import com.intellij.openapi.vfs.pointers.VirtualFilePointer;
 import com.intellij.openapi.vfs.pointers.VirtualFilePointerListener;
 import com.intellij.openapi.vfs.pointers.VirtualFilePointerManager;
@@ -65,6 +67,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static com.intellij.ide.impl.ProjectUtil.isRealProject;
+
+/**
+ * A project-level holder of VCS mappings
+ */
 @ApiStatus.Internal
 public final class NewMappings implements Disposable {
   private static final Comparator<MappedRoot> ROOT_COMPARATOR = Comparator.comparing(it -> it.root.getPath());
@@ -73,7 +80,7 @@ public final class NewMappings implements Disposable {
   private static final Logger LOG = Logger.getInstance(NewMappings.class);
   private final Object myUpdateLock = new Object();
 
-  private FileWatchRequestsManager myFileWatchRequestsManager;
+  private VcsMappingsFileWatchesManager myFileWatchRequestsManager;
 
   private final ProjectLevelVcsManagerImpl myVcsManager;
   private final Project myProject;
@@ -94,7 +101,7 @@ public final class NewMappings implements Disposable {
   public NewMappings(@NotNull Project project, @NotNull ProjectLevelVcsManagerImpl vcsManager, @NotNull CoroutineScope coroutineScope) {
     myProject = project;
     myVcsManager = vcsManager;
-    myFileWatchRequestsManager = new FileWatchRequestsManager(myProject, this);
+    myFileWatchRequestsManager = new VcsMappingsFileWatchesManager(myProject, this);
 
     myRootUpdateQueue = MergingUpdateQueue.Companion.mergingUpdateQueue("NewMappings", 1000, coroutineScope).usePassThroughInUnitTestMode();
 
@@ -108,7 +115,7 @@ public final class NewMappings implements Disposable {
   }
 
   @TestOnly
-  public void setFileWatchRequestsManager(FileWatchRequestsManager fileWatchRequestsManager) {
+  public void setFileWatchRequestsManager(VcsMappingsFileWatchesManager fileWatchRequestsManager) {
     assert ApplicationManager.getApplication().isUnitTestMode();
     myFileWatchRequestsManager = fileWatchRequestsManager;
   }
@@ -146,7 +153,7 @@ public final class NewMappings implements Disposable {
   private void updateActiveVcses(boolean forceFireEvent) {
     if (!myActivated) return;
     if (myProject.isDisposed()) return;
-    if (!TrustedProjects.isProjectTrusted(myProject)) return;
+    if (!TrustedProjects.isProjectTrusted(myProject) || WelcomeUtils.isWelcomeProject(myProject)) return;
 
     List<VcsDirectoryMapping> mappings = myMappings;
     Set<AbstractVcs> newVcses = ContainerUtil.map2SetNotNull(myMappings, this::getMappingsVcs);
@@ -403,7 +410,7 @@ public final class NewMappings implements Disposable {
 
     List<String> oldMappings = VcsDirectoryMappingCache.getInstance(myProject).getMappings(defaultMapping.getVcs());
     return ContainerUtil.mapNotNull(oldMappings, path -> {
-      VirtualFile root = LocalFileSystem.getInstance().findFileByPath(path);
+      VirtualFile root = StandardFileSystems.local().findFileByPath(path);
       return root != null ? new MappedRoot(vcs, defaultMapping, root) : null;
     });
   }
@@ -414,7 +421,7 @@ public final class NewMappings implements Disposable {
     Map<VirtualFile, MappedRoot> mappedRoots = new HashMap<>();
     Disposable pointerDisposable = Disposer.newDisposable();
 
-    if (!TrustedProjects.isProjectTrusted(myProject) || myProject.isDefault()) {
+    if (!TrustedProjects.isProjectTrusted(myProject) || !isRealProject(myProject)) {
       return new Mappings(Collections.emptyList(), pointerDisposable);
     }
 
@@ -483,10 +490,10 @@ public final class NewMappings implements Disposable {
     AbstractVcs vcs = getMappingsVcs(mapping);
     String rootPath = mapping.getDirectory();
 
-    return ReadAction.compute(() -> {
+    return ReadAction.computeBlocking(() -> {
       VirtualFilePointerManager.getInstance().create(VfsUtilCore.pathToUrl(rootPath), pointerDisposable, myFilePointerListener);
 
-      VirtualFile vcsRoot = LocalFileSystem.getInstance().findFileByPath(rootPath);
+      VirtualFile vcsRoot = StandardFileSystems.local().findFileByPath(rootPath);
       if (vcsRoot == null || !vcsRoot.isDirectory()) {
         return null;
       }
@@ -513,7 +520,7 @@ public final class NewMappings implements Disposable {
                                                                  directMappingDirs);
 
     List<MappedRoot> result = new ArrayList<>();
-    ReadAction.run(() -> {
+    ReadAction.runBlocking(() -> {
       for (VirtualFile vcsRoot : defaultRoots) {
         if (vcsRoot != null && vcsRoot.isDirectory()) {
           VirtualFilePointerManager.getInstance().create(vcsRoot, pointerDisposable, myFilePointerListener);
@@ -535,7 +542,7 @@ public final class NewMappings implements Disposable {
     // For example, if a "$PROJECT_DIR$" was replaced with a "<Project>" mapping as a part of shelve-unshelve operation.
 
     List<MappedRoot> result = new ArrayList<>();
-    ReadAction.run(() -> {
+    ReadAction.runBlocking(() -> {
       List<MappedRoot> oldMappings = ContainerUtil.filter(oldMappedRoots, root -> root.mapping.getVcs().equals(mapping.getVcs()));
       for (MappedRoot root : oldMappings) {
         VirtualFilePointerManager.getInstance().create(root.root, pointerDisposable, myFilePointerListener);
@@ -706,7 +713,7 @@ public final class NewMappings implements Disposable {
   }
 
   public void cleanupMappings() {
-    LocalFileSystem lfs = LocalFileSystem.getInstance();
+    VirtualFileSystem lfs = StandardFileSystems.local();
 
     List<VcsDirectoryMapping> oldMappings = new ArrayList<>(getDirectoryMappings());
 

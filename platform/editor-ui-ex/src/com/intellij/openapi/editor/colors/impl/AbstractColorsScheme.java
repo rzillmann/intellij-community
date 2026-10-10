@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.colors.impl;
 
 import com.intellij.BundleBase;
@@ -14,7 +14,6 @@ import com.intellij.openapi.editor.colors.ColorKey;
 import com.intellij.openapi.editor.colors.DelegatingFontPreferences;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
-import com.intellij.openapi.editor.colors.EditorFontCache;
 import com.intellij.openapi.editor.colors.EditorFontType;
 import com.intellij.openapi.editor.colors.FontPreferences;
 import com.intellij.openapi.editor.colors.ModifiableFontPreferences;
@@ -122,7 +121,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   private boolean canBeDeleted = true;
   // version influences an XML format and triggers migration
   private int version = CURR_VERSION;
-  private Color deprecatedBackgroundColor = null;
+  private Color deprecatedBackgroundColor;
   //endregion
 
   protected AbstractColorsScheme(EditorColorsScheme parentScheme) {
@@ -137,7 +136,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     metaInfo.setProperty(META_INFO_IDE_VERSION, ApplicationInfo.getInstance().getStrictVersion());
     if (parentScheme != null &&
         parentScheme != EmptyColorScheme.getEmptyScheme() &&
-        !parentScheme.getName().startsWith(Scheme.EDITABLE_COPY_PREFIX)) {
+        !parentScheme.getName().startsWith(EDITABLE_COPY_PREFIX)) {
       metaInfo.setProperty(META_INFO_ORIGINAL, parentScheme.getName());
       String pluginId = parentScheme.getMetaProperties().getProperty(META_INFO_PLUGIN_ID);
       if (pluginId != null) {
@@ -280,7 +279,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
 
   @Override
   public @NotNull Font getFont(EditorFontType key) {
-    return fontPreferences instanceof DelegatingFontPreferences ? EditorFontCache.getInstance().getFont(key) : super.getFont(key);
+    return fontPreferences instanceof DelegatingFontPreferences ? getInstance().getFont(key) : super.getFont(key);
   }
 
   @Override
@@ -405,7 +404,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
 
     version = readVersion;
     String isDefaultScheme = node.getAttributeValue(DEFAULT_SCHEME_ATTR);
-    boolean isDefault = isDefaultScheme != null && Boolean.parseBoolean(isDefaultScheme);
+    boolean isDefault = Boolean.parseBoolean(isDefaultScheme);
     if (!isDefault) {
       parentScheme = getDefaultScheme(node.getAttributeValue(PARENT_SCHEME_ATTR, EmptyColorScheme.getSchemeName()));
     }
@@ -489,7 +488,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
         // This setting has been deprecated to usages of HighlighterColors.TEXT attributes.
         deprecatedBackgroundColor = valueColor;
       }
-      ColorKey name = ColorKey.find(keyName);
+      ColorKey name = ColorKey.find(Objects.requireNonNull(keyName));
       colorMap.put(name, valueColor == null ? NULL_COLOR_MARKER : valueColor);
     }
   }
@@ -668,8 +667,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     if (attributes == INHERITED_ATTRS_MARKER) {
       TextAttributesKey baseKey = key.getFallbackAttributeKey();
       // IDEA-162774 do not store if inheritance = on in the parent scheme
-      TextAttributes parentAttributes = baseScheme instanceof AbstractColorsScheme ?
-                                        ((AbstractColorsScheme)baseScheme).getDirectlyDefinedAttributes(key) : null;
+      TextAttributes parentAttributes = baseScheme instanceof AbstractColorsScheme absScheme ?
+                                        absScheme.getDirectlyDefinedAttributes(key) : null;
       boolean parentOverwritingInheritance = parentAttributes != null && parentAttributes != INHERITED_ATTRS_MARKER;
       if (parentOverwritingInheritance) {
         attrElements.addContent(new Element(OPTION_ELEMENT)
@@ -681,8 +680,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
 
     if (baseScheme != null) {
       // fallback attributes must be not used, otherwise derived scheme as copy will not have such key
-      TextAttributes parentAttributes = baseScheme instanceof AbstractColorsScheme
-                                        ? ((AbstractColorsScheme)baseScheme).getDirectlyDefinedAttributes(key)
+      TextAttributes parentAttributes = baseScheme instanceof AbstractColorsScheme absScheme
+                                        ? absScheme.getDirectlyDefinedAttributes(key)
                                         : baseScheme.getAttributes(key);
       if (attributes.equals(parentAttributes)) {
         return;
@@ -707,8 +706,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
       if (attrs == INHERITED_ATTRS_MARKER) {
         return !hasExplicitlyDefinedAttributes(parentScheme, key);
       }
-      TextAttributes parent = parentScheme instanceof DefaultColorsScheme ?
-                              ((DefaultColorsScheme)parentScheme).getAttributes(key, false) : parentScheme.getAttributes(key);
+      TextAttributes parent = parentScheme instanceof DefaultColorsScheme defaultScheme ?
+                              defaultScheme.getAttributes(key, false) : parentScheme.getAttributes(key);
       return Comparing.equal(parent, attrs);
     });
 
@@ -718,8 +717,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
         return !hasExplicitlyDefinedColors(parentScheme, key);
       }
 
-      Color parent = parentScheme instanceof DefaultColorsScheme
-                     ? ((DefaultColorsScheme)parentScheme).getColor(key, false)
+      Color parent = parentScheme instanceof DefaultColorsScheme defaultScheme
+                     ? defaultScheme.getColor(key, false)
                      : parentScheme.getColor(key);
       return Comparing.equal(parent, color == NULL_COLOR_MARKER ? null : color);
     }).collect(Collectors.toSet()));
@@ -752,8 +751,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     Color color = colorMap.get(key);
     if (color == INHERITED_COLOR_MARKER) {
       ColorKey fallbackKey = key.getFallbackColorKey();
-      Color parentFallback = baseScheme instanceof AbstractColorsScheme ?
-                             ((AbstractColorsScheme)baseScheme).getDirectlyDefinedColor(key) : null;
+      Color parentFallback = baseScheme instanceof AbstractColorsScheme absScheme ?
+                             absScheme.getDirectlyDefinedColor(key) : null;
       boolean parentOverwritingInheritance = parentFallback != null && parentFallback != INHERITED_COLOR_MARKER;
       if (fallbackKey != null && parentOverwritingInheritance) {
         colorElements.addContent(new Element(OPTION_ELEMENT)
@@ -764,8 +763,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     }
 
     if (baseScheme != null) {
-      Color parent = baseScheme instanceof AbstractColorsScheme
-                     ? ((AbstractColorsScheme)baseScheme).getDirectlyDefinedColor(key)
+      Color parent = baseScheme instanceof AbstractColorsScheme absScheme
+                     ? absScheme.getDirectlyDefinedColor(key)
                      : baseScheme.getColor(key);
       if (parent != null && colorsEqual(color, parent)) {
         return;
@@ -783,8 +782,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     JdomKt.addOptionTag(colorElements, key.getExternalName(), rgb);
   }
 
-  final @Nullable EditorColorsScheme getBaseScheme() {
-    if (schemeName.startsWith(Scheme.EDITABLE_COPY_PREFIX)) {
+  private @Nullable EditorColorsScheme getBaseScheme() {
+    if (schemeName.startsWith(EDITABLE_COPY_PREFIX)) {
       EditorColorsScheme original = getOriginal();
       if (original != null) {
         return original;
@@ -794,19 +793,20 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   }
 
   private ModifiableFontPreferences ensureEditableFontPreferences() {
-    if (!(fontPreferences instanceof ModifiableFontPreferences)) {
-      ModifiableFontPreferences editableFontPreferences = new FontPreferencesImpl();
-      fontPreferences.copyTo(editableFontPreferences);
-      if (LOG.isDebugEnabled()) {
-        String message = "ensureEditableFontPreferences in %s. %s, size: %d".formatted(
-          debugSchemeName(), editableFontPreferences, editableFontPreferences.getSize(editableFontPreferences.getFontFamily()));
-        Throwable stack = new Throwable(message);
-        LOG.debug(message, stack);
-      }
-      fontPreferences = editableFontPreferences;
-      ((FontPreferencesImpl)fontPreferences).addChangeListener((source) -> initFonts());
+    if (fontPreferences instanceof ModifiableFontPreferences modifiable) {
+      return modifiable;
     }
-    return (ModifiableFontPreferences)fontPreferences;
+    FontPreferencesImpl editableFontPreferences = new FontPreferencesImpl();
+    fontPreferences.copyTo(editableFontPreferences);
+    if (LOG.isDebugEnabled()) {
+      String message = "ensureEditableFontPreferences in %s. %s, size: %d".formatted(
+        debugSchemeName(), editableFontPreferences, editableFontPreferences.getSize(editableFontPreferences.getFontFamily()));
+      Throwable stack = new Throwable(message);
+      LOG.debug(message, stack);
+    }
+    fontPreferences = editableFontPreferences;
+    editableFontPreferences.addChangeListener((_) -> initFonts());
+    return editableFontPreferences;
   }
 
   @Override
@@ -846,12 +846,13 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   }
 
   private ModifiableFontPreferences ensureEditableConsoleFontPreferences() {
-    if (!(consoleFontPreferences instanceof ModifiableFontPreferences)) {
-      ModifiableFontPreferences editableFontPreferences = new FontPreferencesImpl();
-      consoleFontPreferences.copyTo(editableFontPreferences);
-      consoleFontPreferences = editableFontPreferences;
+    if (consoleFontPreferences instanceof ModifiableFontPreferences modifiablePreferences) {
+      return modifiablePreferences;
     }
-    return (ModifiableFontPreferences)consoleFontPreferences;
+    ModifiableFontPreferences editableFontPreferences = new FontPreferencesImpl();
+    consoleFontPreferences.copyTo(editableFontPreferences);
+    consoleFontPreferences = editableFontPreferences;
+    return editableFontPreferences;
   }
 
   @Override
@@ -932,7 +933,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     if (attributes != null) {
       return attributes;
     }
-    return parentScheme instanceof AbstractColorsScheme ? ((AbstractColorsScheme)parentScheme).getDirectlyDefinedAttributes(key) : null;
+    return parentScheme instanceof AbstractColorsScheme absScheme ? absScheme.getDirectlyDefinedAttributes(key) : null;
   }
 
   /**
@@ -946,7 +947,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     if (color != null) {
       return color;
     }
-    return parentScheme instanceof AbstractColorsScheme ? ((AbstractColorsScheme)parentScheme).getDirectlyDefinedColor(key) : null;
+    return parentScheme instanceof AbstractColorsScheme absScheme ? absScheme.getDirectlyDefinedColor(key) : null;
   }
 
   @Override
@@ -977,8 +978,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     String originalSchemeName = getMetaProperties().getProperty(META_INFO_ORIGINAL);
     if (originalSchemeName != null) {
       EditorColorsScheme originalScheme = getSchemeById.apply(originalSchemeName);
-      if (originalScheme != this && originalScheme instanceof AbstractColorsScheme) {
-        return (AbstractColorsScheme)originalScheme;
+      if (originalScheme != this && originalScheme instanceof AbstractColorsScheme abs) {
+        return abs;
       }
     }
     return null;
@@ -1061,8 +1062,8 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
 
   @ApiStatus.Internal
   public void resolveParent(@NotNull Function<? super String, ? extends EditorColorsScheme> nameResolver) {
-    if (parentScheme instanceof TemporaryParent) {
-      String parentName = ((TemporaryParent)parentScheme).getParentName();
+    if (parentScheme instanceof TemporaryParent temporaryParent) {
+      String parentName = temporaryParent.getParentName();
       EditorColorsScheme newParent = nameResolver.apply(parentName);
       if (newParent == null || !newParent.isReadOnly()) {
         throw new InvalidDataException(parentName);
@@ -1072,7 +1073,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
     else {
       String originalSchemeName = getMetaProperties().getProperty(META_INFO_ORIGINAL);
       String isPartial = getMetaProperties().getProperty(META_INFO_PARTIAL);
-      if (originalSchemeName != null && isPartial != null && Boolean.parseBoolean(isPartial)) {
+      if (originalSchemeName != null && Boolean.parseBoolean(isPartial)) {
         EditorColorsScheme original = nameResolver.apply(originalSchemeName);
         if (original == null) {
           throw new InvalidDataException(originalSchemeName);
@@ -1128,14 +1129,12 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   }
 
   private static boolean hasExplicitlyDefinedAttributes(@NotNull EditorColorsScheme scheme, @NotNull TextAttributesKey key) {
-    TextAttributes directAttrs =
-      scheme instanceof DefaultColorsScheme ? ((DefaultColorsScheme)scheme).getDirectlyDefinedAttributes(key) : null;
+    TextAttributes directAttrs = scheme instanceof DefaultColorsScheme defaultScheme ? defaultScheme.getDirectlyDefinedAttributes(key) : null;
     return directAttrs != null && directAttrs != INHERITED_ATTRS_MARKER;
   }
 
   private static boolean hasExplicitlyDefinedColors(@NotNull EditorColorsScheme scheme, @NotNull ColorKey key) {
-    Color directColor =
-      scheme instanceof DefaultColorsScheme ? ((DefaultColorsScheme)scheme).getDirectlyDefinedColor(key) : null;
+    Color directColor = scheme instanceof DefaultColorsScheme defaultScheme ? defaultScheme.getDirectlyDefinedColor(key) : null;
     return directColor != null && directColor != INHERITED_COLOR_MARKER;
   }
 
@@ -1145,7 +1144,7 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   }
 
   public static boolean isVisible(@NotNull EditorColorsScheme scheme) {
-    return !(scheme instanceof AbstractColorsScheme) || ((AbstractColorsScheme)scheme).isVisible();
+    return !(scheme instanceof AbstractColorsScheme absScheme) || absScheme.isVisible();
   }
 
   protected static boolean areDelegatingOrEqual(@NotNull FontPreferences preferences1, @NotNull FontPreferences preferences2) {
@@ -1155,13 +1154,13 @@ public abstract class AbstractColorsScheme extends EditorFontCacheImpl implement
   }
 
   private static @Nullable EditorColorsScheme getBaseDefaultScheme(@NotNull EditorColorsScheme scheme) {
-    if (!(scheme instanceof AbstractColorsScheme)) {
+    if (!(scheme instanceof AbstractColorsScheme absScheme)) {
       return null;
     }
     if (scheme instanceof DefaultColorsScheme) {
       return scheme;
     }
-    EditorColorsScheme parent = ((AbstractColorsScheme)scheme).parentScheme;
+    EditorColorsScheme parent = absScheme.parentScheme;
     return parent != null ? getBaseDefaultScheme(parent) : null;
   }
 

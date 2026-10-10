@@ -2,6 +2,7 @@
 @file:JvmName("GradleProjectImportUtil")
 package org.jetbrains.plugins.gradle.service.project.open
 
+import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.openapi.application.invokeAndWaitIfNeeded
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.externalSystem.util.ExternalSystemApiUtil
@@ -11,7 +12,7 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.ui.getPresentablePath
 import com.intellij.openapi.util.io.toCanonicalPath
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.backend.observation.launchTracked
 import org.gradle.util.GradleVersion
@@ -29,8 +30,9 @@ import java.nio.file.Path
 
 fun canOpenGradleProject(file: VirtualFile): Boolean = GradleOpenProjectProvider().canOpenProject(file)
 
-suspend fun openGradleProject(projectFile: VirtualFile, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project? {
-  return GradleOpenProjectProvider().openProject(projectFile, projectToClose, forceOpenInNewFrame)
+suspend fun openGradleProject(projectFile: VirtualFile,
+                              projectOpenOptions: OpenProjectTask,): Project? {
+  return GradleOpenProjectProvider().openProject(projectFile, projectOpenOptions)
 }
 
 @ApiStatus.Experimental
@@ -99,7 +101,7 @@ fun suggestGradleHome(project: Project?): String? {
 
 private fun validateGradleProject(projectFilePath: String, project: Project): ValidationInfo? {
   val systemSettings = ExternalSystemApiUtil.getSettings(project, GradleConstants.SYSTEM_ID)
-  val localFileSystem = LocalFileSystem.getInstance()
+  val localFileSystem = StandardFileSystems.local()
   val projectFile = localFileSystem.refreshAndFindFileByPath(projectFilePath)
   if (projectFile == null) {
     val shortPath = getPresentablePath(projectFilePath)

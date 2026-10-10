@@ -1,45 +1,66 @@
 package com.intellij.terminal.frontend.view.impl
 
-import com.intellij.codeInsight.inline.completion.InlineCompletion
+import com.intellij.execution.impl.EditorTextDecorationApplier
+import com.intellij.execution.impl.createEditorTextDecorationApplier
+import com.intellij.ide.ActivityTracker
+import com.intellij.ide.dnd.DnDSupport
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.actionSystem.UiDataProvider
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.WriteIntentReadAction
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.editor.Editor
-import com.intellij.openapi.editor.event.MockDocumentEvent
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.isFocusAncestor
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.platform.util.coroutines.childScope
+import com.intellij.platform.util.coroutines.flow.mapStateIn
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.terminal.JBTerminalSystemSettingsProviderBase
 import com.intellij.terminal.TerminalTitle
 import com.intellij.terminal.actions.TerminalActionUtil
+import com.intellij.terminal.frontend.fus.TerminalCommandCompletionStatistics
 import com.intellij.terminal.frontend.fus.TerminalFusCursorPainterListener
 import com.intellij.terminal.frontend.fus.TerminalFusFirstOutputListener
+import com.intellij.terminal.frontend.fus.TerminalShortcutsPressStatistics
+import com.intellij.terminal.frontend.fus.installTypingLatencyTracker
 import com.intellij.terminal.frontend.view.TerminalKeyEvent
+import com.intellij.terminal.frontend.view.TerminalKeyEventsListener
 import com.intellij.terminal.frontend.view.TerminalTextSelectionModel
 import com.intellij.terminal.frontend.view.TerminalView
 import com.intellij.terminal.frontend.view.TerminalViewSessionState
 import com.intellij.terminal.frontend.view.completion.ShellDataGeneratorsExecutorReworkedImpl
 import com.intellij.terminal.frontend.view.completion.ShellRuntimeContextProviderReworkedImpl
+import com.intellij.terminal.frontend.view.completion.TerminalCommandCompletionTypingListener
 import com.intellij.terminal.frontend.view.hyperlinks.FrontendTerminalHyperlinkFacade
+import com.intellij.terminal.frontend.view.hyperlinks.installHyperlinksProcessing
+import com.intellij.terminal.frontend.view.hyperlinks.installOsc8HyperlinksProcessing
+import com.intellij.terminal.frontend.view.impl.dnd.TerminalViewDropHandler
+import com.intellij.terminal.frontend.view.inlineCompletion.TerminalInlineCompletionController
+import com.intellij.terminal.frontend.view.typeahead.TerminalTypeAhead
+import com.intellij.terminal.frontend.view.typeahead.TerminalTypeAheadOutputModelControllerV1
+import com.intellij.terminal.frontend.view.typeahead.TerminalTypeAheadOutputModelControllerV2
+import com.intellij.terminal.refreshVfsOnFocusChange
 import com.intellij.ui.components.JBLayeredPane
 import com.intellij.ui.components.panels.ListLayout
-import com.intellij.util.AwaitCancellationAndInvoke
 import com.intellij.util.asDisposable
-import com.intellij.util.awaitCancellationAndInvoke
+import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.ui.components.BorderLayoutPanel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -67,18 +88,17 @@ import org.jetbrains.plugins.terminal.block.reworked.TerminalAiInlineCompletion
 import org.jetbrains.plugins.terminal.block.reworked.TerminalSessionModel
 import org.jetbrains.plugins.terminal.block.reworked.TerminalSessionModelImpl
 import org.jetbrains.plugins.terminal.block.reworked.lang.TerminalOutputPsiFile
-import org.jetbrains.plugins.terminal.block.reworked.session.FrontendTerminalSession
-import org.jetbrains.plugins.terminal.block.reworked.session.rpc.TerminalSessionId
 import org.jetbrains.plugins.terminal.block.ui.TerminalUiUtils
 import org.jetbrains.plugins.terminal.block.ui.addToLayer
 import org.jetbrains.plugins.terminal.block.ui.calculateTerminalSize
-import org.jetbrains.plugins.terminal.block.ui.isTerminalOutputScrollChangingActionInProgress
-import org.jetbrains.plugins.terminal.block.util.TerminalDataContextUtils
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
+import org.jetbrains.plugins.terminal.hyperlinks.TerminalHyperlinkDataKeys
+import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationInfo
+import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationProjectResolver
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.TerminalStartupOptions
-import org.jetbrains.plugins.terminal.session.impl.TerminalHyperlinkId
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
+import org.jetbrains.plugins.terminal.util.convertNativePathToNioPath
 import org.jetbrains.plugins.terminal.util.getNow
 import org.jetbrains.plugins.terminal.view.TerminalContentChangeEvent
 import org.jetbrains.plugins.terminal.view.TerminalCursorOffsetChangeEvent
@@ -93,10 +113,7 @@ import org.jetbrains.plugins.terminal.view.impl.TerminalOutputModelsSetImpl
 import org.jetbrains.plugins.terminal.view.impl.TerminalSendTextBuilderImpl
 import org.jetbrains.plugins.terminal.view.impl.TerminalSendTextOptions
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalBlocksModel
-import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalCommandBlock
-import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalOutputStatus
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalShellIntegration
-import org.jetbrains.plugins.terminal.view.shellIntegration.getTypedCommandText
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Point
@@ -104,6 +121,7 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusEvent
 import java.awt.event.FocusListener
+import java.nio.file.Path
 import javax.swing.JComponent
 import javax.swing.JPanel
 import kotlin.math.min
@@ -112,11 +130,12 @@ import kotlin.math.min
 @ApiStatus.Internal
 class TerminalViewImpl(
   private val project: Project,
-  settings: JBTerminalSystemSettingsProviderBase,
+  private val settings: JBTerminalSystemSettingsProviderBase,
   startupFusInfo: TerminalStartupFusInfo?,
   override val coroutineScope: CoroutineScope,
+  private val sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null,
 ) : TerminalView {
-  private val sessionDeferred: CompletableDeferred<TerminalSession> = CompletableDeferred(coroutineScope.coroutineContext.job)
+  override val sessionDeferred: CompletableDeferred<TerminalSession> = CompletableDeferred(coroutineScope.coroutineContext.job)
 
   @VisibleForTesting
   val sessionModel: TerminalSessionModel
@@ -128,17 +147,32 @@ class TerminalViewImpl(
   private val terminalSearchController: TerminalSearchController
 
   @VisibleForTesting
-  val outputEditor: EditorEx
-  private val outputHyperlinkFacade: FrontendTerminalHyperlinkFacade
-  private val alternateBufferEditor: EditorEx
+  val outputEditor: EditorImpl
 
-  private val alternateBufferHyperlinkFacade: FrontendTerminalHyperlinkFacade
+  private val mutableAlternateBufferEditorDeferred: CompletableDeferred<EditorImpl> =
+    CompletableDeferred(coroutineScope.coroutineContext.job)
+
+  /**
+   * Completes when the view creates the alternate buffer editor on the first switch to the alternate buffer.
+   * Wait for it or use [getNow] to reach the editor. Do not create the editor in other places.
+   */
+  @VisibleForTesting
+  val alternateBufferEditorDeferred: Deferred<EditorImpl> = mutableAlternateBufferEditorDeferred
+
+  private val alternateBufferOutputModel: MutableTerminalOutputModel
+
+  @VisibleForTesting
+  val outputEditorDecorationApplier: EditorTextDecorationApplier
+
   private val scrollingModel: TerminalOutputScrollingModel
-  private var isAlternateScreenBuffer = false
+
+  @VisibleForTesting
+  var isAlternateScreenBuffer: Boolean = false
 
   private val terminalPanel: TerminalPanel
+
   @VisibleForTesting
-  val outputEditorEventsHandler: TerminalEventsHandler
+  val outputEditorKeyEventsHandler: TerminalKeyEventsHandler
 
   @VisibleForTesting
   val shellIntegrationFeaturesInitJob: Job
@@ -148,7 +182,7 @@ class TerminalViewImpl(
   override val preferredFocusableComponent: JComponent
     get() = terminalPanel.preferredFocusableComponent
   override val gridSize: TerminalGridSize?
-    get() = getCurEditor().calculateTerminalSize()
+    get() = getCurEditor()?.calculateTerminalSize()
   override val title: TerminalTitle = TerminalTitle()
 
   private val mutableOutputModels: TerminalOutputModelsSetImpl
@@ -165,15 +199,32 @@ class TerminalViewImpl(
     onBufferOverflow = BufferOverflow.DROP_OLDEST
   )
   override val keyEventsFlow: Flow<TerminalKeyEvent> = mutableKeyEventsFlow.asSharedFlow()
+  private val keyEventsListeners = ContainerUtil.createLockFreeCopyOnWriteList<TerminalKeyEventsListener>().apply {
+    add(object : TerminalKeyEventsListener {
+      override fun afterKeyEvent(event: TerminalKeyEvent) {
+        check(mutableKeyEventsFlow.tryEmit(event))
+      }
+    })
+  }
 
-  override val shellIntegrationDeferred: CompletableDeferred<TerminalShellIntegration> = CompletableDeferred(coroutineScope.coroutineContext.job)
-  override val startupOptionsDeferred: CompletableDeferred<TerminalStartupOptions> = CompletableDeferred(coroutineScope.coroutineContext.job)
+  override val workingDirectoryFlow: StateFlow<Path?>
+
+  override val shellIntegrationDeferred: CompletableDeferred<TerminalShellIntegration> =
+    CompletableDeferred(coroutineScope.coroutineContext.job)
+  override val startupOptionsDeferred: CompletableDeferred<TerminalStartupOptions> =
+    CompletableDeferred(coroutineScope.coroutineContext.job)
+
+  private val fusCursorPainterListener: TerminalFusCursorPainterListener?
 
   init {
-    val hyperlinkScope = coroutineScope.childScope("TerminalViewImpl hyperlink facades")
-
     sessionModel = TerminalSessionModelImpl()
-    encodingManager = TerminalKeyEncodingManager(sessionModel, coroutineScope.childScope("TerminalKeyEncodingManager"))
+    workingDirectoryFlow = sessionModel.terminalState.mapStateIn(coroutineScope.childScope("workingDirectoryFlow")) {
+      val directoryString = it.currentDirectory ?: return@mapStateIn null
+      val eelDescriptor = sessionDeferred.getNow()?.eelDescriptor ?: return@mapStateIn null
+      convertNativePathToNioPath(directoryString, eelDescriptor)
+    }
+
+    encodingManager = TerminalKeyEncodingManager(sessionModel)
 
     terminalInput = TerminalInput(
       sessionDeferred,
@@ -182,54 +233,26 @@ class TerminalViewImpl(
       coroutineScope.childScope("TerminalInput"),
       encodingManager
     )
+    installSessionColorSchemeUpdating(terminalInput, coroutineScope.childScope("TerminalColorSchemeUpdating"))
+    installSessionCursorStateUpdating(terminalInput, coroutineScope.childScope("TerminalCursorStateUpdating"))
 
     // Use the same instance of the listeners for both editors to report the metrics only once.
     // Usually, the cursor is painted or output received first in the output editor
     // because it is shown by default on a new session opening.
     // But in the case of session restoration in RemDev, there can be an alternate buffer.
-    val fusCursorPaintingListener = startupFusInfo?.let { TerminalFusCursorPainterListener(it) }
-    val fusFirstOutputListener = startupFusInfo?.let { TerminalFusFirstOutputListener(it) }
+    fusCursorPainterListener = if (startupFusInfo?.triggerTime != null) {
+      TerminalFusCursorPainterListener(startupFusInfo.triggerTime!!, startupFusInfo.way)
+    }
+    else null
+    val fusFirstOutputListener = if (startupFusInfo?.triggerTime != null) {
+      TerminalFusFirstOutputListener(startupFusInfo.triggerTime!!, startupFusInfo.way)
+    }
+    else null
 
-    alternateBufferEditor = TerminalEditorFactory.createAlternateBufferEditor(
-      project,
-      settings,
-      coroutineScope.childScope("TerminalAlternateBufferEditor")
-    )
-    val alternateBufferModel = MutableTerminalOutputModelImpl(alternateBufferEditor.document, maxOutputLength = 0)
-    val alternateBufferModelController = TerminalOutputModelControllerImpl(alternateBufferModel)
-    val alternateBufferEventsHandler = TerminalEventsHandlerImpl(
-      mutableKeyEventsFlow,
-      terminalView = this,
-      sessionModel,
-      alternateBufferEditor,
-      encodingManager,
-      terminalInput,
-      settings,
-      scrollingModel = null,
-      alternateBufferModel,
-      shellIntegrationDeferred = null,
-      startupOptionsDeferred = null,
-      typeAhead = null,
-    )
-    configureOutputEditor(
-      project,
-      editor = alternateBufferEditor,
-      model = alternateBufferModel,
-      settings,
-      sessionModel,
-      terminalInput,
-      coroutineScope.childScope("TerminalAlternateBufferModel"),
-      fusCursorPaintingListener,
-      fusFirstOutputListener,
-      alternateBufferEventsHandler,
-    )
-    alternateBufferHyperlinkFacade = FrontendTerminalHyperlinkFacade(
-      isInAlternateBuffer = true,
-      editor = alternateBufferEditor,
-      outputModel = alternateBufferModel,
-      terminalInput = terminalInput,
-      coroutineScope = hyperlinkScope,
-    )
+    // The session controller writes to the alternate model before the view switches to it.
+    // So the model is created here, and its editor is created on the first switch (see getOrCreateAlternateBufferEditor).
+    alternateBufferOutputModel = MutableTerminalOutputModelImpl(DocumentImpl("", true), maxOutputLength = 0)
+    val alternateBufferModelController = TerminalOutputModelControllerImpl(project, alternateBufferOutputModel)
 
     outputEditor = TerminalEditorFactory.createOutputEditor(project, settings, coroutineScope.childScope("TerminalOutputEditor"))
     outputEditor.putUserData(TerminalInput.KEY, terminalInput)
@@ -239,70 +262,52 @@ class TerminalViewImpl(
                                                       coroutineScope.childScope("TerminalOutputScrollingModel"))
     outputEditor.putUserData(TerminalOutputScrollingModel.KEY, scrollingModel)
 
-    val outputModelController = TerminalTypeAheadOutputModelController(
+    val outputModelController = createOutputModelController(
       project,
       outputModel,
       shellIntegrationDeferred,
       coroutineScope.childScope("TerminalTypeAheadOutputModelController")
     )
-    outputEditor.putUserData(TerminalTypeAhead.KEY, outputModelController)
+    val typeAhead = outputModelController as? TerminalTypeAhead
+    if (typeAhead != null) {
+      outputEditor.putUserData(TerminalTypeAhead.KEY, typeAhead)
+    }
 
-    outputEditorEventsHandler = TerminalEventsHandlerImpl(
-      mutableKeyEventsFlow,
-      terminalView = this,
-      sessionModel,
-      outputEditor,
-      encodingManager,
-      terminalInput,
-      settings,
-      scrollingModel,
-      outputModel,
-      shellIntegrationDeferred,
-      startupOptionsDeferred,
-      typeAhead = outputModelController
-    )
-
-    configureOutputEditor(
-      project,
+    val outputEditorFeatures = installBufferEditorFeatures(
       editor = outputEditor,
       model = outputModel,
-      settings,
-      sessionModel,
-      terminalInput,
-      coroutineScope.childScope("TerminalOutputModel"),
-      fusCursorPaintingListener,
-      fusFirstOutputListener,
-      outputEditorEventsHandler,
+      scrollingModel = scrollingModel,
+      typeAhead = typeAhead,
+      coroutineScope = coroutineScope.childScope("TerminalOutputBuffer"),
     )
+    outputEditorKeyEventsHandler = outputEditorFeatures.keyEventsHandler
+    outputEditorDecorationApplier = outputEditorFeatures.decorationApplier
+    installOutputPsiFileSync(outputModel)
+
+    // Not a buffer editor feature: the alternate model can get content before its editor exists.
+    if (fusFirstOutputListener != null) {
+      outputModel.addListener(coroutineScope.asDisposable(), fusFirstOutputListener)
+      alternateBufferOutputModel.addListener(coroutineScope.asDisposable(), fusFirstOutputListener)
+    }
 
     outputEditor.putUserData(TerminalSessionModel.KEY, sessionModel)
 
-    mutableOutputModels = TerminalOutputModelsSetImpl(outputModel, alternateBufferModel)
+    mutableOutputModels = TerminalOutputModelsSetImpl(outputModel, alternateBufferOutputModel)
     outputModels = mutableOutputModels
 
     textSelectionModel = TerminalTextSelectionModelImpl(
       outputModels,
       outputEditor,
-      alternateBufferEditor,
+      alternateBufferEditorDeferred,
       coroutineScope.childScope("TerminalTextSelectionModel")
     )
 
     terminalSearchController = TerminalSearchController(project)
 
-    outputHyperlinkFacade = FrontendTerminalHyperlinkFacade(
-      isInAlternateBuffer = false,
-      editor = outputEditor,
-      outputModel = outputModel,
-      terminalInput = terminalInput,
-      coroutineScope = hyperlinkScope,
-    )
-
     controller = TerminalSessionController(
       sessionModel,
       outputModelController,
-      outputHyperlinkFacade,
       alternateBufferModelController,
-      alternateBufferHyperlinkFacade,
       startupOptionsDeferred,
       settings,
       coroutineScope.childScope("TerminalSessionController")
@@ -311,13 +316,16 @@ class TerminalViewImpl(
       outputModelController,
       sessionModel,
       shellIntegrationDeferred,
+      sessionDeferred,
       startupOptionsDeferred,
       coroutineScope.childScope("TerminalShellIntegrationEventsHandler"),
     )
     controller.addEventsHandler(shellIntegrationEventsHandler)
-
     controller.addTerminationCallback(coroutineScope.asDisposable()) {
       mutableSessionState.value = TerminalViewSessionState.Terminated
+      // Hide the cursor on process termination
+      val currentState = sessionModel.terminalState.value
+      sessionModel.updateTerminalState(currentState.copy(isCursorVisible = false))
     }
 
     terminalPanel = TerminalPanel(initialContent = outputEditor)
@@ -327,13 +335,20 @@ class TerminalViewImpl(
     listenAlternateBufferSwitch()
     listenApplicationTitleChanges()
 
-    val synchronizer = TerminalVfsSynchronizer(
-      shellIntegrationDeferred,
-      outputModel,
-      terminalPanel,
-      coroutineScope.childScope("TerminalVfsSynchronizer"),
-    )
-    outputEditor.putUserData(TerminalVfsSynchronizer.KEY, synchronizer)
+    coroutineScope.launch(Dispatchers.Default) {
+      refreshVfsOnFocusChange(
+        component = terminalPanel,
+        coroutineScope.childScope("Terminal VFS refresh on focus change"),
+      )
+    }
+    // No command can finish before the session starts, so do not install this in the constructor event.
+    coroutineScope.launch(Dispatchers.Default) {
+      sessionDeferred.await()
+      refreshVfsOnCommandFinish(
+        terminalView = this@TerminalViewImpl,
+        coroutineScope.childScope("Terminal VFS refresh on command finish")
+      )
+    }
 
     shellIntegrationFeaturesInitJob = coroutineScope.launch(
       Dispatchers.EDT +
@@ -341,8 +356,18 @@ class TerminalViewImpl(
       CoroutineName("Shell integration features init")
     ) {
       val shellIntegration = shellIntegrationDeferred.await()
+      val commandCompletionStatistics = TerminalCommandCompletionStatistics.install(
+        project = project,
+        shellIntegration = shellIntegration,
+        outputModel = outputModel,
+        isCursorVisible = { sessionModel.terminalState.value.isCursorVisible },
+        registerKeyEventsListener = this@TerminalViewImpl::addKeyEventsListener,
+        coroutineScope = coroutineScope.childScope("TerminalCommandCompletionStatistics"),
+      )
 
       outputEditor.putUserData(TerminalBlocksModel.KEY, shellIntegration.blocksModel)
+      outputEditor.putUserData(TerminalCommandCompletionStatistics.KEY, commandCompletionStatistics)
+
       TerminalBlocksDecorator(
         outputEditor,
         outputModel,
@@ -351,17 +376,35 @@ class TerminalViewImpl(
         coroutineScope.childScope("TerminalBlocksDecorator")
       )
 
+      installPromptClickHandling(
+        outputEditor,
+        outputModel,
+        shellIntegration,
+        terminalInput,
+        coroutineScope.asDisposable()
+      )
+
+      val typingTracker = installTypingTracker(
+        project = project,
+        terminalView = this@TerminalViewImpl,
+        model = outputModel,
+        shellIntegration = shellIntegration,
+        coroutineScope = coroutineScope.childScope("TerminalTypingTracker")
+      )
+      installTypingLatencyTracker(
+        terminalView = this@TerminalViewImpl,
+        editor = outputEditor,
+        typingTracker = typingTracker,
+        coroutineScope = coroutineScope.childScope("TerminalTypingLatencyTracker"),
+      )
+
       if (TerminalAiInlineCompletion.isEnabled()) {
-        configureInlineCompletion(
-          outputEditor,
-          outputModel,
-          shellIntegration,
-          coroutineScope.childScope("TerminalInlineCompletion")
-        )
+        configureInlineCompletion(outputModel, shellIntegration, typingTracker)
       }
 
       val startupOptions = startupOptionsDeferred.await()
       configureCommandCompletion(
+        terminalView = this@TerminalViewImpl,
         outputEditor,
         sessionModel,
         shellIntegration,
@@ -369,12 +412,16 @@ class TerminalViewImpl(
         coroutineScope.childScope("TerminalCommandCompletion")
       )
     }
+
+    addKeyEventsListener(coroutineScope.asDisposable(), TerminalShortcutsPressStatistics(project, this))
+    installDropHandler()
   }
 
   fun connectToSession(session: TerminalSession) {
     sessionDeferred.complete(session)
     controller.handleEvents(session)
     mutableSessionState.value = TerminalViewSessionState.Running
+    ActivityTracker.getInstance().inc()  // Make actions notice that session is initialized
   }
 
   override suspend fun hasChildProcesses(): Boolean {
@@ -396,11 +443,18 @@ class TerminalViewImpl(
     return TerminalSendTextBuilderImpl(this::doSendText)
   }
 
-  private fun doSendText(options: TerminalSendTextOptions) {
-    terminalInput.sendText(options)
+  override fun addKeyEventsListener(parentDisposable: Disposable, listener: TerminalKeyEventsListener) {
+    keyEventsListeners.add(listener)
+    Disposer.register(parentDisposable) {
+      keyEventsListeners.remove(listener)
+    }
   }
 
-  fun setTopComponent(component: JComponent, disposable: Disposable) {
+  private fun doSendText(options: TerminalSendTextOptions): Boolean {
+    return terminalInput.sendText(options)
+  }
+
+  override fun setTopComponent(component: JComponent, disposable: Disposable) {
     val resizeListener = object : ComponentAdapter() {
       override fun componentResized(e: ComponentEvent) {
         // Update scroll position on top component size change
@@ -452,8 +506,8 @@ class TerminalViewImpl(
           // And check both editors because buffer change requests can arrive in a row, before the previous focus change is processed.
           val terminalWasFocused = terminalPanel.isFocusAncestor()
                                    || outputEditor.component.isFocusAncestor()
-                                   || alternateBufferEditor.component.isFocusAncestor()
-          val editor = if (state.isAlternateScreenBuffer) alternateBufferEditor else outputEditor
+                                   || mutableAlternateBufferEditorDeferred.getNow()?.component?.isFocusAncestor() == true
+          val editor = if (state.isAlternateScreenBuffer) getOrCreateAlternateBufferEditor() else outputEditor
           terminalPanel.setTerminalContent(editor)
           terminalSearchController.finishSearchSession()
           mutableOutputModels.setActiveModel(state.isAlternateScreenBuffer)
@@ -477,48 +531,90 @@ class TerminalViewImpl(
     }
   }
 
-  private fun getCurEditor(): EditorEx {
-    return if (sessionModel.terminalState.value.isAlternateScreenBuffer) alternateBufferEditor else outputEditor
+  private fun createOutputModelController(
+    project: Project,
+    outputModel: MutableTerminalOutputModel,
+    shellIntegrationDeferred: Deferred<TerminalShellIntegration>,
+    coroutineScope: CoroutineScope,
+  ): TerminalOutputModelController {
+    // Type-ahead is disabled in the monolith, so the plain controller is enough there.
+    return if (IdeProductMode.isMonolith) {
+      TerminalOutputModelControllerImpl(project, outputModel)
+    }
+    else if (Registry.`is`("terminal.type.ahead.v2", false)) {
+      TerminalTypeAheadOutputModelControllerV2(project, outputModel, shellIntegrationDeferred, coroutineScope)
+    }
+    else {
+      TerminalTypeAheadOutputModelControllerV1(project, outputModel, shellIntegrationDeferred, coroutineScope)
+    }
   }
 
-  private fun configureOutputEditor(
-    project: Project,
-    editor: EditorImpl,
-    model: TerminalOutputModel,
-    settings: JBTerminalSystemSettingsProviderBase,
-    sessionModel: TerminalSessionModel,
-    terminalInput: TerminalInput,
-    coroutineScope: CoroutineScope,
-    fusCursorPainterListener: TerminalFusCursorPainterListener?,
-    fusFirstOutputListener: TerminalFusFirstOutputListener?,
-    eventsHandler: TerminalEventsHandlerImpl,
-  ) {
-    val parentDisposable = coroutineScope.asDisposable() // same lifecycle as `this@ReworkedTerminalView`
+  /** Returns null if the state is already switched to the alternate buffer, but its editor is not created yet. */
+  private fun getCurEditor(): EditorEx? {
+    return if (sessionModel.terminalState.value.isAlternateScreenBuffer) mutableAlternateBufferEditorDeferred.getNow() else outputEditor
+  }
 
+  private fun getOrCreateAlternateBufferEditor(): EditorImpl {
+    mutableAlternateBufferEditorDeferred.getNow()?.let { return it }
+
+    val editor = TerminalEditorFactory.createAlternateBufferEditor(
+      project = project,
+      settings = settings,
+      document = alternateBufferOutputModel.document,
+      coroutineScope = coroutineScope.childScope("TerminalAlternateBufferEditor")
+    )
+    installBufferEditorFeatures(
+      editor = editor,
+      model = alternateBufferOutputModel,
+      scrollingModel = null,
+      typeAhead = null,
+      coroutineScope = coroutineScope.childScope("TerminalAlternateBuffer"),
+    )
+    mutableAlternateBufferEditorDeferred.complete(editor)
+    return editor
+  }
+
+  /**
+   * Installs the features of one buffer editor: key and mouse handling, decorations, the cursor, IME, fonts, and hyperlinks.
+   * Add a new per-editor feature here, so that the output editor and the alternate buffer editor both get it.
+   */
+  private fun installBufferEditorFeatures(
+    editor: EditorImpl,
+    model: MutableTerminalOutputModel,
+    scrollingModel: TerminalOutputScrollingModel?,
+    typeAhead: TerminalTypeAhead?,
+    coroutineScope: CoroutineScope,
+  ): BufferEditorFeatures {
+    val parentDisposable = coroutineScope.asDisposable()
+
+    TerminalSourceNavigationInfo.setResolver(editor, sourceNavigationProjectResolver)
+    editor.putUserData(TerminalView.KEY, this@TerminalViewImpl)
     editor.putUserData(TerminalOutputModel.KEY, model)
 
-    // Document modifications can change the scroll position.
-    // Mark them with the corresponding flag to indicate that this change is not caused by the explicit user action.
+    val keyEventsHandler = TerminalKeyEventsHandlerImpl(
+      editor,
+      terminalInput,
+      scrollingModel,
+      model,
+      typeAhead,
+      keyEventsListeners = keyEventsListeners,
+      sessionDeferred = sessionDeferred,
+      coroutineScope = coroutineScope.childScope("TerminalKeyEvents"),
+    )
+    val mouseEventsHandler = TerminalMouseEventsHandlerImpl(editor, terminalInput, sessionDeferred, sessionModel)
+
+    // Should be created before the mouse reporting is configured in "setupMouseEventsHandling".
+    // To make mouse events first handled by hyperlinks logic and only then reported to the process.
+    val decorationApplier = createEditorTextDecorationApplier(editor, parentDisposable) {
+      consumeOnlyOnCtrlClick = true
+    }
+
     model.addListener(parentDisposable, object : TerminalOutputModelListener {
-      override fun beforeContentChanged(model: TerminalOutputModel) {
-        editor.isTerminalOutputScrollChangingActionInProgress = true
-      }
-
       override fun afterContentChanged(event: TerminalContentChangeEvent) {
-        editor.isTerminalOutputScrollChangingActionInProgress = false
-
         // Repaint the whole screen to update all changed highlightings.
         repaintEditorScreen(editor)
-
-        // Update the PSI file content
-        val psiFile = PsiDocumentManager.getInstance(project).getPsiFile((model as MutableTerminalOutputModel).document) as? TerminalOutputPsiFile
-        psiFile?.charsSequence = model.document.immutableCharSequence  // must be the snapshot
       }
     })
-
-    if (fusFirstOutputListener != null) {
-      model.addListener(parentDisposable, fusFirstOutputListener)
-    }
 
     editor.highlighter = TerminalTextHighlighter { model.getHighlightings() }
 
@@ -527,8 +623,8 @@ class TerminalViewImpl(
       cursorPainter.addListener(parentDisposable, fusCursorPainterListener)
     }
 
-    setupKeyEventHandling(editor, settings, eventsHandler, parentDisposable)
-    setupMouseListener(editor, sessionModel, settings, eventsHandler, parentDisposable)
+    setupKeyEventsHandling(editor, settings, keyEventsHandler, parentDisposable)
+    setupMouseEventsHandling(editor, mouseEventsHandler, parentDisposable)
 
     TerminalOutputEditorInputMethodSupport(
       editor,
@@ -544,6 +640,44 @@ class TerminalViewImpl(
     TerminalEditorFactory.listenEditorFontChanges(editor, settings, parentDisposable) {
       editor.resizeIfShowing()
     }
+
+    // The filter-based and OSC8 hyperlinks of an editor must share a single decoration applier,
+    // because its click/hover handling operates on editor-global markup.
+    installOsc8HyperlinksProcessing(
+      project = project,
+      outputModel = model,
+      editor = editor,
+      applier = decorationApplier,
+      coroutineScope = coroutineScope.childScope("TerminalOsc8Hyperlinks"),
+    )
+    coroutineScope.launch {
+      val eelDescriptor = sessionDeferred.await().eelDescriptor
+      val hyperlinksFacade = installHyperlinksProcessing(
+        project = project,
+        outputModel = model,
+        decorationApplier = decorationApplier,
+        sessionModel = sessionModel,
+        eelDescriptor = eelDescriptor,
+        coroutineScope = coroutineScope.childScope("TerminalHyperlinks"),
+      )
+      editor.putUserData(FrontendTerminalHyperlinkFacade.KEY, hyperlinksFacade)
+    }
+
+    return BufferEditorFeatures(keyEventsHandler, decorationApplier)
+  }
+
+  private fun installOutputPsiFileSync(model: MutableTerminalOutputModel) {
+    // Resolve and cache the PSI file here, not inside the listener below: getPsiFile may require a read lock,
+    // which can be acquired at this point but not in afterContentChanged — that listener runs on the
+    // strict UI output dispatcher (see TerminalSessionController), where taking a lock is prohibited.
+    val psiFile = WriteIntentReadAction.compute {
+      PsiDocumentManager.getInstance(project).getPsiFile(model.document) as? TerminalOutputPsiFile
+    } ?: return
+    model.addListener(coroutineScope.asDisposable(), object : TerminalOutputModelListener {
+      override fun afterContentChanged(event: TerminalContentChangeEvent) {
+        psiFile.charsSequence = model.document.immutableCharSequence
+      }
+    })
   }
 
   private fun repaintEditorScreen(editor: EditorEx) {
@@ -565,54 +699,9 @@ class TerminalViewImpl(
     }
   }
 
-  @OptIn(AwaitCancellationAndInvoke::class)
-  private fun configureInlineCompletion(
-    editor: EditorEx,
-    model: TerminalOutputModel,
-    shellIntegration: TerminalShellIntegration,
-    coroutineScope: CoroutineScope,
-  ) {
-    InlineCompletion.install(editor, coroutineScope)
-    // Inline completion handler needs to be manually disposed
-    coroutineScope.awaitCancellationAndInvoke(Dispatchers.EDT) {
-      InlineCompletion.remove(editor)
-    }
-
-    model.addListener(coroutineScope.asDisposable(), object : TerminalOutputModelListener {
-      var commandText: String? = null
-      var cursorPosition: Int? = null
-
-      override fun afterContentChanged(event: TerminalContentChangeEvent) {
-        if (shellIntegration.outputStatus.value != TerminalOutputStatus.TypingCommand) {
-          commandText = null
-          cursorPosition = null
-          return
-        }
-
-        val commandBlock = shellIntegration.blocksModel.activeBlock as? TerminalCommandBlock ?: return
-        val curCommandText = commandBlock.getTypedCommandText(model) ?: return
-
-        val inlineCompletionTypingSession = InlineCompletion.getHandlerOrNull(editor)?.typingSessionTracker
-        if (event.isTypeAhead) {
-          // Trim because of differing whitespace between terminal and type ahead
-          commandText = curCommandText
-          val newCursorOffset = model.cursorOffset.toRelative(model) + 1
-          editor.caretModel.moveToOffset(newCursorOffset)
-          inlineCompletionTypingSession?.ignoreDocumentChanges = true
-          inlineCompletionTypingSession?.endTypingSession(editor)
-          cursorPosition = newCursorOffset
-        }
-        else if (commandText != null && (curCommandText != commandText || cursorPosition != model.cursorOffset.toRelative(model))) {
-          inlineCompletionTypingSession?.ignoreDocumentChanges = false
-          inlineCompletionTypingSession?.collectTypedCharOrInvalidateSession(MockDocumentEvent(editor.document, 0), editor)
-          commandText = null
-        }
-      }
-    })
-  }
-
   private fun configureCommandCompletion(
-    editor: Editor,
+    terminalView: TerminalView,
+    editor: EditorEx,
     sessionModel: TerminalSessionModel,
     shellIntegration: TerminalShellIntegration,
     envVariables: Map<String, String>,
@@ -628,11 +717,52 @@ class TerminalViewImpl(
       )
     )
     editor.putUserData(TerminalCommandCompletionServices.KEY, services)
+
+    TerminalCommandCompletionTypingListener.install(
+      terminalView,
+      editor,
+      coroutineScope.childScope("TerminalCommandCompletionTypingListener")
+    )
+  }
+
+  private fun configureInlineCompletion(
+    outputModel: MutableTerminalOutputModel,
+    shellIntegration: TerminalShellIntegration,
+    typingTracker: TerminalTypingTracker,
+  ) {
+    val inlineCompletionScope = coroutineScope.childScope("TerminalInlineCompletion")
+    val inlineCompletionController = TerminalInlineCompletionController(
+      editor = outputEditor,
+      model = outputModel,
+      shellIntegration = shellIntegration,
+      typingTracker = typingTracker,
+      coroutineScope = inlineCompletionScope
+    )
+    inlineCompletionController.install()
+  }
+
+  private fun installDropHandler() {
+    // Drag-and-drop and docking rely on the tool window decorator (real UI), which is absent in a headless environment.
+    // Skip them there so the tool window can still be initialized in tests.
+    if (ApplicationManager.getApplication().isHeadlessEnvironment) return
+
+    DnDSupport.createBuilder(component)
+      .setDropHandler(
+        TerminalViewDropHandler(
+          project = project,
+          terminalView = this,
+          scrollingModel = scrollingModel,
+        )
+      )
+      .setDisposableParent(coroutineScope.asDisposable())
+      .enableAsNativeTarget()
+      .disableAsSource()
+      .install()
   }
 
   override fun toString(): String {
     val commandText = startupOptionsDeferred.getNow()?.let { "${it.shellCommand}" }
-    return "TerminalViewImpl(state=${sessionState.value}, command=$commandText, cwd=${getCurrentDirectory()})"
+    return "TerminalViewImpl(state=${sessionState.value}, command=$commandText, cwd=${workingDirectoryFlow.value})"
   }
 
   private inner class TerminalPanel(initialContent: Editor) : BorderLayoutPanel(), UiDataProvider, TerminalPanelMarker {
@@ -671,10 +801,6 @@ class TerminalViewImpl(
       sink[TerminalInput.DATA_KEY] = terminalInput
       sink[TerminalOutputModel.DATA_KEY] = outputModels.active.value
       sink[TerminalSearchController.KEY] = terminalSearchController
-      sink[TerminalSessionId.KEY] = (sessionDeferred.getNow() as? FrontendTerminalSession?)?.id
-      sink[TerminalDataContextUtils.IS_ALTERNATE_BUFFER_DATA_KEY] = isAlternateScreenBuffer
-      val hyperlinkFacade = if (isAlternateScreenBuffer) alternateBufferHyperlinkFacade else outputHyperlinkFacade
-      sink[TerminalHyperlinkId.KEY] = hyperlinkFacade.getHoveredHyperlinkId()
       sink.setNull(PlatformDataKeys.COPY_PROVIDER)
 
       // Add selection text to the data context, so features like Search Everywhere and Find in Files
@@ -684,6 +810,11 @@ class TerminalViewImpl(
         val selectionText = outputModels.active.value.getText(selection.startOffset, selection.endOffset).toString()
         sink[PlatformDataKeys.PREDEFINED_TEXT] = selectionText
       }
+
+      // Hyperlinks data
+      val hyperlinksFacade = curEditor.getUserData(FrontendTerminalHyperlinkFacade.KEY)
+      sink[TerminalHyperlinkDataKeys.SESSION_ID] = hyperlinksFacade?.sessionId
+      sink[TerminalHyperlinkDataKeys.HYPERLINK_ID] = hyperlinksFacade?.getHoveredHyperlinkId()
     }
 
     fun setTerminalContent(editor: Editor) {
@@ -787,12 +918,17 @@ class TerminalViewImpl(
       component.setBounds(width - compWidth, 0, compWidth, compHeight)
     }
   }
+
+  /** The parts of [installBufferEditorFeatures] that the view uses later. */
+  private class BufferEditorFeatures(
+    val keyEventsHandler: TerminalKeyEventsHandlerImpl,
+    val decorationApplier: EditorTextDecorationApplier,
+  )
 }
 
 internal fun TerminalOffset.toRelative(model: TerminalOutputModel): Int = (this - model.startOffset).toInt()
 
 @get:ApiStatus.Internal
-@get:VisibleForTesting
 val TerminalOutputModel.cursorOffsetFlow: Flow<TerminalOffset>
   get() = callbackFlow {
     addListener(asDisposable(), object : TerminalOutputModelListener {

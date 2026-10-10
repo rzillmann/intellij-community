@@ -1,14 +1,17 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.workspace.jps.serialization.impl
 
+import com.intellij.configurationStore.StorageManagerFileWriteRequestor
 import com.intellij.java.workspace.entities.JavaResourceRootPropertiesEntity
 import com.intellij.java.workspace.entities.JavaSourceRootPropertiesEntity
 import com.intellij.java.workspace.entities.asJavaResourceRoot
 import com.intellij.java.workspace.entities.asJavaSourceRoot
 import com.intellij.java.workspace.entities.javaSettings
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.diagnostic.telemetry.helpers.MillisecondsMeasurer
 import com.intellij.platform.workspace.jps.CustomModuleEntitySource
 import com.intellij.platform.workspace.jps.JpsFileDependentEntitySource
@@ -20,6 +23,7 @@ import com.intellij.platform.workspace.jps.OrphanageWorkerEntitySource
 import com.intellij.platform.workspace.jps.bridge.impl.serialization.DefaultImlNormalizer
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
 import com.intellij.platform.workspace.jps.entities.ContentRootEntityBuilder
+import com.intellij.platform.workspace.jps.entities.CustomImlComponentEntity
 import com.intellij.platform.workspace.jps.entities.CustomSourceRootPropertiesEntity
 import com.intellij.platform.workspace.jps.entities.DependencyScope
 import com.intellij.platform.workspace.jps.entities.ExcludeUrlEntity
@@ -50,6 +54,7 @@ import com.intellij.platform.workspace.jps.entities.SourceRootOrderEntityBuilder
 import com.intellij.platform.workspace.jps.entities.SourceRootTypeId
 import com.intellij.platform.workspace.jps.entities.TestModulePropertiesEntity
 import com.intellij.platform.workspace.jps.entities.contentRoot
+import com.intellij.platform.workspace.jps.entities.customImlComponent
 import com.intellij.platform.workspace.jps.entities.customImlData
 import com.intellij.platform.workspace.jps.entities.customSourceRootProperties
 import com.intellij.platform.workspace.jps.entities.exModuleOptions
@@ -69,6 +74,8 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrlManager
 import com.intellij.util.containers.ConcurrentFactoryMap
 import com.intellij.util.xmlb.Constants.NAME
 import io.opentelemetry.api.metrics.Meter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jdom.Attribute
 import org.jdom.Element
 import org.jdom.JDOMException
@@ -85,6 +92,7 @@ import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtensio
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.JAVA_RESOURCE_ROOT_ID
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.JAVA_TEST_RESOURCE_ROOT_ID
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.MODULE_LANGUAGE_LEVEL_ATTRIBUTE
+import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.PACKAGE_MATCHES_DIRECTORY_ATTRIBUTE
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.PRODUCTION_MODULE_NAME_ATTRIBUTE
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.RELATIVE_OUTPUT_PATH_ATTRIBUTE
 import org.jetbrains.jps.model.serialization.java.JpsJavaModelSerializerExtension.SCOPE_ATTRIBUTE
@@ -127,9 +135,10 @@ private const val MODULE_ROOT_MANAGER_COMPONENT_NAME = "NewModuleRootManager"
 private const val ADDITIONAL_MODULE_ELEMENTS_COMPONENT_NAME = "AdditionalModuleElements"
 internal const val URL_ATTRIBUTE = "url"
 internal const val DUMB_ATTRIBUTE = "dumb"
-private val STANDARD_MODULE_OPTIONS = setOf(
+internal val STANDARD_MODULE_OPTIONS = setOf(
   "type", "external.system.id", "external.system.module.version", "external.linked.project.path", "external.linked.project.id",
-  "external.root.project.path", "external.system.module.group", "external.system.module.type"
+  "external.root.project.path", "external.system.module.group", "external.system.module.type",
+  SerializationConstants.IS_MAVEN_MODULE_IML_ATTRIBUTE
 )
 private val MODULE_OPTIONS_TO_CHECK = setOf(
   "external.system.module.version", "external.linked.project.path", "external.linked.project.id",
@@ -433,6 +442,12 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
       }
     }
 
+    val customComponentsMap = loadCustomImlComponents(content)
+
+    if (customComponentsMap.isNotEmpty()) {
+      moduleEntity.customImlComponent = CustomImlComponentEntity(customComponentsMap, entitySource)
+    }
+
     runCatchingXmlIssues(exceptionsCollector) {
       // Don't forget to load external system options even if custom root serializer exist
       loadExternalSystemOptions(moduleEntity, content, externalSystemOptions, externalSystemId, entitySource)
@@ -664,7 +679,7 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
       val isDumb = contentElement.getAttributeValue(DUMB_ATTRIBUTE).toBoolean()
       val contentRoot = alreadyLoadedContentRoots[contentRootUrlString]
       if (contentRoot == null) {
-        val contentRootUrl = contentRootUrlString.let { virtualFileManager.getOrCreateFromUrl(it) }
+        val contentRootUrl = contentRootUrlString.let { virtualFileManager.storeAndGet(it) }
         val excludePatterns = contentElement.getChildren(EXCLUDE_PATTERN_TAG).map { it.getAttributeValue(EXCLUDE_PATTERN_ATTRIBUTE) }
         val source = if (isDumb) OrphanageWorkerEntitySource else contentRootEntitySource
         ContentRootEntity(contentRootUrl, excludePatterns, source) {
@@ -713,7 +728,7 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
   ): List<ExcludeUrlEntityBuilder> {
     return contentElement
       .getChildren(EXCLUDE_FOLDER_TAG)
-      .map { virtualFileManager.getOrCreateFromUrl(it.getAttributeValueStrict(URL_ATTRIBUTE)) }
+      .map { virtualFileManager.storeAndGet(it.getAttributeValueStrict(URL_ATTRIBUTE)) }
       .map { exclude ->
         ExcludeUrlEntity(exclude, entitySource)
       }
@@ -731,7 +746,7 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
                  ?: (if (isTestSource) JAVA_TEST_ROOT_TYPE_ID else JAVA_SOURCE_ROOT_TYPE_ID)
 
       val sourceRoot = SourceRootEntity(
-        url = virtualFileManager.getOrCreateFromUrl(sourceRootElement.getAttributeValueStrict(URL_ATTRIBUTE)),
+        url = virtualFileManager.storeAndGet(sourceRootElement.getAttributeValueStrict(URL_ATTRIBUTE)),
         rootTypeId = sourceRootTypes[type]!!,
         entitySource = sourceRootSource
       )
@@ -740,8 +755,10 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
       if (type == JAVA_SOURCE_ROOT_TYPE_ID || type == JAVA_TEST_ROOT_TYPE_ID) {
         val generated = sourceRootElement.getAttributeValue(IS_GENERATED_ATTRIBUTE)?.toBoolean() ?: false
         val packagePrefix = sourceRootElement.getAttributeValue(PACKAGE_PREFIX_ATTRIBUTE) ?: ""
+        val packageMatchesDirectory = sourceRootElement.getAttributeValue(PACKAGE_MATCHES_DIRECTORY_ATTRIBUTE)?.toBoolean() ?: true
         JavaSourceRootPropertiesEntity(generated, packagePrefix, sourceRootSource) {
           this.sourceRoot = sourceRoot
+          this.packageMatchesDirectory = packageMatchesDirectory
         }
       }
       else if (type == JAVA_RESOURCE_ROOT_ID || type == JAVA_TEST_RESOURCE_ROOT_ID) {
@@ -771,6 +788,17 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
     val productionModuleName = component.getAttribute(PRODUCTION_MODULE_NAME_ATTRIBUTE).value
     if (productionModuleName.isEmpty()) return
     moduleEntity.testProperties = TestModulePropertiesEntity(ModuleId(productionModuleName), entitySource)
+  }
+
+  private fun loadCustomImlComponents(content: JpsFileContent): Map<String, String> {
+    val result = HashMap<String, String>()
+    context.customImpComponentNameContributors.forEach {
+      val componentDom = content.loadComponent(it.componentName)
+      if (componentDom != null) {
+        result[it.componentName] = JDOMUtil.write(componentDom)
+      }
+    }
+    return result
   }
 
   private fun Element.getChildrenAndDetach(cname: String): List<Element> {
@@ -918,6 +946,7 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
         content.saveComponent(it.componentName, componentTag)
       }
     }
+    saveCustomImlComponents(module, content)
     saveTestModuleProperty(module, content)
   }
 
@@ -1073,7 +1102,11 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
     }
     optionsMap["type"] = moduleType
     if (customImlData != null) {
-      optionsMap.putAll(customImlData.customModuleOptions)
+      for ((key, value) in customImlData.customModuleOptions) {
+        if (key !in STANDARD_MODULE_OPTIONS) {
+          optionsMap[key] = value
+        }
+      }
     }
     val componentTag = JDomSerializationUtil.createComponentElement(DEPRECATED_MODULE_MANAGER_COMPONENT_NAME)
     for ((name, value) in optionsMap) {
@@ -1123,6 +1156,9 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
       if (javaRootProperties.generated) {
         sourceRootTag.setAttribute(IS_GENERATED_ATTRIBUTE, true.toString())
       }
+      if (!javaRootProperties.packageMatchesDirectory) {
+        sourceRootTag.setAttribute(PACKAGE_MATCHES_DIRECTORY_ATTRIBUTE, false.toString())
+      }
     }
 
     val javaResourceRootProperties = sourceRoot.asJavaResourceRoot()
@@ -1148,6 +1184,14 @@ internal open class ModuleImlFileEntitiesSerializer(internal val modulePath: Mod
     val testModulePropertyTag = Element(TEST_MODULE_PROPERTIES_COMPONENT_NAME)
     testModulePropertyTag.setAttribute(PRODUCTION_MODULE_NAME_ATTRIBUTE, testProperties.productionModuleId.presentableName)
     content.saveComponent(TEST_MODULE_PROPERTIES_COMPONENT_NAME, testModulePropertyTag)
+  }
+
+  private fun saveCustomImlComponents(module: ModuleEntity, content: WritableJpsFileContent) {
+    val component = module.customImlComponent ?: return
+    for ((componentName, rawContent) in component.components) {
+      val element = JDOMUtil.load(StringReader(rawContent))
+      content.saveComponent(componentName, element)
+    }
   }
 
   override val additionalEntityTypes: List<Class<out WorkspaceEntity>>
@@ -1233,7 +1277,7 @@ internal open class ModuleListSerializerImpl(override val fileUrl: String,
   override fun loadFileList(reader: JpsFileContentReader, virtualFileManager: VirtualFileUrlManager): List<Pair<VirtualFileUrl, String?>> {
     val moduleManagerTag = reader.loadComponent(fileUrl, componentName) ?: return emptyList()
     return ModulePath.getPathsToModuleFiles(moduleManagerTag).map {
-      virtualFileManager.getOrCreateFromUrl("file://${it.path}") to it.group
+      virtualFileManager.storeAndGet("file://${it.path}") to it.group
     }
   }
 
@@ -1282,7 +1326,7 @@ internal open class ModuleListSerializerImpl(override val fileUrl: String,
     return entitySource as? JpsProjectFileEntitySource.FileInDirectory
   }
 
-  override fun deleteObsoleteFile(fileUrl: String, writer: JpsFileContentWriter) {
+  override suspend fun deleteObsoleteFile(fileUrl: String, writer: JpsFileContentWriter) {
     writer.saveComponent(fileUrl, JpsFacetSerializer.FACET_MANAGER_COMPONENT_NAME, null)
     writer.saveComponent(fileUrl, MODULE_ROOT_MANAGER_COMPONENT_NAME, null)
     writer.saveComponent(fileUrl, DEPRECATED_MODULE_MANAGER_COMPONENT_NAME, null)
@@ -1295,12 +1339,24 @@ internal open class ModuleListSerializerImpl(override val fileUrl: String,
   // We manually remove the `.iml` file as it's not removed by component store due to IJPL-926
   // Probably there is no need to set `null` to the components, but let's do it just in case.
   // If IJPL-926 is fixed, this manual removal should go away and only `saveComponent(..., null)` should remain.
-  private fun manuallyRemoveImlFile(fileUrl: String) {
+  private suspend fun manuallyRemoveImlFile(fileUrl: String) {
     val path = Path(JpsPathUtil.urlToPath(fileUrl))
-    // Check that `iml` with a correct case is removed on case-insensitive systems
-    // `path.exists()` check should be done as `toRealPath` will break if the file doesn't exist.
-    if (path.exists() && path.toString() == path.toRealPath().toString()) {
-      path.deleteIfExists()
+    withContext(Dispatchers.IO) {
+      // Check that `iml` with a correct case is removed on case-insensitive systems
+      // `path.exists()` check should be done as `toRealPath` will break if the file doesn't exist.
+      if (!path.exists() || path.toString() != path.toRealPath().toString()) {
+        return@withContext
+      }
+      val virtualFile = VirtualFileManager.getInstance().findFileByUrl(fileUrl)
+      if (virtualFile != null) {
+        // for the case when the file is under project dir and is visible
+        backgroundWriteAction {
+          virtualFile.delete(ModuleImlSerializerRequestor)
+        }
+      }
+      else {
+        path.deleteIfExists()
+      }
     }
   }
 
@@ -1320,3 +1376,5 @@ fun ContentRootEntity.getSourceRootsComparator(): Comparator<SourceRootEntity> {
   val order = (sourceRootOrder?.orderOfSourceRoots ?: emptyList()).withIndex().associateBy({ it.value }, { it.index })
   return compareBy<SourceRootEntity> { order[it.url] ?: order.size }.thenBy { it.url.url }
 }
+
+private object ModuleImlSerializerRequestor : StorageManagerFileWriteRequestor

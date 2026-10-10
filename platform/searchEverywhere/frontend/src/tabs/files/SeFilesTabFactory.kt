@@ -4,6 +4,7 @@ package com.intellij.platform.searchEverywhere.frontend.tabs.files
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.searchEverywhere.SeProviderId
 import com.intellij.platform.searchEverywhere.SeProviderIdUtils
 import com.intellij.platform.searchEverywhere.SeSession
@@ -22,13 +23,19 @@ class SeFilesTabFactory : SeEssentialTabFactory {
   override suspend fun getTab(scope: CoroutineScope, project: Project?, session: SeSession, initEvent: AnActionEvent, registerShortcut: (AnAction) -> Unit): SeTab? {
     project ?: return null
 
-    val delegate = SeTabDelegate(project,
-                                 session,
-                                 "Files",
-                                 listOf(SeProviderId(SeProviderIdUtils.FILES_ID),
-                                        SeProviderId(SeProviderIdUtils.NON_INDEXABLE_FILES_ID)),
-                                 initEvent,
-                                 scope)
+    val delegate = SeTabDelegate.create(project,
+                                        session,
+                                        "Files",
+                                        if (WelcomeScreenProjectProvider.isWelcomeScreenProject(project)) {
+                                          listOf(SeProviderId(SeProviderIdUtils.RECENT_FILES_ID))
+                                        }
+                                        else {
+                                          listOf(SeProviderId(SeProviderIdUtils.FILES_ID),
+                                                 SeProviderId(SeProviderIdUtils.NON_INDEXABLE_FILES_ID),
+                                                 SeProviderId(SeProviderIdUtils.FUZZY_FILES_ID))
+                                        },
+                                        initEvent,
+                                        scope)
 
     return SeFilesTab(delegate)
   }

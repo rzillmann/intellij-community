@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.NullableBooleanEqualityCheckToElvisIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.NullableBooleanEqualityCheckToElvisIntention

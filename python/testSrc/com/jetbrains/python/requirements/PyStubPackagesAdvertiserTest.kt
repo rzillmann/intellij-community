@@ -1,6 +1,10 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.requirements
 
+import com.jetbrains.python.allure.Components
+import com.jetbrains.python.allure.Layers
+import com.jetbrains.python.allure.Subsystems
+
 import com.intellij.codeInspection.ex.InspectionProfileImpl
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.testFramework.TestDataPath
@@ -8,9 +12,11 @@ import com.jetbrains.python.PyBundle
 import com.jetbrains.python.codeInsight.stubs.PyStubPackagesAdvertiser
 import com.jetbrains.python.packaging.common.PythonPackage
 import com.jetbrains.python.packaging.management.TestPackageManagerProvider
-import com.jetbrains.python.sdk.pythonSdk
 
 @TestDataPath("\$CONTENT_ROOT/../testData/requirements/inspections")
+@Subsystems.PackagingRequirements
+@Components.Inspection
+@Layers.Functional
 class PyStubPackagesAdvertiserTest : PythonDependencyTestCase() {
   fun testAdvertiseImportedPackageIfRequiredStubExists() {
     val provider = TestPackageManagerProvider()
@@ -75,7 +81,6 @@ class PyStubPackagesAdvertiserTest : PythonDependencyTestCase() {
   override fun setUp() {
     super.setUp()
     InspectionProfileImpl.INIT_INSPECTIONS = true
-    myFixture.project.pythonSdk = projectDescriptor.sdk
   }
 
   override fun tearDown() {

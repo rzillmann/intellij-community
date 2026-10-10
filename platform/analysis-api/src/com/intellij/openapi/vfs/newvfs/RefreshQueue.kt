@@ -3,9 +3,13 @@ package com.intellij.openapi.vfs.newvfs
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import org.jetbrains.annotations.ApiStatus
+import java.nio.file.Path
 
 abstract class RefreshQueue {
   fun createSession(async: Boolean, recursive: Boolean, finishRunnable: Runnable?): RefreshSession {
@@ -35,6 +39,23 @@ abstract class RefreshQueue {
   }
 
   /**
+   * Refreshes the local files at [paths].
+   *
+   * The desktop local file system loads the missing children of loaded directories in one refresh session,
+   * see [LocalFileSystem.refreshNioFiles]. Another local file system gets one
+   * [VirtualFileManager.refreshAndFindFileByNioPath] lookup per path. A path that does not exist is skipped.
+   */
+  fun refreshPaths(async: Boolean, recursive: Boolean, finishRunnable: Runnable?, paths: Collection<Path>) {
+    val local = StandardFileSystems.local()
+    if (local is LocalFileSystem) {
+      local.refreshNioFiles(paths, async, recursive, finishRunnable)
+      return
+    }
+    val fileManager = VirtualFileManager.getInstance()
+    refresh(async, recursive, finishRunnable, paths.mapNotNull { fileManager.refreshAndFindFileByNioPath(it) })
+  }
+
+  /**
    * Runs VFS refresh for [files] and suspends until refresh is completed.
    *
    * The refresh process gets canceled when the context [kotlinx.coroutines.Job] gets canceled.
@@ -59,6 +80,19 @@ abstract class RefreshQueue {
    */
   @ApiStatus.Experimental
   abstract suspend fun refresh(recursive: Boolean, files: List<VirtualFile>)
+
+  /**
+   * Similar to suspending [refresh], but the event collection phase can run in parallel to other refreshes.
+   *
+   * Normally, it makes little sense to run event collection phases in parallel, as they involve heavy IO work which can overload the IDE.
+   * Hence, we do not allow more than one event collection phase at a time.
+   * However, sometimes we need to perform refresh urgently, and we cannot wait for other potentially long event collection phases.
+   * In these cases, it is possible to use this method.
+   *
+   * This refresh still ends with write action in an exclusive section.
+   */
+  @ApiStatus.Internal
+  abstract suspend fun refreshWithHighPriority(recursive: Boolean, files: List<VirtualFile>)
 
   /**
    * Processes [events] in background write action and suspends until the processing is completed.

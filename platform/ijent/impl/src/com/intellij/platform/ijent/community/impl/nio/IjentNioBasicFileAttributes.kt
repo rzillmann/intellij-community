@@ -10,8 +10,10 @@ import com.intellij.platform.eel.fs.EelFileInfo.Type.Regular
 import com.intellij.platform.eel.fs.EelPosixFileInfo
 import com.intellij.platform.eel.fs.EelPosixFileInfo.Type.Symlink
 import com.intellij.platform.eel.fs.EelWindowsFileInfo
+import com.intellij.platform.eel.nioFs.impl.utils.getCaseSensitivity
 import com.intellij.platform.eel.provider.utils.EelPathUtils
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.DosFileAttributes
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.GroupPrincipal
 import java.nio.file.attribute.PosixFileAttributes
@@ -113,16 +115,21 @@ class IjentNioPosixFileAttributes(
   }
 
   override fun getCaseSensitivity(): FileAttributes.CaseSensitivity = when (val type = fileInfo.type) {
-    is Directory -> EelPathUtils.getCaseSensitivity(type)
+    is Directory -> type.getCaseSensitivity()
     else -> throw IllegalStateException("Cannot ask for case sensitivity of $type")
   }
 }
 
 class IjentNioWindowsFileAttributes(
   internal val fileInfo: EelWindowsFileInfo,
-) : CaseSensitivityAttribute, BasicFileAttributes by IjentNioBasicFileAttributes(fileInfo) {
+) : CaseSensitivityAttribute, DosFileAttributes, BasicFileAttributes by IjentNioBasicFileAttributes(fileInfo) {
+  override fun isReadOnly(): Boolean = fileInfo.permissions.isReadOnly
+  override fun isHidden(): Boolean = fileInfo.permissions.isHidden
+  override fun isArchive(): Boolean = fileInfo.permissions.isArchive
+  override fun isSystem(): Boolean = fileInfo.permissions.isSystem
+
   override fun getCaseSensitivity(): FileAttributes.CaseSensitivity = when (val type = fileInfo.type) {
-    is Directory -> EelPathUtils.getCaseSensitivity(type)
+    is Directory -> type.getCaseSensitivity()
     else -> throw IllegalStateException("Cannot ask for case sensitivity of $type")
   }
 }

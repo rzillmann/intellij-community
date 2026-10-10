@@ -1,23 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.impl
 
 import com.intellij.platform.workspace.storage.ConnectionId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
 import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
-import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
-import com.intellij.platform.workspace.storage.impl.EntityLink
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
-import com.intellij.platform.workspace.storage.impl.extractOneToOneChild
-import com.intellij.platform.workspace.storage.impl.updateOneToOneChildOfParent
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
-import com.intellij.platform.workspace.storage.instrumentation.MutableEntityStorageInstrumentation
+import com.intellij.platform.workspace.storage.instrumentation.instrumentation
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.AbstractParentEntity
 import com.intellij.platform.workspace.storage.testEntities.entities.ChildWithExtensionParent
@@ -29,16 +26,12 @@ import com.intellij.platform.workspace.storage.testEntities.entities.SpecificPar
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class SpecificParentImpl(private val dataSource: SpecificParentData) : SpecificParent, WorkspaceEntityBase(dataSource) {
-
   private companion object {
     internal val CHILD_CONNECTION_ID: ConnectionId = ConnectionId.create(AbstractParentEntity::class.java,
                                                                          ChildWithExtensionParent::class.java,
-                                                                         ConnectionId.ConnectionType.ONE_TO_ONE, true)
-
-    private val connections = listOf<ConnectionId>(
-      CHILD_CONNECTION_ID,
-    )
-
+                                                                         ConnectionId.ConnectionType.ONE_TO_ONE,
+                                                                         true)
+    private val connections = listOf<ConnectionId>(CHILD_CONNECTION_ID)
   }
 
   override val data: String
@@ -46,10 +39,8 @@ internal class SpecificParentImpl(private val dataSource: SpecificParentData) : 
       readField("data")
       return dataSource.data
     }
-
   override val child: ChildWithExtensionParent?
-    get() = snapshot.extractOneToOneChild(CHILD_CONNECTION_ID, this)
-
+    get() = snapshot.instrumentation.getOneChild(CHILD_CONNECTION_ID, this) as? ChildWithExtensionParent
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -60,35 +51,11 @@ internal class SpecificParentImpl(private val dataSource: SpecificParentData) : 
     return connections
   }
 
-
-  internal class Builder(result: SpecificParentData?) : ModifiableWorkspaceEntityBase<SpecificParent, SpecificParentData>(
-    result), SpecificParentBuilder {
+  internal class Builder(result: SpecificParentData?) : ModifiableWorkspaceEntityBase<SpecificParent, SpecificParentData>(result),
+                                                        SpecificParentBuilder {
     internal constructor() : this(SpecificParentData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity SpecificParent is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -110,16 +77,13 @@ internal class SpecificParentImpl(private val dataSource: SpecificParentData) : 
       updateChildToParentReferences(parents)
     }
 
-
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
       set(value) {
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var data: String
       get() = getEntityData().data
       set(value) {
@@ -127,40 +91,10 @@ internal class SpecificParentImpl(private val dataSource: SpecificParentData) : 
         getEntityData(true).data = value
         changedProperty.add("data")
       }
-
     override var child: ChildWithExtensionParentBuilder?
-      get() {
-        val _diff = diff
-        return if (_diff != null) {
-          @OptIn(EntityStorageInstrumentationApi::class)
-          ((_diff as MutableEntityStorageInstrumentation).getOneChildBuilder(CHILD_CONNECTION_ID, this) as? ChildWithExtensionParentBuilder)
-          ?: (this.entityLinks[EntityLink(true, CHILD_CONNECTION_ID)] as? ChildWithExtensionParentBuilder)
-        }
-        else {
-          this.entityLinks[EntityLink(true, CHILD_CONNECTION_ID)] as? ChildWithExtensionParentBuilder
-        }
-      }
+      get() = getChild(CHILD_CONNECTION_ID) as? ChildWithExtensionParentBuilder?
       set(value) {
-        checkModificationAllowed()
-        val _diff = diff
-        if (_diff != null && value is ModifiableWorkspaceEntityBase<*, *> && value.diff == null) {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, CHILD_CONNECTION_ID)] = this
-          }
-          // else you're attaching a new entity to an existing entity that is not modifiable
-          _diff.addEntity(value as ModifiableWorkspaceEntityBase<WorkspaceEntity, *>)
-        }
-        if (_diff != null && (value !is ModifiableWorkspaceEntityBase<*, *> || value.diff != null)) {
-          _diff.updateOneToOneChildOfParent(CHILD_CONNECTION_ID, this, value)
-        }
-        else {
-          if (value is ModifiableWorkspaceEntityBase<*, *>) {
-            value.entityLinks[EntityLink(false, CHILD_CONNECTION_ID)] = this
-          }
-          // else you're attaching a new entity to an existing entity that is not modifiable
-
-          this.entityLinks[EntityLink(true, CHILD_CONNECTION_ID)] = value
-        }
+        changeChild(value, CHILD_CONNECTION_ID)
         changedProperty.add("child")
       }
 
@@ -171,30 +105,11 @@ internal class SpecificParentImpl(private val dataSource: SpecificParentData) : 
 @OptIn(WorkspaceEntityInternalApi::class)
 internal class SpecificParentData : WorkspaceEntityData<SpecificParent>() {
   lateinit var data: String
-
   internal fun isDataInitialized(): Boolean = ::data.isInitialized
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<SpecificParent> {
-    val modifiable = SpecificParentImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): SpecificParent {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = SpecificParentImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
-
+  override fun newInstance(): SpecificParent = SpecificParentImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<SpecificParent, *> = SpecificParentImpl.Builder(null)
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.SpecificParent") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.SpecificParent") as EntityMetadata
   }
 
   override fun getEntityInterface(): Class<out WorkspaceEntity> {
@@ -202,8 +117,7 @@ internal class SpecificParentData : WorkspaceEntityData<SpecificParent>() {
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return SpecificParent(data, entitySource) {
-    }
+    return SpecificParent(data, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -214,9 +128,7 @@ internal class SpecificParentData : WorkspaceEntityData<SpecificParent>() {
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as SpecificParentData
-
     if (this.entitySource != other.entitySource) return false
     if (this.data != other.data) return false
     return true
@@ -225,9 +137,7 @@ internal class SpecificParentData : WorkspaceEntityData<SpecificParent>() {
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as SpecificParentData
-
     if (this.data != other.data) return false
     return true
   }

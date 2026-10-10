@@ -9,6 +9,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.invokeAndWaitIfNeeded
 import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.command.impl.UndoManagerImpl
@@ -28,9 +29,9 @@ import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.Computable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.impl.VirtualFilePointerTracker
 import com.intellij.platform.backend.workspace.WorkspaceModelCache
 import com.intellij.project.TestProjectManager
@@ -39,11 +40,8 @@ import com.intellij.testFramework.common.runAll
 import com.intellij.util.containers.forEachGuaranteed
 import com.intellij.util.io.sanitizeFileName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import org.jetbrains.annotations.ApiStatus
-import org.junit.jupiter.api.extension.AfterAllCallback
-import org.junit.jupiter.api.extension.BeforeAllCallback
-import org.junit.jupiter.api.extension.ExtensionContext
 import org.junit.rules.ExternalResource
 import org.junit.rules.TestRule
 import org.junit.runner.Description
@@ -81,20 +79,40 @@ open class ApplicationRule : TestRule {
   protected open fun after() { }
 }
 
-@ApiStatus.ScheduledForRemoval
-@Deprecated("Use com.intellij.testFramework.junit5.TestApplication annotation")
-open class ApplicationExtension : BeforeAllCallback, AfterAllCallback {
-  companion object {
-    init {
-      Logger.setFactory(TestLoggerFactory::class.java)
+/**
+ * A JUnit4 rule which runs tests inside this class with the corresponding [ApplicationManagerEx.isInStressTest] flag,
+ * using [ApplicationManagerEx.runInStressTest] method.
+ * Stress tests have special words in their name, see [TestFrameworkUtil.isStressTest] for details.
+ *        E.g. tests `foo()`,`fooStress()` are run with `isStressTest=false`,`isStressTest=true` correspondingly.
+ * Usage example:
+ * ```
+ * class MyTest {
+ *   // run stress tests, e.g. `testStress` or 'myPerforemanceTest` with `inStressTest=true`, all other tests with `inStressTest=false`
+ *   @Rule stressTestRule = new StressTestRule();
+ * }
+ * ```
+ * For JUnit5, use the `com.intellij.testFramework.junit5.StressTestApplication` annotation instead.
+ *
+ * @param forceIsStressTest if specified, all tests are run with this flag regardless of their name.
+ *        E.g.:
+ *
+ *        class MyTest {
+ *          // run all tests with `inStressTest=true`
+ *          @Rule stressTestRule = new StressTestRule(true);
+ *        }
+ */
+class StressTestRule(val forceIsStressTest:Boolean?=null) : TestRule {
+  override fun apply(
+    base: Statement,
+    description: Description,
+  ): Statement {
+    return object : Statement() {
+      override fun evaluate() {
+        val stressTest = forceIsStressTest ?: TestFrameworkUtil.isStressTest(description.methodName, description.testClass)
+        ApplicationManagerEx.runInStressTest<RuntimeException>(stressTest) { base.evaluate() }
+      }
     }
   }
-
-  override fun beforeAll(context: ExtensionContext) {
-    TestApplicationManager.getInstance()
-  }
-
-  override fun afterAll(context: ExtensionContext) { }
 }
 
 /**
@@ -376,10 +394,12 @@ internal fun Project.closeProject(save: Boolean = false) {
 }
 
 suspend fun Project.closeProjectAsync(save: Boolean = false) {
-  if (save) {
-    saveWorkspaceModel()
+  withContext(NonCancellable) {
+    if (save) {
+      saveWorkspaceModel()
+    }
+    ProjectManagerEx.getInstanceEx().forceCloseProjectAsync(project = this@closeProjectAsync, save)
   }
-  ProjectManagerEx.getInstanceEx().forceCloseProjectAsync(project = this, save)
 }
 
 suspend fun openProjectAsync(path: Path, vararg activities: ProjectActivity): Project {
@@ -427,10 +447,11 @@ fun createProjectAndUseInLoadComponentStateMode(
   task: (Project) -> Unit,
 ) {
   val file = tempDirManager.newPath("test${if (directoryBased) "" else ProjectFileType.DOT_DEFAULT_EXTENSION}", refreshVfs = true)
-  val project = ProjectManagerEx.getInstanceEx().openProject(file, createTestOpenProjectOptions().copy(
+  val options = createTestOpenProjectOptions()
+  val project = ProjectManagerEx.getInstanceEx().openProject(file, options.copy(
     isNewProject = true,
     useDefaultProjectAsTemplate = useDefaultProjectSettings,
-    beforeInit = { it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true) }
+    beforeInitTasks = options.beforeInitTasks + { it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true) }
   ))!!
   project.useProject {
     project.runInLoadComponentStateMode {
@@ -448,7 +469,7 @@ suspend fun loadAndUseProjectInLoadComponentStateMode(
 }
 
 fun refreshProjectConfigDir(project: Project) {
-  LocalFileSystem.getInstance().findFileByNioFile(project.stateStore.directoryStorePath!!)!!.refresh(false, true)
+  VirtualFileManager.getInstance().findFileByNioPath(project.stateStore.directoryStorePath!!)!!.refresh(false, true)
 }
 
 fun <T> runNonUndoableWriteAction(file: VirtualFile, runnable: () -> T): T =
@@ -477,11 +498,7 @@ suspend fun createOrLoadProject(
     isNewProject = projectCreator == null,
   )
   if (loadComponentState) {
-    val oldBeforeInit = options.beforeInit
-    options = options.copy(beforeInit = {
-      oldBeforeInit?.invoke(it)
-      it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true)
-    })
+    options = options.copy(beforeInitTasks = options.beforeInitTasks + { it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true) })
   }
   createOrLoadProject(tempDirManager, options, projectCreator, directoryBased, task = task)
 }
@@ -530,8 +547,8 @@ private suspend fun createOrLoadProject(projectPath: Path, loadComponentState: B
 }
 
 suspend fun loadProject(projectPath: Path, beforeInit: (Project) -> Unit = {}, task: suspend (Project) -> Unit) {
-  val options = createTestOpenProjectOptions().copy(
-    beforeInit = {
+  var options = createTestOpenProjectOptions()
+  options = options.copy(beforeInitTasks = options.beforeInitTasks +  {
       it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true)
       beforeInit(it)
     }
@@ -565,10 +582,11 @@ suspend fun loadProjectAndCheckResults(
     return if (projectFileName == null) projectDir else projectDir.resolve(projectFileName)
   }
   val directoryBased = projectPaths.all { Files.isDirectory(it) }
-  val options = createTestOpenProjectOptions(beforeOpen = beforeOpen).copy(
+  var options = createTestOpenProjectOptions(beforeOpen = beforeOpen)
+  options = options.copy(
     useDefaultProjectAsTemplate = false,
     isNewProject = false,
-    beforeInit = { it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true) }
+    beforeInitTasks = options.beforeInitTasks + { it.putUserData(LISTEN_SCHEME_VFS_CHANGES_IN_TEST_MODE, true) }
   )
   createOrLoadProject(tempDirectory, options, projectCreator, directoryBased, loadComponentState = true, task = checkProject)
 }

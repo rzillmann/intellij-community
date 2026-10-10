@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl.stubs
 
 import com.google.common.collect.BoundType
@@ -56,7 +57,7 @@ private val EVAL_VERSIONS_PROVIDER = StubBuildCachedValueProvider<ImmutableRange
     result = evaluateVersionsForElement(parent)
     if (parent is PyIfPart || parent is PyElsePart) {
       val grandParent = parent.parent
-      if (grandParent is PyIfStatement && element === (parent as PyStatementPart).statementList) {
+      if (grandParent is PyIfStatement && element === parent.statementList) {
         val versions = evaluateVersionRangeForIfStatementPart(grandParent, parent)
         if (versions != null) {
           result = result.intersection(versions)

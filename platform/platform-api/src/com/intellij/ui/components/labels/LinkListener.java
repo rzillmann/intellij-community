@@ -16,9 +16,12 @@
 package com.intellij.ui.components.labels;
 
 
+import org.jetbrains.annotations.NotNull;
+
 public interface LinkListener<T> {
 
-  LinkListener NULL = (__, ___) -> { };
+  @NotNull
+  LinkListener NULL = (_, _) -> { };
 
   void linkSelected(LinkLabel<T> aSource, T aLinkData);
 

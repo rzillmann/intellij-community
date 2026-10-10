@@ -1,4 +1,4 @@
-// Copyright 2000-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.intellij.openapi.util.Ref;
@@ -11,33 +11,47 @@ import java.util.Objects;
 public final class PyTypeVarTupleTypeImpl implements PyTypeVarTupleType {
   private final @NotNull String myName;
   private final @Nullable PyQualifiedNameOwner myScopeOwner;
+  private final @Nullable PyType myBound;
   private final @Nullable Ref<PyPositionalVariadicType> myDefaultType;
+  private final @NotNull PyVariance myVariance;
   private final @Nullable PyQualifiedNameOwner myDeclarationElement;
 
   public PyTypeVarTupleTypeImpl(@NotNull String name) {
-    this(name, null, null, null);
+    this(name, null, null, null, PyVariance.INVARIANT, null);
   }
 
   private PyTypeVarTupleTypeImpl(@NotNull String name,
                                  @Nullable PyQualifiedNameOwner declarationElement,
+                                 @Nullable PyType bound,
                                  @Nullable Ref<PyPositionalVariadicType> defaultType,
+                                 @NotNull PyVariance variance,
                                  @Nullable PyQualifiedNameOwner scopeOwner) {
     myName = name;
     myDeclarationElement = declarationElement;
+    myBound = bound;
     myDefaultType = defaultType;
+    myVariance = variance;
     myScopeOwner = scopeOwner;
   }
 
   public @NotNull PyTypeVarTupleTypeImpl withScopeOwner(@Nullable PyQualifiedNameOwner scopeOwner) {
-    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, myDefaultType, scopeOwner);
+    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, myBound, myDefaultType, myVariance, scopeOwner);
   }
 
   public @NotNull PyTypeVarTupleTypeImpl withDeclarationElement(@Nullable PyQualifiedNameOwner declarationElement) {
-    return new PyTypeVarTupleTypeImpl(myName, declarationElement, myDefaultType, myScopeOwner);
+    return new PyTypeVarTupleTypeImpl(myName, declarationElement, myBound, myDefaultType, myVariance, myScopeOwner);
+  }
+
+  public @NotNull PyTypeVarTupleTypeImpl withBound(@Nullable PyType bound) {
+    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, bound, myDefaultType, myVariance, myScopeOwner);
   }
 
   public @NotNull PyTypeVarTupleTypeImpl withDefaultType(@Nullable Ref<PyPositionalVariadicType> defaultType) {
-    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, defaultType, myScopeOwner);
+    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, myBound, defaultType, myVariance, myScopeOwner);
+  }
+
+  public @NotNull PyTypeVarTupleTypeImpl withVariance(@NotNull PyVariance variance) {
+    return new PyTypeVarTupleTypeImpl(myName, myDeclarationElement, myBound, myDefaultType, variance, myScopeOwner);
   }
 
   @Override
@@ -51,8 +65,18 @@ public final class PyTypeVarTupleTypeImpl implements PyTypeVarTupleType {
   }
 
   @Override
+  public @Nullable PyType getBound() {
+    return myBound;
+  }
+
+  @Override
   public @Nullable Ref<PyPositionalVariadicType> getDefaultType() {
     return myDefaultType;
+  }
+
+  @Override
+  public @NotNull PyVariance getVariance() {
+    return myVariance;
   }
 
   @Override

@@ -2,13 +2,12 @@
 package com.intellij.platform.ide.productMode
 
 import com.intellij.openapi.components.service
-import com.intellij.platform.runtime.product.ProductMode
+import com.intellij.platform.productMode.ProductMode
 import org.jetbrains.annotations.ApiStatus
 
 /**
  * Provides access to the mode the current IDE instance is running in.
  */
-@ApiStatus.Experimental
 interface IdeProductMode {
   companion object {
     @JvmStatic
@@ -28,18 +27,37 @@ interface IdeProductMode {
      */
     @JvmStatic
     val isFrontend: Boolean
-      get() = getInstance().currentMode == ProductMode.FRONTEND
+      get() = getInstance().currentMode.isFrontendProcess
 
     /**
-     * Returns `true` if this process is running in a monolithic mode (a regular IDE instance).
+     * Returns `true` if this process is running in a monolithic mode (a regular IDE instance) or will upgrade to the monolithic mode (monolith Light Mode).
      */
     @JvmStatic
     val isMonolith: Boolean
-      get() = getInstance().currentMode == ProductMode.MONOLITH
+      get() = getInstance().currentMode.isMonolithProcess
+
+    /**
+     * Returns `true` in [ProductMode.LIGHT_REMOTE], [ProductMode.LIGHT_WITH_RD_CONNECTION] and [ProductMode.LIGHT_MONOLITH].
+     * It becomes `false` once the process fully advances to the smart mode.
+     */
+    @JvmStatic
+    @get:ApiStatus.Experimental
+    val isLight: Boolean
+      get() = getInstance().currentMode.isLight
+
+    /**
+     * Returns `true` in the standalone JetBrains Light product before its upgrade, that is in [ProductMode.LIGHT_MONOLITH].
+     * It becomes `false` once the process advances to [ProductMode.MONOLITH].
+     */
+    @JvmStatic
+    @get:ApiStatus.Experimental
+    val isMonolithLight: Boolean
+      get() = getInstance().currentMode == ProductMode.LIGHT_MONOLITH
   }
 
   /**
    * Returns the mode the current IDE instance is running in.
    */
+  @get:ApiStatus.Experimental
   val currentMode: ProductMode
 }

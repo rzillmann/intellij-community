@@ -5,21 +5,25 @@ import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.diagnostic.PluginException;
 import com.intellij.ide.lightEdit.LightEdit;
+import com.intellij.ide.TrustedFiles;
+import com.intellij.ide.trustedProjects.TrustedProjects;
+import com.intellij.ide.trustedProjects.TrustedProjectsListener;
+import com.intellij.ide.trustedProjects.TrustedProjectsLocator;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.diagnostic.Attachment;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.roots.ProjectFileIndex;
 import com.intellij.openapi.util.ClearableLazyValue;
 import com.intellij.openapi.util.ModificationTracker;
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
-import com.intellij.openapi.vfs.impl.http.HttpVirtualFile;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
 import com.intellij.util.SmartList;
@@ -42,10 +46,15 @@ import com.jetbrains.jsonSchema.impl.light.nodes.JsonSchemaObjectStorage;
 import com.jetbrains.jsonSchema.remote.JsonFileResolver;
 import com.jetbrains.jsonSchema.remote.JsonSchemaCatalogExclusion;
 import com.jetbrains.jsonSchema.remote.JsonSchemaCatalogManager;
+import com.jetbrains.jsonSchema.remote.http.JsonSchemaRemoteContentService;
+import com.jetbrains.jsonSchema.remote.http.SchemaOrigin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -73,7 +82,7 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
   public JsonSchemaServiceImpl(@NotNull Project project) {
     myProject = project;
     myFactories = new JsonSchemaProviderFactories();
-    myState = new MyState(() -> myFactories.getProviders(), myProject);
+    myState = new MyState(() -> myFactories.getProviders());
     myBuiltInSchemaIds = new ClearableLazyValue<>() {
       @Override
       protected @NotNull Set<String> compute() {
@@ -92,8 +101,28 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
       myRefs.clear();
       myAnyChangeCount.incrementAndGet();
     });
+    ApplicationManager.getApplication().getMessageBus().connect(this)
+      .subscribe(TrustedProjectsListener.TOPIC, new TrustedProjectsListener() {
+        @Override
+        public void onProjectTrusted(@NotNull TrustedProjectsLocator.LocatedProject locatedProject) {
+          resetAfterTrustChange(locatedProject);
+        }
+
+        @Override
+        public void onProjectUntrusted(@NotNull TrustedProjectsLocator.LocatedProject locatedProject) {
+          resetAfterTrustChange(locatedProject);
+        }
+      });
     JsonSchemaVfsListener.startListening(project);
-    myCatalogManager.startUpdates();
+    myCatalogManager.startUpdates(this);
+  }
+
+  private void resetAfterTrustChange(@NotNull TrustedProjectsLocator.LocatedProject locatedProject) {
+    // a per-file trust grant fires a path-only event with a null project; it can affect this project's files
+    Project project = locatedProject.getProject();
+    if (project == null || project == myProject) {
+      reset();
+    }
   }
 
   @Override
@@ -121,6 +150,12 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
   }
 
   @Override
+  public @Nullable JsonSchemaFileProvider getSchemaProviderForFile(@NotNull VirtualFile file, @NotNull JsonSchemaObject schemaObject) {
+    VirtualFile schemaFile = resolveSchemaFile(schemaObject);
+    return schemaFile == null ? null : myState.getProvider(schemaFile, file);
+  }
+
+  @Override
   public void reset() {
     myFactories.reset();
     resetWithCurrentFactories();
@@ -133,7 +168,13 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     for (Runnable action : myResetActions) {
       action.run();
     }
-    DaemonCodeAnalyzer.getInstance(myProject).restart(this);
+
+    if (!myProject.isDisposed()) {
+      DaemonCodeAnalyzer daemonCodeAnalyzer = myProject.getServiceIfCreated(DaemonCodeAnalyzer.class);
+      if (daemonCodeAnalyzer != null) {
+        daemonCodeAnalyzer.restart(this);
+      }
+    }
   }
 
   @Override
@@ -142,14 +183,83 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
   }
 
   @Override
-  public @Nullable VirtualFile findSchemaFileByReference(@NotNull String reference, @Nullable VirtualFile referent) {
-    final VirtualFile file = findBuiltInSchemaByReference(reference);
+  public @Nullable VirtualFile findSchemaFileByReference(@NotNull String reference, @NotNull VirtualFile referent) {
+    boolean restrictReference = shouldRestrictSchemaReferences(referent);
+    final VirtualFile file = restrictReference
+                             ? findAllowedRegisteredSchemaByReference(reference)
+                             : findBuiltInSchemaByReference(reference);
     if (file != null) return file;
     if (reference.startsWith("#")) return referent;
-    return JsonFileResolver.resolveSchemaByReference(referent, JsonPointerUtil.normalizeId(reference));
+    String normalizedReference = JsonPointerUtil.normalizeId(reference);
+    VirtualFile resolved;
+    if (restrictReference) {
+      String resolvedUrl = JsonFileResolver.resolveSchemaUrlByReference(referent, normalizedReference);
+      if (resolvedUrl == null || isForbiddenBeforeResolution(resolvedUrl)) return null;
+      resolved = JsonFileResolver.urlToFile(resolvedUrl);
+    }
+    else {
+      resolved = JsonFileResolver.resolveSchemaByReference(referent, normalizedReference, myProject);
+    }
+
+    if (restrictReference && resolved != null && isForbiddenAfterResolution(resolved)) {
+      return null;
+    }
+    return resolved;
   }
 
-  private @Nullable VirtualFile findBuiltInSchemaByReference(@NotNull String reference) {
+  /**
+   * Restricts {@code $schema}/{@code $ref} references originating in a project before the user has granted trust
+   * (IJPL-249802, CWE-22 / CWE-862 / CWE-918).
+   * Also restricts references from a file in the safe mode (IJPL-254130).
+   */
+  @Override
+  public boolean shouldRestrictSchemaReferences(@NotNull VirtualFile referent) {
+    if (!TrustedFiles.isTrusted(referent, myProject)) return true;
+    if (TrustedProjects.isProjectTrusted(myProject)) return false;
+    ProjectFileIndex fileIndex = ProjectFileIndex.getInstance(myProject);
+    return fileIndex.isInContent(referent) || isPathInsideProject(toPath(referent.getPath(), false));
+  }
+
+  private boolean isForbiddenBeforeResolution(@NotNull String resolvedUrl) {
+    if (!LocalFileSystem.PROTOCOL.equals(VirtualFileManager.extractProtocol(resolvedUrl))) return true;
+    return !isPathInsideProject(toPath(VirtualFileManager.extractPath(resolvedUrl), false));
+  }
+
+  private boolean isForbiddenAfterResolution(@NotNull VirtualFile resolved) {
+    if (!resolved.isInLocalFileSystem()) return true;
+    try {
+      return !isPathInsideProject(resolved.toNioPath().toRealPath());
+    }
+    catch (IOException | UnsupportedOperationException e) {
+      return true;
+    }
+  }
+
+  private boolean isPathInsideProject(@Nullable Path path) {
+    if (path == null) return false;
+    String basePath = myProject.getBasePath();
+    return basePath != null && startsWithProjectRoot(path, basePath);
+  }
+
+  private static boolean startsWithProjectRoot(@NotNull Path path, @NotNull String rootPath) {
+    Path normalizedRoot = toPath(rootPath, false);
+    if (normalizedRoot != null && path.startsWith(normalizedRoot)) return true;
+    Path realRoot = toPath(rootPath, true);
+    return realRoot != null && path.startsWith(realRoot);
+  }
+
+  private static @Nullable Path toPath(@NotNull String path, boolean realPath) {
+    try {
+      Path nioPath = Path.of(path);
+      return realPath ? nioPath.toRealPath() : nioPath.toAbsolutePath().normalize();
+    }
+    catch (IOException | InvalidPathException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public @Nullable VirtualFile findBuiltInSchemaByReference(@NotNull String reference) {
     String id = JsonPointerUtil.normalizeId(reference);
     if (!myBuiltInSchemaIds.getValue().contains(id)) return null;
     for (VirtualFile file : myState.getFiles()) {
@@ -158,6 +268,32 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
       }
     }
     return null;
+  }
+
+  private @Nullable VirtualFile findAllowedRegisteredSchemaByReference(@NotNull String reference) {
+    String id = JsonPointerUtil.normalizeId(reference);
+    for (JsonSchemaFileProvider provider : myFactories.getProviders()) {
+      VirtualFile file;
+      try {
+        file = provider.getSchemaFile();
+      }
+      catch (ProcessCanceledException e) {
+        throw e;
+      }
+      catch (Exception e) {
+        LOG.error(e);
+        continue;
+      }
+      if (file == null || (!isBundledSchemaProvider(provider) && isForbiddenAfterResolution(file))) continue;
+      if (id.equals(JsonCachedValues.getSchemaId(file, myProject))) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  private static boolean isBundledSchemaProvider(@NotNull JsonSchemaFileProvider provider) {
+    return provider.getSchemaType() == SchemaType.schema || provider.getSchemaType() == SchemaType.embeddedSchema;
   }
 
   @Override
@@ -174,12 +310,8 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
       .orElse(null);
   }
 
-  private static boolean shouldIgnoreFile(@NotNull VirtualFile file, @NotNull Project project) {
-    return JsonSchemaMappingsProjectConfiguration.getInstance(project).isIgnoredFile(file);
-  }
-
   public @NotNull Collection<VirtualFile> getSchemasForFile(@NotNull VirtualFile file, boolean single, boolean onlyUserSchemas) {
-    if (shouldIgnoreFile(file, myProject)) return Collections.emptyList();
+    if (JsonSchemaMappingsProjectConfiguration.getInstance(myProject).isIgnoredFile(file)) return Collections.emptyList();
     String schemaUrl = null;
     if (!onlyUserSchemas) {
       // prefer schema-schema if it is specified in "$schema" property
@@ -197,7 +329,7 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     // 1) user providers
     // 2) $schema property
     // 3) built-in providers
-    // 4) schema catalog
+    // SchemaStore matches are suggested separately via editor notification.
 
     boolean checkSchemaProperty = true;
     if (!onlyUserSchemas && providers.stream().noneMatch(p -> p.getSchemaType() == SchemaType.userSchema)) {
@@ -211,7 +343,7 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     if (!single) {
       List<VirtualFile> files = new ArrayList<>();
       for (JsonSchemaFileProvider provider : providers) {
-        VirtualFile schemaFile = getSchemaForProvider(myProject, provider);
+        VirtualFile schemaFile = getAllowedSchemaForProvider(file, provider);
         if (schemaFile != null) {
           files.add(schemaFile);
         }
@@ -222,17 +354,15 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     }
     else if (!providers.isEmpty()) {
       final JsonSchemaFileProvider selected;
-      if (providers.size() > 2) return ContainerUtil.emptyList();
       if (providers.size() > 1) {
         final Optional<JsonSchemaFileProvider> userSchema =
           providers.stream().filter(provider -> SchemaType.userSchema.equals(provider.getSchemaType())).findFirst();
-        if (userSchema.isEmpty()) return ContainerUtil.emptyList();
-        selected = userSchema.get();
+        selected = userSchema.orElse(providers.getFirst());
       }
       else {
-        selected = providers.get(0);
+        selected = providers.getFirst();
       }
-      VirtualFile schemaFile = getSchemaForProvider(myProject, selected);
+      VirtualFile schemaFile = getAllowedSchemaForProvider(file, selected);
       return ContainerUtil.createMaybeSingletonList(schemaFile);
     }
 
@@ -246,11 +376,6 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
       if (virtualFile != null) return Collections.singletonList(virtualFile);
     }
 
-    VirtualFile schemaFromOtherSources = resolveSchemaFromOtherSources(file);
-    if (schemaFromOtherSources != null) {
-      return ContainerUtil.createMaybeSingletonList(schemaFromOtherSources);
-    }
-
     PsiFile psiFile = PsiManager.getInstance(myProject).findFile(file);
     if (psiFile == null) {
       return Collections.emptyList();
@@ -261,20 +386,18 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
   }
 
   public @NotNull List<JsonSchemaFileProvider> getProvidersForFile(@NotNull VirtualFile file) {
-    Map<VirtualFile, List<JsonSchemaFileProvider>> map = myState.myData.getValue();
-    if (map.isEmpty()) {
+    List<JsonSchemaFileProvider> providers = myState.getProviders();
+    if (providers.isEmpty()) {
       return Collections.emptyList();
     }
 
     List<JsonSchemaFileProvider> result = null;
-    for (List<JsonSchemaFileProvider> providers : map.values()) {
-      for (JsonSchemaFileProvider provider : providers) {
-        if (isProviderAvailable(file, provider)) {
-          if (result == null) {
-            result = new SmartList<>();
-          }
-          result.add(provider);
+    for (JsonSchemaFileProvider provider : providers) {
+      if (isProviderAvailable(file, provider)) {
+        if (result == null) {
+          result = new SmartList<>();
         }
+        result.add(provider);
       }
     }
     return result == null ? Collections.emptyList() : result;
@@ -291,8 +414,8 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
   @Override
   public List<JsonSchemaInfo> getAllUserVisibleSchemas() {
     List<JsonSchemaCatalogEntry> schemas = myCatalogManager.getAllCatalogEntries();
-    Map<VirtualFile, List<JsonSchemaFileProvider>> map = myState.myData.getValue();
-    List<JsonSchemaInfo> results = new ArrayList<>(schemas.size() + map.size());
+    List<JsonSchemaFileProvider> providers = myState.getProviders();
+    List<JsonSchemaInfo> results = new ArrayList<>(schemas.size() + providers.size());
     Map<String, JsonSchemaInfo> processedRemotes = new HashMap<>();
     myState.processProviders(provider -> {
       if (provider.isUserVisible()) {
@@ -343,36 +466,19 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     if (schemas.isEmpty()) return null;
     assert schemas.size() == 1;
     VirtualFile schemaFile = schemas.iterator().next();
-    return JsonCachedValues.getSchemaObject(replaceHttpFileWithBuiltinIfNeeded(schemaFile), myProject);
+    JsonSchemaObject result = JsonCachedValues.getSchemaObject(schemaFile, myProject);
+    if (result == null) {
+      String message = "JSON Schema mapped to '" + file.getName() + "' could not be loaded from '" + schemaFile.getUrl() +
+                       "' (valid=" + schemaFile.isValid() + ", length=" + schemaFile.getLength() + ")";
+      LOG.warn(message);
+    }
+    return result;
   }
 
 
   @Override
   public @Nullable JsonSchemaObject getSchemaObject(@NotNull PsiFile file) {
     return JsonCachedValues.computeSchemaForFile(file, this);
-  }
-
-  public VirtualFile replaceHttpFileWithBuiltinIfNeeded(VirtualFile schemaFile) {
-    // this hack is needed to handle user-defined mappings via urls
-    // we cannot perform that inside corresponding provider, because it leads to recursive component dependency
-    // this way we're preventing http files when a built-in schema exists
-    if (schemaFile instanceof HttpVirtualFile && (!JsonSchemaCatalogProjectConfiguration.getInstance(myProject).isPreferRemoteSchemas()
-                                                  || JsonFileResolver.isSchemaUrl(schemaFile.getUrl()))) {
-      String url = schemaFile.getUrl();
-      VirtualFile first1 = getLocalSchemaByUrl(url);
-      return first1 != null ? first1 : schemaFile;
-    }
-    return schemaFile;
-  }
-
-  public @Nullable VirtualFile getLocalSchemaByUrl(String url) {
-    return myState.getFiles().stream()
-      .filter(f -> {
-        JsonSchemaFileProvider prov = getSchemaProvider(f);
-        return prov != null && !(prov.getSchemaFile() instanceof HttpVirtualFile)
-               && (url.equals(prov.getRemoteSource()) || JsonFileResolver.replaceUnsafeSchemaStoreUrls(url).equals(prov.getRemoteSource())
-                   || url.equals(JsonFileResolver.replaceUnsafeSchemaStoreUrls(prov.getRemoteSource())));
-      }).findFirst().orElse(null);
   }
 
   @Override
@@ -394,12 +500,18 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
     return file != null && isSchemaFile(file);
   }
 
-  private boolean isMappedSchema(@NotNull VirtualFile file) {
+  public boolean isMappedSchema(@NotNull VirtualFile file) {
     return isMappedSchema(file, true);
   }
 
   public boolean isMappedSchema(@NotNull VirtualFile file, boolean canRecompute) {
-    return (canRecompute || myState.isComputed()) && myState.getFiles().contains(file);
+    if (!canRecompute) {
+      return myState.isMappedIfComputed(file);
+    }
+    if (myState.getFiles().contains(file)) {
+      return true;
+    }
+    return myState.getProvider(file) != null;
   }
 
   private boolean isSchemaByProvider(@NotNull VirtualFile file) {
@@ -408,12 +520,9 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
       return isSchemaProvider(provider);
     }
 
-    Map<VirtualFile, List<JsonSchemaFileProvider>> map = myState.myData.getValue();
-    for (List<JsonSchemaFileProvider> providers : map.values()) {
-      for (JsonSchemaFileProvider p : providers) {
-        if (isSchemaProvider(p) && p.isAvailable(file)) {
-          return true;
-        }
+    for (JsonSchemaFileProvider p : myState.getProviders()) {
+      if (isSchemaProvider(p) && p.isAvailable(file)) {
+        return true;
       }
     }
     return false;
@@ -445,7 +554,7 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
 
     Ref<String> res = Ref.create(null);
     //noinspection CodeBlock2Expr
-    ApplicationManager.getApplication().runReadAction(() -> {
+    ReadAction.runBlocking(() -> {
       res.set(JsonCachedValues.getSchemaUrlFromSchemaProperty(file, myProject));
     });
     schemaPropertyValue = res.get();
@@ -458,19 +567,6 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
 
   private static boolean isProviderAvailable(final @NotNull VirtualFile file, @NotNull JsonSchemaFileProvider provider) {
     return provider.isAvailable(file);
-  }
-
-  private @Nullable VirtualFile resolveSchemaFromOtherSources(@NotNull VirtualFile file) {
-    try {
-      return myCatalogManager.getSchemaFileForFile(file);
-    }
-    catch (ProcessCanceledException e) {
-      throw e;
-    }
-    catch (Exception e) {
-      throw new RuntimeExceptionWithAttachments("Unable to resolve JSON schema from file " + file.getName(), e,
-                                                new Attachment("Schema URL", file.getUrl()));
-    }
   }
 
   @Override
@@ -532,61 +628,64 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
 
   private static final class MyState {
     private final @NotNull Supplier<List<JsonSchemaFileProvider>> myFactory;
-    private final @NotNull Project myProject;
-    private final @NotNull SynchronizedClearableLazy<Map<VirtualFile, List<JsonSchemaFileProvider>>> myData;
+    private final @NotNull SynchronizedClearableLazy<List<JsonSchemaFileProvider>> myData;
+    private final @NotNull SynchronizedClearableLazy<Set<VirtualFile>> myFiles;
 
-    private MyState(final @NotNull Supplier<List<JsonSchemaFileProvider>> factory, @NotNull Project project) {
+    private MyState(final @NotNull Supplier<List<JsonSchemaFileProvider>> factory) {
       myFactory = factory;
-      myProject = project;
-      myData = new SynchronizedClearableLazy<>(() -> createFileProviderMap(myFactory.get(), myProject));
+      myData = new SynchronizedClearableLazy<>(() -> createProviderList(myFactory.get()));
+      myFiles = new SynchronizedClearableLazy<>(() -> ContainerUtil.map2SetNotNull(myData.getValue(), JsonSchemaFileProvider::getSchemaFile));
     }
 
     public void reset() {
       myData.drop();
+      myFiles.drop();
     }
 
     public void processProviders(@NotNull Consumer<JsonSchemaFileProvider> consumer) {
-      Map<VirtualFile, List<JsonSchemaFileProvider>> map = myData.getValue();
-      if (map.isEmpty()) {
-        return;
-      }
-
-      for (List<JsonSchemaFileProvider> providers : map.values()) {
-        providers.forEach(consumer);
-      }
+      myData.getValue().forEach(consumer);
     }
 
     public @NotNull Set<VirtualFile> getFiles() {
-      return myData.getValue().keySet();
+      return myFiles.getValue();
+    }
+
+    public @NotNull List<JsonSchemaFileProvider> getProviders() {
+      return myData.getValue();
     }
 
     public @Nullable JsonSchemaFileProvider getProvider(@NotNull VirtualFile file) {
-      List<JsonSchemaFileProvider> providers = myData.getValue().get(file);
-      if (providers == null || providers.isEmpty()) {
-        return null;
-      }
+      return findProvider(file, myData.getValue());
+    }
 
+    public @Nullable JsonSchemaFileProvider getProvider(@NotNull VirtualFile schemaFile, @NotNull VirtualFile file) {
+      return findProvider(schemaFile, ContainerUtil.filter(myData.getValue(), p -> isProviderAvailable(file, p)));
+    }
+
+    private boolean isMappedIfComputed(@NotNull VirtualFile file) {
+      List<JsonSchemaFileProvider> providers = myData.getValueIfInitialized();
+      return providers != null && findProvider(file, providers) != null;
+    }
+
+    private static @Nullable JsonSchemaFileProvider findProvider(@NotNull VirtualFile file,
+                                                                @NotNull List<JsonSchemaFileProvider> providers) {
+      JsonSchemaFileProvider result = null;
       for (JsonSchemaFileProvider p : providers) {
+        boolean matches = file.equals(p.getSchemaFile()) || SchemaOrigin.isCachedContentOf(file, p.getRemoteSource());
+        if (!matches) continue;
         if (p.getSchemaType() == SchemaType.userSchema) {
           return p;
         }
+        if (result == null) result = p;
       }
-      return providers.get(0);
+      return result;
     }
 
-    public boolean isComputed() {
-      return myData.isInitialized();
-    }
-
-    private static @NotNull Map<VirtualFile, List<JsonSchemaFileProvider>> createFileProviderMap(@NotNull List<JsonSchemaFileProvider> list,
-                                                                                                 @NotNull Project project) {
-      // if there are different providers with the same schema files,
-      // stream API does not allow to collect same keys with Collectors.toMap(): throws duplicate key
-      Map<VirtualFile, List<JsonSchemaFileProvider>> map = new HashMap<>();
+    private static @NotNull List<JsonSchemaFileProvider> createProviderList(@NotNull List<JsonSchemaFileProvider> list) {
+      List<JsonSchemaFileProvider> providers = new ArrayList<>(list.size());
       for (JsonSchemaFileProvider provider : list) {
-        VirtualFile schemaFile;
         try {
-          schemaFile = getSchemaForProvider(project, provider);
+          provider.getSchemaFile();
         }
         catch (ProcessCanceledException e) {
           throw e;
@@ -595,23 +694,32 @@ public class JsonSchemaServiceImpl implements JsonSchemaService, ModificationTra
           LOG.error(e);
           continue;
         }
-
-        if (schemaFile != null) {
-          map.computeIfAbsent(schemaFile, __ -> new SmartList<>()).add(provider);
-        }
+        providers.add(provider);
       }
-      return map;
+      return providers;
     }
   }
 
   private static @Nullable VirtualFile getSchemaForProvider(@NotNull Project project, @NotNull JsonSchemaFileProvider provider) {
-    if (JsonSchemaCatalogProjectConfiguration.getInstance(project).isPreferRemoteSchemas()) {
-      final String source = provider.getRemoteSource();
-      if (source != null && !source.endsWith("!") && !JsonFileResolver.isSchemaUrl(source)) {
-        return VirtualFileManager.getInstance().findFileByUrl(source);
+    VirtualFile schemaFile = provider.getSchemaFile();
+    String source = provider.getRemoteSource();
+    boolean preferRemote = JsonSchemaCatalogProjectConfiguration.getInstance(project).isPreferRemoteSchemas();
+    if (source != null &&
+        (schemaFile == null || (!source.endsWith("!") && preferRemote && !JsonFileResolver.isSchemaUrl(source)))) {
+      VirtualFile cachedFile = JsonSchemaRemoteContentService.getInstance(project).getCachedFile(source);
+      if (cachedFile != null || schemaFile == null) {
+        return cachedFile;
       }
     }
-    return provider.getSchemaFile();
+    return schemaFile;
+  }
+
+  private @Nullable VirtualFile getAllowedSchemaForProvider(@NotNull VirtualFile referent,
+                                                             @NotNull JsonSchemaFileProvider provider) {
+    boolean restrictReference = shouldRestrictSchemaReferences(referent);
+    VirtualFile schemaFile = restrictReference ? provider.getSchemaFile() : getSchemaForProvider(myProject, provider);
+    if (schemaFile == null || !restrictReference || isBundledSchemaProvider(provider)) return schemaFile;
+    return isForbiddenAfterResolution(schemaFile) ? null : schemaFile;
   }
 
   @Override

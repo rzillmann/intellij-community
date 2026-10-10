@@ -1,13 +1,11 @@
 <idea-plugin visibility="public">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <module name="intellij.xml.psi"/>
-    <module name="intellij.xml.psi.impl"/>
-    <module name="intellij.xml.parser"/>
-    <module name="intellij.xml.ui.common"/>
     <module name="intellij.libraries.xerces"/>
+    <module name="intellij.libraries.jetbrains.annotations"/>
     <module name="intellij.libraries.kotlinx.collections.immutable"/>
-    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.rpc.topics"/>
+    <module name="intellij.xml.ui.common"/>
   </dependencies>
   <!-- endregion -->
 
@@ -20,7 +18,8 @@
 
   <extensions defaultExtensionNs="com.intellij">
     <applicationService serviceImplementation="com.intellij.application.options.emmet.EmmetOptions"/>
-    <customLiveTemplate implementation="com.intellij.codeInsight.template.emmet.ZenCodingTemplate"/>
+    <applicationSettings service="com.intellij.application.options.emmet.EmmetOptions"/>
+    <customLiveTemplate id="emmet" implementation="com.intellij.codeInsight.template.emmet.ZenCodingTemplate"/>
     <completion.contributor language="any"
                             implementationClass="com.intellij.codeInsight.template.emmet.completion.EmmetCompletionContributor"
                             id="xml.emmet"
@@ -28,8 +27,6 @@
     <defaultLiveTemplates file="liveTemplates/html_xml.xml"/>
     <defaultLiveTemplates file="liveTemplates/zen_html.xml"/>
     <defaultLiveTemplates file="liveTemplates/zen_xsl.xml"/>
-
-    <editorTypedHandler implementationClass="com.intellij.codeInsight.template.emmet.EmmetPreviewTypedHandler" id="emmetPreview"/>
 
     <xml.zenCodingGenerator implementation="com.intellij.codeInsight.template.emmet.generators.XmlZenCodingGeneratorImpl" order="last"/>
 
@@ -41,7 +38,12 @@
     <xml.zenCodingFilter implementation="com.intellij.codeInsight.template.emmet.filters.TrimZenCodingFilter"/>
   </extensions>
 
-  <actions>
+  <applicationListeners>
+    <listener topic="com.intellij.openapi.actionSystem.ex.AnActionListener"
+              class="com.intellij.codeInsight.template.emmet.EmmetPreviewTypedHandler"/>
+  </applicationListeners>
+
+  <actions resource-bundle="messages.ActionsBundle">
     <group id="Emmet">
       <action id="SurroundWithEmmet" class="com.intellij.codeInsight.template.emmet.SurroundWithEmmetAction"/>
       <action id="EmmetPreview" class="com.intellij.codeInsight.template.emmet.EmmetPreviewAction"/>

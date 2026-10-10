@@ -1,14 +1,13 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.intellij.build.impl
 
+import com.intellij.platform.buildScripts.licenses.LibraryLicense
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.withContext
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
-import org.jetbrains.intellij.build.LibraryLicense
 import org.jetbrains.intellij.build.executeStep
 import org.jetbrains.intellij.build.mapConcurrent
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
@@ -25,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 private val CONNECT_TIMEOUT = Duration.ofMillis(System.getProperty("idea.connection.timeout")?.toLong() ?: 30_000)
 private val READ_TIMEOUT = Duration.ofMillis(System.getProperty("idea.read.timeout")?.toLong() ?: 60_000)
 
-internal suspend fun checkLibraryUrls(licenses: List<LibraryLicense>, context: BuildContext) {
+internal fun checkLibraryUrls(licenses: List<LibraryLicense>, context: BuildContext) {
   context.executeStep(spanBuilder("checking library URLs"), BuildOptions.LIBRARY_URL_CHECK_STEP) {
     val errors = CopyOnWriteArrayList<String>()
     try {
@@ -41,7 +40,7 @@ internal suspend fun checkLibraryUrls(licenses: List<LibraryLicense>, context: B
   }
 }
 
-private suspend fun checkLicenseUrls(licenses: List<LibraryLicense>, errors: MutableList<String>) {
+private fun checkLicenseUrls(licenses: List<LibraryLicense>, errors: MutableList<String>) {
   val knownLicenses = setOf(
     "https://www.apache.org/licenses/LICENSE-2.0",
     "https://www.gnu.org/licenses/lgpl-3.0.html",
@@ -57,7 +56,7 @@ private suspend fun checkLicenseUrls(licenses: List<LibraryLicense>, errors: Mut
   checkUrls("License", map, errors)
 }
 
-private suspend fun checkWebsiteUrls(licenses: List<LibraryLicense>, errors: MutableList<String>) {
+private fun checkWebsiteUrls(licenses: List<LibraryLicense>, errors: MutableList<String>) {
   val knownProblems = setOf(
     "https://github.com/JetBrains/intellij-deps-commons-vfs",  // private repo
     "https://www.dabeaz.com/ply/",  // JRE does not recognize the certificate
@@ -66,7 +65,7 @@ private suspend fun checkWebsiteUrls(licenses: List<LibraryLicense>, errors: Mut
     "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/rocksdbjni/",
   )
   val map = licenses.asSequence()
-    .filterNot { it.url == null || it.url in knownProblems || (it.licenseUrl ?: "").startsWith(it.url) }
+    .filterNot { it.url == null || it.url in knownProblems || (it.licenseUrl ?: "").startsWith(it.url!!) }
     .groupBy { it.url }
     .mapKeys { it.key!! }
   checkUrls(type = "Website", urls = map, errors = errors)
@@ -74,7 +73,7 @@ private suspend fun checkWebsiteUrls(licenses: List<LibraryLicense>, errors: Mut
 
 private const val maxParallelPerHosts = 4
 
-private suspend fun checkUrls(type: String, urls: Map<String, List<LibraryLicense>>, errors: MutableList<String>) {
+private fun checkUrls(type: String, urls: Map<String, List<LibraryLicense>>, errors: MutableList<String>) {
   fun usedIn(libs: List<LibraryLicense>): String = "Used in: ${libs.joinToString { "'${it.presentableName}'" }}"
   val span = Span.current()
 
@@ -107,7 +106,7 @@ private suspend fun checkUrls(type: String, urls: Map<String, List<LibraryLicens
     .followRedirects(HttpClient.Redirect.ALWAYS)
     .build()
 
-  urlsAndLicensesGroupedByHost.values.mapConcurrent(workerDispatcher = Dispatchers.IO) { group ->
+  urlsAndLicensesGroupedByHost.values.mapConcurrent { group ->
     group.mapConcurrent(concurrency = maxParallelPerHosts) { (url, libraries) ->
       try {
         val request = HttpRequest.newBuilder(URI(url))

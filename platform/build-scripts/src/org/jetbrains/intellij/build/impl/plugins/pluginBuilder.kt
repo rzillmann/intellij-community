@@ -4,25 +4,21 @@
 package org.jetbrains.intellij.build.impl.plugins
 
 import com.intellij.openapi.util.io.FileUtilRt
+import com.intellij.platform.buildScripts.concurrency.taskScope
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.ModuleOutputProvider
 import org.jetbrains.intellij.build.OsFamily
+import org.jetbrains.intellij.build.PluginScrambleRequest
 import org.jetbrains.intellij.build.ScrambleTool
 import org.jetbrains.intellij.build.SearchableOptionSetDescriptor
 import org.jetbrains.intellij.build.antToRegex
-import org.jetbrains.intellij.build.mapConcurrent
 import org.jetbrains.intellij.build.classPath.PluginBuildDescriptor
+import org.jetbrains.intellij.build.classPath.PluginBuildResult
 import org.jetbrains.intellij.build.hasModuleOutputPath
 import org.jetbrains.intellij.build.impl.BUILT_IN_HELP_MODULE_NAME
 import org.jetbrains.intellij.build.impl.DescriptorCacheContainer
@@ -33,44 +29,53 @@ import org.jetbrains.intellij.build.impl.PluginLayout
 import org.jetbrains.intellij.build.impl.layoutDistribution
 import org.jetbrains.intellij.build.impl.patchPluginXml
 import org.jetbrains.intellij.build.impl.projectStructureMapping.DistributionFileEntry
+import org.jetbrains.intellij.build.mapConcurrent
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import java.nio.file.Path
 
-private class ScrambleTask(@JvmField val pluginLayout: PluginLayout, @JvmField val pluginDir: Path, @JvmField val targetDir: Path)
+private class ScrambleTask(@JvmField val descriptor: PluginBuildDescriptor)
 
-internal suspend fun buildPlugins(
+internal fun buildPlugins(
   plugins: Collection<PluginLayout>,
   os: OsFamily?,
   arch: JvmArchitecture?,
   targetDir: Path,
   state: DistributionBuilderState,
-  platformEntriesProvider: (suspend () -> List<DistributionFileEntry>)?,
+  platformEntriesProvider: (() -> List<DistributionFileEntry>)?,
   searchableOptionSet: SearchableOptionSetDescriptor?,
   descriptorCacheContainer: DescriptorCacheContainer,
   context: BuildContext,
-  pluginBuilt: (suspend (PluginLayout, pluginDirOrFile: Path) -> List<DistributionFileEntry>)? = null,
-): List<PluginBuildDescriptor> {
+  copyFiles: Boolean = true,
+  layoutOnly: Boolean = false,
+  additionalScrambleDescriptorsProvider: (() -> Collection<PluginBuildResult>)? = null,
+  /** The function to be called after the plugin is built that may add additional entries to its distribution; `layout` parameter is `null` for plugins built by Bazel. */
+  pluginBuilt: ((PluginBuildResult, layout: PluginLayout?, pluginDirOrFile: Path) -> List<DistributionFileEntry>)? = null,
+): List<PluginBuildResult> {
   val scrambleTool = context.proprietaryBuildTools.scrambleTool
-  val isScramblingSkipped = context.options.buildStepsToSkip.contains(BuildOptions.SCRAMBLING_STEP)
+  val isScramblingSkipped = layoutOnly || context.options.buildStepsToSkip.contains(BuildOptions.SCRAMBLING_STEP)
 
-  val results = plugins.mapConcurrent(workerDispatcher = Dispatchers.IO) { pluginLayout ->
-    withContext(CoroutineName("Build plugin (module=${pluginLayout.mainModule})")) {
-      buildPlugin(
-        pluginLayout = pluginLayout,
-        targetDir = targetDir,
-        state = state,
-        descriptorCacheContainer = descriptorCacheContainer,
-        searchableOptionSet = searchableOptionSet,
-        scrambleTool = scrambleTool,
-        isScramblingSkipped = isScramblingSkipped,
-        os = os,
-        arch = arch,
-        context = context,
-        pluginBuilt = pluginBuilt,
-      )
-    }
+  val (pluginsBuildInProcess, pluginsBuildByBazel) = partitionPluginsByBuildingMethod(plugins, context)
+
+  val resultsForPluginsBuiltInProcess = pluginsBuildInProcess.mapConcurrent { pluginLayout ->
+    buildPlugin(
+      pluginLayout = pluginLayout,
+      targetDir = targetDir,
+      state = state,
+      descriptorCacheContainer = descriptorCacheContainer,
+      searchableOptionSet = searchableOptionSet,
+      scrambleTool = scrambleTool,
+      isScramblingSkipped = isScramblingSkipped,
+      os = os,
+      arch = arch,
+      context = context,
+      copyFiles = copyFiles,
+      pluginBuilt = pluginBuilt,
+    )
   }
+
+  val resultsForPluginsBuiltByBazel = buildPluginsByBazel(pluginsBuildByBazel, targetDir, descriptorCacheContainer, searchableOptionSet, context, pluginBuilt = pluginBuilt)
+  val results = (resultsForPluginsBuiltInProcess + resultsForPluginsBuiltByBazel.map { it to null }).sortedBy { it.first.mainModule }
 
   val scrambleTasks = results.mapNotNull { it.second }
   if (scrambleTasks.isNotEmpty()) {
@@ -80,26 +85,70 @@ internal suspend fun buildPlugins(
     val platformEntries = platformEntriesProvider?.let { provider ->
       spanBuilder("wait for platform lib for scrambling").use { provider() }
     } ?: emptyList()
-    coroutineScope {
+    val descriptors = results.map { it.first }
+    val laidOutDescriptors = additionalScrambleDescriptorsProvider?.let { provider ->
+      provider() + descriptors
+    } ?: descriptors
+    taskScope {
       for (scrambleTask in scrambleTasks) {
-        launch(CoroutineName("scramble plugin ${scrambleTask.pluginLayout.directoryName}")) {
+        fork("scramble plugin ${scrambleTask.descriptor.buildResult.mainModule}") {
           scrambleTool.scramblePlugin(
-            pluginLayout = scrambleTask.pluginLayout,
-            platformLayout = state.platformLayout,
-            targetDir = scrambleTask.pluginDir,
-            additionalPluginDir = scrambleTask.targetDir,
-            layouts = plugins,
-            platformContent = platformEntries,
+            request = PluginScrambleRequest(
+              currentDescriptor = scrambleTask.descriptor,
+              laidOutPlugins = laidOutDescriptors,
+              platformLayout = state.platformLayout,
+              platformContent = platformEntries,
+            ),
             context = context,
           )
         }
       }
+      join()
     }
   }
   return results.map { it.first }
 }
 
-private suspend fun CoroutineScope.buildPlugin(
+/**
+ * Run per-plugin scramble for the given already-laid-out plugin descriptors. Co-scramble plugins
+ * (those with [PluginLayout.scrambleWithPlatform]) are skipped. Used by the orchestrator after
+ * the platform ZKM run, since regular plugins that were laid out early still need their per-plugin
+ * scramble to happen.
+ */
+internal fun scrambleAlreadyLaidOutPlugins(
+  descriptors: Collection<PluginBuildResult>,
+  state: DistributionBuilderState,
+  platformEntries: List<DistributionFileEntry>,
+  layoutsOfPluginsToScramble: Map<String, PluginLayout>,
+  context: BuildContext,
+) {
+  val scrambleTool = context.proprietaryBuildTools.scrambleTool ?: return
+  if (context.options.buildStepsToSkip.contains(BuildOptions.SCRAMBLING_STEP)) return
+  val toScramble = descriptors.mapNotNull { plugin ->
+    val layout = layoutsOfPluginsToScramble[plugin.mainModule]
+    if (layout == null || layout.scrambleWithPlatform || layout.pathsToScramble.isEmpty()) return@mapNotNull null
+    PluginBuildDescriptor(layout, plugin)
+  }
+  if (toScramble.isEmpty()) return
+  taskScope {
+    for (descriptor in toScramble) {
+      fork("scramble plugin ${descriptor.buildResult.mainModule}") {
+        scrambleTool.scramblePlugin(
+          request = PluginScrambleRequest(
+            currentDescriptor = descriptor,
+            laidOutPlugins = descriptors,
+            platformLayout = state.platformLayout,
+            platformContent = platformEntries,
+          ),
+          context = context,
+        )
+      }
+    }
+    join()
+  }
+}
+
+private fun buildPlugin(
   pluginLayout: PluginLayout,
   targetDir: Path,
   state: DistributionBuilderState,
@@ -110,15 +159,16 @@ private suspend fun CoroutineScope.buildPlugin(
   os: OsFamily?,
   arch: JvmArchitecture?,
   context: BuildContext,
-  pluginBuilt: (suspend (PluginLayout, Path) -> List<DistributionFileEntry>)?,
-): Pair<PluginBuildDescriptor, ScrambleTask?> {
+  copyFiles: Boolean,
+  pluginBuilt: ((PluginBuildResult, PluginLayout?, Path) -> List<DistributionFileEntry>)?,
+): Pair<PluginBuildResult, ScrambleTask?> = taskScope {
   val directoryName = pluginLayout.directoryName
   val pluginDir = targetDir.resolve(directoryName)
   val moduleOutputPatcher = ModuleOutputPatcher()
 
   if (pluginLayout.mainModule != BUILT_IN_HELP_MODULE_NAME) {
-    if (context.options.skipCheckOutputOfPluginModules) {
-      launch {
+    if (context.options.checkOutputOfPluginModules) {
+      fork("check output of plugin modules for ${pluginLayout.mainModule}") {
         checkOutputOfPluginModules(
           mainPluginModule = pluginLayout.mainModule,
           includedModules = pluginLayout.includedModules,
@@ -141,12 +191,12 @@ private suspend fun CoroutineScope.buildPlugin(
     )
   }
 
-  val task = spanBuilder("plugin").setAttribute("path", context.paths.buildOutputDir.relativize(pluginDir).toString()).use {
+  val buildResult = spanBuilder("plugin").setAttribute("path", context.paths.buildOutputDir.relativize(pluginDir).toString()).use {
     val (entries, file) = layoutDistribution(
       layout = pluginLayout,
       platformLayout = state.platformLayout,
       targetDir = pluginDir,
-      copyFiles = true,
+      copyFiles = copyFiles,
       moduleOutputPatcher = moduleOutputPatcher,
       includedModules = pluginLayout.includedModules,
       searchableOptionSet = searchableOptionSet,
@@ -154,11 +204,19 @@ private suspend fun CoroutineScope.buildPlugin(
       context = context,
     )
 
+    val buildResult = PluginBuildResult(
+      mainModule = pluginLayout.mainModule,
+      dir = pluginDir,
+      os = os,
+      arch = arch,
+      distribution = entries,
+    )
     if (pluginBuilt == null) {
-      entries
+      buildResult
     }
     else {
-      entries + pluginBuilt(pluginLayout, file)
+      val additionalEntries = pluginBuilt(buildResult, pluginLayout, file)
+      buildResult.copy(distribution = entries + additionalEntries)
     }
   }
 
@@ -173,11 +231,11 @@ private suspend fun CoroutineScope.buildPlugin(
     }
     else {
       // we cannot start executing right now because the plugin can use other plugins in a scramble classpath
-      scrambleTask = ScrambleTask(pluginLayout = pluginLayout, pluginDir = pluginDir, targetDir = targetDir)
+      scrambleTask = ScrambleTask(PluginBuildDescriptor(layout = pluginLayout, buildResult = buildResult))
     }
   }
 
-  return PluginBuildDescriptor(dir = pluginDir, os = os, arch = arch, layout = pluginLayout, distribution = task) to scrambleTask
+  join { buildResult to scrambleTask }
 }
 
 private fun checkOutputOfPluginModules(

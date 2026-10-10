@@ -7,7 +7,7 @@
         <xs:element type="versionType" name="version"/>
         <xs:element type="companyType" name="company"/>
         <xs:element type="buildType" name="build"/>
-        <xs:element type="logoType" name="logo"/>
+        <xs:element type="logoType" name="logo" minOccurs="0"/>
         <xs:element type="logoType" name="logo-eap" minOccurs="0"/>
         <xs:element type="logoType" name="logo-simplified" minOccurs="0"/>
         <xs:element type="logoType" name="logo-subscription-mode" minOccurs="0"/>
@@ -25,6 +25,7 @@
         </xs:element>
         <xs:element type="subscriptionsType" name="subscriptions" minOccurs="0"/>
         <xs:element type="default-lafType" name="default-laf" minOccurs="0"/>
+        <xs:element type="keymapType" name="keymap" minOccurs="0"/>
       </xs:sequence>
     </xs:complexType>
   </xs:element>
@@ -65,7 +66,7 @@
     <xs:attribute type="xs:string" name="edition">
       <xs:annotation>
         <xs:documentation>
-          Edition of the product if applicable (e.g. "Community Edition", "Professional Edition", etc.).
+          Edition of the product if applicable (e.g. "Educational Edition", etc.).
         </xs:documentation>
       </xs:annotation>
     </xs:attribute>
@@ -117,7 +118,7 @@
       <xs:annotation>
         <xs:documentation>
           Specifies the full build number in format '&lt;product code&gt;-__BUILD__'. &lt;product code&gt; is a unique product code
-          (e.g., IU for IntelliJ IDEA, IC for IntelliJ IDEA Community Edition), and __BUILD__ is a placeholder
+          (e.g., IU for IntelliJ IDEA, IC for IntelliJ IDEA Open Source), and __BUILD__ is a placeholder
           that will be replaced by the real build number (two or more numbers separated by dots) by the build scripts.
         </xs:documentation>
       </xs:annotation>
@@ -241,5 +242,15 @@
     <xs:attribute type="xs:string" name="dark"/>
     <xs:attribute type="xs:string" name="light-classic"/>
     <xs:attribute type="xs:string" name="dark-classic"/>
+  </xs:complexType>
+  <xs:complexType name="keymapType">
+    <xs:attribute type="xs:boolean" name="reassignAltClickToMultipleCarets">
+      <xs:annotation>
+        <xs:documentation>
+          If 'true', the default keymap assigns Alt+Click to the 'Add/Remove Caret' action and Alt+Shift+Click to the former Alt+Click actions.
+          The IDE swaps the two mouse shortcuts when it loads the default keymap.
+        </xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 </xs:schema>

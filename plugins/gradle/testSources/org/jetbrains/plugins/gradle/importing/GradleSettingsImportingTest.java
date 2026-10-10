@@ -28,7 +28,6 @@ import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ModifiableRootModel;
 import com.intellij.openapi.roots.SourceFolder;
-import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -128,6 +127,47 @@ public class GradleSettingsImportingTest extends GradleSettingsImportingTestCase
     assertNull(app2.getVMParameters());
     assertNull(app2.getAlternativeJrePath());
     assertFalse(app2.isAlternativeJrePathEnabled());
+  }
+
+  @Test
+  @TargetVersions("4.7+") // The idea ext plugin is only compatible with Gradle 4.7+
+  // IDEA-391836
+  public void testRunConfigurationModuleWithDotIsResolvedFromLegacyDottedName() throws Exception {
+    JavaApplicationRunConfigurationImporter appConfigImporter = new JavaApplicationRunConfigurationImporter();
+    maskRunImporter(appConfigImporter);
+
+    createSettingsFile("""
+                         rootProject.name = 'project'
+                         include 'sub.project'""");
+    createProjectSubFile("sub.project/build.gradle", "apply plugin: 'java'");
+    importProject(
+      createBuildScriptBuilder()
+        .withGradleIdeaExtPluginIfCan()
+        .addPostfix(
+          """
+            import org.jetbrains.gradle.ext.*
+            idea {
+              project.settings {
+                runConfigurations {
+                   app(Application) {
+                       mainClass = 'my.app.Class'
+                       moduleName = 'project.sub.project.main'
+                   }
+                }
+              }
+            }""")
+        .generate());
+
+    // The escaped module actually exists, the legacy dotted name does not.
+    assertNotNull(getModule("project.sub_project.main"));
+
+    final RunManager runManager = RunManager.getInstance(getMyProject());
+    final RunnerAndConfigurationSettings appSettings = runManager.findConfigurationByName("app");
+    assertNotNull(appSettings);
+    final ApplicationConfiguration app = assertInstanceOf(appSettings.getConfiguration(), ApplicationConfiguration.class);
+    Module module = app.getConfigurationModule().getModule();
+    assertNotNull("Module should be resolved from the legacy dotted name", module);
+    assertEquals("project.sub_project.main", module.getName());
   }
 
   @Test
@@ -703,10 +743,7 @@ public class GradleSettingsImportingTest extends GradleSettingsImportingTestCase
   @Test
   public void testSourceFolderIsDisposedAfterProjectDisposing() throws IOException {
     importProject(createBuildScriptBuilder().generate());
-    Application application = ApplicationManager.getApplication();
-    Ref<Project> projectRef = new Ref<>();
-    application.invokeAndWait(() -> projectRef.set(ProjectUtil.openOrImport(getMyProjectRoot().toNioPath())));
-    Project project = projectRef.get();
+    Project project = ProjectUtil.openOrImport(getMyProjectRoot().toNioPath());
     SourceFolderManagerImpl sourceFolderManager = (SourceFolderManagerImpl)SourceFolderManager.getInstance(project);
     try {
       assertFalse(project.isDisposed());

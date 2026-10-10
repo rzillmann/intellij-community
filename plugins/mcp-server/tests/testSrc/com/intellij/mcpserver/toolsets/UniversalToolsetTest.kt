@@ -2,21 +2,29 @@
 
 package com.intellij.mcpserver.toolsets
 
+import com.intellij.internal.statistic.FUCollectorTestCase
+import com.intellij.mcpserver.GeneralMcpToolsetTestBase
+import com.intellij.mcpserver.McpExpectedError
 import com.intellij.mcpserver.McpSessionInvocationMode
-import com.intellij.mcpserver.McpToolsetTestBase
 import com.intellij.mcpserver.settings.McpToolFilterSettings
 import com.intellij.mcpserver.toolsets.general.UniversalToolset
+import com.intellij.openapi.Disposable
+import com.intellij.testFramework.junit5.TestDisposable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
-class UniversalToolsetTest : McpToolsetTestBase() {
+class UniversalToolsetTest : GeneralMcpToolsetTestBase() {
   private var oldInvocationMode = McpSessionInvocationMode.DIRECT
   private val json = Json { ignoreUnknownKeys = true }
 
@@ -50,12 +58,69 @@ class UniversalToolsetTest : McpToolsetTestBase() {
     McpToolFilterSettings.getInstance().invocationMode = oldInvocationMode
   }
 
+  /**
+   * A routed call is three rows: the `execute_tool` entry, the tool it dispatched to, and the dispatch itself. They
+   * only describe one call if they agree on `tool_call_id` — otherwise the dispatch row cannot be attributed to the
+   * tool that served it.
+   */
+  @Test
+  fun routed_call_reports_one_tool_call_id_on_all_of_its_rows(@TestDisposable disposable: Disposable) {
+    val rows = FUCollectorTestCase.collectLogEvents(disposable) {
+      runBlocking(Dispatchers.Default) {
+        testMcpTool(
+          UniversalToolset::execute_tool.name,
+          buildJsonObject {
+            put("command", JsonPrimitive("reformat_file --files '[\"src/Main.java\"]'"))
+          },
+          "ok",
+        )
+      }
+    }.filter { it.group.id == "mcpserver.events" }
+      .filter { it.event.id == "mcp.tool.call" || it.event.id == "mcp.execute_tool.dispatch" }
+
+    assertThat(rows.map { "${it.event.id}/${it.event.data["invocation_mode"] ?: "-"}" }).contains(
+      "mcp.tool.call/ROUTER_ENTRY",
+      "mcp.tool.call/VIA_ROUTER",
+      "mcp.execute_tool.dispatch/-",
+    )
+    // "undefined" is what an absent value reports as, so it is asserted against rather than treated as one id.
+    assertThat(rows.map { it.event.data["tool_call_id"] }.distinct())
+      .hasSize(1)
+      .doesNotContain(null, "undefined")
+  }
+
+  /**
+   * A client the IDE did not launch has no chat to name. The fields must then be absent rather than blank: a
+   * present-but-empty value would count that call into whatever bucket the empty string lands in.
+   */
+  @Test
+  fun a_call_with_no_owner_reports_no_chat_and_no_turn(@TestDisposable disposable: Disposable) {
+    val rows = FUCollectorTestCase.collectLogEvents(disposable) {
+      runBlocking(Dispatchers.Default) {
+        testMcpTool(
+          UniversalToolset::execute_tool.name,
+          buildJsonObject {
+            put("command", JsonPrimitive("reformat_file --files '[\"src/Main.java\"]'"))
+          },
+          "ok",
+        )
+      }
+    }.filter { it.group.id == "mcpserver.events" && it.event.id == "mcp.tool.call" }
+
+    assertThat(rows).isNotEmpty()
+    // The test session sets no owner key, which is the same state an external client is in.
+    assertThat(rows.map { it.event.data["launch_origin"] }.distinct()).containsExactly("EXTERNAL_CLIENT")
+    // "undefined" is what an absent value reports as; the point is that neither key is present at all.
+    assertThat(rows.flatMap { listOf(it.event.data["agent_session_id"], it.event.data["turn_id"]) })
+      .allMatch { it == null }
+  }
+
   @Test
   fun execute_tool_reformat_file(): Unit = runBlocking(Dispatchers.Default) {
     testMcpTool(
       UniversalToolset::execute_tool.name,
       buildJsonObject {
-        put("command", JsonPrimitive("reformat_file --path src/Main.java"))
+        put("command", JsonPrimitive("reformat_file --files '[\"src/Main.java\"]'"))
       },
       "ok"
     )
@@ -127,6 +192,76 @@ class UniversalToolsetTest : McpToolsetTestBase() {
   }
 
   @Test
+  fun execute_tool_search_file_with_paths_array(): Unit = runBlocking(Dispatchers.Default) {
+    testMcpTool(
+      UniversalToolset::execute_tool.name,
+      buildJsonObject {
+        put("command", JsonPrimitive("search_file --q **/*.java --paths '[\"src/Test.java\"]'"))
+      }
+    ) { result ->
+      assert(result.isError == false) { "search_file with paths array should succeed" }
+      assertThat(parseSearchResult(result.textContent.text).filePaths()).containsExactly("src/Test.java")
+    }
+  }
+
+  @Test
+  fun parse_args_to_json_with_array_and_object_parameters() {
+    val jsonArgs = parseUniversalArgs(
+      listOf("--items", "[\"first\",\"second\"]", "--payload", "{\"enabled\":true}"),
+      buildJsonObject {
+        put("items", buildJsonObject { put("type", JsonPrimitive("array")) })
+        put("payload", buildJsonObject { put("type", JsonPrimitive("object")) })
+      },
+    )
+
+    assertThat(jsonArgs["items"]).isInstanceOf(JsonArray::class.java)
+    assertThat(jsonArgs["items"].toString()).isEqualTo("[\"first\",\"second\"]")
+    assertThat(jsonArgs["payload"]).isInstanceOf(JsonObject::class.java)
+    assertThat(jsonArgs["payload"].toString()).isEqualTo("{\"enabled\":true}")
+  }
+
+  @Test
+  fun parse_args_to_json_accepts_array_for_object_schema() {
+    val jsonArgs = parseUniversalArgs(
+      listOf("--payload", "[]"),
+      buildJsonObject {
+        put("payload", buildJsonObject { put("type", JsonPrimitive("object")) })
+      },
+    )
+
+    assertThat(jsonArgs["payload"]).isInstanceOf(JsonArray::class.java)
+    assertThat(jsonArgs["payload"].toString()).isEqualTo("[]")
+  }
+
+  @Test
+  fun parse_args_to_json_rejects_malformed_array_parameter() {
+    val error = assertThrows(McpExpectedError::class.java) {
+      parseUniversalArgs(
+        listOf("--items", "not-json"),
+        buildJsonObject {
+          put("items", buildJsonObject { put("type", JsonPrimitive("array")) })
+        },
+      )
+    }
+
+    assertThat(error.mcpErrorText).contains("Parameter 'items' expects a JSON array")
+  }
+
+  @Test
+  fun parse_args_to_json_rejects_wrong_structured_json_shape() {
+    val error = assertThrows(McpExpectedError::class.java) {
+      parseUniversalArgs(
+        listOf("--items", "{\"enabled\":true}"),
+        buildJsonObject {
+          put("items", buildJsonObject { put("type", JsonPrimitive("array")) })
+        },
+      )
+    }
+
+    assertThat(error.mcpErrorText).contains("Parameter 'items' expects a JSON array")
+  }
+
+  @Test
   fun execute_tool_nonexistent_tool(): Unit = runBlocking(Dispatchers.Default) {
     testMcpTool(
       UniversalToolset::execute_tool.name,
@@ -150,7 +285,7 @@ class UniversalToolsetTest : McpToolsetTestBase() {
     ) { result ->
       assert(result.isError == true) { "Should return an error for missing required parameter" }
       val textContent = result.textContent
-      assert(textContent.text.contains("Missing required parameters") || textContent.text.contains("path")) {
+      assert(textContent.text.contains("Missing required parameters") || textContent.text.contains("files")) {
         "Error message should mention missing required parameter"
       }
     }
@@ -186,5 +321,9 @@ class UniversalToolsetTest : McpToolsetTestBase() {
         "Error message should mention empty command"
       }
     }
+  }
+
+  private fun parseUniversalArgs(args: List<String>, propertiesSchema: JsonObject): JsonObject {
+    return UniversalToolset().parseArgsToJson(args, propertiesSchema)
   }
 }

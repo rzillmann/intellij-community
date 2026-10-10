@@ -1,36 +1,51 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package git4idea.rebase
 
 import com.intellij.openapi.util.text.StringUtil
+import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.vcs.log.util.VcsLogUtil
+import com.intellij.vcs.test.refresh
+import com.intellij.vcs.test.updateChangeListManager
 import git4idea.config.GitVersionSpecialty
 import git4idea.rebase.log.GitCommitEditingOperationResult.Complete
 import git4idea.rebase.log.GitCommitEditingOperationResult.Complete.UndoPossibility.Possible
-import git4idea.test.GitSingleRepoTest
+import git4idea.test.GitSingleRepoContext
 import git4idea.test.assertCommitted
 import git4idea.test.assertLastMessage
 import git4idea.test.assertLatestHistory
 import git4idea.test.assertMessage
 import git4idea.test.assertStagedChanges
+import git4idea.test.file
 import git4idea.test.findGitLogProvider
+import git4idea.test.git
+import git4idea.test.gitSingleRepoContextFixture
 import git4idea.test.message
-import org.junit.Assume.assumeTrue
+import git4idea.test.runUnderProgress
+import kotlinx.coroutines.runBlocking
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
 
-class GitRewordTest : GitSingleRepoTest() {
+@TestApplication
+internal class GitRewordTest {
+  private val contextFixture = gitSingleRepoContextFixture()
+  private val context: GitSingleRepoContext get() = contextFixture.get()
 
-  fun `test reword latest commit`() {
+  @Test
+  fun `test reword latest commit`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("Wrong message").details()
 
     refresh()
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     assertLastMessage(newMessage, "Message reworded incorrectly")
   }
 
-  fun `test reword initial commit via rebase`() {
+  @Test
+  fun `test reword initial commit via rebase`(): Unit = with(context) {
     val initialHash = git("log --pretty=%H").trim()
     file("a").create("initial").addCommit("Wrong message")
 
@@ -40,12 +55,13 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, initialCommit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, initialCommit, newMessage).execute() }
 
     assertMessage(newMessage, repo.message("HEAD^"), "Message reworded incorrectly")
   }
 
-  fun `test reword initial commit via amend`() {
+  @Test
+  fun `test reword initial commit via amend`(): Unit = with(context) {
     val initialHash = git("log --pretty=%H").trim()
     val initialCommit = VcsLogUtil.getDetails(findGitLogProvider(repo.project), repo.root, listOf(initialHash)).first()
 
@@ -53,12 +69,13 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, initialCommit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, initialCommit, newMessage).execute() }
 
     assertLastMessage(newMessage, "Message reworded incorrectly")
   }
 
-  fun `test reword via amend doesn't touch the local changes`() {
+  @Test
+  fun `test reword via amend doesn't touch the local changes`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("Wrong message").details()
     file("b").create("b").add()
 
@@ -66,7 +83,7 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     assertLastMessage(newMessage, "Message reworded incorrectly")
     repo.assertStagedChanges {
@@ -77,7 +94,8 @@ class GitRewordTest : GitSingleRepoTest() {
     }
   }
 
-  fun `test reword previous commit`() {
+  @Test
+  fun `test reword previous commit`(): Unit = with(context) {
     val file = file("a").create("initial")
     val commit = file.addCommit("Wrong message").details()
     file.append("b").addCommit("Second message")
@@ -86,39 +104,41 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     assertMessage(newMessage, repo.message("HEAD^"), "Message reworded incorrectly")
   }
 
-  fun `test undo reword`() {
+  @Test
+  fun `test undo reword`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("Wrong message").details()
 
     refresh()
     updateChangeListManager()
 
     val operation = GitRewordOperation(repo, commit, "Correct message")
-    val result = operation.execute() as Complete
+    val result = runUnderProgress { operation.execute() } as Complete
 
-    assertTrue(result.checkUndoPossibility() is Possible)
+    assertThat(runBlocking { result.checkUndoPossibility() }).isInstanceOf(Possible::class.java)
     result.undo()
 
     assertLastMessage("Wrong message", "Message reworded incorrectly")
   }
 
-  fun `test undo is not possible if HEAD moved`() {
+  @Test
+  fun `test undo is not possible if HEAD moved`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("Wrong message").details()
 
     refresh()
     updateChangeListManager()
 
     val operation = GitRewordOperation(repo, commit, "Correct message")
-    val result = operation.execute() as Complete
+    val result = runUnderProgress { operation.execute() } as Complete
 
     file("b").create().addCommit("New commit")
 
-    val undoPossibility = result.checkUndoPossibility()
-    assertTrue(undoPossibility is Complete.UndoPossibility.Impossible.HeadMoved)
+    assertThat(runBlocking { result.checkUndoPossibility() })
+      .isInstanceOf(Complete.UndoPossibility.Impossible.HeadMoved::class.java)
 
     repo.assertLatestHistory(
       "New commit",
@@ -126,7 +146,8 @@ class GitRewordTest : GitSingleRepoTest() {
     )
   }
 
-  fun `test undo is not possible if commit was pushed`() {
+  @Test
+  fun `test undo is not possible if commit was pushed`(): Unit = with(context) {
     git("remote add origin http://example.git")
     val file = file("a").create("initial")
     file.append("First commit\n").addCommit("First commit")
@@ -137,12 +158,13 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val operation = GitRewordOperation(repo, commit, "Correct message")
-    val result = operation.execute() as Complete
+    val result = runUnderProgress { operation.execute() } as Complete
 
     git("update-ref refs/remotes/origin/master HEAD")
 
-    val undoPossibility = result.checkUndoPossibility()
-    assertTrue(undoPossibility is Complete.UndoPossibility.Impossible.PushedToProtectedBranch && undoPossibility.branch == "origin/master")
+    val undoPossibility = runBlocking { result.checkUndoPossibility() }
+    assertThat(undoPossibility).isInstanceOf(Complete.UndoPossibility.Impossible.PushedToProtectedBranch::class.java)
+    assertThat((undoPossibility as Complete.UndoPossibility.Impossible.PushedToProtectedBranch).branch).isEqualTo("origin/master")
 
     repo.assertLatestHistory(
       "Third commit",
@@ -152,22 +174,26 @@ class GitRewordTest : GitSingleRepoTest() {
   }
 
   // IDEA-175002
-  fun `test reword with trailing spaces`() {
+  @Test
+  fun `test reword with trailing spaces`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("Wrong message").details()
 
     refresh()
     updateChangeListManager()
 
     val newMessage = "Subject with trailing spaces  \n\nBody \nwith \nspaces."
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     assertLastMessage(newMessage)
   }
 
   // IDEA-175443
-  fun `test reword with hash symbol`() {
-    assumeTrue("Not testing: not possible to fix in Git prior to 1.8.2: ${vcs.version}",
-               GitVersionSpecialty.KNOWS_CORE_COMMENT_CHAR.existsIn(vcs.version)) // IDEA-182044
+  @Test
+  fun `test reword with hash symbol`(): Unit = with(context) {
+    // IDEA-182044
+    assumeTrue(GitVersionSpecialty.KNOWS_CORE_COMMENT_CHAR.existsIn(vcs.version)) {
+      "Not testing: not possible to fix in Git prior to 1.8.2: ${vcs.version}"
+    }
 
     val commit = file("a").create("initial").addCommit("Wrong message").details()
 
@@ -179,16 +205,17 @@ class GitRewordTest : GitSingleRepoTest() {
 
       #body starting with a hash
       """.trimIndent()
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     val actualMessage = git("log HEAD --no-walk --pretty=%B")
-    assertTrue("Message reworded incorrectly. Expected:\n[$newMessage] Actual:\n[$actualMessage]",
-               StringUtil.equalsIgnoreWhitespaces(newMessage, actualMessage))
+    assertThat(StringUtil.equalsIgnoreWhitespaces(newMessage, actualMessage))
+      .describedAs("Message reworded incorrectly. Expected:\n[$newMessage] Actual:\n[$actualMessage]")
+      .isTrue()
   }
 
-
   // IDEA-254399
-  fun `test reword via rebase with spaces at the beginning`() {
+  @Test
+  fun `test reword via rebase with spaces at the beginning`(): Unit = with(context) {
     val commit = file("a").create("initial").addCommit("  \t    Wrong message").details()
     file("b").create().addCommit("One more commit")
 
@@ -196,7 +223,7 @@ class GitRewordTest : GitSingleRepoTest() {
     updateChangeListManager()
 
     val newMessage = "Correct message"
-    GitRewordOperation(repo, commit, newMessage).execute()
+    runUnderProgress { GitRewordOperation(repo, commit, newMessage).execute() }
 
     repo.assertLatestHistory(
       "One more commit",

@@ -15,7 +15,8 @@ import com.intellij.packaging.impl.elements.ManifestFileUtil;
 import com.intellij.ui.ComboboxSpeedSearch;
 import com.intellij.ui.DocumentAdapter;
 import com.intellij.ui.IdeBorderFactory;
-import com.intellij.ui.SimpleListCellRenderer;
+import com.intellij.ui.dsl.listCellRenderer.LcrJavaHelper;
+import com.intellij.ui.dsl.listCellRenderer.RendererPresentation;
 import com.intellij.uiDesigner.core.GridConstraints;
 import com.intellij.uiDesigner.core.GridLayoutManager;
 import com.intellij.uiDesigner.core.Spacer;
@@ -100,8 +101,7 @@ public class JarArtifactFromModulesDialog extends DialogWrapper {
                                                   GridConstraints.SIZEPOLICY_CAN_SHRINK | GridConstraints.SIZEPOLICY_CAN_GROW,
                                                   GridConstraints.SIZEPOLICY_CAN_SHRINK | GridConstraints.SIZEPOLICY_CAN_GROW, null, null,
                                                   null, 0, false));
-      panel1.setBorder(IdeBorderFactory.PlainSmallWithIndent.createTitledBorder(null, this.$$$getMessageFromBundle$$$(
-                                                                                  "messages/JavaCompilerBundle", "jar.artifacts.dialog.border.title.jar.files.from.libraries"), TitledBorder.DEFAULT_JUSTIFICATION,
+      panel1.setBorder(IdeBorderFactory.PlainSmallWithIndent.createTitledBorder(null, JavaCompilerBundle.message("jar.artifacts.dialog.border.title.jar.files.from.libraries"), TitledBorder.DEFAULT_JUSTIFICATION,
                                                                                 TitledBorder.DEFAULT_POSITION, null, null));
       myExtractJarsRadioButton = new JRadioButton();
       myExtractJarsRadioButton.setSelected(true);
@@ -241,10 +241,10 @@ public class JarArtifactFromModulesDialog extends DialogWrapper {
     for (Module module : modules) {
       myModuleComboBox.addItem(module);
     }
-    myModuleComboBox.setRenderer(SimpleListCellRenderer.create((label, value, index) -> {
-      label.setIcon(value != null ? ModuleType.get(value).getIcon() : null);
-      label.setText(value != null ? value.getName() : JavaCompilerBundle.message("all.modules"));
-    }));
+    myModuleComboBox.setRenderer(LcrJavaHelper.create(
+      JavaCompilerBundle.message("all.modules"),
+      value -> new RendererPresentation(ModuleType.get(value).getIcon(), value.getName())
+    ));
     ComboboxSpeedSearch search = new ComboboxSpeedSearch(myModuleComboBox, null) {
       @Override
       protected String getElementText(Object element) {

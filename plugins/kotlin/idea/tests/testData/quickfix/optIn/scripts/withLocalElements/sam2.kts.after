@@ -1,10 +1,13 @@
 // "Opt in for 'MyOptIn' on 'bar'" "true"
 // PRIORITY: HIGH
 // RUNTIME_WITH_SCRIPT_RUNTIME
+// ACTION: Convert lambda to reference
+// ACTION: Introduce import alias
 // ACTION: Opt in for 'MyOptIn' in containing file 'sam2.kts'
 // ACTION: Opt in for 'MyOptIn' in module 'light_idea_test_case'
 // ACTION: Opt in for 'MyOptIn' on 'bar'
 // ACTION: Opt in for 'MyOptIn' on statement
+// K2_ERROR: OPT_IN_USAGE_ERROR
 
 @RequiresOptIn
 annotation class MyOptIn

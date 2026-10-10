@@ -8,7 +8,10 @@ import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.diagnostic.Attachment;
 import com.intellij.openapi.diagnostic.ExceptionWithAttachments;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.progress.Cancellation;
 import com.intellij.openapi.util.Pair;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
+import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence;
 import com.intellij.util.system.LowLevelLocalMachineAccess;
 import com.intellij.util.system.OS;
 import org.jetbrains.annotations.ApiStatus;
@@ -30,9 +33,12 @@ import java.util.concurrent.TimeUnit;
 /// then run it with [#readEnvironment(ProcessBuilder, long)].
 ///
 /// @since 2025.3
+/// @see com.intellij.platform.eel.EelExecApiHelpersKt#environmentVariables
 @ApiStatus.Experimental
 @LowLevelLocalMachineAccess
 public final class ShellEnvironmentReader {
+  private static final long ALLOWED_TIMEOUT_THRESHOLD = 10;
+
   private static final Logger LOG = Logger.getInstance(ShellEnvironmentReader.class);
 
   private static final String OUTPUT_PLACEHOLDER = "__OUTPUT_PLACEHOLDER__";
@@ -42,14 +48,14 @@ public final class ShellEnvironmentReader {
 
   private ShellEnvironmentReader() { }
 
-  /// Prepares a command for reading the environment from the given shell (or from the user's shell if `null`).
-  /// Optionally, runs the given script with given parameters before reading.
+  /// Prepares a command for reading the environment from the given shell (or from the user's shell if `null`);
+  /// optionally runs the given script with given parameters before reading.
   public static @NotNull ProcessBuilder shellCommand(@Nullable String shell, @Nullable Path shFile, @Nullable List<@NotNull String> args) {
     return shellCommand(shell, shFile, true, args);
   }
 
-  /// Prepares a command for reading the environment from the given shell (or from the user's shell if `null`).
-  /// Optionally, runs the given script with given parameters before reading.
+  /// Prepares a command for reading the environment from the given shell (or from the user's shell if `null`);
+  /// optionally runs the given script with given parameters before reading.
   public static @NotNull ProcessBuilder shellCommand(
     @Nullable String shell,
     @Nullable Path shFile,
@@ -66,7 +72,7 @@ public final class ShellEnvironmentReader {
     var command = new ArrayList<String>();
 
     command.add(shell);
-    
+
     var name = Path.of(shell).getFileName().toString();
 
     if (!("csh".equals(name) || "tcsh".equals(name))) {
@@ -79,8 +85,8 @@ public final class ShellEnvironmentReader {
       command.add("-i");
     }
 
-    // FTR, macOS now supports the `-0` option, too (supposedly, from 12.3)
-    var reader = OS.CURRENT == OS.macOS ? "'" + PathManager.findBinFileWithException("printenv") + "'" : "/usr/bin/env -0";
+    var useBinEnv = OS.CURRENT != OS.macOS || OS.CURRENT.isAtLeast(13, 0);
+    var reader = useBinEnv ? "/usr/bin/env -0" : "'" + PathManager.findBinFileWithException("printenv") + "'";
     if (shFile != null) {
       if ("nu".equals(name) || "pwsh".equals(name) || "xonsh".equals(name))
         throw new UnsupportedOperationException("Sourcing external scripts is not supported for '" + name + "'");
@@ -115,8 +121,8 @@ public final class ShellEnvironmentReader {
     return processBuilder;
   }
 
-  /// Prepares a command for reading the environment from the Windows shell.
-  /// Optionally, runs the given script with given parameters before reading.
+  /// Prepares a command for reading the environment from the Windows shell;
+  /// optionally runs the given script with given parameters before reading.
   public static @NotNull ProcessBuilder winShellCommand(@Nullable Path batFile, @Nullable List<@NotNull String> args) {
     if (batFile != null && !Files.exists(batFile)) throw new IllegalArgumentException("Missing: " + batFile);
 
@@ -144,6 +150,7 @@ public final class ShellEnvironmentReader {
     return processBuilder;
   }
 
+  @SuppressWarnings("GrazieInspection")
   private static String prepareCallArgs(List<String> callArgs) {
     var preparedCallArgs = CommandLineUtil.toCommandLine(callArgs);
     var firstArg = preparedCallArgs.removeFirst();
@@ -156,8 +163,8 @@ public final class ShellEnvironmentReader {
     return '\"' + String.join(" ", preparedCallArgs) + "\"";
   }
 
-  /// Prepares a command for reading the environment from PowerShell.
-  /// Optionally, runs the given script with given parameters before reading.
+  /// Prepares a command for reading the environment from PowerShell;
+  /// optionally runs the given script with given parameters before reading.
   @SuppressWarnings("SpellCheckingInspection")
   public static @NotNull ProcessBuilder powerShellCommand(@Nullable Path psFile, @Nullable List<@NotNull String> args) {
     if (psFile != null && !Files.exists(psFile)) throw new IllegalArgumentException("Missing: " + psFile);
@@ -168,14 +175,16 @@ public final class ShellEnvironmentReader {
       innerScriptlet = String.format(Locale.ROOT, "& '%s' %s ; if (-not $?) { exit $LASTEXITCODE }; ", psFile, argsStr);
     }
 
+    @SuppressWarnings("GrazieInspection")
     var scriptlet = String.format(
       Locale.ROOT,
       "& { %s & '%s' -cp '%s' %s '%s' ; exit $LASTEXITCODE }",
       innerScriptlet, javaExePath(), readEnvClasspath(), ReadEnv.class.getName(), OUTPUT_PLACEHOLDER
     );
 
-    var shellName = PathEnvironmentVariableUtil.findExecutableInWindowsPath("pwsh", "powershell.exe");  // PS7 with a falback to PS5
-    var processBuilder = new ProcessBuilder(shellName, "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command", scriptlet);
+    var ps7 = PathEnvironmentVariableUtil.findFirst("pwsh");
+    var ps7or5 = ps7 != null ? ps7.toString() : "powershell.exe";
+    var processBuilder = new ProcessBuilder(ps7or5, "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command", scriptlet);
     setWorkingDir(psFile, processBuilder);
     return processBuilder;
   }
@@ -199,10 +208,16 @@ public final class ShellEnvironmentReader {
 
   /// Runs the given command.
   /// Returns the loaded environment and the command output (stdout/stderr combined).
+  @RequiresBackgroundThread(generateAssertion = false)
+  @RequiresReadLockAbsence(generateAssertion = false)
   public static @NotNull Pair<@NotNull Map<String, String>, @NotNull String> readEnvironment(
     @NotNull ProcessBuilder command,
     long timeoutMillis
   ) throws IOException {
+    if (timeoutMillis > ALLOWED_TIMEOUT_THRESHOLD) { // same as OSProcessHandler.ALLOWED_TIMEOUT_THRESHOLD
+      SlowOperations.assertNonCancelableSlowOperationsAreAllowed();
+    }
+
     if (timeoutMillis <= 0) timeoutMillis = DEFAULT_TIMEOUT_MILLIS;
 
     var tmpDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")));
@@ -213,7 +228,7 @@ public final class ShellEnvironmentReader {
     try {
       var args = command.command();
       var substituted = false;
-      for (int i = 0; i < args.size(); i++) {
+      for (var i = 0; i < args.size(); i++) {
         var arg = args.get(i);
         if (arg.contains(OUTPUT_PLACEHOLDER)) {
           args.set(i, arg.replace(OUTPUT_PLACEHOLDER, dataFile.toString()));
@@ -228,9 +243,10 @@ public final class ShellEnvironmentReader {
       @SuppressWarnings("IO_FILE_USAGE")
       var process = command
         .redirectErrorStream(true)
-        .redirectOutput(ProcessBuilder.Redirect.to(logFile.toFile()))
+        .redirectOutput(logFile.toFile())
         .start();
-      int exitCode = waitAndTerminateAfter(process, timeoutMillis);
+      process.getOutputStream().close();
+      var exitCode = waitAndTerminateAfter(process, timeoutMillis);
 
       var envData = Files.exists(dataFile) ? Files.readString(dataFile) : "";
       var log = Files.exists(logFile) ? readLogFile(logFile) : "(no log file)";
@@ -258,11 +274,11 @@ public final class ShellEnvironmentReader {
   @SuppressWarnings("ReadWriteStringCanBeUsed")
   private static String readLogFile(Path path) {
     try {
-      // `new String(...)` better survives malformed UTF-8 input that `Files.readString(...)`
+      // `new String(...)` better survives malformed UTF-8 input than `Files.readString(...)`
       return new String(Files.readAllBytes(path), Charset.defaultCharset());
     }
     catch (IOException e) {
-      return "(error: " + e.getClass().getName()+ ": " + e.getMessage() + ")";
+      return "(error: " + e.getClass().getName() + ": " + e.getMessage() + ")";
     }
   }
 
@@ -271,15 +287,23 @@ public final class ShellEnvironmentReader {
     if (exitCode != null) return exitCode;
 
     LOG.warn("shell env loader is timed out");
-    OSProcessUtil.terminateProcessGracefully(process);
-    exitCode = waitFor(process, 1000L);
-    if (exitCode != null) return exitCode;
-    OSProcessUtil.killProcessTree(process);
-    exitCode = waitFor(process, 1000L);
-    if (exitCode != null) return exitCode;
-    LOG.warn("failed to kill shell env loader");
 
-    return -1;
+    try(var _ = Cancellation.withNonCancelableSection()) {
+      try {
+        OSProcessUtil.terminateProcessGracefully(process);
+        exitCode = waitFor(process, 1000L);
+        if (exitCode != null) return exitCode;
+      }
+      catch (UnsupportedOperationException _) {
+        // ignore, try force-kill if graceful shutdown is not supported
+      }
+      OSProcessUtil.killProcessTree(process);
+      exitCode = waitFor(process, 1000L);
+      if (exitCode != null) return exitCode;
+      LOG.warn("failed to kill shell env loader");
+
+      return -1;
+    }
   }
 
   private static @Nullable Integer waitFor(Process process, long timeoutMillis) {
@@ -289,7 +313,7 @@ public final class ShellEnvironmentReader {
       }
     }
     catch (InterruptedException e) {
-      LOG.info("Interrupted while waiting for process", e);
+      LOG.info("Interrupted while waiting for the process", e);
     }
     return null;
   }
@@ -299,7 +323,7 @@ public final class ShellEnvironmentReader {
       Files.deleteIfExists(file);
     }
     catch (IOException e) {
-      LOG.warn("Cannot delete temporary file", e);
+      LOG.warn("Cannot delete a temporary file", e);
     }
   }
 

@@ -1,36 +1,52 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.coverage;
 
+import com.intellij.coverage.analysis.AnalysisUtils;
 import com.intellij.execution.configurations.SimpleJavaParameters;
 import com.intellij.execution.configurations.coverage.JavaCoverageEnabledConfiguration;
 import com.intellij.execution.target.TargetEnvironmentRequest;
 import com.intellij.execution.target.java.JavaTargetParameter;
 import com.intellij.execution.target.java.TargetPaths;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Ref;
-import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.registry.Registry;
+import com.intellij.psi.PsiFile;
+import com.intellij.rt.coverage.data.ClassData;
+import com.intellij.rt.coverage.data.LineData;
 import com.intellij.rt.coverage.data.ProjectData;
+import com.intellij.rt.coverage.instrumentation.UnloadedUtil;
+import com.intellij.rt.coverage.util.ClassNameUtil;
 import com.intellij.rt.coverage.util.CoverageReport;
 import com.intellij.rt.coverage.util.ProjectDataLoader;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.PathUtil;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.containers.ContainerUtil;
 import kotlin.Unit;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
+import org.objectweb.asm.ClassReader;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Stream;
+
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
 
 public final class IDEACoverageRunner extends JavaCoverageRunner {
   private static final Logger LOG = Logger.getInstance(IDEACoverageRunner.class);
@@ -38,16 +54,85 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
   private static final String COVERAGE_AGENT_PATH_PROPERTY = "idea.coverage.agent.path";
 
   @Override
+  public @NotNull List<Integer> collectSrcLinesForUntouchedFile(@NotNull Path classFile, @NotNull CoverageSuitesBundle suite) {
+    try {
+      var bytes = AnalysisUtils.loadClassBytes(classFile);
+      if (bytes == null) return List.of();
+      String className = ClassNameUtil.convertToFQName(new ClassReader(bytes).getClassName());
+      var classData = collectUncoveredClassCoverage(suite.getProject(), new ProjectData(), bytes, className, suite.isBranchCoverage());
+      if (classData == null || classData.getLines() == null) return List.of();
+
+      List<Integer> uncoveredLines = new ArrayList<>();
+      for (Object line : classData.getLines()) {
+        if (line instanceof LineData lineData) {
+          uncoveredLines.add(lineData.getLineNumber() - 1);
+        }
+      }
+      return uncoveredLines;
+    }
+    catch (Exception e) {
+      rethrowControlFlowException(e);
+      LOG.error("Fail to process class from: " + classFile, e);
+      return List.of();
+    }
+  }
+
+  @ApiStatus.Internal
+  @Override
+  public @Nullable ClassData getOrLoadCoverage(
+    Project project,
+    ProjectData projectData,
+    @NotNull Supplier<? extends @NotNull ProjectData> unloadedClassesProjectData,
+    @NotNull String className,
+    boolean isBranchCoverage,
+    @NotNull Supplier<byte[]> classBytes
+  ) {
+    setExcludeAnnotationsIfNeeded(project, projectData);
+    ClassData classData = projectData.getClassData(className);
+    final boolean classExists = classData != null && classData.getLines() != null;
+    if (classExists && classData.isFullyAnalysed()) return classData;
+    var bytes = classBytes.get();
+    if (bytes == null) return classData;
+    var fullClassData = collectUncoveredClassCoverage(project, unloadedClassesProjectData.get(), bytes, className, isBranchCoverage);
+    if (fullClassData == null) return classData;
+    if (classData == null) return fullClassData;
+    classData.merge(fullClassData);
+    return classData;
+  }
+
+  private static ClassData collectUncoveredClassCoverage(Project project,
+                                                         ProjectData unloaded,
+                                                         byte[] bytes,
+                                                         String className, boolean isBranchCoverage) {
+    setExcludeAnnotationsIfNeeded(project, unloaded);
+    UnloadedUtil.appendUnloadedClass(unloaded, className, bytes, isBranchCoverage);
+    ClassData fullClassData = unloaded.getClassData(className);
+    return fullClassData;
+  }
+
+  private static void setExcludeAnnotationsIfNeeded(Project project, ProjectData projectData) {
+    if (projectData.getAnnotationsToIgnore() != null) return;
+    setExcludeAnnotations(project, projectData);
+  }
+
+  @Override
   public @NotNull CoverageLoadingResult loadCoverageData(
-    final @NotNull File sessionDataFile,
+    final @NotNull Path sessionDataFile,
     final @Nullable CoverageSuite coverageSuite,
     final @NotNull CoverageLoadErrorReporter reporter
   ) {
-    ProjectData projectData = ProjectDataLoader.load(sessionDataFile);
-    File sourceMapFile = new File(JavaCoverageEnabledConfiguration.getSourceMapPath(sessionDataFile.getPath()));
-    if (sourceMapFile.exists()) {
-      try {
-        CoverageReport.loadAndApplySourceMap(projectData, sourceMapFile);
+    ThreadingAssertions.assertBackgroundThread();
+    ProjectData projectData;
+    try (var input = new BufferedInputStream(Files.newInputStream(sessionDataFile))) {
+      projectData = ProjectDataLoader.load(input);
+    }
+    catch (IOException e) {
+      return new FailedCoverageLoadingResult("Failed to load the report from " + sessionDataFile, e, null);
+    }
+    Path sourceMapFilePath = Path.of(JavaCoverageEnabledConfiguration.getSourceMapPath(sessionDataFile.toString()));
+    if (Files.exists(sourceMapFilePath)) {
+      try (var input = new BufferedInputStream(Files.newInputStream(sessionDataFile))) {
+        CoverageReport.loadAndApplySourceMap(projectData, input);
       }
       catch (IOException e) {
         LOG.warn("Error reading source map associated with coverage data", e);
@@ -92,18 +177,18 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
     final String[] excludeAnnotations = getExcludeAnnotations(project);
     List<Function<? super TargetEnvironmentRequest, ? extends JavaTargetParameter>> targetParameters =
       javaParameters.getTargetDependentParameters().asTargetParameters();
-    targetParameters.add(request -> createArgumentTargetParameter(agentPath, sessionDataFilePath,
-                                                                  patterns, excludePatterns, excludeAnnotations,
-                                                                  testTracking,
-                                                                  branchCoverage, sourceMapPath));
+    targetParameters.add(_ -> createArgumentTargetParameter(agentPath, sessionDataFilePath,
+                                                            patterns, excludePatterns, excludeAnnotations,
+                                                            testTracking,
+                                                            branchCoverage, sourceMapPath));
     if (!Registry.is("idea.coverage.new.tracing.enabled")) {
-      targetParameters.add(request -> JavaTargetParameter.fixed("-Didea.new.tracing.coverage=false"));
+      targetParameters.add(_ -> JavaTargetParameter.fixed("-Didea.new.tracing.coverage=false"));
     }
     if (testTracking && !Registry.is("idea.coverage.new.test.tracking.enabled")) {
-      targetParameters.add(request -> JavaTargetParameter.fixed("-Didea.new.test.tracking.coverage=false"));
+      targetParameters.add(_ -> JavaTargetParameter.fixed("-Didea.new.test.tracking.coverage=false"));
     }
     if (Registry.is("idea.coverage.calculate.exact.hits")) {
-      targetParameters.add(request -> JavaTargetParameter.fixed("-Didea.coverage.calculate.hits=true"));
+      targetParameters.add(_ -> JavaTargetParameter.fixed("-Didea.coverage.calculate.hits=true"));
     }
   }
 
@@ -123,36 +208,36 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
                                                                              boolean branchCoverage,
                                                                              String sourceMapPath) {
     try {
-      final File tempFile = createTempFile();
-      tempFile.deleteOnExit();
+      final Path tempFile = createTempFilePath();
+      deleteOnExit(tempFile);
       Ref<Boolean> writeOnceRef = new Ref<>(false);
-      String tempFilePath = tempFile.getAbsolutePath();
+      String tempFilePath = tempFile.toAbsolutePath().toString();
 
       TargetPaths targetPaths = TargetPaths.ordered(builder -> {
         builder
           .download(sessionDataFilePath,
-                         __ -> {
-                           createFileOrClearExisting(sessionDataFilePath);
-                           return Unit.INSTANCE;
-                         },
-                         targetSessionDataPath -> {
-                           if (!writeOnceRef.get()) {
-                             try {
-                               writeOptionsToFile(tempFile, targetSessionDataPath,
-                                                  patterns, excludePatterns, excludeAnnotations,
-                                                  testTracking, branchCoverage, sourceMapPath);
-                             }
-                             catch (IOException e) {
-                               throw new RuntimeException(e);
-                             }
-                             finally {
-                               writeOnceRef.set(true);
-                             }
-                           }
-                           return Unit.INSTANCE;
-                         })
-        .upload(agentPath, __ -> Unit.INSTANCE, __ -> Unit.INSTANCE)
-        .upload(tempFilePath, __ -> Unit.INSTANCE, __ -> Unit.INSTANCE);
+                    _ -> {
+                      createFileOrClearExisting(sessionDataFilePath);
+                      return Unit.INSTANCE;
+                    },
+                    targetSessionDataPath -> {
+                      if (!writeOnceRef.get()) {
+                        try {
+                          writeOptionsToFile(tempFile, targetSessionDataPath,
+                                             patterns, excludePatterns, excludeAnnotations,
+                                             testTracking, branchCoverage, sourceMapPath);
+                        }
+                        catch (IOException e) {
+                          throw new RuntimeException(e);
+                        }
+                        finally {
+                          writeOnceRef.set(true);
+                        }
+                      }
+                      return Unit.INSTANCE;
+                    })
+          .upload(agentPath, _ -> Unit.INSTANCE, _ -> Unit.INSTANCE)
+          .upload(tempFilePath, _ -> Unit.INSTANCE, _ -> Unit.INSTANCE);
         return Unit.INSTANCE;
       });
 
@@ -170,17 +255,24 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
   }
 
   private static void createFileOrClearExisting(@NotNull String sessionDataFilePath) {
-    File file = new File(sessionDataFilePath);
-    FileUtil.createIfDoesntExist(file);
+    Path file = Path.of(sessionDataFilePath);
     try {
-      new FileOutputStream(file).close();
+      Path parent = file.getParent();
+      if (parent != null) {
+        Files.createDirectories(parent);
+      }
+      Files.newOutputStream(file).close();
     }
     catch (IOException e) {
       LOG.error(e);
     }
   }
 
-  private static void writeOptionsToFile(File file,
+  private static void deleteOnExit(@NotNull Path tempFile) {
+    tempFile.toFile().deleteOnExit();
+  }
+
+  private static void writeOptionsToFile(Path file,
                                          String sessionDataFilePath,
                                          String @Nullable [] patterns,
                                          String[] excludePatterns,
@@ -238,7 +330,7 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
     return result;
   }
 
-  private static void writePatterns(File tempFile, String[] patterns) throws IOException {
+  private static void writePatterns(Path tempFile, String[] patterns) throws IOException {
     for (String coveragePattern : convertToPatterns(patterns)) {
       write2file(tempFile, coveragePattern);
     }
@@ -274,6 +366,34 @@ public final class IDEACoverageRunner extends JavaCoverageRunner {
   @Override
   public boolean isCoverageByTestApplicable() {
     return true;
+  }
+
+  @Override
+  public String generateBriefReport(@NotNull Editor editor,
+                                    @NotNull PsiFile psiFile,
+                                    @NotNull TextRange range,
+                                    @NotNull LineData lineData) {
+    try {
+      int lineNumber = editor.getDocument().getLineNumber(range.getStartOffset());
+      for (JavaCoverageEngineExtension extension : JavaCoverageEngineExtension.EP_NAME.getExtensionList()) {
+        String report = extension.generateBriefReport(editor, psiFile, lineNumber, range.getStartOffset(), range.getEndOffset(), lineData);
+        if (report != null) {
+          return report;
+        }
+      }
+
+      List<SwitchCoverageExpression> switches = JavaCoveragePsiUtilsKt.getSwitches(psiFile, range);
+      List<ConditionCoverageExpression> conditions = JavaCoveragePsiUtilsKt.getConditions(psiFile, range);
+
+      return JavaCoverageEngine.createBriefReport(lineData, conditions, switches);
+    }
+    catch (CancellationException e) {
+      throw e;
+    }
+    catch (Exception e) {
+      LOG.error(e);
+      return JavaCoverageEngine.createDefaultBriefReport(lineData);
+    }
   }
 
   public static void setExcludeAnnotations(Project project, ProjectData projectData) {

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -16,18 +17,22 @@ import com.jetbrains.python.PyPsiBundle
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.documentation.PythonDocumentationProvider
 import com.jetbrains.python.psi.PyCallExpression
-import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.types.PyType
+import com.jetbrains.python.psi.types.PyTypeUtil
 import com.jetbrains.python.psi.types.PyTypeUtil.isSameType
 
 class PyUnnecessaryCastInspection : PyInspection() {
   override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean, session: LocalInspectionToolSession): PsiElementVisitor {
-    return object : PyInspectionVisitor(holder, getContext(session)) {
+    val context = PyInspectionVisitor.getContext(session)
+    if (context.usesExternalTypeEngine) {
+      return PsiElementVisitor.EMPTY_VISITOR
+    }
+    return object : PyInspectionVisitor(holder, context) {
       override fun visitPyCallExpression(callExpression: PyCallExpression) {
-        val callees = callExpression.multiResolveCalleeFunction(resolveContext)
-        val isCastCall = callees.any {
-          (it as? PyFunction)?.qualifiedName == PyTypingTypeProvider.CAST ||
-          (it as? PyFunction)?.qualifiedName == PyTypingTypeProvider.CAST_EXT
+        val callee = callExpression.callee ?: return
+        val callables = PyTypeUtil.getCallableItems(context.getType(callee))
+        val isCastCall = callables.map { it.callable?.qualifiedName }.any {
+          it == PyTypingTypeProvider.CAST || it == PyTypingTypeProvider.CAST_EXT
         }
         if (!isCastCall) return
 

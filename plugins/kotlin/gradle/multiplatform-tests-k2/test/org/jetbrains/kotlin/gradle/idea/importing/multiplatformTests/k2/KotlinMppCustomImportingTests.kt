@@ -3,8 +3,10 @@ package org.jetbrains.kotlin.gradle.idea.importing.multiplatformTests.k2
 import junit.framework.AssertionFailedError
 import org.jetbrains.kotlin.gradle.multiplatformTests.AbstractKotlinMppGradleImportingTest
 import org.jetbrains.kotlin.gradle.multiplatformTests.TestConfigurationDslScope
+import org.jetbrains.kotlin.gradle.multiplatformTests.isAgp9OrHigher
 import org.jetbrains.kotlin.gradle.multiplatformTests.testFeatures.checkers.buildGradleModel
 import org.jetbrains.kotlin.gradle.multiplatformTests.testFeatures.checkers.buildKotlinMPPGradleModel
+import org.jetbrains.kotlin.gradle.multiplatformTests.testFeatures.checkers.buildRootKotlinMPPGradleModel
 import org.jetbrains.kotlin.gradle.multiplatformTests.testFeatures.checkers.highlighting.HighlightingChecker
 import org.jetbrains.kotlin.gradle.multiplatformTests.testFeatures.checkers.hooks.KotlinMppTestHooks
 import org.jetbrains.kotlin.idea.codeInsight.gradle.KotlinGradlePluginVersions
@@ -25,6 +27,7 @@ import org.jetbrains.kotlin.idea.gradleTooling.supportsKotlinAndroidSourceSetInf
 import org.jetbrains.kotlin.idea.gradleTooling.toKotlinToolingVersion
 import org.jetbrains.kotlin.idea.projectModel.KotlinCompilation
 import org.jetbrains.kotlin.test.TestMetadata
+import org.jetbrains.plugins.gradle.tooling.annotation.PluginTargetVersions
 import org.junit.Assume
 import org.junit.Test
 
@@ -63,6 +66,16 @@ class KotlinMppCustomImportingTests : AbstractKotlinMppGradleImportingTest() {
                 assertNotSame(kotlinGradlePluginVersion, kotlinGradlePluginVersion.reparse()!!)
                 assertEquals(kotlinGradlePluginVersion.reparse(), kotlinGradlePluginVersion.reparse()!!)
             }
+        }
+    }
+
+    @Test
+    @TestMetadata("taskRealization")
+    fun testDoesNotRealizeUnrelatedTaskWhileBuildingKotlinMppModel() = doTest(runImport = false) {
+        runBeforeImport {
+            val model = buildRootKotlinMPPGradleModel()
+
+            assertTrue("Expected the Android unit-test task to be exported", model.targets.single().testRunTasks.isNotEmpty())
         }
     }
 
@@ -109,7 +122,7 @@ class KotlinMppCustomImportingTests : AbstractKotlinMppGradleImportingTest() {
     fun `testPrepareKotlinIdeaImport-compositeBuild`() = doTest(runImport = true) {
         runAfterImport {
             /* Only run against a single configuration */
-            Assume.assumeTrue(kotlinPluginVersion == KotlinGradlePluginVersions.latest)
+            Assume.assumeTrue(kotlinPluginVersion == KotlinGradlePluginVersions.latestBootstrap)
 
             val consumerStateFile = myProjectRoot.toNioPath().resolve("consumerA/prepareKotlinIdeaImport.executed").toFile()
             if (!consumerStateFile.exists()) fail("consumerA: prepareKotlinIdeaImport not executed")
@@ -136,26 +149,34 @@ class KotlinMppCustomImportingTests : AbstractKotlinMppGradleImportingTest() {
             jvmMain.assertNoAndroidSourceSetInfo()
             jvmTest.assertNoAndroidSourceSetInfo()
 
+            val isAgp9OrHigher = agpVersion.isAgp9OrHigher()
             if (model.getKotlinGradlePluginVersionOrFail().supportsKotlinAndroidMultiplatformSourceSetLayoutVersion2()) {
-                val androidMainInfo = model.getSourceSetOrFail("androidMain").getAndroidSourceSetInfoOrFail()
-                assertEquals("androidMain", androidMainInfo.kotlinSourceSetName)
-                assertEquals("main", androidMainInfo.androidSourceSetName)
-                assertEquals(setOf("debug", "release"), androidMainInfo.androidVariantNames)
+                if (isAgp9OrHigher) {
+                    // AGP 9 + kotlin.androidLibrary currently does not expose androidSourceSetInfo for KMP Android source sets
+                    val androidSourceSets = model.sourceSetsByName.values.filter { it.name.startsWith("android") }
+                    assertTrue("Expected at least one Android source set for AGP 9 path", androidSourceSets.isNotEmpty())
+                    androidSourceSets.forEach { it.assertNoAndroidSourceSetInfo() }
+                } else {
+                    val androidMainInfo = model.getSourceSetOrFail("androidMain").getAndroidSourceSetInfoOrFail()
+                    assertEquals("androidMain", androidMainInfo.kotlinSourceSetName)
+                    assertEquals("main", androidMainInfo.androidSourceSetName)
+                    assertEquals(setOf("debug", "release"), androidMainInfo.androidVariantNames)
 
-                val androidDebugInfo = model.getSourceSetOrFail("androidDebug").getAndroidSourceSetInfoOrFail()
-                assertEquals("androidDebug", androidDebugInfo.kotlinSourceSetName)
-                assertEquals("debug", androidDebugInfo.androidSourceSetName)
-                assertEquals(setOf("debug"), androidDebugInfo.androidVariantNames)
+                    val androidDebugInfo = model.getSourceSetOrFail("androidDebug").getAndroidSourceSetInfoOrFail()
+                    assertEquals("androidDebug", androidDebugInfo.kotlinSourceSetName)
+                    assertEquals("debug", androidDebugInfo.androidSourceSetName)
+                    assertEquals(setOf("debug"), androidDebugInfo.androidVariantNames)
 
-                val androidUnitTestInfo = model.getSourceSetOrFail("androidUnitTest").getAndroidSourceSetInfoOrFail()
-                assertEquals("androidUnitTest", androidUnitTestInfo.kotlinSourceSetName)
-                assertEquals("test", androidUnitTestInfo.androidSourceSetName)
-                assertEquals(setOf("debugUnitTest", "releaseUnitTest"), androidUnitTestInfo.androidVariantNames)
+                    val androidUnitTestInfo = model.getSourceSetOrFail("androidUnitTest").getAndroidSourceSetInfoOrFail()
+                    assertEquals("androidUnitTest", androidUnitTestInfo.kotlinSourceSetName)
+                    assertEquals("test", androidUnitTestInfo.androidSourceSetName)
+                    assertEquals(setOf("debugUnitTest", "releaseUnitTest"), androidUnitTestInfo.androidVariantNames)
 
-                val androidInstrumentedTestInfo = model.getSourceSetOrFail("androidInstrumentedTest").getAndroidSourceSetInfoOrFail()
-                assertEquals("androidInstrumentedTest", androidInstrumentedTestInfo.kotlinSourceSetName)
-                assertEquals("androidTest", androidInstrumentedTestInfo.androidSourceSetName)
-                assertEquals(setOf("debugAndroidTest"), androidInstrumentedTestInfo.androidVariantNames)
+                    val androidInstrumentedTestInfo = model.getSourceSetOrFail("androidInstrumentedTest").getAndroidSourceSetInfoOrFail()
+                    assertEquals("androidInstrumentedTest", androidInstrumentedTestInfo.kotlinSourceSetName)
+                    assertEquals("androidTest", androidInstrumentedTestInfo.androidSourceSetName)
+                    assertEquals(setOf("debugAndroidTest"), androidInstrumentedTestInfo.androidVariantNames)
+                }
             } else {
                 assertFalse(model.getKotlinGradlePluginVersionOrFail().supportsKotlinAndroidSourceSetInfo())
                 model.getSourceSetOrFail("androidMain").assertNoAndroidSourceSetInfo()
@@ -205,6 +226,28 @@ class KotlinMppCustomImportingTests : AbstractKotlinMppGradleImportingTest() {
                 val linuxX64Test = model.getCompilation("linuxArm64", "test")
                 assertEquals(setOf(KotlinCompilationCoordinatesImpl("linuxArm64", "main")), linuxX64Test.associateCompilations)
             }
+        }
+    }
+
+    @PluginTargetVersions(pluginVersion = "2.4.0-dev-8449+")
+    @Test
+    fun testSwiftPMImportIdeModel() = doTest(runImport = false) {
+        runAfterImport {
+            val builtGradleModel = buildKotlinMPPGradleModel()
+            val model = builtGradleModel.getNotNullByProjectPathOrThrow(":")
+            assertEquals(false, model.swiftPMImportModel?.hasSwiftPMDependencies)
+            assertEquals(":integrateLinkagePackage", model.swiftPMImportModel?.integrateLinkagePackageTaskPath)
+            assertEquals("KotlinMultiplatformLinkedPackage", model.swiftPMImportModel?.magicPackageName)
+        }
+    }
+
+    @PluginTargetVersions(pluginVersion = "2.4.0-dev-8449+")
+    @Test
+    fun testDisabledSwiftPMImportIdeModel() = doTest(runImport = false) {
+        runAfterImport {
+            val builtGradleModel = buildKotlinMPPGradleModel()
+            val model = builtGradleModel.getNotNullByProjectPathOrThrow(":")
+            assertEquals(null, model.swiftPMImportModel)
         }
     }
 }

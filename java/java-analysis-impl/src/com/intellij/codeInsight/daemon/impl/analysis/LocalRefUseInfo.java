@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.daemon.impl.analysis;
 
 import com.intellij.codeInsight.daemon.impl.GlobalUsageHelper;
@@ -45,6 +45,8 @@ import com.intellij.psi.PsiRecursiveElementWalkingVisitor;
 import com.intellij.psi.PsiReference;
 import com.intellij.psi.PsiReferenceExpression;
 import com.intellij.psi.PsiSubstitutor;
+import com.intellij.psi.PsiSwitchExpression;
+import com.intellij.psi.PsiSwitchLabeledRuleStatement;
 import com.intellij.psi.PsiVariable;
 import com.intellij.psi.ServerPageFile;
 import com.intellij.psi.impl.IncompleteModelUtil;
@@ -141,6 +143,11 @@ public final class LocalRefUseInfo {
         @Override
         public boolean shouldCheckUsages(@NotNull PsiMember member) {
           return !myEntryPointCache.get(member);
+        }
+
+        @Override
+        public boolean ignoreTestUsages() {
+          return !deadCodeInspection.isTestEntryPoints();
         }
       };
     }
@@ -275,12 +282,14 @@ public final class LocalRefUseInfo {
     return null;
   }
 
-  // "var++;"
+  /// `var++;` or `var += x;`, but not when the result of a switch expression
   private static boolean isJustIncremented(@NotNull ReadWriteAccessDetector.Access access, @NotNull PsiElement refElement) {
     return access == ReadWriteAccessDetector.Access.ReadWrite &&
            refElement instanceof PsiExpression &&
-           refElement.getParent() instanceof PsiExpression &&
-           refElement.getParent().getParent() instanceof PsiExpressionStatement;
+           refElement.getParent() instanceof PsiExpression expression &&
+           expression.getParent() instanceof PsiExpressionStatement statement &&
+           !(statement.getParent() instanceof PsiSwitchLabeledRuleStatement rule &&
+             rule.getEnclosingSwitchBlock() instanceof PsiSwitchExpression);
   }
 
   public boolean isReferencedForWrite(@NotNull PsiVariable variable) {
@@ -561,6 +570,11 @@ public final class LocalRefUseInfo {
     @Override
     public boolean isLocallyUsed(@NotNull PsiNamedElement member) {
       return isReferenced(member);
+    }
+
+    @Override
+    public boolean ignoreTestUsages() {
+      return false;
     }
   }
 }

@@ -2,8 +2,7 @@
 package org.jetbrains.plugins.gradle.testFramework
 
 import com.intellij.gradle.toolingExtension.util.GradleVersionUtil
-import com.intellij.openapi.externalSystem.util.runWriteActionAndGet
-import com.intellij.openapi.externalSystem.util.runWriteActionAndWait
+import com.intellij.openapi.application.runWriteActionAndWait
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -19,6 +18,7 @@ import com.intellij.util.concurrency.annotations.RequiresWriteLock
 import org.gradle.util.GradleVersion
 import org.jetbrains.plugins.gradle.testFramework.util.withBuildFile
 import org.jetbrains.plugins.gradle.testFramework.util.withSettingsFile
+import java.nio.file.Path
 
 abstract class GradleProjectTestCase : GradleProjectBaseTestCase() {
 
@@ -28,6 +28,7 @@ abstract class GradleProjectTestCase : GradleProjectBaseTestCase() {
   val mainModule: Module get() = gradleFixture.mainModule
   val projectRoot: VirtualFile get() = gradleFixture.fileFixture.projectRoot
   val projectPath: String get() = projectRoot.path
+  val projectNioPath: Path get() = projectRoot.toNioPath()
 
   fun isGradleAtLeast(version: String): Boolean = GradleVersionUtil.isGradleAtLeast(gradleVersion, version)
   fun isGradleOlderThan(version: String): Boolean = GradleVersionUtil.isGradleOlderThan(gradleVersion, version)
@@ -48,14 +49,14 @@ abstract class GradleProjectTestCase : GradleProjectBaseTestCase() {
 
   fun createFile(relativePath: String): VirtualFile {
     gradleFixture.fileFixture.snapshot(relativePath)
-    return runWriteActionAndGet {
+    return runWriteActionAndWait {
       projectRoot.createFile(relativePath)
     }
   }
 
   fun findOrCreateFile(relativePath: String): VirtualFile {
     gradleFixture.fileFixture.snapshot(relativePath)
-    return runWriteActionAndGet {
+    return runWriteActionAndWait {
       projectRoot.findOrCreateFile(relativePath)
     }
   }
@@ -77,7 +78,7 @@ abstract class GradleProjectTestCase : GradleProjectBaseTestCase() {
     return file
   }
 
-  @RequiresWriteLock
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   private fun VirtualFile.writeTextAndCommit(text: String) {
     findDocument()?.reloadFromDisk()
     writeText(text)

@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2014 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.impl.stubs;
 
 import com.google.common.collect.RangeSet;
@@ -34,6 +20,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
   private final InitializerType myInitializerType;
   private final QualifiedName myInitializer;
   private final @Nullable PyLiteralKind myAssignedLiteralKind;
+  private final @Nullable String myAssignedLiteralValue;
   private final boolean myQualified;
   private final String myTypeComment;
   private final String myAnnotation;
@@ -57,6 +44,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
     myHasAssignedValue = hasAssignedValue;
     myInitializerType = InitializerType.Custom;
     myAssignedLiteralKind = null;
+    myAssignedLiteralValue = null;
     myInitializer = null;
     myQualified = false;
     myCustomStub = customStub;
@@ -68,6 +56,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
                                     final InitializerType initializerType,
                                     final QualifiedName initializer,
                                     final @Nullable PyLiteralKind assignedLiteralKind,
+                                    final @Nullable String assignedLiteralValue,
                                     final boolean qualified,
                                     @Nullable String typeComment,
                                     @Nullable String annotation,
@@ -83,6 +72,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
     myInitializerType = initializerType;
     myInitializer = initializer;
     myAssignedLiteralKind = assignedLiteralKind;
+    myAssignedLiteralValue = assignedLiteralValue;
     myQualified = qualified;
     myCustomStub = null;
     myDocString = docString;
@@ -106,6 +96,11 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
   @Override
   public @Nullable PyLiteralKind getAssignedLiteralKind() {
     return myAssignedLiteralKind;
+  }
+
+  @Override
+  public @Nullable String getAssignedLiteralValue() {
+    return myAssignedLiteralValue;
   }
 
   @Override
@@ -145,6 +140,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
            ", myInitializerType=" + myInitializerType +
            ", myInitializer=" + myInitializer +
            ", myAssignedLiteralKind=" + myAssignedLiteralKind +
+           ", myAssignedLiteralValue=" + myAssignedLiteralValue +
            ", myQualified=" + myQualified +
            ", myTypeComment='" + myTypeComment + '\'' +
            ", myAnnotation='" + myAnnotation + '\'' +

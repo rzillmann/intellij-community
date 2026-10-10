@@ -1,25 +1,28 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.projectRoots.impl.jdkDownloader
 
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.eel.EelApi
+import com.intellij.platform.eel.fs.EelFileUtils
 import com.intellij.platform.eel.fs.createTemporaryDirectory
 import com.intellij.platform.eel.fs.move
 import com.intellij.platform.eel.getOrThrow
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
-import com.intellij.platform.eel.provider.asNioPathOrNull
+import com.intellij.platform.eel.provider.utils.EelPathTransfer
 import com.intellij.platform.eel.provider.utils.EelPathUtils
 import org.jetbrains.annotations.ApiStatus.Internal
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.name
 
 @Internal
 object JdkInstallerEel {
+  @Throws(IOException::class)
   fun unpackJdkOnEel(
     eel: EelApi,
     downloadFile: Path,
@@ -37,7 +40,7 @@ object JdkInstallerEel {
           .createTemporaryDirectory().prefix("download-jdk-").getOrThrow()
           .resolve(archiveName)
 
-        EelPathUtils.walkingTransfer(downloadFile, downloadFileEelCopy.asNioPath(), false, false)
+        EelPathTransfer.walkingTransfer(downloadFile, downloadFileEelCopy.asNioPath(), false, false)
 
         downloadFileEelCopy.parent
       }
@@ -64,8 +67,8 @@ object JdkInstallerEel {
       }
     }
     finally {
-      tempDirectory?.asNioPathOrNull()?.let { absolute ->
-        NioFiles.deleteRecursively(absolute)
+      tempDirectory?.asNioPath()?.let { absolute ->
+        EelFileUtils.deleteRecursively(absolute)
       }
     }
   }

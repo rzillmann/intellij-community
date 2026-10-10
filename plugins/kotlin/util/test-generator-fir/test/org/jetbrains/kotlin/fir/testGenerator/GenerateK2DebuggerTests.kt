@@ -11,14 +11,13 @@ import org.jetbrains.kotlin.idea.fir.debugger.evaluate.AbstractK2MultiplatformCo
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2BreakpointApplicabilityTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2ClassNameCalculatorTest
-import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2FlowAsyncStackTraceTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeBreakpointHighlightingTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeContinuationStackTraceTest
-import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeCoroutineAsyncStackTraceTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeCoroutineDumpTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeFileRankingTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinEvaluateExpressionTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinSteppingTest
+import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinEvaluationExpressionTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinVariablePrintingTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeSuspendStackTraceTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeXCoroutinesStackTraceTest
@@ -104,20 +103,10 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
             }
         }
 
-        listOf(AbstractK2IdeK2CodeCoroutineAsyncStackTraceTest::class).forEach {
-            testClass(it) {
-                model("asyncStackTrace/coroutines")
-            }
-        }
-
         listOf(AbstractK2IdeK2CodeSuspendStackTraceTest::class).forEach {
             testClass(it) {
                 model("suspendStackTrace")
             }
-        }
-
-        testClass<AbstractK2FlowAsyncStackTraceTest> {
-            model("asyncStackTrace/flows")
         }
 
         listOf(
@@ -155,6 +144,12 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
         listOf(AbstractK2IdeK2CodeKotlinVariablePrintingTest::class,).forEach {
             testClass(it) {
                 model("variables", isRecursive = false)
+            }
+        }
+
+        listOf(AbstractK2IdeK2CodeKotlinEvaluationExpressionTest::class,).forEach {
+            testClass(it) {
+                model("evaluationExpression", isRecursive = false)
             }
         }
 

@@ -13,12 +13,13 @@ import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.Computable
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.platform.util.progress.internalCreateRawHandleFromContextStepIfExistsAndFresh
+import com.intellij.platform.util.progress.rawReporterIfExists
 import com.intellij.platform.util.progress.reportRawProgress
 import com.intellij.util.IntelliJCoroutinesFacade
+import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.BlockingJob
 import com.intellij.util.concurrency.ThreadScopeCheckpoint
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
@@ -152,15 +153,15 @@ fun <T> runBlockingCancellable(compensateParallelism: Boolean, action: suspend C
 
 private fun <T> runBlockingCancellable(allowOrphan: Boolean, compensateParallelism: Boolean, action: suspend CoroutineScope.() -> T): T {
   assertRunBlockingBackgroundThreadAndNoWriteAction()
-  return prepareThreadContext { ctx ->
-    if (!allowOrphan && ctx[Job] == null) {
-      LOG.error(IllegalStateException("There is no ProgressIndicator or Job in this thread, the current job is not cancellable."))
-    }
-    wrapInReadActionIfCurrentlyWriteAction {
+  return wrapInReadActionIfCurrentlyWriteAction {
+    prepareThreadContext { ctx ->
+      if (!allowOrphan && ctx[Job] == null) {
+        LOG.error(IllegalStateException("There is no ProgressIndicator or Job in this thread, the current job is not cancellable."))
+      }
+
       val (lockContext, cleanup) = getLockContext(ctx)
       try {
         if (compensateParallelism) {
-          @OptIn(InternalCoroutinesApi::class)
           IntelliJCoroutinesFacade.runBlockingWithParallelismCompensation(ctx + lockContext, action)
         }
         else {
@@ -196,22 +197,23 @@ private inline fun <T> wrapInReadActionIfCurrentlyWriteAction(crossinline action
 private fun getLockContext(currentThreadContext: CoroutineContext): Pair<CoroutineContext, AccessToken> {
   val parallelize = with(ApplicationManager.getApplication()) {
     installThreadContext(currentThreadContext) {
-      isReadAccessAllowed
+      if (isReadAccessAllowed) LockParallelizationSharingPolicy.SHARING_CHECK_TOPMOST_RA else LockParallelizationSharingPolicy.NO_SHARING
     }
   }
   return getLockPermitContext(currentThreadContext, parallelize)
 }
 
 /**
- * **DO NOT USE**: if there is no current job or indicator, then the calling code cannot cancel this call from outside.
+ * **Avoid**: if there is no current job or indicator, then the calling code cannot cancel this call from outside.
  * This function is needed for compatibility: the same code could be cancellable when run under job/indicator,
  * and non-cancellable when run in raw context.
  *
  * This function repeats semantics of [runBlockingCancellable] but doesn't log an error when there is no current job or indicator.
  * Instead, it silently creates a new orphan job, and installs it as the [current job][Cancellation.currentJob],
  * which makes inner [runBlockingCancellable] a child of the orphan job.
+ *
+ * @see runBlockingCancellable
  */
-@Internal
 @RequiresBackgroundThread(generateAssertion = false)
 @RequiresBlockingContext
 fun <T> runBlockingMaybeCancellable(action: suspend CoroutineScope.() -> T): T {
@@ -487,10 +489,12 @@ suspend fun <T> coroutineToIndicator(action: () -> T): T {
  *
  * ### Progress reporting
  *
- * If there is a fresh [currentProgressStep] in the coroutine context, this function [switches it to raw][reportRawProgress].
- * If the step is not fresh, then no reporting from this function is visible to the caller.
- * Please consult [currentProgressStep] for more info about fresh steps.
+ * If there is a fresh `currentProgressStep` in the coroutine context, this function [switches it to raw][reportRawProgress].
+ * If the step already has an active raw reporter, this function reuses it without taking ownership or closing it.
+ * The owner must coordinate indicator updates with its own reporting.
+ * Otherwise, reporting from this function is not visible to the caller.
  *
+ * @see reportRawProgress
  * @see runBlockingCancellable
  * @see ProgressManager.runProcess
  */
@@ -521,8 +525,10 @@ suspend fun <T> coroutineToIndicator(action: (ProgressIndicator) -> T): T {
  * ### Progress reporting
  *
  * If there is a fresh [currentProgressStep] in the coroutine context, this function [switches it to raw][reportRawProgress].
- * If the step is not fresh, then no reporting from this function is visible to the caller.
- * Please consult [currentProgressStep] for more info about fresh steps.
+ * If the step already has an active raw reporter, this function reuses it without taking ownership or closing it.
+ * An outer [reportRawProgress] keeps that reporter active across read action restarts.
+ * The owner must coordinate indicator updates with its own reporting.
+ * Otherwise, reporting from this function is not visible to the caller.
  */
 @Internal
 @RequiresBlockingContext
@@ -553,7 +559,13 @@ private fun <T> contextToIndicator(ctx: CoroutineContext, action: () -> T): T {
     }
   }
   else {
-    val indicator = JobDependentIndicator(contextModality, job)
+    val reporter = ctx.rawReporterIfExists()
+    val indicator = if (reporter != null) {
+      RawProgressReporterIndicator(reporter, contextModality)
+    }
+    else {
+      JobDependentIndicator(contextModality, job)
+    }
     jobToIndicator(job, indicator, action)
   }
 }
@@ -600,16 +612,18 @@ fun <T> jobToIndicator(job: Job, indicator: ProgressIndicator, action: () -> T):
   }
 }
 
-@IntellijInternalApi
 @Internal
 fun assertRunBlockingBackgroundThreadAndNoWriteAction() {
-  if (!EDT.isCurrentThreadEdt()) {
-    return
-  }
-
   val app = ApplicationManager.getApplication()
-  if (!app.isDispatchThread || (app.isUnitTestMode && !Registry.`is`("ide.run.blocking.cancellable.assert.in.tests", false))) {
-    return // OK
+
+  val ok = (
+    (!EDT.isCurrentThreadEdt() && !app.isDispatchThread)
+    || (app.isUnitTestMode && !Registry.`is`("ide.run.blocking.cancellable.assert.in.tests", false))
+    // Shared indexes builder runs in a headless mode, and calls `ExternalSystemProjectAware.getSettingsFiles` under WA leading to PY-90652
+    || (app.isHeadlessEnvironment && !SystemProperties.getBooleanProperty("intellij.progress.task.ignoreHeadless", false)))
+
+  if (ok) {
+    return
   }
 
   if (app.isWriteAccessAllowed && !app.isTopmostReadAccessAllowed) {
@@ -626,23 +640,28 @@ fun assertRunBlockingBackgroundThreadAndNoWriteAction() {
   ))
 }
 
-@IntellijInternalApi
 @Internal
-fun getLockPermitContext(forSharing: Boolean = false): Pair<CoroutineContext, AccessToken> {
+fun getLockPermitContext(forSharing: LockParallelizationSharingPolicy = LockParallelizationSharingPolicy.NO_SHARING): Pair<CoroutineContext, AccessToken> {
   return getLockPermitContext(currentThreadContext(), forSharing)
 }
 
-@IntellijInternalApi
 @Internal
-fun getLockPermitContext(baseContext: CoroutineContext, forSharing: Boolean): Pair<CoroutineContext, AccessToken> {
+enum class LockParallelizationSharingPolicy {
+  NO_SHARING, // just to get an element from context
+  SHARING_CHECK_TOPMOST_RA, // for runBlockingCancellable
+  SHARING_NO_CHECK_TOPMOST_RA // for runWithModalProgressBlocking
+}
+
+@Internal
+fun getLockPermitContext(baseContext: CoroutineContext, policy: LockParallelizationSharingPolicy): Pair<CoroutineContext, AccessToken> {
   val application = ApplicationManager.getApplication()
   return if (application != null) {
     val (context, cleanup) = installThreadContext(baseContext, true) {
       val threadingSupport = application.threadingSupport
       when {
         threadingSupport == null -> EmptyCoroutineContext to AccessToken.EMPTY_ACCESS_TOKEN
-        forSharing -> {
-          val (context, cleanup) = threadingSupport.parallelizeLock()
+        policy != LockParallelizationSharingPolicy.NO_SHARING -> {
+          val (context, cleanup) = threadingSupport.parallelizeLock(policy == LockParallelizationSharingPolicy.SHARING_CHECK_TOPMOST_RA)
           context to object : AccessToken() {
             override fun finish() {
               cleanup()
@@ -667,7 +686,6 @@ fun getLockPermitContext(baseContext: CoroutineContext, forSharing: Boolean): Pa
   }
 }
 
-@IntellijInternalApi
 @Internal
 fun CoroutineContext.isRunBlockingUnderReadAction(): Boolean {
   val application = ApplicationManager.getApplication()
@@ -698,7 +716,7 @@ private fun rememberElements(job: BlockingJob, context: CoroutineContext) {
 /**
  * Assigns a title to a Write action. Intended to be invoked with write lock
  */
-@RequiresWriteLock
+@RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
 @ApiStatus.Experimental
 fun withWriteActionTitle(title: @NlsContexts.ModalProgressTitle String, action: () -> Unit) {
   service<LockingProgressSupport>().withWriteActionProgress(title, action)

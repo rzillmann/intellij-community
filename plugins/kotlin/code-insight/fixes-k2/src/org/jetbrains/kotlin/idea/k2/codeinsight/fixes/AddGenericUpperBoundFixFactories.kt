@@ -2,9 +2,9 @@
 package org.jetbrains.kotlin.idea.k2.codeinsight.fixes
 
 import com.intellij.modcommand.ModCommandAction
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
+import org.jetbrains.kotlin.analysis.api.renderer.render
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
@@ -17,18 +17,18 @@ internal object AddGenericUpperBoundFixFactories {
 
     val upperBoundViolatedFixFactory = KotlinQuickFixFactory.ModCommandBased { diagnostic: KaFirDiagnostic.UpperBoundViolated ->
         listOfNotNull(
-            createActionIfAvailable(diagnostic.expectedUpperBound, diagnostic.actualUpperBound)
+            createActionIfAvailable(diagnostic.expectedUpperBound, diagnostic.actualType)
         )
     }
 
     val upperBoundViolatedBasedOnJavaAnnotationsFixFactory = KotlinQuickFixFactory.ModCommandBased { diagnostic: KaFirDiagnostic.UpperBoundViolatedBasedOnJavaAnnotations ->
             listOfNotNull(
-                createActionIfAvailable(diagnostic.expectedUpperBound, diagnostic.actualUpperBound)
+                createActionIfAvailable(diagnostic.expectedUpperBound, diagnostic.actualType)
             )
         }
 
-    @OptIn(KaExperimentalApi::class)
-    private fun KaSession.createActionIfAvailable(
+    context(session: KaSession)
+    private fun createActionIfAvailable(
         expectedUpperBound: KaType,
         actualUpperBound: KaType,
     ): ModCommandAction? {

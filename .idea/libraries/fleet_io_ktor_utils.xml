@@ -1,18 +1,18 @@
 <component name="libraryTable">
   <library name="fleet:io.ktor.utils" type="repository">
-    <properties include-transitive-deps="false" maven-id="io.ktor:ktor-utils-jvm:3.3.2">
+    <properties include-transitive-deps="false" maven-id="io.ktor:ktor-utils-jvm:3.6.0">
       <verification>
-        <artifact url="file://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2.jar">
-          <sha256sum>cdb1b7188f2e55bb7d7a93b5ef64025946f9e9f420cdba0a09560c1c04d9eedd</sha256sum>
+        <artifact url="file://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0.jar">
+          <sha256sum>05698e23c0539c7042676a98557e3358e77e19efa9fa4fc2145f20ad8721aefc</sha256sum>
         </artifact>
       </verification>
     </properties>
     <CLASSES>
-      <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2.jar!/" />
+      <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0.jar!/" />
     </CLASSES>
     <JAVADOC />
     <SOURCES>
-      <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.3.2/ktor-utils-jvm-3.3.2-sources.jar!/" />
+      <root url="jar://$MAVEN_REPOSITORY$/io/ktor/ktor-utils-jvm/3.6.0/ktor-utils-jvm-3.6.0-sources.jar!/" />
     </SOURCES>
   </library>
 </component>

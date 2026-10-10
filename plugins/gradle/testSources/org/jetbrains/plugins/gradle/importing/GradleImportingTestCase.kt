@@ -1,11 +1,11 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.importing
 
 import com.intellij.concurrency.IdeaForkJoinWorkerThreadFactory
 import com.intellij.execution.RunManagerEx
 import com.intellij.execution.process.ProcessOutputType
 import com.intellij.gradle.toolingExtension.util.GradleVersionUtil
-import com.intellij.java.testFramework.backend.CompilerTestUtil
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.externalSystem.importing.ImportSpec
@@ -14,8 +14,6 @@ import com.intellij.openapi.externalSystem.model.ProjectSystemId
 import com.intellij.openapi.externalSystem.model.settings.ExternalSystemExecutionSettings
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskId
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener
-import com.intellij.openapi.externalSystem.service.execution.TestUnknownSdkResolver
-import com.intellij.openapi.externalSystem.service.execution.TestUnknownSdkResolver.unknownSdkFixMode
 import com.intellij.openapi.externalSystem.service.notification.ExternalSystemProgressNotificationManager
 import com.intellij.openapi.externalSystem.settings.ExternalSystemSettingsListener
 import com.intellij.openapi.externalSystem.test.JavaExternalSystemImportingTestCase
@@ -36,19 +34,23 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.text.Strings
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
+import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.platform.externalSystem.testFramework.service.execution.ExternalSystemTestUnknownSdkResolver
+import com.intellij.platform.externalSystem.testFramework.service.execution.ExternalSystemTestUnknownSdkResolver.unknownSdkFixMode
 import com.intellij.platform.testFramework.eelJava.EelTestJdkProvider
 import com.intellij.platform.testFramework.eelJava.EelTestUtil
 import com.intellij.platform.testFramework.io.ExternalResourcesChecker.reportUnavailability
+import com.intellij.testFramework.CompilerBuildTestUtil
 import com.intellij.testFramework.ExtensionTestUtil.maskExtensions
-import com.intellij.testFramework.IdeaTestUtil
 import com.intellij.testFramework.RunAll.Companion.runAll
 import com.intellij.testFramework.common.ThreadLeakTracker
+import com.intellij.testFramework.roots.ui.configuration.TestUnknownSdkResolver
 import com.intellij.util.SmartList
 import com.intellij.util.ThrowableRunnable
-import com.intellij.util.currentJavaVersion
 import com.intellij.util.io.copyRecursively
 import com.intellij.util.io.createParentDirectories
 import com.intellij.util.io.delete
@@ -68,7 +70,7 @@ import org.jetbrains.plugins.gradle.settings.DistributionType
 import org.jetbrains.plugins.gradle.settings.GradleProjectSettings
 import org.jetbrains.plugins.gradle.settings.GradleSettings
 import org.jetbrains.plugins.gradle.settings.GradleSystemSettings
-import org.jetbrains.plugins.gradle.tooling.GradleJvmResolver.Companion.resolveGradleJvmHomePath
+import org.jetbrains.plugins.gradle.tooling.GradleJvmResolver
 import org.jetbrains.plugins.gradle.tooling.JavaVersionRestriction
 import org.jetbrains.plugins.gradle.tooling.TargetJavaVersionWatcher
 import org.jetbrains.plugins.gradle.tooling.VersionMatcherRule
@@ -83,9 +85,11 @@ import org.junit.rules.TestName
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import java.io.IOException
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.function.Consumer
 import kotlin.io.path.exists
+import kotlin.io.path.isSameFileAs
 
 @RunWith(Parameterized::class)
 abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
@@ -147,7 +151,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
 
   @Throws(Exception::class)
   override fun setUp() {
-    Assume.assumeThat(gradleVersion, versionMatcherRule.matcher)
+    assumeGradleVersion()
 
     myProjectSettings = GradleProjectSettings().withQualifiedModuleNames()
 
@@ -159,7 +163,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
     System.setProperty(ExternalSystemExecutionSettings.REMOTE_PROCESS_IDLE_TTL_IN_MS_KEY, GRADLE_DAEMON_TTL_MS.toString())
     setUpGradleVmOptions()
 
-    maskExtensions<UnknownSdkResolver>(UnknownSdkResolver.EP_NAME, listOf(TestUnknownSdkResolver), myTestDisposable)
+    maskExtensions<UnknownSdkResolver>(UnknownSdkResolver.EP_NAME, listOf(ExternalSystemTestUnknownSdkResolver), myTestDisposable)
     setRegistryPropertyForTest("unknown.sdk.auto", "false")
     unknownSdkFixMode = TestUnknownSdkResolver.TestUnknownSdkFixMode.REAL_LOCAL_FIX
 
@@ -167,6 +171,14 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
     installExecutionDeprecationChecker()
     originalGradleUserHome = this.gradleUserHome
     ignoreGradleLongRunningThreads()
+  }
+
+  /**
+   * Consider overriding this function when overriding the Gradle version parameter provider
+   * ([org.jetbrains.plugins.gradle.importing.GradleImportingTestCase.Companion.data]).
+   */
+  open fun assumeGradleVersion() {
+    Assume.assumeThat(gradleVersion, versionMatcherRule.matcher)
   }
 
   private fun ignoreGradleLongRunningThreads() {
@@ -188,7 +200,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
       runAll(
         { Disposer.dispose(myTestDisposable) },
         { super.tearDown() },
-        { Disposer.dispose(myLongRunningThreadsDisposable)}
+        { Disposer.dispose(myLongRunningThreadsDisposable) }
       )
       return
     }
@@ -207,14 +219,14 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
       },
       {
         TestDialogManager.setTestDialog(TestDialog.DEFAULT)
-        CompilerTestUtil.deleteBuildSystemDirectory(myProject)
+        CompilerBuildTestUtil.deleteBuildSystemDirectory(myProject)
       },
       { deprecationError.set(null) },
       { tearDownGradleVmOptions() },
       { resetGradleUserHomeIfNeeded() },
       { Disposer.dispose(myTestDisposable) },
       { super.tearDown() },
-      { Disposer.dispose(myLongRunningThreadsDisposable)}
+      { Disposer.dispose(myLongRunningThreadsDisposable) }
     )
   }
 
@@ -242,6 +254,10 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
       config = injectRepo(config)
     }
     super.importProject(config, skipIndexing)
+  }
+
+  override fun importProject() {
+    super.importProject()
     handleDeprecationError(deprecationError.get())
   }
 
@@ -259,7 +275,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
   }
 
   open fun requireJdkHome(): String {
-    return requireJdkHome(this.currentGradleVersion, myTargetJavaVersionWatcher.restriction)
+    return requireJdkHome(myTestDisposable, myProject.getEelDescriptor(), this.currentGradleVersion, myTargetJavaVersionWatcher.restriction)
   }
 
   protected open fun configureGradleVmOptions(options: MutableSet<String>) {
@@ -284,7 +300,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
   }
 
   protected open fun handleDeprecationError(errorInfo: Couple<String>?) {
-    if (errorInfo == null) return
+    if (errorInfo == null || isWarningsAllowed) return
     handleImportFailure(errorInfo.first!!, errorInfo.second)
   }
 
@@ -406,6 +422,11 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
     GradleSettings.getInstance(myProject).setServiceDirectoryPath(gradleUserHome.toString())
   }
 
+  @Deprecated("Inline me. This method is introduced only to avoid pre-push review approvals.")
+  protected fun requireJdkHome(currentGradleVersion: GradleVersion, javaVersionRestriction: JavaVersionRestriction): String {
+    return requireJdkHome(myProject, myProject.getEelDescriptor(), currentGradleVersion, javaVersionRestriction)
+  }
+
   protected fun resetGradleUserHomeIfNeeded() {
     if (originalGradleUserHome != this.gradleUserHome) {
       val normalizedOldGradleUserHome = originalGradleUserHome!!.normalize().toString()
@@ -425,12 +446,18 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
 
     if (EelTestUtil.isLocalRun() && !gradleJarPath.exists()) {
       val localDistributionRoot = getLocalGradleDistributionRoot(currentGradleVersion)
-      if (localDistributionRoot != gradleDistributionRootPath && localDistributionRoot.exists()) {
+      if (localDistributionRoot.exists() && !isSameFile(localDistributionRoot, gradleDistributionRootPath)) {
         gradleDistributionRootPath.delete(true)
         localDistributionRoot.copyRecursively(gradleDistributionRootPath)
       }
     }
     return gradleDistributionRootPath
+  }
+
+  private fun isSameFile(first: Path, second: Path): Boolean {
+    if (first == second) return true
+    if (!first.exists(LinkOption.NOFOLLOW_LINKS) || !second.exists(LinkOption.NOFOLLOW_LINKS)) return false
+    return first.isSameFileAs(second)
   }
 
   private fun tearDownGradleVmOptions() {
@@ -475,7 +502,7 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
   }
 
   private fun createJdkFromJavaHome(): Sdk {
-    val jdkHomeDir = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(gradleJdkHome!!))
+    val jdkHomeDir = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(Path.of(gradleJdkHome!!))
     val javaSdk = JavaSdk.getInstance()
     val javaSdkType: SdkType = javaSdk ?: SimpleJavaSdkType.getInstance()
     val jdk = SdkConfigurationUtil.setupSdk(arrayOfNulls<Sdk>(0), jdkHomeDir!!, javaSdkType, true, null, GRADLE_JDK_NAME)
@@ -492,10 +519,13 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
 
     @JvmStatic
     fun requireJdkHome(
+      testDisposable: Disposable,
+      eelDescriptor: EelDescriptor,
       gradleVersion: GradleVersion,
       javaVersionRestriction: JavaVersionRestriction,
     ): String {
-      val eelJdkPath = EelTestJdkProvider.getJdkPath()
+      val eelJdkPath = EelTestJdkProvider.getJdkPath(eelDescriptor)
+      VfsRootAccess.allowRootAccess(testDisposable, eelJdkPath.toString())
       if (eelJdkPath != null) {
         val eelJdkPathString = eelJdkPath.toString()
         val eelJdk = JavaSdk.getInstance().createJdk("Gradle Test JDK", eelJdkPathString)
@@ -509,16 +539,15 @@ abstract class GradleImportingTestCase : JavaExternalSystemImportingTestCase() {
         )
         return eelJdkPathString
       }
-      if (isSupported(gradleVersion, currentJavaVersion()) &&
-          !javaVersionRestriction.isRestricted(gradleVersion, currentJavaVersion())
-      ) {
-        return IdeaTestUtil.requireRealJdkHome()
-      }
       // fix exception of FJP at JavaHomeFinder.suggestHomePaths => ... => EnvironmentUtil.getEnvironmentMap => CompletableFuture.<clinit>
       IdeaForkJoinWorkerThreadFactory.setupForkJoinCommonPool(true)
-      return resolveGradleJvmHomePath(gradleVersion, javaVersionRestriction)
+      return GradleJvmResolver.resolveGradleJvmHomePath(gradleVersion, javaVersionRestriction)
     }
 
+    /**
+     * Consider overriding [org.jetbrains.plugins.gradle.importing.GradleImportingTestCase.assumeGradleVersion]
+     * when overriding this function.
+     */
     @JvmStatic
     @Parameterized.Parameters(name = "{index}: with Gradle-{0}")
     open fun data(): Iterable<*> {

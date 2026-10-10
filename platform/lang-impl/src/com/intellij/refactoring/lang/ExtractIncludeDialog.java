@@ -14,7 +14,7 @@ import com.intellij.openapi.ui.TextFieldWithBrowseButton;
 import com.intellij.openapi.ui.VerticalFlowLayout;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiManager;
 import com.intellij.psi.impl.source.resolve.reference.impl.providers.PsiFileSystemItemUtil;
@@ -22,6 +22,7 @@ import com.intellij.refactoring.RefactoringBundle;
 import com.intellij.refactoring.util.CommonRefactoringUtil;
 import com.intellij.ui.DocumentAdapter;
 import com.intellij.util.IncorrectOperationException;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import javax.swing.JComponent;
@@ -31,6 +32,7 @@ import javax.swing.JTextField;
 import javax.swing.event.DocumentEvent;
 import java.io.File;
 
+@ApiStatus.Internal
 public class ExtractIncludeDialog extends DialogWrapper {
   private final PsiDirectory myCurrentDirectory;
   protected final String myExtension;
@@ -117,7 +119,7 @@ public class ExtractIncludeDialog extends DialogWrapper {
   }
 
   private static boolean isFileExist(final @NotNull String directory, final @NotNull String fileName) {
-    return LocalFileSystem.getInstance().findFileByIoFile(new File(directory, fileName)) != null;
+    return StandardFileSystems.local().findFileByPath(new File(directory, fileName).getAbsolutePath()) != null;
   }
 
   @Override

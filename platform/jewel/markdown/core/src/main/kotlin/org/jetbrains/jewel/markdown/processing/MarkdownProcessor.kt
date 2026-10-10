@@ -60,7 +60,8 @@ import org.jetbrains.jewel.markdown.scrolling.ScrollingSynchronizer
  *   provided by the [MarkdownParserFactory], but you can provide your own if you need to customize the parser — e.g.,
  *   to ignore certain tags. If [markdownMode] is `MarkdownMode.WithEditor`, make sure you set
  *   `includeSourceSpans(IncludeSourceSpans.BLOCKS)` on the parser.
- * @param parseEmbeddedHtml If `true`, a subset of native HTML elements will be parsed as Markdown blocks.
+ * @param parseEmbeddedHtml If `true`, a subset of native HTML elements will be parsed as Markdown blocks. See
+ *   [MarkdownHtmlConverter].
  */
 @ApiStatus.Experimental
 @ExperimentalJewelApi
@@ -71,7 +72,7 @@ public class MarkdownProcessor(
         MarkdownParserFactory.create(optimizeEdits = markdownMode is MarkdownMode.EditorPreview, extensions),
     private val parseEmbeddedHtml: Boolean = false,
 ) {
-    @Suppress("UnusedPrivateProperty") // languageRecognizer is only here for binary compat reasons
+    @Suppress("UnusedPrivateProperty", "DEPRECATION") // languageRecognizer is only here for binary compat reasons
     @Deprecated(
         "`languageRecognizer` is not necessary anymore. Use the constructor without it.",
         replaceWith = ReplaceWith("MarkdownProcessor(extensions, markdownMode, commonMarkParser)"),
@@ -85,6 +86,7 @@ public class MarkdownProcessor(
         parseEmbeddedHtml: Boolean = false,
     ) : this(extensions, markdownMode, commonMarkParser, parseEmbeddedHtml)
 
+    @Suppress("DEPRECATION")
     @Deprecated("Use a version with a `parseEmbeddedHtml` parameter", level = DeprecationLevel.HIDDEN)
     public constructor(
         extensions: List<MarkdownProcessorExtension> = emptyList(),
@@ -94,6 +96,7 @@ public class MarkdownProcessor(
         languageRecognizer: (String) -> MimeType? = { MimeType.Known.fromMarkdownLanguageName(it) },
     ) : this(extensions, markdownMode, commonMarkParser, languageRecognizer, false)
 
+    @Suppress("DEPRECATION")
     @Deprecated("Use a version with a `parseEmbeddedHtml` parameter", level = DeprecationLevel.HIDDEN)
     public constructor(
         extensions: List<MarkdownProcessorExtension> = emptyList(),
@@ -239,8 +242,7 @@ public class MarkdownProcessor(
                 .subSequence(prefixPos, fullUpdatedText.length - commonSuffix.length)
                 .lineSequence()
                 .count() - previousText.subSequence(prefixPos, suffixPos).lineSequence().count()
-        // if modification starts at the edge, include the previous block by using less instead of less equal
-        val firstBlock = previousStartIndexes.indexOfLast { it < prefixPos }
+        val firstBlock = findFirstBlockToReparse(previousStartIndexes, prefixPos, previousBlocks)
         val blockAfterLast =
             previousEndIndexes.indexOfFirst { suffixPos <= it }.let { if (it == -1) previousBlocks.size else it + 1 }
         val changedText =
@@ -262,6 +264,35 @@ public class MarkdownProcessor(
         val nLinesDelta: Int,
     )
 
+    /**
+     * Finds the index of the first block that needs to be re-parsed after a text change.
+     *
+     * This function determines which block starts the range that needs re-parsing. It also considers whether the
+     * preceding block (if any) should be included, based on whether that block's extension allows merging with the next
+     * block.
+     */
+    private fun findFirstBlockToReparse(
+        previousStartIndexes: List<Int>,
+        prefixPos: Int,
+        previousBlocks: List<Block>,
+    ): Int {
+        // if modification starts at the edge, include the previous block by using less instead of less equal
+        val fb = previousStartIndexes.indexOfLast { it < prefixPos }
+        if (fb <= 0) return fb
+        val precedingBlock = previousBlocks[fb - 1]
+        // There are certain blocks (like tables) that can "absorb" the current block
+        // after the block is edited enough to be accounted as part of the preceding block.
+        // In case of tables, the current block can be a new table row.
+        return if (precedingBlock is CustomBlock && allowsMergingWithNextBlock(precedingBlock)) {
+            fb - 1
+        } else {
+            fb
+        }
+    }
+
+    private fun allowsMergingWithNextBlock(block: CustomBlock): Boolean =
+        blockExtensions.find { it.canProcess(block) }?.allowsMergingWithNextBlock == true
+
     private fun parseRawMarkdown(@Language("Markdown") rawMarkdown: String): List<Block> {
         val document =
             commonMarkParser.parse(rawMarkdown) as? Document ?: error("This doesn't look like a Markdown document")
@@ -276,30 +307,39 @@ public class MarkdownProcessor(
         }
     }
 
-    private fun Node.tryProcessMarkdownBlock(): List<MarkdownBlock> =
-        // Non-Block children are ignored
-        when (this) {
-            is Paragraph -> toMarkdownParagraph()
-            is Heading -> toMarkdownHeadingOrNull()
-            is BulletList -> toMarkdownListOrNull()
-            is OrderedList -> toMarkdownListOrNull()
-            is BlockQuote -> toMarkdownBlockQuote()
-            is FencedCodeBlock -> toMarkdownCodeBlockOrNull()
-            is IndentedCodeBlock -> toMarkdownCodeBlockOrNull()
-            is ThematicBreak -> MarkdownBlock.ThematicBreak
-            is HtmlBlock -> toMarkdownHtmlBlockOrNull()
-            is CustomBlock -> {
-                blockExtensions.find { it.canProcess(this) }?.processMarkdownBlock(this, this@MarkdownProcessor)
-            }
-
-            else -> null
-        }.let { block ->
-            if (this is Block && block != null) {
-                postProcess(this, block)
-            } else {
-                emptyList()
-            }
+    private fun Node.tryProcessMarkdownBlock(): List<MarkdownBlock> {
+        if (this is HtmlBlock) {
+            // Raw HTML blocks are only converted when embedded HTML parsing is enabled (parseEmbeddedHtml = true).
+            // Otherwise they are dropped, matching the previous no-op rendering behavior for raw HTML.
+            if (literal.isBlank()) return emptyList()
+            val converter = htmlConverter ?: return emptyList()
+            return convertHtmlBlock(this, converter)
         }
+        return (
+            // Non-Block children are ignored
+            when (this) {
+                is Paragraph -> toMarkdownParagraph()
+                is Heading -> toMarkdownHeadingOrNull()
+                is BulletList -> toMarkdownListOrNull()
+                is OrderedList -> toMarkdownListOrNull()
+                is BlockQuote -> toMarkdownBlockQuote()
+                is FencedCodeBlock -> toMarkdownCodeBlockOrNull()
+                is IndentedCodeBlock -> toMarkdownCodeBlockOrNull()
+                is ThematicBreak -> MarkdownBlock.ThematicBreak
+                is CustomBlock -> {
+                    blockExtensions.find { it.canProcess(this) }?.processMarkdownBlock(this, this@MarkdownProcessor)
+                }
+
+                else -> null
+            })
+            .let { block ->
+                if (this is Block && block != null) {
+                    postProcess(this, block)
+                } else {
+                    emptyList()
+                }
+            }
+    }
 
     internal fun convertHtmlInlines(inlines: List<InlineMarkdown>): List<InlineMarkdown> =
         htmlConverter?.convert(this, inlines) ?: inlines
@@ -308,9 +348,6 @@ public class MarkdownProcessor(
         htmlConverterExtensions.firstOrNull { tagName in it.supportedTags }?.provideConverter(tagName)
 
     private fun postProcess(block: Block, mdBlock: MarkdownBlock): List<MarkdownBlock> {
-        if (block is HtmlBlock && htmlConverter != null) {
-            return convertHtmlBlock(block, htmlConverter)
-        }
         val spans = block.sourceSpans.takeIf { it.isNotEmpty() } ?: return listOf(mdBlock)
         val newMdBlock =
             scrollingSynchronizer?.acceptBlockSpans(mdBlock, spans.first().lineIndex..spans.last().lineIndex) ?: mdBlock
@@ -323,7 +360,7 @@ public class MarkdownProcessor(
             intermediateHtmlBlocks.mapNotNull { htmlElement ->
                 htmlConverter.convert(this@MarkdownProcessor, htmlElement) { newMdBlock, lines ->
                     when (newMdBlock) {
-                        is MarkdownBlock.HtmlBlock -> return@convert newMdBlock
+                        is MarkdownBlock.HtmlBlockWithAttributes -> return@convert newMdBlock
                         is MarkdownBlock.ListItem ->
                             return@convert newMdBlock // we convert the list item's inner block instead
                         else -> {
@@ -342,7 +379,7 @@ public class MarkdownProcessor(
         MarkdownBlock.BlockQuote(processChildren(this))
 
     private fun Heading.toMarkdownHeadingOrNull(): MarkdownBlock.Heading? {
-        if (level < 1 || level > 6) return null
+        if (level !in 1..6) return null
         return MarkdownBlock.Heading(inlineContent = readInlineMarkdown(this@MarkdownProcessor), level = level)
     }
 
@@ -391,10 +428,6 @@ public class MarkdownProcessor(
         return level - 1
     }
 
-    /**
-     * Processes the children of a CommonMark [Node]. This function is public so that it can be accessed from
-     * [MarkdownProcessorExtension]s, but should not be used in other scenarios.
-     */
     @ApiStatus.Internal
     @InternalJewelApi
     public fun processChildren(node: Node): List<MarkdownBlock> = buildList {
@@ -413,11 +446,6 @@ public class MarkdownProcessor(
     private fun Node.traverseAll(action: (Node) -> Unit) {
         action(this)
         forEachChild { child -> child.traverseAll(action) }
-    }
-
-    private fun HtmlBlock.toMarkdownHtmlBlockOrNull(): MarkdownBlock.HtmlBlock? {
-        if (literal.isBlank()) return null
-        return MarkdownBlock.HtmlBlock(literal.trimEnd('\n'))
     }
 
     /** Creates a copy of this [MarkdownProcessor] with the same properties, plus the provided [extension]. */

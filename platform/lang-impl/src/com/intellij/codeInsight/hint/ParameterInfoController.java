@@ -9,12 +9,14 @@ import com.intellij.codeInsight.lookup.LookupListener;
 import com.intellij.codeInsight.lookup.LookupManager;
 import com.intellij.codeInsight.lookup.LookupManagerListener;
 import com.intellij.codeInsight.lookup.impl.LookupImpl;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.codeWithMe.ClientId;
 import com.intellij.ide.IdeTooltip;
 import com.intellij.injected.editor.EditorWindow;
 import com.intellij.lang.parameterInfo.ParameterInfoHandler;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.CoroutinesKt;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.editor.Editor;
@@ -27,7 +29,6 @@ import com.intellij.openapi.ui.popup.Balloon.Position;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
@@ -42,8 +43,12 @@ import com.intellij.util.SlowOperations;
 import com.intellij.util.indexing.DumbModeAccessType;
 import com.intellij.util.text.CharArrayUtil;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.update.MergingUpdateQueue;
-import com.intellij.util.ui.update.Update;
+import com.intellij.util.ui.update.DebouncedUpdates;
+import com.intellij.util.ui.update.UpdateQueue;
+import kotlin.Unit;
+import kotlinx.coroutines.CoroutineScope;
+import kotlinx.coroutines.CoroutineScopeKt;
+import kotlinx.coroutines.Dispatchers;
 import org.jetbrains.annotations.NotNull;
 
 import javax.accessibility.Accessible;
@@ -62,6 +67,7 @@ import java.awt.Rectangle;
 import java.util.List;
 
 import static com.intellij.codeInsight.hint.ParameterInfoTaskRunnerUtil.runTask;
+import static kotlinx.coroutines.SupervisorKt.SupervisorJob;
 
 public final class ParameterInfoController extends ParameterInfoControllerBase {
   private LightweightHint myHint;
@@ -104,42 +110,7 @@ public final class ParameterInfoController extends ParameterInfoControllerBase {
 
     registerSelf();
     setupListeners();
-
-    LookupListener lookupListener = new LookupListener() {
-      LookupImpl activeLookup = null;
-      final MergingUpdateQueue queue = new MergingUpdateQueue("Update parameter info position", 200, true, myComponent);
-
-      @Override
-      public void lookupShown(@NotNull LookupEvent event) {
-        activeLookup = (LookupImpl)event.getLookup();
-      }
-
-      @Override
-      public void lookupCanceled(@NotNull LookupEvent event) {
-        activeLookup = null;
-      }
-
-      @Override
-      public void uiRefreshed() {
-        queue.queue(new Update("PI update") {
-          @Override
-          public void run() {
-            if (activeLookup != null) {
-              WriteIntentReadAction.run(ParameterInfoController.this::updateComponent);
-            }
-          }
-        });
-      }
-    };
-
-
-    LookupManagerListener lookupManagerListener = (oldLookup, newLookup) -> {
-      if (newLookup != null && ClientId.isCurrentlyUnderLocalId()) {
-        newLookup.addLookupListener(lookupListener);
-      }
-    };
-
-    project.getMessageBus().connect(this).subscribe(LookupManagerListener.TOPIC, lookupManagerListener);
+    setupLookupListener(project);
 
     if (showHint) {
       showHint(requestFocus, mySingleParameterInfo);
@@ -147,6 +118,45 @@ public final class ParameterInfoController extends ParameterInfoControllerBase {
     else {
       updateComponent();
     }
+  }
+
+  /** Sets up a listener for lookup events to update parameter info position so that the popups do not overlap. */
+  private void setupLookupListener(Project project) {
+    final Boolean[] isLookupActive = {false};
+
+    LookupListener lookupListener = new LookupListener() {
+      final CoroutineScope queueScope = CoroutineScopeKt.CoroutineScope(SupervisorJob(null).plus(Dispatchers.getDefault()));
+      final UpdateQueue<Unit> queue = DebouncedUpdates.<Unit>forScope(queueScope, "Update parameter info position", 200)
+        .withContext(CoroutinesKt.getEDT(Dispatchers.INSTANCE))
+        .withComponentModality(myComponent)
+        .runLatest(ignored -> refreshUi())
+        .cancelOnDispose(ParameterInfoController.this);
+
+      @Override
+      public void lookupShown(@NotNull LookupEvent event) {
+        isLookupActive[0] = true;
+      }
+
+      @Override
+      public void uiRefreshed() {
+        queue.queue(Unit.INSTANCE);
+      }
+
+      private void refreshUi() {
+        if (isLookupActive[0]) {
+          WriteIntentReadAction.run(ParameterInfoController.this::updateComponent);
+        }
+      }
+    };
+
+    LookupManagerListener lookupManagerListener = (oldLookup, newLookup) -> {
+      isLookupActive[0] = false;
+      if (newLookup != null && ClientId.isCurrentlyUnderLocalId()) {
+        newLookup.addLookupListener(lookupListener);
+      }
+    };
+
+    project.getMessageBus().connect(this).subscribe(LookupManagerListener.TOPIC, lookupManagerListener);
   }
 
   @Override
@@ -343,7 +353,7 @@ public final class ParameterInfoController extends ParameterInfoControllerBase {
 
   @Override
   protected void moveToParameterAtOffset(int offset) {
-    PsiFile file = PsiDocumentManager.getInstance(myProject).getPsiFile(myEditor.getDocument());
+    PsiFile file = EditorContextManager.getPsiFileForEditor(myEditor, myProject);
     PsiElement argsList = findArgumentList(file, offset, -1);
     if (argsList == null && !CodeInsightSettings.getInstance().SHOW_PARAMETER_NAME_HINTS_ON_COMPLETION) return;
 
@@ -361,7 +371,7 @@ public final class ParameterInfoController extends ParameterInfoControllerBase {
   private int adjustOffsetToInlay(int offset) {
     CharSequence text = myEditor.getDocument().getImmutableCharSequence();
     int hostWhitespaceStart = CharArrayUtil.shiftBackward(text, offset, WHITESPACE) + 1;
-    int hostWhitespaceEnd = CharArrayUtil.shiftForward(text, offset, WHITESPACE);
+    int hostWhitespaceEnd = Math.max(hostWhitespaceStart, CharArrayUtil.shiftForward(text, offset, WHITESPACE));
     Editor hostEditor = myEditor;
     if (myEditor instanceof EditorWindow) {
       hostEditor = ((EditorWindow)myEditor).getDelegate();

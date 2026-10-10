@@ -211,7 +211,6 @@ public final class RecursionManager {
    * Runs computation in a new context in the current thread, without any previously set guards.
    */
   @ApiStatus.Internal
-  @IntellijInternalApi
   public static void runInNewContext(@NotNull Runnable runnable) {
     CalculationStack currentContext = ourStack.get();
     try {
@@ -416,7 +415,7 @@ public final class RecursionManager {
 
     // PY-39529
     "com.jetbrains.python.psi.PyKnownDecoratorUtil.resolveDecorator(",
-    "com.jetbrains.python.psi.impl.references.PyReferenceImpl.multiResolve(",
+    "com.jetbrains.python.psi.impl.references.PyReferenceBase.multiResolve(",
   };
 
   private static final class MemoizedValue {

@@ -5,10 +5,16 @@
   <dependencies>
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.libraries.stream"/>
     <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.codeStyle"/>
+    <module name="intellij.platform.concurrency"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.editor.ex"/>
+    <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.impl"/>
@@ -16,7 +22,6 @@
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.util.ui"/>
-    <module name="intellij.regexp"/>
   </dependencies>
   <!-- endregion -->
 
@@ -43,6 +48,8 @@
 
     <highlightErrorFilter implementation="org.intellij.plugins.intelliLang.inject.FrankensteinErrorFilter"/>
     <daemon.highlightInfoFilter implementation="org.intellij.plugins.intelliLang.inject.FrankensteinErrorFilter"/>
+    <!--suppress SplitModeXmlApiUsage Lightweight check of the Value-Pattern field in injection settings; works on either side. -->
+    <annotator language="RegExp" implementationClass="org.intellij.plugins.intelliLang.inject.config.ui.ValuePatternAnnotator"/>
 
     <applicationService serviceInterface="com.intellij.psi.impl.source.tree.injected.FallbackInjectionPerformer"
                         serviceImplementation="org.intellij.plugins.intelliLang.inject.DefaultLanguageInjectionPerformer"/>
@@ -63,6 +70,8 @@
 
     <registryKey key="org.intellij.intelliLang.comment.completion" defaultValue="true"
                  description="Enables completion of 'language=' in comments"/>
+    <projectSettings service="org.intellij.plugins.intelliLang.Configuration$Prj"/>
+    <applicationSettings service="org.intellij.plugins.intelliLang.Configuration$App"/>
   </extensions>
 
 </idea-plugin>

@@ -50,11 +50,8 @@ sealed class IdeaPluginDescriptorImpl(
 
   var isDeleted: Boolean = false
 
-  @Transient
-  var jarFiles: List<Path>? = null
+  abstract val ownClassPath: List<Path>?
 
-  /** **DO NOT USE** outside plugin subsystem internal code. It is public now due to an unfinished migration */
-  var isMarkedForLoading: Boolean = true
   private var _pluginClassLoader: ClassLoader? = null
 
   abstract val isIndependentFromCoreClassLoader: Boolean
@@ -76,15 +73,17 @@ sealed class IdeaPluginDescriptorImpl(
   }
 
   @Deprecated("Deprecated in Java")
-  override fun isEnabled(): Boolean = isMarkedForLoading
+  override fun isEnabled(): Boolean = isLoaded
 
   internal fun createDependsSubDescriptor(
     subBuilder: PluginDescriptorBuilder,
     descriptorPath: String,
+    dependsTargetId: PluginId,
   ): DependsSubDescriptor = DependsSubDescriptor(
     parent = this,
     raw = subBuilder.build(),
-    descriptorPath = descriptorPath
+    descriptorPath = descriptorPath,
+    dependsTargetId = dependsTargetId,
   )
 }
 
@@ -145,6 +144,7 @@ class DependsSubDescriptor(
   val parent: IdeaPluginDescriptorImpl,
   raw: RawPluginDescriptor,
   private val descriptorPath: String,
+  val dependsTargetId: PluginId,
 ) : IdeaPluginDescriptorImpl(raw) {
   init {
     check(parent is PluginMainDescriptor || parent is DependsSubDescriptor)
@@ -154,9 +154,11 @@ class DependsSubDescriptor(
     get() = parent.useCoreClassLoader
   override val isIndependentFromCoreClassLoader: Boolean = raw.isIndependentFromCoreClassLoader
 
-  override val moduleDependencies: ModuleDependencies = convertDependencies(raw.dependencies, null)
+  override val moduleDependencies: ModuleDependencies = ModuleDependencies.EMPTY
 
   private val rawResourceBundleBaseName: String? = raw.resourceBundleBaseName
+
+  override val ownClassPath: List<Path>? = null
 
   override fun getDescriptorPath(): String = descriptorPath
 
@@ -164,6 +166,7 @@ class DependsSubDescriptor(
 
   override fun toString(): String =
     "DependsSubDescriptor(" +
+    "target=$dependsTargetId, " +
     "descriptorPath=$descriptorPath" +
     (if (packagePrefix == null) "" else ", package=$packagePrefix") +
     ") <- $parent"
@@ -205,7 +208,8 @@ class DependsSubDescriptor(
 
   @Deprecated("use main descriptor")
   override fun getPluginPath(): Path = parent.pluginPath
-  @Deprecated("use main descriptor") override val useIdeaClassLoader: Boolean get() = parent.useIdeaClassLoader
+  @Deprecated("use main descriptor")
+  override val useIdeaClassLoader: Boolean get() = parent.useIdeaClassLoader
 
   @Deprecated("use main descriptor")
   override fun allowBundledUpdate(): Boolean = parent.allowBundledUpdate()
@@ -271,6 +275,8 @@ class ContentModuleDescriptor(
   override val isIndependentFromCoreClassLoader: Boolean = raw.isIndependentFromCoreClassLoader
 
   private val resourceBundleBaseName: String? = raw.resourceBundleBaseName
+
+  override var ownClassPath: List<Path>? = null
 
   /** java helper */
   fun getModuleNameString(): String = moduleId.name
@@ -388,6 +394,24 @@ val IdeaPluginDescriptorImpl.contentModules: List<ContentModuleDescriptor>
 val IdeaPluginDescriptorImpl.isLoaded: Boolean
   get() = pluginClassLoader != null
 
+@Internal
+suspend fun SequenceScope<IdeaPluginDescriptorImpl>.yieldAllDescriptors(plugin: PluginMainDescriptor) {
+  yield(plugin)
+  yieldAllDependsSubDescriptors(plugin)
+  yieldAll(plugin.contentModules)
+}
+
+/** does not include [descriptor] itself */
+@Internal
+suspend fun SequenceScope<IdeaPluginDescriptorImpl>.yieldAllDependsSubDescriptors(descriptor: IdeaPluginDescriptorImpl) {
+  for (dep in descriptor.pluginDependencies) {
+    dep.subDescriptor?.let {
+      yield(it)
+      yieldAllDependsSubDescriptors(it)
+    }
+  }
+}
+
 internal fun convertDependencies(dependencies: List<DependenciesElement>, parent: PluginMainDescriptor?): ModuleDependencies {
   if (dependencies.isEmpty()) {
     return ModuleDependencies.EMPTY
@@ -395,7 +419,7 @@ internal fun convertDependencies(dependencies: List<DependenciesElement>, parent
 
   val moduleDeps = ArrayList<PluginModuleId>()
   val pluginDeps = ArrayList<PluginId>()
-  var cachedContentModuleNames: Set<String>? = null
+  var cachedContentModuleNameToNamespace: Map<String, String>? = null
   for (dep in dependencies) {
     when (dep) {
       is DependenciesElement.PluginDependency -> pluginDeps.add(PluginId.getId(dep.pluginId))
@@ -403,10 +427,11 @@ internal fun convertDependencies(dependencies: List<DependenciesElement>, parent
         val namespace =
           dep.namespace
           ?: run {
-            if (cachedContentModuleNames == null) {
-              cachedContentModuleNames = parent?.content?.modules?.mapTo(HashSet()) { it.moduleId.name } ?: emptySet()
+            if (cachedContentModuleNameToNamespace == null) {
+              //PluginMainDescriptor.convertContentModules checks that there are no modules with the same name, so it's safe to use 'associateBy' instead of 'groupBy'
+              cachedContentModuleNameToNamespace = parent?.content?.modules?.associateBy({ it.moduleId.name }, { it.moduleId.namespace }) ?: emptyMap()
             }
-            if (dep.moduleName in cachedContentModuleNames) parent!!.namespace ?: parent.implicitNamespaceForPrivateModules else null
+            cachedContentModuleNameToNamespace[dep.moduleName]
           }
           ?: PluginModuleId.JETBRAINS_NAMESPACE
         moduleDeps.add(PluginModuleId(dep.moduleName, namespace))
@@ -476,3 +501,13 @@ private fun convertExtensions(rawMap: Map<String, List<ExtensionElement>>): Map<
     }
   }
 }
+
+@get:Internal
+val IdeaPluginDescriptorImpl.shortLogDescription: String
+  get() {
+    return when (this) {
+      is PluginMainDescriptor -> "plugin '$name' ($pluginId, $version)"
+      is DependsSubDescriptor -> "<depends> config '${descriptorPath}' of plugin ${pluginId}"
+      is ContentModuleDescriptor -> "module ${moduleId.displayName}"
+    }
+  }

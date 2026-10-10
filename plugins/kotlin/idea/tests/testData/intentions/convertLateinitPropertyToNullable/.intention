@@ -1,1 +1,1 @@
-org.jetbrains.kotlin.idea.intentions.ConvertLateinitPropertyToNullableIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.ConvertLateinitPropertyToNullableIntention

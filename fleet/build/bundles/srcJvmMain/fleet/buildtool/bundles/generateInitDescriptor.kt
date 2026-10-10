@@ -51,15 +51,14 @@ suspend fun generateInitDescriptor(
       val uniqueJarsDir = temporaryDir.resolve("unique-jars")
       uniqueJarsDir.deleteIfExists()
       uniqueJarsDir.createDirectories()
-      val alreadyIncludedJarNames = alreadyIncludedJars.map {
-        ModuleFinder.of(it).findAll().single().descriptor().name() + ".jar"
-      }
+      // An empty jar leaves before its module name is derived: see the KDoc of `Path.moduleName`.
+      val alreadyIncludedJarNames = alreadyIncludedJars.filterNot(::isEmptyJar).map { it.moduleName }
 
-      val uniqueJarsClassPath = runtimeClasspath.mapNotNull {
-        val uniqueJarName = ModuleFinder.of(it).findAll().single().descriptor().name() + ".jar"
+      val uniqueJarsClassPath = runtimeClasspath.filterNot(::isEmptyJar).mapNotNull { jar ->
+        val jarModuleName = jar.moduleName
         when {
-          uniqueJarName in alreadyIncludedJarNames -> null
-          else -> it.copyTo(uniqueJarsDir.resolve(uniqueJarName), overwrite = true)
+          jarModuleName in alreadyIncludedJarNames -> null
+          else -> copyJarToOutputDirectory(jar, uniqueJarsDir, "$jarModuleName.jar")
         }
       }
       val packedModulesDir = temporaryDir.resolve("packed-modules")
@@ -72,7 +71,7 @@ suspend fun generateInitDescriptor(
         version = null,
         logger = logger,
         shadowedJarSpecs = listOf(dockCoroutinesShadowedJarSpec),
-        scrambledJarSpecs = emptyList(),
+        moveFileSpecs = listOf(FleetPluginResourceMoveSpec),
       )
 
       val packedJars = packModule(

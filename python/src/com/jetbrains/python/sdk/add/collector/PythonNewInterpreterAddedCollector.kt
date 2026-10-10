@@ -4,6 +4,8 @@ package com.jetbrains.python.sdk.add.collector
 import com.intellij.internal.statistic.eventLog.EventLogGroup
 import com.intellij.internal.statistic.service.fus.collectors.CounterUsagesCollector
 import com.intellij.openapi.projectRoots.Sdk
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
 import com.jetbrains.python.statistics.EXECUTION_TYPE
 import com.jetbrains.python.statistics.INTERPRETER_TYPE
 import com.jetbrains.python.statistics.InterpreterTarget
@@ -15,9 +17,8 @@ import com.jetbrains.python.statistics.interpreterType
 import com.jetbrains.python.statistics.version
 import org.jetbrains.annotations.ApiStatus
 
-@ApiStatus.Internal
 
-object PythonNewInterpreterAddedCollector : CounterUsagesCollector() {
+internal object PythonNewInterpreterAddedCollector : CounterUsagesCollector() {
 
   override fun getGroup(): EventLogGroup = GROUP
 
@@ -29,7 +30,8 @@ object PythonNewInterpreterAddedCollector : CounterUsagesCollector() {
                                                                   PREVIOUSLY_CONFIGURED,
                                                                   )
 
-  fun logPythonNewInterpreterAdded(sdk: Sdk, isPreviouslyConfigured: Boolean) {
+  fun logPythonNewInterpreterAdded(pythonInterpreter: PythonInterpreter, isPreviouslyConfigured: Boolean) {
+    val sdk = pythonInterpreter.getSdkAPI()
     INTERPRETER_ADDED_EVENT.log(
       INTERPRETER_TYPE.with(sdk.interpreterType.value),
       EXECUTION_TYPE.with(sdk.executionType.value),
@@ -39,8 +41,7 @@ object PythonNewInterpreterAddedCollector : CounterUsagesCollector() {
   }
 }
 
-@ApiStatus.Internal
-data class InterpreterStatisticsInfo(val type: InterpreterType,
+internal data class InterpreterStatisticsInfo(val type: InterpreterType,
                                      val target: InterpreterTarget,
                                      val globalSitePackage: Boolean,
                                      val makeAvailableToAllProjects: Boolean,

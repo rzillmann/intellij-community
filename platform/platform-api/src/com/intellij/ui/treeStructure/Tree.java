@@ -37,6 +37,7 @@ import com.intellij.ui.tree.TreePathBackgroundSupplier;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.LazyInitializer;
 import com.intellij.util.ThreeState;
+import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.messages.MessageBusConnection;
 import com.intellij.util.ui.AsyncProcessIcon;
 import com.intellij.util.ui.ComponentWithEmptyText;
@@ -295,6 +296,8 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
 
   @Override
   public void setUI(TreeUI ui) {
+    ThreadingAssertions.softAssertAwtOperationsThread();
+
     // We have to repeat what JTree does here, because uiTreeExpansionListener is private in JTree.
     if (this.ui != ui) {
       settingUI = true;
@@ -1130,7 +1133,7 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
     @Override
     public void mouseReleased(MouseEvent event) {
       TreePath treePathUnderMouseAfterEvent = getPathForLocation(event.getX(), event.getY());
-      if (!Comparing.equal(treePathUnderMouse, treePathUnderMouseAfterEvent)) {
+      if (!isSamePathUnderMouse(treePathUnderMouse, treePathUnderMouseAfterEvent)) {
         event.consume(); // IDEA-338787: BasicTreeUI.checkForClickInExpandControl does not consume the event
       }
       treePathUnderMouse = null;
@@ -1184,6 +1187,18 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
         }
       }
     }
+  }
+
+  /**
+   * Tells if the mouse release is on the same path as the press. If it is not, the tree consumes the release
+   * (IDEA-338787), and click listeners do not get the click.
+   * <p>
+   * The check runs on every click, so it must be fast and must not need a read action.
+   * By default, the paths are the same only if they contain the same nodes.
+   * Override it in a tree that replaces its model often, and thus makes new nodes for the same items.
+   */
+  protected boolean isSamePathUnderMouse(@Nullable TreePath pressed, @Nullable TreePath released) {
+    return Comparing.equal(pressed, released);
   }
 
   /**
@@ -1474,7 +1489,7 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
       expandPaths(collectCachedExpandedPaths(parent));
     }
 
-    private @NotNull Iterable<TreePath> collectCachedExpandedPaths(@NotNull TreePath parent) {
+    private @NotNull Collection<TreePath> collectCachedExpandedPaths(@NotNull TreePath parent) {
       var model = getModel();
       if (model == null) return emptyList();
       return cachedTree.getExpandedDescendants(model, parent);
@@ -1520,16 +1535,19 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
         return;
       }
       cachedPresentation = presentation == null ? null : new CachedPresentationImpl(presentation);
+      var model = getModel();
+      if (model instanceof CachedTreePresentationSupport cps && presentation != null) {
+        cps.applyAlreadyLoadedNodesTo(presentation);
+      }
       if (cachedPresentation != null) {
         var rootPath = getRootPath();
         if (rootPath != null) {
-          presentation.rootLoaded(rootPath.getLastPathComponent()); // in case the root managed to load very quickly
           cachedPresentation.updateExpandedNodes(rootPath);
         }
       }
       // The order is important here because the model may immediately fire an event
       // that must be handled by expandImpl, so the model has to be updated last.
-      if (getModel() instanceof CachedTreePresentationSupport cps) {
+      if (model instanceof CachedTreePresentationSupport cps) {
         cps.setCachedPresentation(presentation);
       }
     }
@@ -1641,6 +1659,7 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
         started = System.currentTimeMillis();
       }
       var pathList = toList(paths);
+      if (pathList.isEmpty()) return;
       if (pathList.size() == 1) {
         var path = pathList.get(0);
         if (isNotLeaf(path)) {
@@ -1717,6 +1736,7 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
         started = System.currentTimeMillis();
       }
       var pathList = toList(paths);
+      if (pathList.isEmpty()) return;
       if (pathList.size() == 1) {
         var path = pathList.get(0);
         if (isNotLeaf(path)) {
@@ -2019,6 +2039,7 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
         if (model == null || path == null) return;
         var parent = path.getLastPathComponent();
         var childCount = model.getChildCount(parent);
+        @Nullable ArrayList<TreePath> expandedPaths = null;
         for (int i : e.getChildIndices()) {
           if (i < 0 || i >= childCount) continue; // Sanity check. This actually happens with some models.
           var newChild = model.getChild(parent, i);
@@ -2031,14 +2052,20 @@ public class Tree extends JTree implements ComponentWithEmptyText, ComponentWith
               applyNewNodeExpandedState(model, childPath);
             });
           }
-          // This has to be done AFTER applying the model's state,
-          // as we should preserve the cached presentation's state to avoid
-          // expand/collapse flickering.
-          // So what happens is that we first apply the model's state (usually collapsed) to the tree
-          // and then reset it right back in case it was expanded in the cached state.
           if (cachedPresentation != null) {
-            cachedPresentation.updateExpandedNodes(childPath);
+            if (expandedPaths == null) {
+              expandedPaths = new ArrayList<>();
+            }
+            expandedPaths.addAll(cachedPresentation.collectCachedExpandedPaths(childPath));
           }
+        }
+        // This has to be done AFTER applying the model's state,
+        // as we should preserve the cached presentation's state to avoid
+        // expand/collapse flickering.
+        // So what happens is that we first apply the model's state (usually collapsed) to the tree
+        // and then reset it right back in case it was expanded in the cached state.
+        if (expandedPaths != null) {
+          expandPaths(expandedPaths);
         }
       }
 

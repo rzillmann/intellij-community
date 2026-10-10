@@ -12,8 +12,11 @@ import com.intellij.structuralsearch.impl.matcher.GlobalMatchingVisitor
 import com.intellij.structuralsearch.impl.matcher.handlers.LiteralWithSubstitutionHandler
 import com.intellij.structuralsearch.impl.matcher.handlers.SubstitutionHandler
 import com.intellij.structuralsearch.impl.matcher.predicates.RegExpPredicate
-import org.jetbrains.kotlin.analysis.api.analyze
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
+import org.jetbrains.kotlin.analysis.api.components.resolveToSymbol
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
+import org.jetbrains.kotlin.analysis.api.session.analyze
+import org.jetbrains.kotlin.analysis.api.symbols.classSymbol
 import org.jetbrains.kotlin.idea.base.psi.kotlinFqName
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.k2.codeinsight.structuralsearch.calleeName
@@ -477,9 +480,9 @@ class KotlinMatchingVisitor(private val myMatchingVisitor: GlobalMatchingVisitor
     }
 
     private fun KtCallElement.resolveParameters(): List<KtParameter> {
-        return analyze(this) {
-            val callInfo = resolveToCall()?.successfulFunctionCallOrNull() ?: return emptyList()
-            return callInfo.partiallyAppliedSymbol.signature.valueParameters.mapNotNull { it.symbol.psi as? KtParameter? }
+        analyze(this) {
+            val functionCall = this.resolveSuccessfulCall() ?: return emptyList()
+            return functionCall.signature.valueParameters.mapNotNull { it.symbol.psi as? KtParameter? }
         }
     }
 
@@ -913,10 +916,13 @@ class KotlinMatchingVisitor(private val myMatchingVisitor: GlobalMatchingVisitor
     override fun visitWhenEntry(ktWhenEntry: KtWhenEntry) {
         val other = getTreeElementDepar<KtWhenEntry>() ?: return
 
-        // $x$ -> $y$ should match else branches
-        val bypassElseTest = ktWhenEntry.firstChild is KtWhenConditionWithExpression
-                && ktWhenEntry.firstChild.children.size == 1
-                && ktWhenEntry.firstChild.firstChild is KtNameReferenceExpression
+        // $x$ -> $y$ should match else branches, but only when $x$ is an unconstrained
+        // template variable — otherwise predicates like regex would be silently bypassed.
+        val patternRef = (ktWhenEntry.firstChild as? KtWhenConditionWithExpression)
+            ?.takeIf { it.children.size == 1 }
+            ?.firstChild as? KtNameReferenceExpression
+        val refHandler = patternRef?.let(::getHandler) as? SubstitutionHandler
+        val bypassElseTest = refHandler != null && refHandler.predicate == null
 
         myMatchingVisitor.result =
             (bypassElseTest && other.isElse || myMatchingVisitor.matchInAnyOrder(ktWhenEntry.conditions, other.conditions))

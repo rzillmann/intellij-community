@@ -2,9 +2,54 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="Git4Idea"/>
+    <module name="intellij.libraries.caffeine"/>
+    <module name="intellij.libraries.fastutil"/>
+    <module name="intellij.libraries.gson"/>
+    <module name="intellij.libraries.guava"/>
+    <module name="intellij.libraries.jackson3"/>
+    <module name="intellij.libraries.jackson3.databind"/>
+    <module name="intellij.libraries.jackson3.module.kotlin"/>
+    <module name="intellij.libraries.kotlinx.coroutines.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.libraries.markdown"/>
+    <module name="intellij.libraries.miglayout.swing"/>
+    <module name="intellij.libraries.netty.buffer"/>
+    <module name="intellij.libraries.netty.codec.http"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.builtInServer"/>
+    <module name="intellij.platform.builtInServer.impl"/>
     <module name="intellij.platform.collaborationTools"/>
     <module name="intellij.platform.collaborationTools.auth"/>
     <module name="intellij.platform.collaborationTools.auth.base"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.credentialStore"/>
+    <module name="intellij.platform.credentialStore.ui"/>
+    <module name="intellij.platform.diff"/>
+    <module name="intellij.platform.diff.impl"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.externalProcessAuthHelper"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.core.impl"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.progress"/>
+    <module name="intellij.platform.ide.ui"/>
+    <module name="intellij.platform.ide.util.netty"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.lvcs"/>
+    <module name="intellij.platform.markdown.utils"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.diff"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.progress"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.vcs"/>
     <module name="intellij.platform.vcs.dvcs"/>
     <module name="intellij.platform.vcs.dvcs.impl"/>
     <module name="intellij.platform.vcs.dvcs.impl.shared"/>
@@ -12,6 +57,9 @@
     <module name="intellij.platform.vcs.impl.shared"/>
     <module name="intellij.platform.vcs.log"/>
     <module name="intellij.platform.vcs.log.impl"/>
+    <module name="intellij.vcs.git.backend"/>
+    <module name="intellij.vcs.git.hosting"/>
+    <module name="intellij.vcs.git.shared"/>
   </dependencies>
   <!-- endregion -->
 
@@ -50,7 +98,8 @@
                     serviceImplementation="org.jetbrains.plugins.github.pullrequest.ui.toolwindow.model.GHPRToolWindowProjectViewModelFactory"/>
 
     <vcsAnnotationGutterActionProvider implementation="org.jetbrains.plugins.github.extensions.GHAnnotationGutterActionProvider"/>
-    <projectConfigurable parentId="project.propVCSSupport.Mappings" groupWeight="-500"
+    <projectConfigurable id="org.jetbrains.plugins.github.ui.GithubSettingsConfigurable"
+                         parentId="project.propVCSSupport.Mappings" groupWeight="-500"
                          instance="org.jetbrains.plugins.github.ui.GithubSettingsConfigurable"
                          key="settings.configurable.display.name"/>
     <statistics.applicationUsagesCollector
@@ -93,7 +142,10 @@
 
     <completion.contributor language="any" implementationClass="org.jetbrains.plugins.github.ui.GithubMarkdownCompletionContributor"/>
     <typedHandler implementation="org.jetbrains.plugins.github.ui.GithubMarkdownTypedHandler"/>
+    <backspaceHandlerDelegate implementation="org.jetbrains.plugins.github.ui.GithubMarkdownBackspaceHandler"/>
 
+    <registryKey key="github.jdk11.api.client" defaultValue="true" restartRequired="true"
+                 description="Use a newer JDK11 HTTP client to access GitHub API"/>
     <registryKey defaultValue="true" description="Applying suggested changes" key="github.suggested.changes.apply"/>
 
     <registryKey defaultValue="14" description="Clear 'last seen state' after this many days" key="github.clear.last.seen.state.days"/>
@@ -101,19 +153,22 @@
                  description="Milliseconds margin used when comparing known last seen date with last updated at date for PRs"
                  key="github.last.seen.state.margin.millis"/>
 
-    <registryKey defaultValue="true"
-                 description="Whether to check that the PR list is up-to-date using ETags"
-                 key="github.pr.list.automatic.refresh.enabled"/>
-    <registryKey defaultValue="30"
-                 description="Seconds between checking the ETag for the PR list"
-                 key="github.pr.list.automatic.refresh.seconds"/>
-
     <vcs.github.gistContentsCollector
       implementation="org.jetbrains.plugins.github.DefaultGithubGistContentsCollector"
       id="default"
       order="last"/>
 
     <statistics.counterUsagesCollector implementationClass="org.jetbrains.plugins.github.authentication.GHLoginCollector"/>
+    <applicationSettings service="org.jetbrains.plugins.github.util.GithubSettings"/>
+    <applicationSettings service="org.jetbrains.plugins.github.authentication.accounts.GHPersistentAccounts"/>
+    <projectSettings service="org.jetbrains.plugins.github.pullrequest.ui.filters.GHPRListPersistentSearchHistory"/>
+    <projectSettings service="org.jetbrains.plugins.github.pullrequest.data.service.GHPRPersistentInteractionState"/>
+    <projectSettings service="org.jetbrains.plugins.github.authentication.accounts.GithubProjectDefaultAccountHolder"/>
+    <projectSettings service="org.jetbrains.plugins.github.util.GithubProjectSettings"/>
+    <projectSettings service="org.jetbrains.plugins.github.pullrequest.config.GithubPullRequestsProjectUISettings"/>
+    <projectSettings service="org.jetbrains.plugins.github.util.GithubSharedProjectSettings"/>
+
+    <advancedSetting default="github.com" id="github.aliases" groupKey="advanced.setting.github"/>
   </extensions>
 
   <extensions defaultExtensionNs="Git4Idea">
@@ -127,6 +182,8 @@
     <gitFetchHandler implementation="org.jetbrains.plugins.github.extensions.GHProtectedBranchRulesLoader"/>
     <gitCurrentBranchPresenter
       implementation="org.jetbrains.plugins.github.pullrequest.ui.review.GHPROnCurrentBranchService$BranchPresenter"/>
+    <gitBranchReviewPresenter
+      implementation="org.jetbrains.plugins.github.pullrequest.ui.review.GHBranchReviewPresenter"/>
     <gitPushNotificationCustomizer implementation="org.jetbrains.plugins.github.notification.GHPushNotificationCustomizer"/>
   </extensions>
 
@@ -158,7 +215,7 @@
       <override-text place="EditorTabPopup"/>
       <override-text place="ProjectViewPopup" use-text-of-place="EditorTabPopup"/>
       <override-text place="EditorPopup" use-text-of-place="EditorTabPopup"/>
-      <override-text place="FavoritesPopup" use-text-of-place="EditorTabPopup"/>
+      <override-text place="BookmarksPopup" use-text-of-place="EditorTabPopup"/>
       <add-to-group group-id="Git.Hosting.Open.In.Browser.Group"/>
     </group>
     <group id="GitHub.Copy.Link" class="org.jetbrains.plugins.github.GHCopyLinkActionGroup"
@@ -215,6 +272,10 @@
     <group id="Github.PullRequest.ToolWindow.List.Popup">
       <action id="Github.PullRequest.Show"
               class="org.jetbrains.plugins.github.pullrequest.action.GHPROpenPullRequestAction"/>
+      <action id="Github.PullRequest.CheckoutBranch"
+              class="org.jetbrains.plugins.github.pullrequest.action.GHPRCheckoutBranchAction"/>
+      <action id="Github.PullRequest.OpenInWorktree"
+              class="org.jetbrains.plugins.github.pullrequest.action.GHPROpenInWorktreeAction"/>
       <reference ref="Github.PullRequest.Open.Link"/>
       <reference ref="Github.PullRequest.Copy.Link"/>
       <separator/>
@@ -250,7 +311,7 @@
         <keyboard-shortcut first-keystroke="shift meta S" keymap="QtCreator (Mac OS X)" remove="true"/>
 
         <add-to-group group-id="EditorPopupMenu" anchor="last"/>
-        <add-to-group group-id="Diff.EditorPopupMenu" anchor="last"/>
+        <add-to-group group-id="Code.Review.Diff.Editor.Popup" anchor="after" relative-to-action="Code.Review.Editor.New.Comment"/>
 
         <override-text place="EditorPopupMenu"/>
         <override-text place="Diff.EditorPopupMenu" use-text-of-place="EditorPopupMenu"/>
@@ -282,9 +343,7 @@
            class="org.jetbrains.plugins.github.pullrequest.comment.action.GHPRDiffReviewThreadsToggleAction"
            icon="AllIcons.Actions.Show"
            popup="true">
-      <add-to-group group-id="Diff.EditorGutterPopupMenu.EditorSettings"
-                    relative-to-action="Vcs.Diff.ToggleDiffAligningMode"
-                    anchor="before"/>
+      <add-to-group group-id="Diff.ViewerSettings"/>
     </group>
 
     <group id="Github.Pull.Request.Branch.Popup.Actions">

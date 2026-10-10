@@ -1,50 +1,53 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.poetry.sdk.configuration
 
-import com.intellij.ide.util.PropertiesComponent
-import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.module.Module
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.projectRoots.impl.SdkConfigurationUtil
 import com.intellij.openapi.util.io.toNioPathOrNull
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
+import com.intellij.openapi.vfs.findPsiFile
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.platform.util.progress.reportRawProgress
-import com.intellij.python.common.tools.ToolId
+import com.intellij.python.community.common.tools.ToolId
+import com.intellij.python.community.impl.poetry.backend.PoetryPyTool
 import com.intellij.python.community.impl.poetry.common.POETRY_TOOL_ID
-import com.intellij.python.community.impl.poetry.common.poetryPath
+import com.intellij.python.pytools.backend.PyExecutableCache
 import com.intellij.python.community.services.systemPython.SystemPythonService
-import com.intellij.openapi.application.readAction
-import com.intellij.openapi.vfs.findPsiFile
+import com.intellij.python.pyproject.PY_PROJECT_TOML
 import com.intellij.python.pyproject.PyProjectToml
 import com.intellij.python.pyproject.psi.resolvePythonVersionSpecifiers
 import com.jetbrains.python.PyBundle
-import com.jetbrains.python.packaging.PyVersionSpecifiers
 import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.errorProcessing.PyResult
+import com.jetbrains.python.packaging.PyVersionSpecifiers
 import com.jetbrains.python.poetry.findPoetryLock
 import com.jetbrains.python.poetry.getPyProjectTomlForPoetry
 import com.jetbrains.python.projectCreation.getSystemPython
-import com.jetbrains.python.sdk.PythonSdkType
-import com.jetbrains.python.sdk.baseDir
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.eelDescriptor
+import com.jetbrains.python.project.getEel
+import com.jetbrains.python.project.project
+import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.configuration.CheckToml
-import com.jetbrains.python.sdk.configuration.CreateSdkInfo
+import com.jetbrains.python.sdk.configuration.CreateInterpreterInfo
 import com.jetbrains.python.sdk.configuration.EnvCheckerResult
 import com.jetbrains.python.sdk.configuration.PyProjectTomlConfigurationExtension
 import com.jetbrains.python.sdk.configuration.findEnvOrNull
 import com.jetbrains.python.sdk.configuration.prepareSdkCreator
-import com.jetbrains.python.sdk.impl.PySdkBundle
-import com.jetbrains.python.sdk.impl.resolvePythonBinary
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.jetbrains.python.sdk.createSdk
+import com.intellij.python.sdk.backend.PySdkBundle
+import com.intellij.python.sdk.backend.resolvePythonBinary
 import com.jetbrains.python.sdk.poetry.PyPoetrySdkAdditionalData
-import com.jetbrains.python.sdk.poetry.getPoetryExecutable
+import com.intellij.python.pytools.resolveExecutable
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.jetbrains.python.sdk.add.v2.EelFileSystem
 import com.jetbrains.python.sdk.poetry.runPoetry
 import com.jetbrains.python.sdk.poetry.setupPoetry
 import com.jetbrains.python.sdk.poetry.suggestedSdkName
-import com.jetbrains.python.sdk.service.PySdkService.Companion.pySdkService
-import com.jetbrains.python.sdk.setAssociationToModule
-import com.jetbrains.python.util.ShowingMessageErrorSync
+import com.jetbrains.python.errorProcessing.ErrorSink
+import com.jetbrains.python.errorProcessing.withProject
+import com.jetbrains.python.sdk.add.v2.EelOrJustPath.Companion.asEelOrJustPath
+import com.jetbrains.python.sdk.poetry.POETRY_TOML
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
@@ -58,38 +61,40 @@ internal class PyPoetrySdkConfiguration : PyProjectTomlConfigurationExtension {
 
   override val toolId: ToolId = POETRY_TOOL_ID
 
-  override suspend fun checkEnvironmentAndPrepareSdkCreator(module: Module, venvsInModule: List<PythonBinary>): CreateSdkInfo? =
-    prepareSdkCreator(
-      { checkManageableEnv(module, true) },
-    ) { { createPoetry(module) } }
+  override val potentialDependencyFiles: Set<String> = setOf(PY_PROJECT_TOML, POETRY_TOML)
 
-  override suspend fun createSdkWithoutPyProjectTomlChecks(module: Module, venvsInModule: List<PythonBinary>): CreateSdkInfo? =
+  override suspend fun checkEnvironmentAndPrepareSdkCreator(pyProject: PyProject, venvs: List<PythonBinary>): CreateInterpreterInfo? =
     prepareSdkCreator(
-      { checkManageableEnv(module, false) },
-    ) { { createPoetry(module) } }
+      { checkManageableEnv(pyProject, true) },
+    ) { { createPoetry(pyProject) } }
+
+  override suspend fun createSdkWithoutPyProjectTomlChecks(pyProject: PyProject, venvs: List<PythonBinary>): CreateInterpreterInfo? =
+    prepareSdkCreator(
+      { checkManageableEnv(pyProject, false) },
+    ) { { createPoetry(pyProject) } }
 
   override fun asPyProjectTomlSdkConfigurationExtension(): PyProjectTomlConfigurationExtension = this
 
   private suspend fun checkManageableEnv(
-    module: Module, checkToml: CheckToml,
+    pyProject: PyProject, checkToml: CheckToml,
   ): EnvCheckerResult = reportRawProgress {
     it.text(PyBundle.message("python.sdk.validating.environment"))
-    val poetryLockExists = findPoetryLock(module) != null
+    val poetryLockExists = findPoetryLock(pyProject) != null
 
     val isPoetryProject = if (checkToml) {
       withContext(Dispatchers.IO) {
-        PyProjectToml.findFile(module)
-          ?.let { toml -> getPyProjectTomlForPoetry(toml) } != null || poetryLockExists
+        PyProjectToml.findPyProjectTomlFile(pyProject)
+          ?.let { toml -> getPyProjectTomlForPoetry(toml.virtualFile) } != null || poetryLockExists
       }
     }
     else true
 
-    val canManage = isPoetryProject && getPoetryExecutable() != null
+    val canManage = isPoetryProject && PoetryPyTool.getInstance().resolveExecutable(EelFileSystem(pyProject.getEel())) != null
     val intentionName = PyBundle.message("sdk.set.up.poetry.environment")
     val envNotFound = EnvCheckerResult.EnvNotFound(intentionName)
 
     if (canManage) {
-      val basePath = module.baseDir?.path?.toNioPathOrNull()
+      val basePath = pyProject.baseDir.asEelOrJustPath()
       runPoetry(basePath, "check", "--lock").getOr { return@reportRawProgress envNotFound }
       val envPath = runPoetry(basePath, "env", "info", "-p")
         .mapSuccess { it.toNioPathOrNull() }
@@ -102,39 +107,35 @@ internal class PyPoetrySdkConfiguration : PyProjectTomlConfigurationExtension {
      * - We checked pyproject.toml and there's a specific mention of poetry tool
      */
     else if (poetryLockExists || (isPoetryProject && checkToml)) {
-      val pathPersister: (Path) -> Unit = { path -> PropertiesComponent.getInstance().poetryPath = path.toString() }
-      val toolName = "poetry"
+      // poetry was just installed; drop the detection cache so the next lookup finds it (don't persist).
+      val pathPersister: (Path) -> Unit = { _ ->
+        PyExecutableCache.getInstance().invalidate(pyProject.eelDescriptor, PoetryPyTool.getInstance())
+      }
+      val tool = PoetryPyTool.getInstance()
       EnvCheckerResult.SuggestToolInstallation(
-        toolToInstall = toolName,
+        toolToInstall = tool.packageName.name,
         pathPersister = pathPersister,
-        intentionName = PyBundle.message("sdk.create.custom.venv.install.fix.title.using.pip", "poetry")
+        intentionName = PyBundle.message("sdk.create.custom.venv.install.fix.title", "Poetry")
       )
     }
     else EnvCheckerResult.CannotConfigure
   }
 
-  private suspend fun createPoetry(module: Module): PyResult<Sdk> =
-    withBackgroundProgress(module.project, PyBundle.message("sdk.progress.text.setting.up.poetry.environment")) {
+  private suspend fun createPoetry(pyProject: PyProject): PyResult<PythonInterpreter> =
+    withBackgroundProgress(pyProject.project, PyBundle.message("sdk.progress.text.setting.up.poetry.environment")) {
       LOGGER.debug("Creating poetry environment")
 
-      val basePath = module.baseDir?.path?.let { Path.of(it) }
-      if (basePath == null) {
-        return@withBackgroundProgress PyResult.localizedError(
-          PyBundle.message(
-            "python.sdk.provided.path.is.invalid",
-            module.baseDir?.path
-          )
-        )
-      }
-      val tomlFile = PyProjectToml.findFile(module)
-      val versionSpecifiers = tomlFile?.let { vf ->
-        readAction { vf.findPsiFile(module.project)?.resolvePythonVersionSpecifiers() }
+      val basePath = pyProject.baseDir
+      val tomlFile = PyProjectToml.findPyProjectTomlFile(pyProject)
+      val versionSpecifiers = tomlFile?.let { pyProjectTomlFile ->
+        readAction { pyProjectTomlFile.virtualFile.findPsiFile(pyProject.project)?.resolvePythonVersionSpecifiers() }
       } ?: PyVersionSpecifiers.ANY_SUPPORTED
 
       val baseSystemPython = getSystemPython(
         confirmInstallation = { true },
         pythonService = SystemPythonService(),
         versionSpecifiers = versionSpecifiers,
+        eelDescriptor = pyProject.eelDescriptor,
       ).getOr { return@withBackgroundProgress it }
 
       val poetry = setupPoetry(
@@ -142,30 +143,22 @@ internal class PyPoetrySdkConfiguration : PyProjectTomlConfigurationExtension {
         basePythonBinaryPath = baseSystemPython.pythonBinary,
         installPackages = true,
         init = tomlFile == null,
-        errorSink = ShowingMessageErrorSync.withProject(module.project)
+        errorSink = ErrorSink().withProject(pyProject.project)
       ).getOr { return@withBackgroundProgress it }
 
       val path = poetry.resolvePythonBinary()
                  ?: return@withBackgroundProgress PyResult.localizedError(PySdkBundle.message("cannot.find.executable", "python", poetry))
 
-      val file = LocalFileSystem.getInstance().refreshAndFindFileByPath(path.pathString)
+      val file = StandardFileSystems.local().refreshAndFindFileByPath(path.pathString)
                  ?: return@withBackgroundProgress PyResult.localizedError(PySdkBundle.message("cannot.find.executable", "python", path))
 
       LOGGER.debug("Setting up associated poetry environment: $path, $basePath")
-      val sdk = SdkConfigurationUtil.setupSdk(
-        PythonSdkUtil.getAllSdks().toTypedArray(),
-        file,
-        PythonSdkType.getInstance(),
-        PyPoetrySdkAdditionalData(module.baseDir?.path?.let { Path.of(it) }),
+      val sdk = createSdk(
+        pyProject,
+        PathHolder.Eel(file.toNioPath()),
+        PyPoetrySdkAdditionalData(basePath),
         suggestedSdkName(basePath)
-      )
-
-      withContext(Dispatchers.EDT) {
-        LOGGER.debug("Adding associated poetry environment: $path, $basePath")
-        sdk.setAssociationToModule(module)
-        SdkConfigurationUtil.addSdk(sdk)
-        module.project.pySdkService.persistSdk(sdk)
-      }
+      ).getOr { return@withBackgroundProgress it }
 
       PyResult.success(sdk)
     }

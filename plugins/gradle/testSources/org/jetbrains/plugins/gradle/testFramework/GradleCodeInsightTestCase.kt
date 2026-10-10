@@ -1,20 +1,24 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.gradle.testFramework
 
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationAction
-import com.intellij.openapi.externalSystem.util.runReadAction
-import com.intellij.openapi.externalSystem.util.runWriteActionAndWait
+import com.intellij.groovy.testFramework.ExpressionTest
+import com.intellij.openapi.application.invokeAndWaitIfNeeded
+import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.platform.testFramework.assertion.collectionAssertion.CollectionAssertions
 import com.intellij.psi.PsiElement
+import com.intellij.testFramework.fixtures.JavaCodeInsightTestFixture
 import com.intellij.testFramework.runInEdtAndWait
 import org.jetbrains.plugins.gradle.testFramework.fixtures.application.GradleProjectTestApplication
-import org.jetbrains.plugins.groovy.util.ExpressionTest
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 
 @GradleProjectTestApplication
 abstract class GradleCodeInsightTestCase : GradleCodeInsightBaseTestCase(), ExpressionTest {
+
+  override fun getFixture(): JavaCodeInsightTestFixture = codeInsightFixture
 
   fun testBuildscript(context: String, expression: String, test: () -> Unit) {
     if (context.isEmpty()) {
@@ -28,7 +32,7 @@ abstract class GradleCodeInsightTestCase : GradleCodeInsightBaseTestCase(), Expr
   fun testBuildscript(expression: String, test: () -> Unit) {
     checkCaret(expression)
     updateProjectFile(expression)
-    runReadAction {
+    runReadActionBlocking {
       test()
     }
   }
@@ -96,8 +100,10 @@ abstract class GradleCodeInsightTestCase : GradleCodeInsightBaseTestCase(), Expr
 
   fun updateProjectFile(content: String) {
     writeTextAndCommit("build.gradle", content)
-    runWriteActionAndWait {
-      codeInsightFixture.configureFromExistingVirtualFile(getFile("build.gradle"))
+    invokeAndWaitIfNeeded {
+      runWriteAction {
+        codeInsightFixture.configureFromExistingVirtualFile(getFile("build.gradle"))
+      }
     }
   }
 

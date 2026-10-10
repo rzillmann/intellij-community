@@ -1,8 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.frontend
 
+import com.intellij.diagnostic.logging.LogFilesManager
+import com.intellij.execution.EXECUTION_ENVIRONMENT_ID
+import com.intellij.execution.RUN_CONTENT_DESCRIPTOR_ID
 import com.intellij.execution.RunContentDescriptorIdImpl
 import com.intellij.execution.process.ProcessHandler
+import com.intellij.execution.runners.RunTab
 import com.intellij.execution.ui.ConsoleView
 import com.intellij.ide.rpc.AnActionId
 import com.intellij.ide.rpc.action
@@ -20,7 +24,9 @@ import com.intellij.platform.debugger.impl.frontend.frame.FrontendXExecutionStac
 import com.intellij.platform.debugger.impl.frontend.frame.FrontendXExecutionStackGroup
 import com.intellij.platform.debugger.impl.frontend.frame.FrontendXStackFrame
 import com.intellij.platform.debugger.impl.frontend.frame.FrontendXSuspendContext
+import com.intellij.platform.debugger.impl.frontend.storage.FrontendXExecutionStacksStorage
 import com.intellij.platform.debugger.impl.frontend.storage.FrontendXStackFramesStorage
+import com.intellij.platform.debugger.impl.frontend.storage.getOrCreateExecutionStack
 import com.intellij.platform.debugger.impl.frontend.storage.getOrCreateStackFrame
 import com.intellij.platform.debugger.impl.rpc.ErrorOccurredEvent
 import com.intellij.platform.debugger.impl.rpc.NewExecutionStackGroupsEvent
@@ -41,7 +47,6 @@ import com.intellij.platform.debugger.impl.rpc.XSuspendContextDto
 import com.intellij.platform.debugger.impl.rpc.XValueMarkerId
 import com.intellij.platform.debugger.impl.rpc.actionIds
 import com.intellij.platform.debugger.impl.rpc.consoleView
-import com.intellij.platform.debugger.impl.shared.FrontendDescriptorStateManager
 import com.intellij.platform.debugger.impl.shared.childScopeCancelledOnSessionEvents
 import com.intellij.platform.debugger.impl.shared.proxy.XBreakpointProxy
 import com.intellij.platform.debugger.impl.shared.proxy.XDebugSessionProxy
@@ -69,10 +74,10 @@ import com.intellij.xdebugger.impl.frame.XValueMarkers
 import com.intellij.xdebugger.impl.inline.DebuggerInlayListener
 import com.intellij.xdebugger.impl.rpc.sourcePosition
 import com.intellij.xdebugger.impl.rpc.toRpc
-import com.intellij.xdebugger.impl.ui.SplitDebuggerDataKeys
 import com.intellij.xdebugger.impl.ui.XDebugSessionData
 import com.intellij.xdebugger.impl.ui.XDebugSessionTab
 import com.intellij.xdebugger.ui.XDebugTabLayouter
+import fleet.rpc.client.durable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -81,7 +86,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -184,8 +188,8 @@ class FrontendXDebuggerSession(
 
   override val editorsProvider: XDebuggerEditorsProvider = getEditorsProvider(
     cs, sessionDto.editorsProviderDto, documentIdProvider = { frontendDocumentId, expression, position, mode ->
-    XDebugSessionApi.getInstance().createDocument(frontendDocumentId, sessionDto.id, expression, position, mode)
-  })
+      XDebugSessionApi.getInstance().createDocument(frontendDocumentId, sessionDto.id, expression, position, mode)
+    })
 
   override val isLibraryFrameFilterSupported: Boolean = sessionDto.isLibraryFrameFilterSupported
 
@@ -204,8 +208,8 @@ class FrontendXDebuggerSession(
 
   override val processHandler: ProcessHandler = createFrontendProcessHandler(project, sessionDto.processHandlerDto)
 
-  private val consoleViewDeferred: Deferred<ConsoleView?> = scope.async {
-    sessionDto.consoleViewData?.consoleView(processHandler)
+  private val consoleViewDeferred: Deferred<ConsoleView?> = tabScope.async {
+    sessionDto.consoleViewData?.consoleView(tabScope, processHandler)
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
@@ -220,8 +224,8 @@ class FrontendXDebuggerSession(
     get() = sessionDto.extraStopActions.mapNotNull { it.action() }
   override val consoleActions: List<AnAction>
     get() = sessionDto.consoleViewData?.actionIds()?.mapNotNull { it.action() }
-          ?: consoleView?.createConsoleActions()?.toList()
-          ?: emptyList()
+            ?: consoleView?.createConsoleActions()?.toList()
+            ?: emptyList()
   override val coroutineScope: CoroutineScope = cs
 
   private val _currentStateMessageState: StateFlow<String>? = createMessageStateFlowIfNeeded()
@@ -245,7 +249,7 @@ class FrontendXDebuggerSession(
   override val activeNonLineBreakpointFlow: Flow<XBreakpointProxy?>
     get() = activeNonLineBreakpoint
 
-  private val dropFrameHandler = FrontendDropFrameHandler(id, scope)
+  private val dropFrameHandler = FrontendDropFrameHandler(id, cs)
 
   private var tabLayouter: XDebugTabLayouter? = null
 
@@ -256,7 +260,7 @@ class FrontendXDebuggerSession(
       val processDescriptorDeferred = sessionDto.processDescriptor
       if (processDescriptorDeferred != null) {
         val processDescriptor = processDescriptorDeferred.await()
-        FrontendDescriptorStateManager.getInstance(project).registerProcessDescriptor(id, processDescriptor, cs)
+        FrontendCustomDescriptorStateManager.getInstance(project).registerProcessDescriptor(id, processDescriptor, cs)
       }
       sessionDto.sessionEvents.toFlow().collect { event ->
         with(event) {
@@ -327,9 +331,12 @@ class FrontendXDebuggerSession(
         updateState()
         isTopFrameSelected = isTopFrame
         topSourcePosition = topSourcePositionDto?.sourcePosition()
-        val newFrame = stackFrame?.let {
-          getCurrentSuspendContext()?.getOrCreateStackFrame(it)
+        val currentSuspendContext = getCurrentSuspendContext()
+        val executionStackDto = executionStack
+        if (currentSuspendContext != null && executionStackDto != null) {
+          currentExecutionStack = currentSuspendContext.getOrCreateExecutionStack(executionStackDto)
         }
+        val newFrame = stackFrame?.let { currentSuspendContext?.getOrCreateStackFrame(it) }
         currentStackFrame.value = StackFrameUpdate.notifyChanged(newFrame)
       }
       is XDebuggerSessionEvent.BreakpointsMuted -> {}
@@ -357,9 +364,7 @@ class FrontendXDebuggerSession(
     val suspendContextLifetimeScope = currentSuspendContext.lifetimeScope
     topSourcePosition = topSourcePositionDto?.sourcePosition()
 
-    val stack = executionStackDto?.let {
-      FrontendXExecutionStack(executionStackDto, project, suspendContextLifetimeScope)
-    }
+    val stack = executionStackDto?.let { currentSuspendContext.getOrCreateExecutionStack(it) }
     currentExecutionStack = stack
     currentSuspendContext.activeExecutionStack = stack
     isTopFrameSelected = stack != null
@@ -404,18 +409,6 @@ class FrontendXDebuggerSession(
     val backendRunContentDescriptorId = tabInfo.backendRunContendDescriptorId.await()
     val executionEnvironmentId = tabInfo.executionEnvironmentId
 
-    suspend fun onTabClosed() {
-      try {
-        tabInfo.tabClosedCallback.send(Unit)
-      }
-      catch (_: ClosedSendChannelException) {
-        // closed on the backend
-      }
-      finally {
-        tabScope.cancel()
-      }
-    }
-
     val proxy = this@FrontendXDebuggerSession
     val contentToReuse = tabInfo.contentToReuse
     val tab = withContext(Dispatchers.EDT) {
@@ -423,12 +416,17 @@ class FrontendXDebuggerSession(
       // so [consoleView] will return an up-to-date result
       consoleViewDeferred.await()
 
-      XDebugSessionTab.create(proxy, tabInfo.iconId?.icon(), tabInfo.executionEnvironmentProxyDto?.executionEnvironment(project, tabScope), contentToReuse,
-                              tabInfo.forceNewDebuggerUi, tabInfo.withFramesCustomization, tabInfo.defaultFramesViewKey).apply {
+      XDebugSessionTab.create(proxy,
+                              tabInfo.iconId?.icon(),
+                              tabInfo.executionEnvironmentProxyDto?.executionEnvironment(project, tabScope),
+                              contentToReuse,
+                              tabInfo.forceNewDebuggerUi,
+                              tabInfo.withFramesCustomization,
+                              tabInfo.defaultFramesViewKey).apply {
         setAdditionalKeysProvider { sink ->
-          sink[SplitDebuggerDataKeys.SPLIT_RUN_CONTENT_DESCRIPTOR_KEY] = backendRunContentDescriptorId
+          sink[RUN_CONTENT_DESCRIPTOR_ID] = backendRunContentDescriptorId
           if (executionEnvironmentId != null) {
-            sink[SplitDebuggerDataKeys.SPLIT_EXECUTION_ENVIRONMENT_KEY] = executionEnvironmentId
+            sink[EXECUTION_ENVIRONMENT_ID] = executionEnvironmentId
           }
         }
         sessionTabDeferred.complete(this)
@@ -437,30 +435,38 @@ class FrontendXDebuggerSession(
     }
     val runContentDescriptor = tab.runContentDescriptor
     if (runContentDescriptor == null) {
-      onTabClosed()
+      tabScope.cancel()
       thisLogger().error("Run content descriptor is not set for tab")
       return
     }
     runContentDescriptor.coroutineScope.awaitCancellationAndInvoke {
-      onTabClosed()
+      tabScope.cancel()
     }
 
     val executionEnvDto = tabInfo.executionEnvironmentProxyDto
     if (executionEnvDto != null) {
       runContentDescriptor.executionId = executionEnvDto.executionId
+      // Set actual content in monolith.
+      // see com.intellij.execution.impl.ExecutionManagerImpl.doStartRunProfile
+      executionEnvDto.executionEnvironment?.contentToReuse = runContentDescriptor
+    }
+
+    // don't subscribe on additional tabs if we have [ExecutionEnvironment] (it means this is Monolith)
+    val localEnvironment = tabInfo.executionEnvironmentProxyDto?.executionEnvironment
+    if (localEnvironment == null) {
+      subscribeOnAdditionalTabs(tabScope, tab, tabInfo.additionalTabsComponentManagerId)
+    }
+    else {
+      withContext(Dispatchers.EDT) {
+        val consoleManager = tab.createLogConsoleManager(null) { processHandler }
+        val logFilesManager = LogFilesManager(project, consoleManager, runContentDescriptor)
+        RunTab.configureLogConsoles(localEnvironment.runProfile, logFilesManager, processHandler)
+      }
     }
 
     tabScope.launch(Dispatchers.EDT) {
       tabInfo.showTab.await()
       tab.showTab(contentToReuse)
-    }
-
-    // don't subscribe on additional tabs if we have [ExecutionEnvironment] (it means this is Monolith)
-    if (tabInfo.executionEnvironmentProxyDto?.executionEnvironment == null) {
-      subscribeOnAdditionalTabs(tabScope, tab, tabInfo.additionalTabsComponentManagerId)
-    }
-
-    tabScope.launch(Dispatchers.EDT) {
       pausedFlow.toFlow().collectLatest { paused ->
         tab.onPause(paused.pausedByUser, paused.topFrameIsAbsent)
       }
@@ -504,6 +510,10 @@ class FrontendXDebuggerSession(
       topSourcePosition = getFrameSourcePosition(frame)
     }
 
+    // N.B. notifyChanged guarantees that we notify listeners about user action,
+    // including side effects, such as navigation to the selected position.
+    // That's why callers should call this method only if the 'frame change' event is actually needed
+    // or check whether the frame is currently the same instead.
     currentStackFrame.value = StackFrameUpdate.notifyChanged(frame)
     val suspendContext = getCurrentSuspendContext() ?: return
     suspendContext.lifetimeScope.launch {
@@ -530,18 +540,19 @@ class FrontendXDebuggerSession(
 
   override fun computeRunningExecutionStacks(container: XSuspendContext.XExecutionStackGroupContainer) {
     val suspendContext = getCurrentSuspendContext()
-    val scope = suspendContext?.lifetimeScope ?: coroutineScope.childScopeForRunningExecutionStack()
+    val scope = suspendContext?.lifetimeScope ?: childScopeForRunningExecutionStack()
     scope.launch {
-      XDebugSessionApi.getInstance()
-        .computeRunningExecutionStacks(id, suspendContext?.id)
-        .collectExecutionStackGroupEvents(project, scope, container)
+      durable {
+        XDebugSessionApi.getInstance()
+          .computeRunningExecutionStacks(id, suspendContext?.id)
+          .collectExecutionStackGroupEvents(project, scope, container)
+      }
     }
   }
 
-  private fun CoroutineScope.childScopeForRunningExecutionStack(): CoroutineScope {
-    return coroutineScope.childScopeCancelledOnSessionEvents("FrontendRunningExecutionStacksScope", this@FrontendXDebuggerSession).also {
-      coroutineContext.plus(FrontendXStackFramesStorage())
-    }
+  private fun childScopeForRunningExecutionStack(): CoroutineScope {
+    return coroutineScope.childScopeCancelledOnSessionEvents("FrontendRunningExecutionStacksScope", this)
+      .childScope("FrontendRunningExecutionStacksStorage", FrontendXStackFramesStorage() + FrontendXExecutionStacksStorage())
   }
 
   private fun getCurrentSuspendContext() = suspendContext.get()
@@ -566,7 +577,11 @@ class FrontendXDebuggerSession(
     }
   }
 
-  override fun registerAdditionalActions(leftToolbar: DefaultActionGroup, topLeftToolbar: DefaultActionGroup, settings: DefaultActionGroup) {
+  override fun registerAdditionalActions(
+    leftToolbar: DefaultActionGroup,
+    topLeftToolbar: DefaultActionGroup,
+    settings: DefaultActionGroup,
+  ) {
     // Only individual actions are currently serialized in RemDev.
     // As a result, additional actions registered on the backend are added here as a flat list,
     // and separators e.g. from the original backend structure are not preserved.
@@ -574,7 +589,8 @@ class FrontendXDebuggerSession(
     val monolithSession = XDebuggerEntityConverter.getSession(this)
     if (monolithSession != null) {
       monolithSession.debugProcess.registerAdditionalActions(leftToolbar, topLeftToolbar, settings)
-    } else {
+    }
+    else {
       leftToolbar.addActions(sessionDto.leftToolbarActions)
       topLeftToolbar.addActions(sessionDto.topToolbarActions)
       settings.addActions(sessionDto.settingsActions)
@@ -610,7 +626,7 @@ class FrontendXDebuggerSession(
   override fun muteBreakpoints(value: Boolean) {
     // Optimistic update
     sessionData.isBreakpointsMuted = value
-    manager.breakpointsManager.getLineBreakpointManager().queueAllBreakpointsUpdate()
+    manager.breakpointsManager.getLineBreakpointVisualizationManager().queueAllBreakpointsUpdate()
   }
 
   override fun isInactiveSlaveBreakpoint(breakpoint: XBreakpointProxy): Boolean {
@@ -698,7 +714,7 @@ private fun <T> CoroutineScope.syncWithLocalFlow(sourceFlow: Flow<T>, localFlowS
 private suspend fun Flow<XExecutionStackGroupsEvent>.collectExecutionStackGroupEvents(
   project: Project,
   coroutineScope: CoroutineScope,
-  container: XSuspendContext.XExecutionStackGroupContainer
+  container: XSuspendContext.XExecutionStackGroupContainer,
 ) {
   collect { executionStackEvent ->
     when (executionStackEvent) {
@@ -706,7 +722,7 @@ private suspend fun Flow<XExecutionStackGroupsEvent>.collectExecutionStackGroupE
         container.errorOccurred(executionStackEvent.errorMessage)
       }
       is NewExecutionStacksEvent -> {
-        val feStacks = executionStackEvent.stacks.map { FrontendXExecutionStack(it, project, coroutineScope) }
+        val feStacks = executionStackEvent.stacks.map { coroutineScope.getOrCreateExecutionStack(it, project) }
         container.addExecutionStack(feStacks, executionStackEvent.last)
       }
       is NewExecutionStackGroupsEvent -> {
@@ -718,5 +734,3 @@ private suspend fun Flow<XExecutionStackGroupsEvent>.collectExecutionStackGroupE
     }
   }
 }
-
-

@@ -3,11 +3,13 @@ package com.intellij.openapi.application.impl.islands
 
 import com.intellij.ide.ui.UISettings
 import com.intellij.openapi.fileEditor.impl.EditorTabPainterAdapter
+import com.intellij.openapi.fileEditor.impl.EditorTabs
 import com.intellij.openapi.rd.paint2DLine
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.paint.LinePainter2D
 import com.intellij.ui.paint.RectanglePainter2D
+import com.intellij.ui.paint.useCopy
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.ui.tabs.JBTabPainter
 import com.intellij.ui.tabs.JBTabsPosition
@@ -51,17 +53,17 @@ internal class IslandsTabPainterAdapter(isDefault: Boolean, debugger: Boolean, v
     val hovered = tabs.isHoveredOrWithPopup(label)
 
     val tabLabelWidth = calcTabLabelWidth(label)
-    val rect = Rectangle(tabLabelWidth, label.height)
-    val g2 = g.create() as Graphics2D
+    // A tab extension can reserve space above the tab content.
+    val additionalHeight = (tabs as? EditorTabs)?.additionalTabLabelHeight(label.info) ?: 0
+    val rect = Rectangle(0, additionalHeight, tabLabelWidth, (label.height - additionalHeight).coerceAtLeast(0))
 
-    try {
+    g.useCopy { g2 ->
       GraphicsUtil.setupAAPainting(g2)
 
-      tabs.setFirstTabOffset(IslandsTabPainter.firstTabOffset)
+      if (tabs.getFirstTabOffset() == 0) {
+        tabs.setFirstTabOffset(IslandsTabPainter.firstTabOffset)
+      }
       (tabPainter as IslandsTabPainter).paintTab(g2, tabs.tabsPosition, rect, info.tabColor, active, hovered, selected)
-    }
-    finally {
-      g2.dispose()
     }
   }
 
@@ -114,6 +116,8 @@ private class IslandsTabTheme : TabTheme {
   override val underlinedTabInactiveForeground: Color?
     get() = JBColor.namedColor("EditorTabs.underlinedTabInactiveForeground", JBColor(0x000000, 0xFFFFFF))
 }
+
+private const val COLOR_TAB_ALPHA = 0.4
 
 internal open class IslandsTabPainter(isDefault: Boolean, isToolWindow: Boolean) : JBTabPainter {
   private val myTheme = when {
@@ -178,18 +182,26 @@ internal open class IslandsTabPainter(isDefault: Boolean, isToolWindow: Boolean)
     val width = rect.width - hOffset * 2.0
     val height = rect.height - vOffset
 
-    if (tabColor != null) {
-      g.color = ColorUtil.withAlpha(tabColor, 0.9)
-      RectanglePainter2D.FILL.paint(g, x, y, width, height, arc)
-    }
-
-    val (fill, draw) = getColors(active, hovered, selected)
+    val (fill, draw) = getColors(tabColor, active, hovered, selected)
 
     g.color = fill
     RectanglePainter2D.FILL.paint(g, x, y, width, height, arc)
 
+    if (selected && tabColor != null) {
+      val offset = JBUIScale.scale(if (compactMode) 2f else 3f).toDouble()
+      val offset2 = offset * 2
+      val innerArc = (arc - offset - JBUIScale.scale(2f)).coerceAtLeast(0.0)
+
+      g.color = getColoredTabBackground(tabColor, active)
+      RectanglePainter2D.FILL.paint(g, x + offset, y + offset, width - offset2, height - offset2, innerArc)
+    }
+
     g.color = draw
     RectanglePainter2D.DRAW.paint(g, x, y, width, height, arc)
+  }
+
+  private fun getColoredTabBackground(tabColor: Color, active: Boolean): Color {
+    return if (active) tabColor else ColorUtil.withAlpha(tabColor, COLOR_TAB_ALPHA)
   }
 
   /**
@@ -203,16 +215,15 @@ internal open class IslandsTabPainter(isDefault: Boolean, isToolWindow: Boolean)
     hovered: Boolean,
     selected: Boolean,
   ): Color {
-    var result = if (myFillBackground) getBackgroundColor() else UIUtil.getBgFillColor(component)
+    val backgroud = if (myFillBackground) getBackgroundColor() else UIUtil.getBgFillColor(component)
+
+    var (fill, _) = getColors(active, hovered, selected)
 
     if (tabColor != null) {
-      result = ColorUtil.alphaBlending(ColorUtil.withAlpha(tabColor, 0.9), result)
+      fill = if (selected) getColoredTabBackground(tabColor, active) else ColorUtil.alphaBlending(fill, tabColor)
     }
 
-    val (fill, _) = getColors(active, hovered, selected)
-    result = ColorUtil.alphaBlending(fill, result)
-
-    return result
+    return ColorUtil.alphaBlending(fill, backgroud)
   }
 
   private val hoverBackground = JBColor("EditorTabs.hoverBackground", JBColor(Color(0xE5, 0xEE, 0xFF, 0x80), Color(0x34, 0x3E, 0x51, 0x80)))
@@ -230,6 +241,17 @@ internal open class IslandsTabPainter(isDefault: Boolean, isToolWindow: Boolean)
   private val selectedInactiveColors = JBColor("EditorTabs.inactiveUnderlinedTabBackground", null) to inactiveBorderColor
 
   private val selectedHoveredInactiveColors = hoverBackground to inactiveBorderColor
+
+  private fun getColors(tabColor: Color?, active: Boolean, hovered: Boolean, selected: Boolean): Pair<Color, Color> {
+    val info = getColors(active, hovered, selected)
+
+    if (tabColor != null) {
+      val fill = if (selected) getBackgroundColor() else ColorUtil.alphaBlending(info.first, ColorUtil.withAlpha(tabColor, COLOR_TAB_ALPHA))
+      return fill to info.second
+    }
+
+    return info
+  }
 
   private fun getColors(active: Boolean, hovered: Boolean, selected: Boolean): Pair<Color, Color> {
     if (selected) {

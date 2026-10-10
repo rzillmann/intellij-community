@@ -4,12 +4,6 @@ package org.jetbrains.intellij.build.impl
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.buildData.productInfo.ProductInfoLaunchData
 import io.opentelemetry.api.trace.Span
-import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.JvmArchitecture
@@ -18,12 +12,13 @@ import org.jetbrains.intellij.build.LinuxDistributionCustomizer
 import org.jetbrains.intellij.build.LinuxLibcImpl
 import org.jetbrains.intellij.build.NativeBinaryDownloader
 import org.jetbrains.intellij.build.OsFamily
+import org.jetbrains.intellij.build.add64IfNeeded
 import org.jetbrains.intellij.build.executeStep
 import org.jetbrains.intellij.build.impl.OsSpecificDistributionBuilder.Companion.suffix
-import org.jetbrains.intellij.build.impl.client.createFrontendContextForLaunchers
 import org.jetbrains.intellij.build.impl.client.getAdditionalEmbeddedClientVmOptions
 import org.jetbrains.intellij.build.impl.productInfo.PRODUCT_INFO_FILE_NAME
 import org.jetbrains.intellij.build.impl.productInfo.generateEmbeddedFrontendLaunchData
+import org.jetbrains.intellij.build.impl.productInfo.generateIjLightLaunchData
 import org.jetbrains.intellij.build.impl.productInfo.generateProductInfoJson
 import org.jetbrains.intellij.build.impl.productInfo.resolveProductInfoJsonSibling
 import org.jetbrains.intellij.build.impl.productInfo.validateProductJson
@@ -32,7 +27,6 @@ import org.jetbrains.intellij.build.impl.qodana.generateQodanaLaunchData
 import org.jetbrains.intellij.build.impl.stdioMcpRunner.generateStdioMcpRunnerLaunchData
 import org.jetbrains.intellij.build.impl.support.generateInstallationIntegrityManifest
 import org.jetbrains.intellij.build.io.copyFile
-import org.jetbrains.intellij.build.io.copyFileToDir
 import org.jetbrains.intellij.build.io.moveFileToDir
 import org.jetbrains.intellij.build.io.runProcess
 import org.jetbrains.intellij.build.io.substituteTemplatePlaceholders
@@ -40,10 +34,12 @@ import org.jetbrains.intellij.build.isLanguageServer
 import org.jetbrains.intellij.build.isWindows
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
+import org.jetbrains.intellij.build.withPermit
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.Semaphore
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.name
@@ -66,48 +62,48 @@ class LinuxDistributionBuilder(
   override val targetOs: OsFamily
     get() = OsFamily.LINUX
 
-  override suspend fun copyFilesForOsDistribution(targetPath: Path, arch: JvmArchitecture) {
+  override fun copyNativeBinFiles(binDir: Path, arch: JvmArchitecture): List<Path> {
+    return nativeBinFiles(context.paths.communityHomeDir, OsFamily.LINUX, arch).map { copyNativeBinFileToDir(it, binDir) }
+  }
+
+  override fun copyFilesForOsDistribution(targetPath: Path, arch: JvmArchitecture) {
     spanBuilder("copy files for os distribution")
       .setAttribute("os", targetOs.osName)
       .setAttribute("arch", arch.name)
       .setAttribute("targetLibcImpl", targetLibcImpl.name).use {
-      withContext(Dispatchers.IO) {
-        val distBinDir = targetPath.resolve("bin").createDirectories()
-        writeVmOptions(distBinDir)
+      val distBinDir = targetPath.resolve("bin").createDirectories()
+      writeVmOptions(distBinDir)
 
-        context.executeStep(spanBuilder("copy product bin files"), BuildOptions.PRODUCT_BIN_DIR_STEP) {
-          val sourceBinDir = context.paths.communityHomeDir.resolve("bin/linux")
+      context.executeStep(spanBuilder("copy product bin files"), BuildOptions.PRODUCT_BIN_DIR_STEP) {
+        copyNativeBinFiles(distBinDir, arch)
 
-          copyFileToDir(NativeBinaryDownloader.getRestarter(context, OsFamily.LINUX, arch), distBinDir)
-          copyFileToDir(sourceBinDir.resolve("${arch.dirName}/fsnotifier"), distBinDir)
-
-          createFrontendContextForLaunchers(context)?.let { clientContext ->
-            writeLinuxVmOptions(distBinDir, clientContext)
-            generateLauncherScript(
-              distBinDir, arch, getAdditionalEmbeddedClientVmOptions(OsFamily.LINUX, context), targetLibcImpl, clientContext
-            )
-          }
-          generateScripts(distBinDir, arch, targetLibcImpl, context)
+        context.getEmbeddedFrontendProductContext()?.let { clientContext ->
+          writeLinuxVmOptions(distBinDir, clientContext)
+          generateLauncherScript(
+            distBinDir, arch, getAdditionalEmbeddedClientVmOptions(OsFamily.LINUX, context), targetLibcImpl, clientContext
+          )
         }
-        addNativeLauncher(distBinDir, targetPath, arch, context)
-        generateBuildTxt(targetPath, context)
-        copyDistFiles(targetPath, OsFamily.LINUX, arch, targetLibcImpl, context)
-
-        //todo converting line separators to unix-style make sense only when building Linux distributions under Windows on a local machine;
-        // for real installers we need to checkout all text files with 'lf' separators anyway
-        Files.writeString(distBinDir.resolve(PROPERTIES_FILE_NAME), ideaProperties!!.lineSequence().joinToString("\n"))
-
-        if (iconPngPath != null) {
-          Files.copy(iconPngPath, distBinDir.resolve("${context.productProperties.baseFileName}.png"), StandardCopyOption.REPLACE_EXISTING)
-        }
-        generateReadme(targetPath)
-        generateVersionMarker(targetPath, context)
-        customizer.copyAdditionalFiles(targetPath, arch, context)
+        generateScripts(distBinDir, arch, targetLibcImpl, context)
       }
+      copyDeclaredOsSpecificFiles(targetPath, arch, context.distributionState().platformLayout, context)
+      addNativeLauncher(distBinDir, targetPath, arch, context)
+      generateBuildTxt(targetPath, context)
+      copyDistFiles(targetPath, OsFamily.LINUX, arch, targetLibcImpl, context)
+
+      //todo converting line separators to unix-style make sense only when building Linux distributions under Windows on a local machine;
+      // for real installers we need to checkout all text files with 'lf' separators anyway
+      Files.writeString(distBinDir.resolve(PROPERTIES_FILE_NAME), ideaProperties!!.lineSequence().joinToString("\n"))
+
+      if (iconPngPath != null) {
+        Files.copy(iconPngPath, distBinDir.resolve("${context.productProperties.baseFileName}.png"), StandardCopyOption.REPLACE_EXISTING)
+      }
+      generateReadme(targetPath)
+      generateVersionMarker(targetPath, context)
+      customizer.copyAdditionalFiles(targetPath, arch, context)
     }
   }
 
-  override suspend fun buildArtifacts(osAndArchSpecificDistPath: Path, arch: JvmArchitecture) {
+  override fun buildArtifacts(osAndArchSpecificDistPath: Path, arch: JvmArchitecture) {
     copyFilesForOsDistribution(osAndArchSpecificDistPath, arch)
     setLastModifiedTime(osAndArchSpecificDistPath, context)
     val targetLibcImpl = this.targetLibcImpl
@@ -118,7 +114,7 @@ class LinuxDistributionBuilder(
       BuildOptions.LINUX_ARTIFACTS_STEP
     ) {
       if (customizer.buildArtifactWithoutRuntime) {
-        launch(Dispatchers.IO + CoroutineName("Build Linux $arch .tar.gz without bundled Runtime")) {
+        fork("Build Linux $arch .tar.gz without bundled Runtime") {
           context.executeStep(
             spanBuilder("Build Linux .tar.gz without bundled Runtime")
               .setAttribute("arch", arch.name)
@@ -130,13 +126,21 @@ class LinuxDistributionBuilder(
               span.addEvent("skip")
             }
             else {
-              buildTarGz(arch, runtimeDir = null, osAndArchSpecificDistPath, NO_RUNTIME_SUFFIX + suffix(arch, targetLibcImpl))
+              createChecksumAndGpgSignFiles(
+                context = context,
+                buildArtifact = {
+                  buildTarGz(arch, runtimeDir = null, osAndArchSpecificDistPath, NO_RUNTIME_SUFFIX + suffix(arch, targetLibcImpl))
+                })
             }
           }
         }
       }
 
-      val runtimeDir = context.bundledRuntime.extract(OsFamily.LINUX, arch, targetLibcImpl)
+      val runtimeDir = stageRuntimeWithoutExcludedPaths(
+        runtimeDir = context.bundledRuntime.extract(OsFamily.LINUX, arch, targetLibcImpl),
+        excludedRuntimePaths = context.productProperties.excludedRuntimePaths,
+        tempDir = context.paths.tempDir,
+      )
       updateExecutablePermissions(runtimeDir, executableFileMatchers)
       val tarGzPath: Path? = context.executeStep(
         spanBuilder("Build Linux .tar.gz with bundled Runtime")
@@ -146,17 +150,20 @@ class LinuxDistributionBuilder(
         "linux_tar_gz_${arch.name}"
       ) { _ ->
         val suffix = suffix(arch, targetLibcImpl)
-        buildTarGz(arch, runtimeDir, osAndArchSpecificDistPath, suffix)
+        createChecksumAndGpgSignFiles(
+          context = context,
+          buildArtifact = { buildTarGz(arch, runtimeDir, osAndArchSpecificDistPath, suffix) }
+        )
       }
 
       if (targetLibcImpl != LinuxLibcImpl.MUSL) {
-        launch(Dispatchers.IO + CoroutineName("build Snap package")) {
+        fork("build Snap package") {
           buildSnapPackage(runtimeDir, osAndArchSpecificDistPath, arch, targetLibcImpl)
         }
       }
 
       if (tarGzPath != null) {
-        context.executeStep(spanBuilder("bundle repair utility"), BuildOptions.REPAIR_UTILITY_BUNDLE_STEP, Dispatchers.IO) {
+        context.executeStep(spanBuilder("bundle repair utility"), BuildOptions.REPAIR_UTILITY_BUNDLE_STEP) {
           val tempTar = Files.createTempDirectory(context.paths.tempDir, "tar-")
           try {
             unTar(tarGzPath, tempTar)
@@ -170,7 +177,7 @@ class LinuxDistributionBuilder(
     }
   }
 
-  override suspend fun writeProductInfoFile(targetDir: Path, arch: JvmArchitecture): Path = writeProductJsonFile(targetDir, arch)
+  override fun writeProductInfoFile(targetDir: Path, arch: JvmArchitecture): Path = writeProductJsonFile(targetDir, arch, withRuntime = true)
 
   override fun writeVmOptions(distBinDir: Path): Path = writeLinuxVmOptions(distBinDir, context)
 
@@ -193,7 +200,7 @@ class LinuxDistributionBuilder(
     )
   }
 
-  override suspend fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, libc: LibcImpl): Sequence<String> {
+  override fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, libc: LibcImpl): Sequence<String> {
     val base = customizer.generateExecutableFilesPatterns(includeRuntime, arch, libc, context)
     val pluginPatterns = collectPluginExecutablePatterns(context, OsFamily.LINUX, arch, libc)
     return base + pluginPatterns
@@ -205,7 +212,7 @@ class LinuxDistributionBuilder(
   private val launcherFileName: String
     get() = context.productProperties.baseFileName
 
-  private suspend fun buildTarGz(arch: JvmArchitecture, runtimeDir: Path?, unixDistPath: Path, suffix: String): Path = withContext(Dispatchers.IO) {
+  private fun buildTarGz(arch: JvmArchitecture, runtimeDir: Path?, unixDistPath: Path, suffix: String): Path {
     val tarRoot = rootDirectoryName
     val tarName = context.productProperties.getBaseArtifactName(context) + suffix + ".tar.gz"
     val tarPath = context.paths.artifactDir.resolve(tarName)
@@ -225,16 +232,16 @@ class LinuxDistributionBuilder(
     spanBuilder("build Linux tar.gz")
       .setAttribute("runtimeDir", runtimeDir?.toString() ?: "")
       .setAttribute("targetLibcImpl", targetLibcImpl.name)
-      .use(Dispatchers.IO) {
+      .use {
         val executableFileMatchers = generateExecutableFilesMatchers(includeRuntime = runtimeDir != null, arch, targetLibcImpl).keys
         tar(tarPath, tarRoot, dirs, executableFileMatchers, context.options.buildDateInSeconds)
         validateProductJson(tarPath, tarRoot, context)
         copyFile(productJsonFile, tarProductInfoJsonPath)
         context.notifyArtifactBuilt(tarProductInfoJsonPath)
         context.notifyArtifactBuilt(tarPath)
-        checkExecutablePermissions(distribution = tarPath, root = rootDirectoryName, includeRuntime = runtimeDir != null, arch = arch, libc = targetLibcImpl, context = context)
+        checkExecutablePermissions(distribution = tarPath, root = rootDirectoryName, includeRuntime = runtimeDir != null, arch, targetLibcImpl, context)
       }
-    tarPath
+    return tarPath
   }
 
   private val snapVersion: String by lazy {
@@ -245,7 +252,7 @@ class LinuxDistributionBuilder(
 
   private fun getSnapArtifactName(snapName: String, arch: JvmArchitecture): String = "${snapName}_${snapVersion}_${getSnapArchName(arch)}.snap"
 
-  private suspend fun buildSnapPackage(runtimeDir: Path, unixDistPath: Path, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl) {
+  private fun buildSnapPackage(runtimeDir: Path, unixDistPath: Path, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl) {
     if (!context.options.buildUnixSnaps) {
       Span.current().addEvent("Linux .snap package build is disabled")
       return
@@ -262,7 +269,7 @@ class LinuxDistributionBuilder(
     }
   }
 
-  private suspend fun buildSnapPackage(
+  private fun buildSnapPackage(
     snapName: String,
     snapDescription: String,
     runtimeDir: Path,
@@ -322,7 +329,7 @@ class LinuxDistributionBuilder(
         """.trimMargin()
         )
         val productJsonDir = context.paths.tempDir.resolve("linux.dist.snap.$snapName.product-info.json.$architecture")
-        val productJsonFile = writeProductJsonFile(productJsonDir, arch)
+        val productJsonFile = writeProductJsonFile(productJsonDir, arch, withRuntime = true)
         val installationDirectories = listOf(context.paths.distAllDir, unixDistPath, runtimeDir)
         validateProductJson(jsonText = productJsonFile.readText(), installationDirectories, installationArchives = emptyList(), context)
         val resultDir = snapDir.resolve("result")
@@ -342,7 +349,7 @@ class LinuxDistributionBuilder(
             "--volume=$runtimeDir:/build/jre:ro",
             "--workdir=/build",
             context.options.snapDockerImage,
-            @Suppress("SpellCheckingInspection") "snapcraft",
+            "snapcraft",
             "snap",
             "--build-for=$architecture",
             "-o", "result/$snapArtifactName"
@@ -353,7 +360,12 @@ class LinuxDistributionBuilder(
 
         val snapArtifactPath = moveFileToDir(resultDir.resolve(snapArtifactName), context.paths.artifactDir)
         context.notifyArtifactBuilt(snapArtifactPath)
-        checkExecutablePermissions(distribution = snapArtifactPath, root = "", includeRuntime = true, arch = arch, libc = targetLibcImpl, context = context)
+        checkExecutablePermissions(distribution = snapArtifactPath, root = "", includeRuntime = true, arch, targetLibcImpl, context)
+
+        createChecksumAndGpgSignFiles(
+          context = context,
+          buildArtifact = { snapArtifactPath }
+        )
 
         val snapProductInfoJsonPath = snapArtifactPath.resolveProductInfoJsonSibling()
         copyFile(productJsonFile, snapProductInfoJsonPath)
@@ -373,30 +385,33 @@ class LinuxDistributionBuilder(
 
   override fun isRuntimeBundled(file: Path): Boolean = !file.name.contains(NO_RUNTIME_SUFFIX)
 
-  private suspend fun writeProductJsonFile(targetDir: Path, arch: JvmArchitecture, withRuntime: Boolean = true): Path {
+  private fun writeProductJsonFile(targetDir: Path, arch: JvmArchitecture, withRuntime: Boolean): Path {
     val json = generateProductInfoJson(
       relativePathToBin = "bin",
-      builtinModules = context.builtinModule,
+      builtinModules = context.builtinModules(),
       launch = listOf(
         ProductInfoLaunchData.create(
           OsFamily.LINUX.osName,
           arch.dirName,
           launcherPath = "bin/${launcherFileName}",
           javaExecutablePath = if (withRuntime) "jbr/bin/java" else null,
-          vmOptionsFilePath = "bin/${context.productProperties.baseFileName}64.vmoptions",
+          vmOptionsFilePath = "bin/${context.add64IfNeeded(context.productProperties.baseFileName)}.vmoptions",
           bootClassPathJarNames = context.bootClassPathJarNames,
           additionalJvmArguments = context.getAdditionalJvmArguments(OsFamily.LINUX, arch),
           mainClass = context.ideMainClassName,
+          stdioRedirectArg = context.productProperties.stdioRedirectArg,
           startupWmClass = getLinuxFrameClass(context),
           customCommands = run {
+            val vmOptionsFilePath: (BuildContext) -> String = {
+              "bin/${it.add64IfNeeded(it.productProperties.baseFileName)}.vmoptions"
+            }
             val base = listOfNotNull(
-              generateEmbeddedFrontendLaunchData(arch, OsFamily.LINUX, context) {
-                "bin/${it.productProperties.baseFileName}64.vmoptions"
-              },
+              generateEmbeddedFrontendLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
+              generateIjLightLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
               generateQodanaLaunchData(context, arch, OsFamily.LINUX),
               generateStdioMcpRunnerLaunchData(context, OsFamily.LINUX)
             )
-            context.productProperties.launcherCommandsCustomizer?.invoke(base, context) ?: base
+            if (context.productProperties.launcherCustomCommands) base else emptyList()
           }
         )
       ),
@@ -406,117 +421,106 @@ class LinuxDistributionBuilder(
     writeProductInfoJson(file, json, context)
     return file
   }
-}
 
-private fun generateVersionMarker(unixDistPath: Path, context: BuildContext) {
-  val targetDir = unixDistPath.resolve("lib")
-  Files.createDirectories(targetDir)
-  Files.writeString(targetDir.resolve("build-marker-${context.fullBuildNumber}"), context.fullBuildNumber)
-}
+  private fun generateVersionMarker(unixDistPath: Path, context: BuildContext) {
+    val targetDir = unixDistPath.resolve("lib")
+    Files.createDirectories(targetDir)
+    Files.writeString(targetDir.resolve("build-marker-${context.fullBuildNumber}"), context.fullBuildNumber)
+  }
 
-private fun generateScripts(distBinDir: Path, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl, context: BuildContext) {
-  Files.createDirectories(distBinDir)
+  private fun generateScripts(distBinDir: Path, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl, context: BuildContext) {
+    Files.createDirectories(distBinDir)
 
-  val sourceScriptDir = context.paths.communityHomeDir.resolve("platform/build-scripts/resources/linux/scripts")
-  Files.newDirectoryStream(sourceScriptDir).use {
-    for (file in it) {
-      val fileName = file.fileName.toString()
-      if (fileName != EXECUTABLE_TEMPLATE_NAME) {
-        copyScript(file, distBinDir.resolve(fileName), additionalTemplateValues = emptyList(), context)
+    val sourceScriptDir = context.paths.communityHomeDir.resolve("platform/build-scripts/resources/linux/scripts")
+    Files.newDirectoryStream(sourceScriptDir).use {
+      for (file in it) {
+        val fileName = file.fileName.toString()
+        if (fileName != EXECUTABLE_TEMPLATE_NAME) {
+          copyScript(file, distBinDir.resolve(fileName), additionalTemplateValues = emptyList(), context)
+        }
       }
     }
+
+    copyInspectScript(context, distBinDir)
+
+    generateLauncherScript(distBinDir, arch, nonCustomizableJvmArgs = emptyList(), targetLibcImpl, context)
   }
 
-  copyInspectScript(context, distBinDir)
-
-  generateLauncherScript(distBinDir = distBinDir, arch = arch, nonCustomizableJvmArgs = emptyList(), targetLibcImpl = targetLibcImpl, context = context)
-}
-
-private suspend fun addNativeLauncher(distBinDir: Path, targetPath: Path, arch: JvmArchitecture, context: BuildContext) {
-  val (execPath, licensePath, gcExtLibPath) = NativeBinaryDownloader.getLauncher(context, OsFamily.LINUX, arch)
-  copyFile(execPath, distBinDir.resolve(context.productProperties.baseFileName))
-  copyFile(licensePath, targetPath.resolve("license/launcher-third-party-libraries.html"))
-  gcExtLibPath?.let { copyFileToDir(it, distBinDir) }
-}
-
-private fun generateLauncherScript(distBinDir: Path, arch: JvmArchitecture, nonCustomizableJvmArgs: List<String>, targetLibcImpl: LinuxLibcImpl, context: BuildContext) {
-  val vmOptionsPath = distBinDir.resolve("${context.productProperties.baseFileName}64.vmoptions")
-
-  val defaultXmxParameter = try {
-    Files.readAllLines(vmOptionsPath).firstOrNull { it.startsWith("-Xmx") }
-    ?: throw IllegalStateException("-Xmx was not found in '$vmOptionsPath'")
-  }
-  catch (e: NoSuchFileException) {
-    throw IllegalStateException("File '$vmOptionsPath' should be already generated at this point", e)
+  private fun addNativeLauncher(distBinDir: Path, targetPath: Path, arch: JvmArchitecture, context: BuildContext) {
+    val (execPath, licensePath) = NativeBinaryDownloader.getLauncher(context, OsFamily.LINUX, arch)
+    copyFile(execPath, distBinDir.resolve(context.productProperties.baseFileName))
+    copyFile(licensePath, targetPath.resolve("license/launcher-third-party-libraries.html"))
   }
 
-  val classPathJars = context.bootClassPathJarNames
-  var classPath = $$"CLASS_PATH=\"$IDE_HOME/lib/$${classPathJars[0]}\""
-  for (i in 1 until classPathJars.size) {
-    classPath += $$"\nCLASS_PATH=\"$CLASS_PATH:$IDE_HOME/lib/$${classPathJars[i]}\""
-  }
+  private fun generateLauncherScript(distBinDir: Path, arch: JvmArchitecture, nonCustomizableJvmArgs: List<String>, targetLibcImpl: LinuxLibcImpl, context: BuildContext) {
+    val vmOptionsPath = distBinDir.resolve("${context.add64IfNeeded(context.productProperties.baseFileName)}.vmoptions")
 
-  val additionalJvmArguments = mutableListOf<String>()
-  // https://youtrack.jetbrains.com/issue/IDEA-304440
-  // "-Djdk.lang.Process.launchMechanism=vfork"
-  if (targetLibcImpl == LinuxLibcImpl.MUSL) {
-    additionalJvmArguments.add("-Djdk.lang.Process.launchMechanism=vfork")
-  }
-  additionalJvmArguments.addAll(context.getAdditionalJvmArguments(OsFamily.LINUX, arch, isScript = true) + nonCustomizableJvmArgs)
+    val defaultXmxParameter = try {
+      Files.readAllLines(vmOptionsPath).firstOrNull { it.startsWith("-Xmx") }
+      ?: throw IllegalStateException("-Xmx was not found in '$vmOptionsPath'")
+    }
+    catch (e: NoSuchFileException) {
+      throw IllegalStateException("File '$vmOptionsPath' should be already generated at this point", e)
+    }
 
-  val additionalTemplateValues = listOf(
-    Pair("vm_options", context.productProperties.baseFileName),
-    Pair("system_selector", context.systemSelector),
-    Pair("ide_jvm_args", additionalJvmArguments.joinToString(separator = " ")),
-    Pair("ide_default_xmx", defaultXmxParameter.trim()),
-    Pair("class_path", classPath),
-    Pair("main_class_name", context.ideMainClassName),
-  )
+    val classPathJars = context.bootClassPathJarNames
+    var classPath = $$"CLASS_PATH=\"$IDE_HOME/lib/$${classPathJars[0]}\""
+    for (i in 1 until classPathJars.size) {
+      classPath += $$"\nCLASS_PATH=\"$CLASS_PATH:$IDE_HOME/lib/$${classPathJars[i]}\""
+    }
 
-  val template = context.paths.communityHomeDir.resolve("platform/build-scripts/resources/linux/scripts/${EXECUTABLE_TEMPLATE_NAME}")
-  val targetFile = distBinDir.resolve("${context.productProperties.baseFileName}.sh")
-  copyScript(template, targetFile, additionalTemplateValues, context)
-}
+    val additionalJvmArguments = mutableListOf<String>()
+    // https://youtrack.jetbrains.com/issue/IDEA-304440
+    // "-Djdk.lang.Process.launchMechanism=vfork"
+    if (targetLibcImpl == LinuxLibcImpl.MUSL) {
+      additionalJvmArguments.add("-Djdk.lang.Process.launchMechanism=vfork")
+    }
+    additionalJvmArguments.addAll(context.getAdditionalJvmArguments(OsFamily.LINUX, arch, isScript = true) + nonCustomizableJvmArgs)
 
-private fun copyScript(sourceFile: Path, targetFile: Path, additionalTemplateValues: List<Pair<String, String>>, context: BuildContext) {
-  // Until CR (\r) will be removed from the repository checkout, we need to filter it out from Unix-style scripts
-  // https://youtrack.jetbrains.com/issue/IJI-526/Force-git-to-use-LF-line-endings-in-working-copy-of-via-gitattri
-  substituteTemplatePlaceholders(
-    inputFile = sourceFile,
-    outputFile = targetFile,
-    placeholder = "__",
-    values = listOf(
-      Pair("product_full", context.applicationInfo.fullProductName),
-      Pair("product_uc", context.productProperties.getEnvironmentVariableBaseName(context.applicationInfo)),
-      Pair("product_vendor", context.applicationInfo.shortCompanyName),
-      Pair("product_code", context.applicationInfo.productCode),
-      Pair("script_name", "${context.productProperties.baseFileName}.sh"),
-    ) + additionalTemplateValues,
-    mustUseAllPlaceholders = false,
-    convertToUnixLineEndings = true,
-  )
-}
-
-private fun writeLinuxVmOptions(distBinDir: Path, context: BuildContext): Path {
-  val vmOptionsPath = distBinDir.resolve("${context.productProperties.baseFileName}64.vmoptions")
-  val vmOptions = generateVmOptions(
-    context, listOfNotNull(
-      "-Dsun.tools.attach.tmp.only=true",
-      "-Dawt.lock.fair=true",
-      when (context.productProperties.platformPrefix) {
-        "JetBrainsClient" -> null // Wayland auto-detection is disabled for JetBrains Client until rem-dev specific compatibility issues are resolved (IJPL-231136)
-        "Gateway" -> null // and for Gateway until system tray will be supported in Wayland toolkit in JBR (IJPL-231661/JBR-9966)
-        else -> "-Dawt.toolkit.name=auto"
-      }
+    val additionalTemplateValues = listOf(
+      Pair("vm_options", context.productProperties.baseFileName),
+      Pair("system_selector", context.systemSelector),
+      Pair("ide_jvm_args", additionalJvmArguments.joinToString(separator = " ")),
+      Pair("ide_default_xmx", defaultXmxParameter.trim()),
+      Pair("class_path", classPath),
+      Pair("main_class_name", context.ideMainClassName),
     )
-  )
-  writeVmOptions(vmOptionsPath, vmOptions, separator = "\n")
-  return vmOptionsPath
-}
 
-private fun suffix(arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl): String = suffix(arch) + if (targetLibcImpl == LinuxLibcImpl.MUSL) "-musl" else ""
+    val template = context.paths.communityHomeDir.resolve("platform/build-scripts/resources/linux/scripts/${EXECUTABLE_TEMPLATE_NAME}")
+    val targetFile = distBinDir.resolve("${context.productProperties.baseFileName}.sh")
+    copyScript(template, targetFile, additionalTemplateValues, context)
+  }
 
-private fun getSnapArchName(arch: JvmArchitecture) = when (arch) {
-  JvmArchitecture.x64 -> "amd64"
-  JvmArchitecture.aarch64 -> "arm64"
+  private fun copyScript(sourceFile: Path, targetFile: Path, additionalTemplateValues: List<Pair<String, String>>, context: BuildContext) {
+    // Until CR (\r) will be removed from the repository checkout, we need to filter it out from Unix-style scripts
+    // https://youtrack.jetbrains.com/issue/IJI-526/Force-git-to-use-LF-line-endings-in-working-copy-of-via-gitattri
+    substituteTemplatePlaceholders(
+      inputFile = sourceFile,
+      outputFile = targetFile,
+      placeholder = "__",
+      values = listOf(
+        Pair("product_full", context.applicationInfo.fullProductName),
+        Pair("product_uc", context.productProperties.getEnvironmentVariableBaseName(context.applicationInfo)),
+        Pair("product_vendor", context.applicationInfo.shortCompanyName),
+        Pair("product_code", context.applicationInfo.productCode),
+        Pair("script_name", "${context.productProperties.baseFileName}.sh"),
+      ) + additionalTemplateValues,
+      mustUseAllPlaceholders = false,
+      convertToUnixLineEndings = true,
+    )
+  }
+
+  private fun writeLinuxVmOptions(distBinDir: Path, context: BuildContext): Path {
+    val vmOptionsFile = distBinDir.resolve("${context.add64IfNeeded(context.productProperties.baseFileName)}.vmoptions")
+    val vmOptions = generateVmOptions(context, extra = osVmOptions(OsFamily.LINUX, context.productProperties.platformPrefix))
+    writeVmOptions(vmOptionsFile, vmOptions, separator = "\n")
+    return vmOptionsFile
+  }
+
+  private fun suffix(arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl): String = suffix(arch) + if (targetLibcImpl == LinuxLibcImpl.MUSL) "-musl" else ""
+
+  private fun getSnapArchName(arch: JvmArchitecture) = when (arch) {
+    JvmArchitecture.x64 -> "amd64"
+    JvmArchitecture.aarch64 -> "arm64"
+  }
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.intentions;
 
 import com.intellij.modcommand.ActionContext;
@@ -63,6 +63,10 @@ public final class PyStringConcatenationToFormatIntention extends PsiUpdateModCo
     LanguageLevel languageLevel = LanguageLevel.forElement(element);
     TypeEvalContext typeEvalContext = TypeEvalContext.codeAnalysis(context.project(), context.file());
     PyType stringType = PyBuiltinCache.getInstance(element).getStringType(languageLevel);
+    if (stringType == null) {
+      // The project has no builtins, so the operand types cannot be compared with `str`.
+      return null;
+    }
     for (PyExpression operand : operands) {
       if (operand == null) {
         return null;

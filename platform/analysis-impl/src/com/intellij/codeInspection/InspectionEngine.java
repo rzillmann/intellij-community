@@ -6,6 +6,7 @@ import com.intellij.codeInsight.daemon.impl.Divider;
 import com.intellij.codeInsight.daemon.impl.InspectionVisitorOptimizer;
 import com.intellij.codeInsight.daemon.impl.ProblemDescriptorWithReporterName;
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager;
+import com.intellij.codeInsight.util.InspectionScopeKt;
 import com.intellij.codeInspection.ex.DynamicGroupTool;
 import com.intellij.codeInspection.ex.GlobalInspectionContextEx;
 import com.intellij.codeInspection.ex.GlobalInspectionToolWrapper;
@@ -17,6 +18,7 @@ import com.intellij.codeInspection.reference.RefElement;
 import com.intellij.codeInspection.reference.RefEntity;
 import com.intellij.codeInspection.reference.RefManagerImpl;
 import com.intellij.codeInspection.reference.RefVisitor;
+import com.intellij.concurrency.ConcurrencyUtils;
 import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.concurrency.JobLauncher;
 import com.intellij.diagnostic.PluginException;
@@ -24,14 +26,17 @@ import com.intellij.lang.Language;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.progress.EmptyProgressIndicator;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressIndicatorProvider;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.Predicates;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.UserDataHolderBase;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.platform.diagnostic.telemetry.TracerLevel;
+import com.intellij.platform.diagnostic.telemetry.helpers.TraceKt;
 import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiElementVisitor;
@@ -43,6 +48,7 @@ import com.intellij.util.CommonProcessors;
 import com.intellij.util.PairProcessor;
 import com.intellij.util.Processor;
 import com.intellij.util.TimeoutUtil;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.SmartHashSet;
 import org.jetbrains.annotations.ApiStatus;
@@ -60,7 +66,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
+
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
 
 public final class InspectionEngine {
   private static final Logger LOG = Logger.getInstance(InspectionEngine.class);
@@ -69,17 +76,15 @@ public final class InspectionEngine {
                                                          @NotNull ProblemsHolder holder,
                                                          boolean isOnTheFly,
                                                          @NotNull LocalInspectionToolSession session) {
-    if (!tool.isAvailableForFile(holder.getFile())) {
-      return PsiElementVisitor.EMPTY_VISITOR;
-    }
     PsiElementVisitor visitor;
     try {
+      if (!tool.isAvailableForFile(holder.getFile())) {
+        return PsiElementVisitor.EMPTY_VISITOR;
+      }
       visitor = tool.buildVisitor(holder, isOnTheFly, session);
     }
     catch (Throwable e) {
-      if (Logger.shouldRethrow(e)) {
-        throw e;
-      }
+      rethrowControlFlowException(e);
       Throwable t = PluginException.createByClass("Inspection tool '"+tool.getShortName()+"' ("+tool.getClass()+") thrown exception from its buildVisitor()", e, tool.getClass());
       LOG.error(t);
       return PsiElementVisitor.EMPTY_VISITOR;
@@ -94,47 +99,54 @@ public final class InspectionEngine {
     return visitor;
   }
 
+  @ApiStatus.Internal
+  //@RequiresBackgroundThread
+  @RequiresReadLock
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectEx(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+                                                                                                          @NotNull PsiFile psiFile,
+                                                                                                          @NotNull TextRange restrictRange,
+                                                                                                          @NotNull TextRange priorityRange,
+                                                                                                          boolean isOnTheFly,
+                                                                                                          boolean inspectInjectedPsi,
+                                                                                                          boolean ignoreSuppressedElements,
+                                                                                                          // when returned true -> add to the holder, false -> do not add to the holder
+                                                                                                          @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
+    return inspectEx(toolWrappers, psiFile, restrictRange, priorityRange, null, isOnTheFly, inspectInjectedPsi, ignoreSuppressedElements, foundDescriptorCallback);
+  }
+
   /**
-   * @deprecated use {@link #inspectEx(List, PsiFile, TextRange, TextRange, boolean, boolean, boolean, ProgressIndicator, PairProcessor)}
+   * @deprecated use {@link #inspectEx(List, PsiFile, TextRange, TextRange, boolean, boolean, boolean, PairProcessor)}
    */
   @Deprecated
-  // returns map (toolName -> problem descriptors)
-  public static @NotNull Map<String, List<ProblemDescriptor>> inspectEx(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
-                                                                        @NotNull PsiFile psiFile,
-                                                                        @NotNull InspectionManager iManager,
-                                                                        boolean isOnTheFly,
-                                                                        @NotNull ProgressIndicator indicator) {
-    Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> map =
-      inspectEx(toolWrappers, psiFile, psiFile.getTextRange(), psiFile.getTextRange(), isOnTheFly, false, true, indicator, PairProcessor.alwaysTrue());
-    return map.entrySet().stream().map(e->Pair.create(e.getKey().getShortName(), e.getValue())).collect(Collectors.toMap(p->p.getFirst(), p->p.getSecond()));
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectEx(@NotNull @Unmodifiable List<? extends LocalInspectionToolWrapper> toolWrappers,
+                                                                                                          @NotNull PsiFile psiFile,
+                                                                                                          @NotNull TextRange restrictRange,
+                                                                                                          @NotNull TextRange priorityRange,
+                                                                                                          boolean isOnTheFly,
+                                                                                                          boolean inspectInjectedPsi,
+                                                                                                          boolean ignoreSuppressedElements,
+                                                                                                          ProgressIndicator indicator,
+                                                                                                          // when returned true -> add to the holder, false -> do not add to the holder
+                                                                                                          @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
+    return ConcurrencyUtils.runWithIndicatorOrContextCancellation(_->
+    inspectEx(toolWrappers, psiFile, restrictRange, priorityRange, isOnTheFly, inspectInjectedPsi, ignoreSuppressedElements, foundDescriptorCallback));
   }
 
-  public static @NotNull Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectEx(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
-                                                                                            @NotNull PsiFile psiFile,
-                                                                                            @NotNull TextRange restrictRange,
-                                                                                            @NotNull TextRange priorityRange,
-                                                                                            boolean isOnTheFly,
-                                                                                            boolean inspectInjectedPsi,
-                                                                                            boolean ignoreSuppressedElements,
-                                                                                            @NotNull ProgressIndicator indicator,
-                                                                                            // when returned true -> add to the holder, false -> do not add to the holder
-                                                                                            @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
-    return inspectEx(toolWrappers, psiFile, restrictRange, priorityRange, isOnTheFly, inspectInjectedPsi, ignoreSuppressedElements, indicator, null, foundDescriptorCallback);
-  }
-
+  //@RequiresBackgroundThread
+  @RequiresReadLock
   @ApiStatus.Internal
   // returns map (tool -> problem descriptors)
-  public static @NotNull Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectEx(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectEx(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
                                                                                    @NotNull PsiFile psiFile,
                                                                                    @NotNull TextRange restrictRange,
                                                                                    @NotNull TextRange priorityRange,
+                                                                                   @Nullable UserDataHolderBase userData,
                                                                                    boolean isOnTheFly,
                                                                                    boolean inspectInjectedPsi,
                                                                                    boolean ignoreSuppressedElements,
-                                                                                   @NotNull ProgressIndicator indicator,
-                                                                                   @Nullable UserDataHolderBase userData,
                                                                                    // when returned true -> add to the holder, false -> do not add to the holder
                                                                                    @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
+    assertUnderProgressIndicator();
     if (toolWrappers.isEmpty()) return Collections.emptyMap();
 
     List<Divider.DividedElements> allDivided = new ArrayList<>();
@@ -143,7 +155,8 @@ public final class InspectionEngine {
     List<PsiElement> elements = ContainerUtil.concat(
       ContainerUtil.map(allDivided, d -> ContainerUtil.concat(d.inside(), d.outside(), d.parents())));
 
-    Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> map = inspectElements(toolWrappers, psiFile, restrictRange, ignoreSuppressedElements, isOnTheFly, indicator, elements, userData, foundDescriptorCallback);
+    Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> map = new HashMap<>(inspectElements(toolWrappers, psiFile, restrictRange, ignoreSuppressedElements, isOnTheFly,
+                                                                                   elements, userData, foundDescriptorCallback));
     if (inspectInjectedPsi) {
       InjectedLanguageManager injectedLanguageManager = InjectedLanguageManager.getInstance(psiFile.getProject());
       Set<Pair<PsiFile, PsiElement>> injectedFiles = new HashSet<>();
@@ -158,19 +171,19 @@ public final class InspectionEngine {
           }
         }
       }
-      if (!JobLauncher.getInstance().invokeConcurrentlyUnderProgress(new ArrayList<>(injectedFiles), indicator, pair -> {
+      if (!JobLauncher.getInstance().invokeConcurrentlyUnderContextProgress(new ArrayList<>(injectedFiles), pair -> {
         PsiFile injectedFile = pair.getFirst();
         PsiElement host = pair.getSecond();
         List<PsiElement> injectedElements = new ArrayList<>();
         Set<String> injectedDialects = new HashSet<>();
         getAllElementsAndDialectsFrom(injectedFile, injectedElements, injectedDialects);
         Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> result =
-          inspectElements(toolWrappers, injectedFile, injectedFile.getTextRange(), isOnTheFly, indicator, ignoreSuppressedElements,
+          inspectElements(toolWrappers, injectedFile, injectedFile.getTextRange(), isOnTheFly, ignoreSuppressedElements,
                           injectedElements, injectedDialects, userData, foundDescriptorCallback);
         for (Map.Entry<LocalInspectionToolWrapper, List<ProblemDescriptor>> entry : result.entrySet()) {
           LocalInspectionToolWrapper toolWrapper = entry.getKey();
           List<ProblemDescriptor> descriptors = entry.getValue();
-          List<ProblemDescriptor> filtered = ignoreSuppressedElements ? ContainerUtil.filter(descriptors, descriptor -> !toolWrapper.getTool().isSuppressedFor(host)) : descriptors;
+          List<ProblemDescriptor> filtered = ignoreSuppressedElements ? ContainerUtil.filter(descriptors, _ -> !toolWrapper.getTool().isSuppressedFor(host)) : descriptors;
           // in case two injected fragments contain result of the same inspection, concatenate them
           // assume map is ConcurrentHashMap here, otherwise synchronization would be needed
           map.merge(toolWrapper, filtered, (oldList, newList)->ContainerUtil.concat(oldList, newList));
@@ -226,8 +239,9 @@ public final class InspectionEngine {
     }
   }
 
+  @Deprecated
   // returns map tool -> list of descriptors found
-  public static @NotNull Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
                                                                                                   @NotNull PsiFile psiFile,
                                                                                                   @NotNull TextRange restrictRange,
                                                                                                   boolean ignoreSuppressedElements,
@@ -236,23 +250,35 @@ public final class InspectionEngine {
                                                                                                   @NotNull List<? extends PsiElement> elements,
                                                                                                   // when returned true -> add to the holder, false -> do not add to the holder
                                                                                                   @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
-    return inspectElements(toolWrappers, psiFile, restrictRange, isOnTheFly, indicator, ignoreSuppressedElements, elements, calcElementDialectIds(elements),
+    return ConcurrencyUtils.runWithIndicatorOrContextCancellation(_->inspectElements(toolWrappers, psiFile, restrictRange, isOnTheFly, ignoreSuppressedElements, elements, calcElementDialectIds(elements),
+                           null, foundDescriptorCallback));
+  }
+  @ApiStatus.Internal
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+                                                                                                  @NotNull PsiFile psiFile,
+                                                                                                  @NotNull TextRange restrictRange,
+                                                                                                  boolean ignoreSuppressedElements,
+                                                                                                  boolean isOnTheFly,
+                                                                                                  @NotNull List<? extends PsiElement> elements,
+                                                                                                  // when returned true -> add to the holder, false -> do not add to the holder
+                                                                                                  @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
+    return inspectElements(toolWrappers, psiFile, restrictRange, isOnTheFly, ignoreSuppressedElements, elements, calcElementDialectIds(elements),
                            null, foundDescriptorCallback);
   }
 
   @ApiStatus.Internal
+  //@RequiresBackgroundThread
   // returns map tool -> list of descriptors found
-  public static @NotNull Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+  public static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
                                                                                                   @NotNull PsiFile psiFile,
                                                                                                   @NotNull TextRange restrictRange,
                                                                                                   boolean ignoreSuppressedElements,
                                                                                                   boolean isOnTheFly,
-                                                                                                  @NotNull ProgressIndicator indicator,
                                                                                                   @NotNull List<? extends PsiElement> elements,
                                                                                                   @Nullable UserDataHolderBase userData,
                                                                                                   // when returned true -> add to the holder, false -> do not add to the holder
                                                                                                   @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
-    return inspectElements(toolWrappers, psiFile, restrictRange, isOnTheFly, indicator, ignoreSuppressedElements, elements, calcElementDialectIds(elements),
+    return inspectElements(toolWrappers, psiFile, restrictRange, isOnTheFly, ignoreSuppressedElements, elements, calcElementDialectIds(elements),
                            userData, foundDescriptorCallback);
   }
 
@@ -297,17 +323,20 @@ public final class InspectionEngine {
     return false;
   }
 
-  private static @NotNull Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+  //@RequiresBackgroundThread
+  @RequiresReadLock
+  private static @NotNull @Unmodifiable Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> inspectElements(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
                                                                                                    @NotNull PsiFile psiFile,
                                                                                                    @NotNull TextRange restrictRange,
                                                                                                    boolean isOnTheFly,
-                                                                                                   @NotNull ProgressIndicator indicator,
                                                                                                    boolean ignoreSuppressedElements,
                                                                                                    @NotNull List<? extends PsiElement> elements,
                                                                                                    @NotNull Set<String> elementDialectIds,
                                                                                                    @Nullable UserDataHolderBase userData,
                                                                                                    // when returned true -> add to the holder, false -> do not add to the holder
                                                                                                    @NotNull PairProcessor<? super LocalInspectionToolWrapper, ? super ProblemDescriptor> foundDescriptorCallback) {
+    assertUnderProgressIndicator();
+
     Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> resultDescriptors = new ConcurrentHashMap<>();
     withSession(psiFile, restrictRange, restrictRange, HighlightSeverity.INFORMATION, isOnTheFly, userData, session -> {
       List<LocalInspectionToolWrapper> applicableTools = filterToolsApplicableByLanguage(toolWrappers, elementDialectIds, elementDialectIds);
@@ -348,7 +377,17 @@ public final class InspectionEngine {
           else {
             inspectionWasRun = true;
             tool.inspectionStarted(session, isOnTheFly);
-            inspectionVisitorsOptimizer.acceptElements(elements, visitor);
+            TraceKt.use(InspectionScopeKt.InspectionTracer.spanBuilder("inspectionRun", TracerLevel.DETAILED), span -> {
+              if (span.isRecording()) {
+                span.setAttribute("inspectionId", toolWrapper.getShortName());
+                VirtualFile file = psiFile.getVirtualFile();
+                if (file != null) {
+                  span.setAttribute("file", file.getPath());
+                }
+              }
+              inspectionVisitorsOptimizer.acceptElements(elements, visitor);
+              return null;
+            });
             tool.inspectionFinished(session, holder);
           }
 
@@ -357,7 +396,7 @@ public final class InspectionEngine {
           if (inspectionListener != null && inspectionWasRun) {
             inspectionListener.inspectionFinished(
               inspectionDuration,
-              Thread.currentThread().getId(),
+              Thread.currentThread().threadId(),
               holder.getResultCount(),
               toolWrapper,
               InspectListener.InspectionKind.LOCAL,
@@ -376,33 +415,47 @@ public final class InspectionEngine {
         if (holder.hasResults()) {
           for (ProblemDescriptor descriptor : holder.getResults()) {
             PsiElement element = descriptor.getPsiElement();
-            LocalInspectionToolWrapper wrapper = getRedirectedToolWrapper(toolWrapper, descriptor);
+            LocalInspectionToolWrapper wrapper = getRedirectedToolWrapper(toolWrapper, descriptor, toolWrappers);
+            if (wrapper == null) continue;
             if (element == null || !ignoreSuppressedElements || !SuppressionUtil.inspectionResultSuppressed(element, wrapper.getTool())) {
-              resultDescriptors.computeIfAbsent(wrapper, x -> new ArrayList<>()).add(descriptor);
+              resultDescriptors.computeIfAbsent(wrapper, _ -> new ArrayList<>()).add(descriptor);
             }
           }
         }
 
         return true;
       };
-      JobLauncher.getInstance().invokeConcurrentlyUnderProgress(applicableTools, indicator, processor);
+      JobLauncher.getInstance().invokeConcurrentlyUnderContextProgress(applicableTools, processor);
     });
 
     return resultDescriptors;
   }
 
-  private static LocalInspectionToolWrapper getRedirectedToolWrapper(LocalInspectionToolWrapper toolWrapper, ProblemDescriptor descriptor) {
-    if (descriptor instanceof ProblemDescriptorWithReporterName name && toolWrapper.getTool() instanceof DynamicGroupTool groupTool) {
+  @ApiStatus.Internal
+  public static void assertUnderProgressIndicator() {
+    if (ProgressIndicatorProvider.getGlobalProgressIndicator() == null) {
+      throw new IllegalStateException("Must be run under ProgressIndicator. See ProgressManager.runProcess()");
+    }
+  }
+
+  private static @Nullable LocalInspectionToolWrapper getRedirectedToolWrapper(LocalInspectionToolWrapper tool,
+                                                                               ProblemDescriptor descriptor,
+                                                                               List<? extends LocalInspectionToolWrapper> tools) {
+    if (descriptor instanceof ProblemDescriptorWithReporterName name) {
       String reportingToolName = name.getReportingToolShortName();
-      for (LocalInspectionToolWrapper child : groupTool.getChildren()) {
+      List<? extends LocalInspectionToolWrapper> toolWrappers = tool instanceof DynamicGroupTool groupTool ? groupTool.getChildren() : tools;
+      for (LocalInspectionToolWrapper child : toolWrappers) {
         if (child.getShortName().equals(reportingToolName)) {
           return child;
         }
       }
+      return null;
     }
-    return toolWrapper;
+    return tool;
   }
 
+  //@RequiresBackgroundThread
+  @RequiresReadLock
   public static @NotNull @Unmodifiable List<ProblemDescriptor> runInspectionOnFile(@NotNull PsiFile psiFile,
                                                                                    @NotNull InspectionToolWrapper<?, ?> toolWrapper,
                                                                                    @NotNull GlobalInspectionContext inspectionContext) {
@@ -414,8 +467,9 @@ public final class InspectionEngine {
       try {
         if (toolWrapper instanceof LocalInspectionToolWrapper local) {
           Map<LocalInspectionToolWrapper, List<ProblemDescriptor>> problemDescriptors =
+            ConcurrencyUtils.runWithIndicatorOrContextCancellation(_->
             inspectEx(Collections.singletonList(local), psiFile, psiFile.getTextRange(), psiFile.getTextRange(),
-                      false, false, true, new EmptyProgressIndicator(), PairProcessor.alwaysTrue());
+                      false, false, true, PairProcessor.alwaysTrue()));
 
           for (List<ProblemDescriptor> group : problemDescriptors.values()) {
             result.addAll(group);
@@ -510,12 +564,12 @@ public final class InspectionEngine {
 
       boolean applyToDialects = tool.applyToDialects();
       Map<String, Boolean> map = applyToDialects ? resultsWithDialects : resultsNoDialects;
-      return map.computeIfAbsent(toolLanguageId, __ ->
+      return map.computeIfAbsent(toolLanguageId, _ ->
         ToolLanguageUtil.isToolLanguageOneOf(tool.runForWholeFile() ? elementDialectIdsForWholeFileTool : elementDialectIdsForRegularTool, toolLanguageId, applyToDialects));
     });
   }
 
-  public static @NotNull Set<String> calcElementDialectIds(@NotNull List<? extends PsiElement> inside, @NotNull List<? extends PsiElement> outside) {
+  public static @NotNull @Unmodifiable Set<String> calcElementDialectIds(@NotNull List<? extends PsiElement> inside, @NotNull List<? extends PsiElement> outside) {
     Set<String> dialectIds = new HashSet<>();
     Set<Language> processedLanguages = new HashSet<>();
     addDialects(inside, processedLanguages, dialectIds);
@@ -524,7 +578,7 @@ public final class InspectionEngine {
   }
 
   @ApiStatus.Internal
-  public static @NotNull Set<String> calcElementDialectIds(@NotNull List<? extends PsiElement> elements) {
+  public static @NotNull @Unmodifiable Set<String> calcElementDialectIds(@NotNull List<? extends PsiElement> elements) {
     Set<String> dialectIds = new HashSet<>();
     Set<Language> processedLanguages = new HashSet<>();
     addDialects(elements, processedLanguages, dialectIds);

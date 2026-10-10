@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.progress.impl
 
 import com.intellij.openapi.components.Service
@@ -11,32 +11,28 @@ import com.intellij.openapi.progress.ProgressModel
 import com.intellij.openapi.progress.util.ProgressIndicatorBase
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
-import com.intellij.platform.ide.progress.TaskInfoEntity
-import com.intellij.platform.ide.progress.TaskManager
+import com.intellij.platform.ide.progress.BackgroundTaskOwnerKind
+import com.intellij.platform.ide.progress.TaskHandle
 import com.intellij.platform.ide.progress.TaskStatus
-import com.intellij.platform.ide.progress.activeTasks
-import com.intellij.platform.ide.progress.statuses
+import com.intellij.platform.ide.progress.TaskStorage
 import com.intellij.platform.ide.progress.suspender.TaskSuspension
-import com.intellij.platform.ide.progress.suspensionState
-import com.intellij.platform.ide.progress.updates
+import com.intellij.platform.project.ProjectId
 import com.intellij.platform.project.projectId
-import fleet.kernel.rete.asValuesFlow
-import fleet.kernel.rete.collect
-import fleet.kernel.rete.collectLatest
-import fleet.kernel.rete.filter
-import fleet.kernel.tryWithEntities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 private val LOG = logger<TaskInfoEntityCollector>()
 
 internal class TaskInfoEntityCollector(cs: CoroutineScope) {
   init {
-    LOG.trace { "TaskInfoEntityCollector started for application"}
+    LOG.trace { "TaskInfoEntityCollector started for application" }
     collectActiveTasks(cs, project = null)
   }
 }
@@ -50,60 +46,74 @@ internal class PerProjectTaskInfoEntityCollector(private val project: Project, p
 }
 
 private fun collectActiveTasks(cs: CoroutineScope, project: Project?) {
-  cs.launch {
-    activeTasks
-      .filter { it.projectEntity?.projectId == project?.projectId() }
-      .collect { task ->
-        showTaskIndicator(cs, project, task)
-      }
-  }
-}
-
-private fun showTaskIndicator(cs: CoroutineScope, project: Project?, task: TaskInfoEntity) {
-  cs.launch {
-    tryWithEntities(task) {
-      LOG.trace { "Showing indicator for task: entityId=${task.eid}, title=${task.title}, project=$project" }
-
-      val progressModel = if (isRhizomeProgressModelEnabled) {
-        ProgressTaskInfoEntityModel(task, cs)
-      }
-      else {
-        val entityId = task.eid
-        val title = task.title
-        ProgressIndicatorModel(task.title, task.cancellation, visibleInStatusBar = task.visibleInStatusBar) {
-          LOG.trace { "Cancelling task: entityId=$entityId, title=$title" }
-          cs.launch {
-            TaskManager.cancelTask(task, TaskStatus.Source.USER)
-          }
-        }
-      }
-
-      val projectOrDefault = project ?: serviceAsync<ProjectManager>().defaultProject
-      showIndicator(
-        projectOrDefault,
-        progressModel,
-        task.updates.asValuesFlow()
-      )
-
-      collectSuspendableChanges(task, progressModel)
+  TaskStorage.getInstance().collectEachTask(cs) { task ->
+    if (isTaskShownByCollector(task.info.ownerKind, task.info.projectId, project?.projectId())) {
+      showTaskIndicator(project, task)
     }
   }
 }
 
-private suspend fun collectSuspendableChanges(task: TaskInfoEntity, progressModel: ProgressModel) {
-  task.suspensionState.collectLatest {
-    markSuspendable(task, progressModel)
+/**
+ * Decides if a collector shows a task in its frame.
+ *
+ * The application collector shows the tasks of the default project and the tasks of the last focused frame.
+ * A per-project collector shows the tasks of its project and the tasks of all frames.
+ *
+ * @param collectorProjectId the project id of a per-project collector, or null for the application collector
+ */
+internal fun isTaskShownByCollector(
+  ownerKind: BackgroundTaskOwnerKind,
+  taskProjectId: ProjectId?,
+  collectorProjectId: ProjectId?,
+): Boolean {
+  return when (ownerKind) {
+    BackgroundTaskOwnerKind.PROJECT -> taskProjectId == collectorProjectId
+    // we make only the application collector to handle the UI of the last-focused-only progress
+    // otherwise we would have multiple projects attempting to draw UI for the same last-focused frame
+    BackgroundTaskOwnerKind.GUESS -> collectorProjectId == null
+    // we ignore the application collector by filtering for non-null project id
+    BackgroundTaskOwnerKind.ALL_FRAMES -> collectorProjectId != null
   }
 }
 
-private suspend fun CoroutineScope.markSuspendable(task: TaskInfoEntity, progressModel: ProgressModel) {
-  val suspendableInfo = task.suspension
-  if (suspendableInfo !is TaskSuspension.Suspendable) return
+private suspend fun CoroutineScope.showTaskIndicator(project: Project?, task: TaskHandle) {
+  LOG.trace { "Showing indicator for $task, project=$project" }
+
+  val progressModel = ProgressIndicatorModel(task.info.title, task.info.cancellation, visibleInStatusBar = task.info.visibleInStatusBar) {
+    LOG.trace { "Cancelling $task" }
+    TaskStorage.getInstance().setStatus(task, TaskStatus.Canceled(TaskStatus.Source.USER))
+  }
+
+  // a null project makes the indicator use the last focused frame
+  val indicatorProject = when {
+    project != null -> project
+    task.info.ownerKind == BackgroundTaskOwnerKind.GUESS -> null
+    else -> serviceAsync<ProjectManager>().defaultProject
+  }
+  showIndicator(
+    indicatorProject,
+    progressModel,
+    task.progress.filterNotNull()
+  )
+
+  collectSuspendableChanges(task, progressModel)
+}
+
+private suspend fun collectSuspendableChanges(task: TaskHandle, progressModel: ProgressModel) {
+  task.suspension.collectLatest { suspension ->
+    coroutineScope {
+      markSuspendable(task, suspension, progressModel)
+    }
+  }
+}
+
+private suspend fun CoroutineScope.markSuspendable(task: TaskHandle, suspension: TaskSuspension, progressModel: ProgressModel) {
+  if (suspension !is TaskSuspension.Suspendable) return
 
   // HACK: tempIndicator is required to avoid runProcess stopping the original indicator when the execution is finished
   val tempIndicator = ProgressIndicatorBase()
   val suspender = ProgressManager.getInstance().runProcess<ProgressSuspender>(
-    { ProgressSuspender.markSuspendable(tempIndicator, suspendableInfo.suspendText) }, tempIndicator)
+    { ProgressSuspender.markSuspendable(tempIndicator, suspension.suspendText) }, tempIndicator)
 
   try {
     val suspenderStateChange = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -117,20 +127,21 @@ private suspend fun CoroutineScope.markSuspendable(task: TaskInfoEntity, progres
     // Instead of markSuspendable, which has to be called under runProcess, we can use attachToProgress on the already created suspender
     suspender.attachToProgress(progressModel.getProgressIndicator()) //propagate events to original indicator
 
+    val storage = TaskStorage.getInstance()
     launch {
       suspenderStateChange.collectLatest {
         if (suspender.isSuspended) {
-          TaskManager.pauseTask(task, suspender.suspendedText, TaskStatus.Source.USER)
+          storage.setStatus(task, TaskStatus.Paused(suspender.suspendedText, TaskStatus.Source.USER))
         }
         else {
-          TaskManager.resumeTask(task, TaskStatus.Source.USER)
+          storage.setStatus(task, TaskStatus.Running(TaskStatus.Source.USER))
         }
       }
     }
 
     launch {
       // We shouldn't process events generated by TaskInfoEntityCollector to avoid infinite update cycles
-      task.statuses
+      task.status
         .filter { it.source != TaskStatus.Source.USER }
         .collect { status ->
           when (status) {

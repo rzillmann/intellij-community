@@ -83,12 +83,15 @@ public final class DebuggerManagerImpl extends DebuggerManagerEx implements Pers
         myDebuggerStateManager.fireStateChanged(newContext, event);
       }
       if (event == DebuggerSession.Event.ATTACHED) {
+        assert session != null;
         getEventPublisher().sessionAttached(session);
       }
       else if (event == DebuggerSession.Event.DETACHED) {
+        assert session != null;
         getEventPublisher().sessionDetached(session);
       }
       else if (event == DebuggerSession.Event.DISPOSE) {
+        assert session != null;
         dispose(session);
         if (myDebuggerStateManager.myDebuggerSession == session) {
           myDebuggerStateManager
@@ -218,8 +221,8 @@ public final class DebuggerManagerImpl extends DebuggerManagerEx implements Pers
             if (Registry.is("debugger.stop.on.graceful.exit")) {
               // it is SoftlyKillableProcessHandler responsibility to terminate VM
               debugProcess.stop(willBeDestroyed &&
-                                !(processHandler instanceof SoftlyKillableProcessHandler &&
-                                  ((SoftlyKillableProcessHandler)processHandler).shouldKillProcessSoftly()));
+                                !(processHandler instanceof SoftlyKillableProcessHandler handler &&
+                                  handler.shouldKillProcessSoftly()));
 
               // still need to wait in tests for results stability
               if (ApplicationManager.getApplication().isUnitTestMode()) {
@@ -332,7 +335,7 @@ public final class DebuggerManagerImpl extends DebuggerManagerEx implements Pers
   /**
    * @deprecated use {@link RemoteConnectionBuilder}
    */
-  @Deprecated
+  @Deprecated(forRemoval = true)
   public static RemoteConnection createDebugParameters(final JavaParameters parameters,
                                                        final boolean debuggerInServerMode,
                                                        int transport, final String debugPort,
@@ -367,7 +370,7 @@ public final class DebuggerManagerImpl extends DebuggerManagerEx implements Pers
     }
   }
 
-  private void dispose(DebuggerSession session) {
+  private void dispose(@NotNull DebuggerSession session) {
     ProcessHandler processHandler = session.getProcess().getProcessHandler();
     synchronized (mySessions) {
       DebuggerSession removed = mySessions.remove(processHandler);

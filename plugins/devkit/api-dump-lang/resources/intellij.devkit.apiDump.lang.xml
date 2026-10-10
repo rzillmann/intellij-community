@@ -1,16 +1,31 @@
-<idea-plugin package="com.intellij.devkit.apiDump.lang">
-
+<idea-plugin>
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="intellij.java.backend"/>
     <module name="intellij.devkit.apiDump"/>
+    <module name="intellij.java.psi"/>
+    <module name="intellij.libraries.jetbrains.annotations"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.projectModel.impl"/>
+    <module name="intellij.platform.usageView"/>
+    <module name="intellij.platform.usageView.impl"/>
+    <module name="intellij.platform.workspace.jps"/>
   </dependencies>
+  <!-- endregion -->
 
   <resource-bundle>messages.ApiDumpLangBundle</resource-bundle>
 
   <extensions defaultExtensionNs="com.intellij">
     <fileType language="ADLanguage"
               name="ADLanguage"
-              extensions=""
+              fileNames="api-dump.txt;api-dump-unreviewed.txt;api-dump-experimental.txt"
+              patterns="actual_api-dump*.txt"
               implementationClass="com.intellij.devkit.apiDump.lang.ADFileType"
               fieldName="INSTANCE"/>
 
@@ -33,7 +48,7 @@
   <actions resource-bundle="messages.ApiDumpLangBundle">
     <group id="UsageFilteringActionGroup.ApiDump">
       <action id="UsageFiltering.ApiDump"
-              icon="com.intellij.devkit.apiDump.DevkitApiDumpIcons.ApiDump"
+              icon="com.intellij.devkit.apiDump.icons.DevkitApiDumpIcons.ApiDump"
               class="com.intellij.openapi.actionSystem.EmptyAction"/>
       <add-to-group group-id="UsageFilteringActionGroup" anchor="last"/>
     </group>

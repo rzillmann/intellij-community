@@ -331,7 +331,7 @@ public final class FileStructurePopup implements Disposable, TreeActionsOwner, S
 
   public Promise<TreePath> showWithResult() {
     JComponent panel = createCenterPanel();
-    myTree.addTreeSelectionListener(__ -> {
+    myTree.addTreeSelectionListener(_ -> {
       if (myPopup.isVisible()) {
         PopupUpdateProcessor updateProcessor = myPopup.getUserData(PopupUpdateProcessor.class);
         if (updateProcessor != null) {
@@ -498,6 +498,25 @@ public final class FileStructurePopup implements Disposable, TreeActionsOwner, S
     };
     rebuild(false).onProcessed(ignore1 -> myAsyncTreeModel.accept(visitor).onProcessed(ignore2 -> result.setResult(null)));
     return result;
+  }
+
+  @TestOnly
+  @Override
+  public @NotNull Promise<?> rebuildAndUpdateAsync() {
+    return rebuildAndUpdate();
+  }
+
+  @TestOnly
+  @Override
+  public @NotNull Promise<?> waitUpdateFinishedAsync() {
+    // The legacy popup completes its update inside rebuildAndUpdate(); no separate wait needed.
+    return Promises.resolvedPromise();
+  }
+
+  @TestOnly
+  @Override
+  public @NotNull Promise<?> selectCurrentAsync() {
+    return select(getCurrentElement());
   }
 
   public boolean isDisposed() {
@@ -1098,7 +1117,7 @@ public final class FileStructurePopup implements Disposable, TreeActionsOwner, S
   @Override
   @TestOnly
   @ApiStatus.Internal
-  public void setTreeActionState(@NotNull String actionName, boolean state) {
+  public @NotNull Promise<?> setTreeActionState(@NotNull String actionName, boolean state) {
     JBCheckBox checkBox = myCheckBoxes.get(actionName);
     if (checkBox != null) {
       checkBox.setSelected(state);
@@ -1106,6 +1125,7 @@ public final class FileStructurePopup implements Disposable, TreeActionsOwner, S
         listener.actionPerformed(new ActionEvent(this, 1, ""));
       }
     }
+    return Promises.resolvedPromise();
   }
 
   @Override

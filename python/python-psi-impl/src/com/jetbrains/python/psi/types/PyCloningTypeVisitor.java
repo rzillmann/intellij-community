@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.google.common.collect.Sets;
@@ -8,6 +8,7 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -37,8 +38,10 @@ import java.util.stream.Collectors;
 @ApiStatus.Experimental
 public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
   private final @NotNull TypeEvalContext myTypeEvalContext;
-  private final @NotNull Set<@Nullable PyType> cloning = Sets.newIdentityHashSet();
-  private final @NotNull Map<@Nullable PyType, @Nullable PyType> cloned = new IdentityHashMap<>();
+  // Synchronized rather than concurrent: while `python.type.any` is off, an unknown type is a null, and a null key is what a
+  // ConcurrentHashMap refuses. A lazily cloned component is asked for on any thread, outside the traversal that filled these.
+  private final @NotNull Set<@Nullable PyType> cloning = Collections.synchronizedSet(Sets.newIdentityHashSet());
+  private final @NotNull Map<@Nullable PyType, @Nullable PyType> cloned = Collections.synchronizedMap(new IdentityHashMap<>());
 
   public static @Nullable PyType clone(@Nullable PyType type, @NotNull PyCloningTypeVisitor visitor) {
     return visitor.clone(type);
@@ -51,24 +54,25 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
   // Intentionally not marked as @Nullable to avoid false positives. 
   // A recursive type is an exceptional case.
   protected final <T extends PyType> T clone(@Nullable PyType type) {
-    final @Nullable PyType result;
-    if (cloned.containsKey(type)) {
-      result = cloned.get(type);
-    }
-    else {
-      result = doClone(type);
-      cloned.put(type, result);
-    }
     //noinspection unchecked
-    return (T)result;
+    return (T)doClone(type);
   }
 
   private @Nullable PyType doClone(@Nullable PyType type) {
+    PyAnyType.validate(type);
+    if (cloned.containsKey(type)) {
+      return cloned.get(type);
+    }
     if (!cloning.add(type)) {
-      return null;
+      // The "unknown" breaking the cycle is valid for this path only, so it is deliberately not memoized: a type whose
+      // components are cloned lazily asks for the same type again outside of any cycle, and has to get its real clone.
+      return PyAnyType.getUnknown();
     }
     try {
-      return visit(type, this);
+      final PyType result = visit(type, this);
+      PyAnyType.validate(result);
+      cloned.put(type, result);
+      return result;
     }
     finally {
       cloning.remove(type);
@@ -96,15 +100,6 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
   }
 
   @Override
-  public PyType visitPyGenericType(@NotNull PyCollectionType genericType) {
-    return new PyCollectionTypeImpl(
-      genericType.getPyClass(),
-      genericType.isDefinition(),
-      ContainerUtil.map(genericType.getElementTypes(), type -> clone(type))
-    );
-  }
-
-  @Override
   public PyType visitPyTupleType(@NotNull PyTupleType tupleType) {
     return new PyTupleType(
       tupleType.getPyClass(),
@@ -126,24 +121,43 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
 
   @Override
   public PyType visitPyTypedDictType(@NotNull PyTypedDictType typedDictType) {
+    // Cloned lazily, so that cloning a TypedDict does not force item types that may refer back to it.
+    return new PyTypedDictType(
+      typedDictType.getName(),
+      evalContext -> cloneFields(typedDictType, evalContext),
+      typedDictType.myClass,
+      typedDictType.isDefinition(),
+      typedDictType.getDeclarationElement(),
+      typedDictType.isClosed(),
+      evalContext -> cloneExtraItems(typedDictType, evalContext),
+      typedDictType.getDeclaredTypeParameters(),
+      ContainerUtil.map(typedDictType.getTypeArguments(), type -> clone(type)));
+  }
+
+  private @NotNull PyTypedDictType.FieldTypeAndTotality cloneExtraItems(@NotNull PyTypedDictType typedDictType,
+                                                                       @NotNull TypeEvalContext context) {
+    PyTypedDictType.FieldTypeAndTotality extraItems = typedDictType.extraItems(context);
+    return new PyTypedDictType.FieldTypeAndTotality(extraItems.getValue(), clone(extraItems.getType()), extraItems.getQualifiers());
+  }
+
+  private @NotNull Map<String, PyTypedDictType.FieldTypeAndTotality> cloneFields(@NotNull PyTypedDictType typedDictType,
+                                                                                @NotNull TypeEvalContext context) {
     // TODO Copied from PyTypeChecker.substitute, revise
-    final var substitutedTDFields = typedDictType.getFields().entrySet().stream().collect(
+    return typedDictType.fields(context).entrySet().stream().collect(
       Collectors.toMap(
         Map.Entry::getKey,
         field -> new PyTypedDictType.FieldTypeAndTotality(
           field.getValue().getValue(),
           clone(field.getValue().getType()),
-          new PyTypedDictType.TypedDictFieldQualifiers()
+          field.getValue().getQualifiers()
         )
       )
     );
-    return new PyTypedDictType(typedDictType.getName(), substitutedTDFields, typedDictType.myClass, typedDictType.isDefinition(),
-                               typedDictType.getDeclarationElement());
   }
 
   @Override
   public PyType visitPyUnionType(@NotNull PyUnionType unionType) {
-    return PyUnionType.union(ContainerUtil.map(unionType.getMembers(), type -> clone(type)));
+    return PyUnionType.unionOrUnknown(ContainerUtil.map(unionType.getMembers(), type -> clone(type)));
   }
 
   @Override
@@ -153,7 +167,7 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
 
   @Override
   public PyType visitPyIntersectionType(@NotNull PyIntersectionType intersectionType) {
-    return PyIntersectionType.intersection(ContainerUtil.map(intersectionType.getMembers(), type -> clone(type)));
+    return PyIntersectionType.intersectionOrTop(ContainerUtil.map(intersectionType.getMembers(), type -> clone(type)));
   }
 
   @Override
@@ -164,6 +178,11 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
   @Override
   public PyType visitPyNarrowedType(@NotNull PyNarrowedType narrowedType) {
     return narrowedType.substitute(clone(narrowedType.getNarrowedType()));
+  }
+
+  @Override
+  public PyType visitPyTypeFormType(@NotNull PyTypeFormType typeFormType) {
+    return typeFormType.substitute(clone(typeFormType.getRepresentedType()));
   }
 
   @Override
@@ -181,7 +200,23 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
 
   @Override
   public PyType visitPyClassType(@NotNull PyClassType classType) {
-    return classType;
+    if (!classType.isParameterized()) {
+      return classType;
+    }
+    if (classType instanceof PyClassTypeImpl impl) {
+      return impl.withUserDataCopy(
+        impl.createInstance(
+          classType.getPyClass(),
+          classType.isDefinition(),
+          ContainerUtil.map(classType.getTypeArguments(), type -> clone(type))
+        )
+      );
+    }
+    return new PyCollectionTypeImpl(
+      classType.getPyClass(),
+      classType.isDefinition(),
+      ContainerUtil.map(classType.getTypeArguments(), type -> clone(type))
+    );
   }
 
   @Override
@@ -197,19 +232,26 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
 
   @Override
   public PyType visitPyCallableType(@NotNull PyCallableType callableType) {
-    PyCallableParameterVariadicType clonedParametersType = clone(callableType.getParametersType(myTypeEvalContext));
+    // Cloning a recursive type yields PyAnyType.unknown (see doClone), which is not a
+    // PyCallableParameterVariadicType. Use a safe cast so that case degrades to null params instead of a
+    // ClassCastException once `python.type.any` is enabled (it was null when disabled).
+    var parametersType = callableType.getParametersType(myTypeEvalContext);
+    final PyType clonedParams = parametersType != null ? clone(parametersType) : null;
+    final PyCallableParameterVariadicType clonedParametersType =
+      clonedParams instanceof PyCallableParameterVariadicType variadic ? variadic : null;
+    var typeParameters = callableType.getTypeParameters(myTypeEvalContext);
     return new PyCallableTypeImpl(
+      typeParameters != null ? ContainerUtil.map(typeParameters, this::clone) : null,
       clonedParametersType,
       clone(callableType.getReturnType(myTypeEvalContext)),
       callableType.getCallable(),
-      callableType.getModifier(),
-      callableType.getImplicitOffset()
+      callableType.getModifier()
     );
   }
 
   @Override
   public PyType visitPyOverloadType(@NotNull PyOverloadType overloadType) {
-    return new PyOverloadType(ContainerUtil.map(overloadType.getItems(), this::clone), overloadType.getImpl());
+    return new PyOverloadType(ContainerUtil.mapNotNull(overloadType.getItems(), this::clone), overloadType.getImpl());
   }
 
   @Override
@@ -243,11 +285,20 @@ public abstract class PyCloningTypeVisitor extends PyTypeVisitorExt<PyType> {
           parameter.getName(),
           Ref.create(clone(parameter.getType(myTypeEvalContext))),
           parameter.getDefaultValue(),
+          parameter.getDefaultValueText(),
           parameter.getParameter(),
           parameter.isPositionalContainer(),
           parameter.isKeywordContainer(),
+          parameter.isSelf(),
+          parameter.isKeywordOnlySeparator(),
+          parameter.isPositionOnlySeparator(),
           parameter.getDeclarationElement()
         ))
     );
+  }
+
+  @Override
+  public PyType visitPyUnpackedTypedDictType(@NotNull PyUnpackedTypedDictType unpackedTypedDictType) {
+    return new PyUnpackedTypedDictTypeImpl(clone(unpackedTypedDictType.getTypedDictType()));
   }
 }

@@ -17,7 +17,6 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
-import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
@@ -150,10 +149,6 @@ public class CancellableLockBenchmark {
                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
                "--add-opens=java.desktop/sun.font=ALL-UNNAMED",
                "--add-opens=java.desktop/java.awt.event=ALL-UNNAMED"
-
-               //to enable 'new' API:
-               //"-Dvfs.lock-free-impl.enable=true",
-               //"-Dvfs.lock-free-impl.fraction-direct-memory-to-utilize=0.5",
                //"-Dvfs.use-streamlined-attributes-storage=true"
       )
       //.mode(Mode.SingleShotTime)
@@ -164,6 +159,6 @@ public class CancellableLockBenchmark {
       .threads(1)
       .build();
 
-    new Runner(opt).run();
+    ApplicationContext.createStressModeRunner(opt).run();
   }
 }

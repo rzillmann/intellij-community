@@ -7,6 +7,7 @@ import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiFile
+import com.intellij.psi.util.PsiUtilCore
 import com.intellij.python.junit5Tests.framework.PyDefaultTestApplication
 import com.intellij.python.junit5Tests.framework.metaInfo.TestClassInfo
 import com.intellij.testFramework.TestDataPath
@@ -35,12 +36,12 @@ internal class InstallPackageQuickFixTest(val project: Project) {
   /**
    * The test currently calls onSuccess directly (bypassing applyFix / real package install),
    * because I didn't find an easy way to run the complete inspection.
-   * The [com.jetbrains.python.packaging.pip.PypiPackageCache] cache is not initialized in tests
+   * The [com.jetbrains.python.packaging.pip.PyPiPackageCache] cache is not initialized in tests
    * also [com.jetbrains.python.inspections.quickfix.InstallPackageQuickFix] is not available in batch mode and the inspection filters it out
    */
   private suspend fun applyInstallAndImportQuickFix(psiFile: PsiFile, packageName: String, importAlias: String?) {
     val descriptor = readAction {
-      val element = psiFile.findElementAt(0)!!
+      val element = PsiUtilCore.getElementAtOffset(psiFile, 0)
       InspectionManager.getInstance(project)
         .createProblemDescriptor(
           element,

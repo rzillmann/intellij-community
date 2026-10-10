@@ -2,14 +2,14 @@
 package com.intellij.terminal;
 
 import com.intellij.execution.process.BaseProcessHandler;
+import com.intellij.execution.process.LocalProcessService;
 import com.intellij.execution.process.ProcessHandler;
-import com.intellij.execution.process.PtyBasedProcess;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.util.ObjectUtils;
+import com.intellij.terminal.pty.PtyProcessTtyConnectorKt;
 import com.jediterm.core.util.TermSize;
 import com.jediterm.terminal.TtyConnector;
-import com.pty4j.PtyProcess;
-import com.pty4j.WinSize;
+import com.jediterm.terminal.TtyConnectorResizeStrategy;
+import com.jediterm.terminal.TtyConnectorResizeStrategyProvider;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,7 +17,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
 
-public class ProcessHandlerTtyConnector implements TtyConnector {
+public class ProcessHandlerTtyConnector implements TtyConnector, TtyConnectorResizeStrategyProvider {
 
   private static final Logger LOG = Logger.getInstance(ProcessHandlerTtyConnector.class);
 
@@ -32,14 +32,14 @@ public class ProcessHandlerTtyConnector implements TtyConnector {
   }
 
   private static @Nullable Process getPtyProcess(@NotNull ProcessHandler processHandler) {
-    if (!(processHandler instanceof BaseProcessHandler)) {
+    if (!(processHandler instanceof BaseProcessHandler<?> baseProcessHandler)) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("ProcessHandler doesn't support terminal window resizing: " + processHandler.getClass());
       }
       return null;
     }
-    Process process = ((BaseProcessHandler<?>)processHandler).getProcess();
-    if (!(process instanceof PtyProcess) && !(process instanceof PtyBasedProcess)) {
+    var process = baseProcessHandler.getProcess();
+    if (LocalProcessService.getInstance().getPtyControl(process) == null) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Process doesn't support terminal window resizing: " + process.getClass());
       }
@@ -56,15 +56,23 @@ public class ProcessHandlerTtyConnector implements TtyConnector {
   }
 
   @Override
-  public void resize(@NotNull TermSize termSize) {
-    if (myPtyProcess instanceof PtyProcess ptyProcess) {
-      setWindowSizeSafely(myPtyProcess, () -> {
-        ptyProcess.setWinSize(new WinSize(termSize.getColumns(), termSize.getRows()));
-      });
+  public @NotNull TtyConnectorResizeStrategy getResizeStrategy() {
+    if (myPtyProcess == null) {
+      // Doesn't really matter if process is not Pty-based
+      return TtyConnectorResizeStrategy.IMMEDIATE;
     }
-    else if (myPtyProcess instanceof PtyBasedProcess ptyBasedProcess) {
+    return PtyProcessTtyConnectorKt.getTtyConnectorResizeStrategy(myPtyProcess);
+  }
+
+  @Override
+  public void resize(@NotNull TermSize termSize) {
+    if (myPtyProcess == null) {
+      return;
+    }
+    var control = LocalProcessService.getInstance().getPtyControl(myPtyProcess);
+    if (control != null) {
       setWindowSizeSafely(myPtyProcess, () -> {
-        ptyBasedProcess.setWindowSize(termSize.getColumns(), termSize.getRows());
+        control.setWindowSize(termSize.getColumns(), termSize.getRows());
       });
     }
   }
@@ -136,11 +144,4 @@ public class ProcessHandlerTtyConnector implements TtyConnector {
     return myPtyProcess;
   }
 
-  /**
-   * @deprecated use {@link #getProcess()} instead
-   */
-  @Deprecated
-  public @Nullable PtyProcess getPtyProcess() {
-    return ObjectUtils.tryCast(myPtyProcess, PtyProcess.class);
-  }
 }

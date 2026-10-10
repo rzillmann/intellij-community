@@ -2,10 +2,15 @@ package com.intellij.ide.starter.models
 
 import com.intellij.ide.starter.ide.InstalledIde
 import com.intellij.ide.starter.path.IDEDataPaths
+import com.intellij.ide.starter.runner.targets.TargetResolver
+import com.intellij.ide.starter.runner.targets.isWsl
 import com.intellij.ide.starter.utils.FileSystem.cleanPathFromSlashes
 import com.intellij.ide.starter.utils.JvmUtils
+import com.intellij.ide.starter.utils.ReportingPathUtils.checkCrashLogDirectoryLength
+import com.intellij.ide.starter.utils.ReportingPathUtils.checkPathLength
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.LogLevel
+import com.intellij.openapi.vfs.impl.wsl.WslConstants.WSLENV
 import com.intellij.tools.ide.performanceTesting.commands.MarshallableCommand
 import com.intellij.tools.ide.performanceTesting.commands.SdkObject
 import com.intellij.tools.ide.util.common.logOutput
@@ -128,10 +133,20 @@ data class VMOptions(
   }
 
   fun setJavaHome(sdkObject: SdkObject): VMOptions = apply {
-    withEnv("JAVA_HOME", sdkObject.sdkPath.toString())
+    withEnv("JAVA_HOME", sdkObject.sdkPath.toString(), wslenvParameters = "/p")
   }
 
-  fun withEnv(key: String, value: String) {
+  fun withEnv(key: String, value: String, wslenvParameters: String = "") {
+    if (TargetResolver.instance.current.isWsl()) {
+      // WSLENV + parameters for env sync, see  https://devblogs.microsoft.com/commandline/share-environment-vars-between-wsl-and-windows/
+      val keyToSync = "$key$wslenvParameters"
+      val currentWslEnv = env[WSLENV] ?: System.getenv(WSLENV)
+      env += WSLENV to when {
+        currentWslEnv.isNullOrEmpty() -> keyToSync
+        currentWslEnv.split(":").contains(keyToSync) -> currentWslEnv
+        else -> "$currentWslEnv:$keyToSync"
+      }
+    }
     env += key to value
   }
 
@@ -172,6 +187,8 @@ data class VMOptions(
   fun enableExitMetrics(filePath: Path): Unit = addSystemProperty("idea.log.exit.metrics.file", filePath)
 
   fun enableVerboseOpenTelemetry(): Unit = addSystemProperty("idea.diagnostic.opentelemetry.verbose", true)
+
+  fun enableFocusRequestsLog(): Unit = configureLoggers(LogLevel.TRACE, "jb.focus.requests")
 
   /**
    * [categories] - Could be packages, classes ...
@@ -297,11 +314,14 @@ data class VMOptions(
   }
 
   fun withJvmCrashLogDirectory(directory: Path) {
-    addLine("-XX:ErrorFile=${directory.toAbsolutePath().resolve("java_error_in_idea_%p.log")}", "-XX:ErrorFile=")
+    val absoluteDirectory = checkCrashLogDirectoryLength(directory.toAbsolutePath())
+    addLine("-XX:ErrorFile=${absoluteDirectory.resolve("java_error_in_idea_%p.log")}", "-XX:ErrorFile=")
   }
 
   fun withHeapDumpOnOutOfMemoryDirectory(directory: Path) {
-    addLine("-XX:HeapDumpPath=${directory.toAbsolutePath().resolve("heap-dump.hprof")}", "-XX:HeapDumpPath=")
+    val heapDumpPath = directory.toAbsolutePath().resolve("heap-dump.hprof")
+    checkPathLength(heapDumpPath)
+    addLine("-XX:HeapDumpPath=$heapDumpPath", "-XX:HeapDumpPath=")
   }
 
   fun withXmx(sizeMb: Int): Unit = addLine("-Xmx" + sizeMb + "m", "-Xmx")
@@ -420,7 +440,6 @@ data class VMOptions(
 
   fun enforceSplash() {
     addLine("-Dsplash=true")
-    addLine("-Didea.show.splash.longer=true")
   }
 
   @Suppress("SpellCheckingInspection")
@@ -454,5 +473,9 @@ data class VMOptions(
   fun disableNativeFileChooser() {
     addSystemProperty("ide.mac.file.chooser.native", false)
     addSystemProperty("ide.win.file.chooser.native", false)
+  }
+
+  fun disableUniversalFileChooser() {
+    addSystemProperty("universal.file.chooser.is.enabled", false)
   }
 }

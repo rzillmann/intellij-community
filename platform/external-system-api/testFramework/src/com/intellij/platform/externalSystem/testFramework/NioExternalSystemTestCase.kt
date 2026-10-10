@@ -6,7 +6,6 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.externalSystem.service.remote.ExternalSystemProgressNotificationManagerImpl
-import com.intellij.openapi.externalSystem.service.remote.ExternalSystemProgressNotificationManagerImpl.Companion.cleanupListeners
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager.Companion.getInstance
 import com.intellij.openapi.module.ModuleType
@@ -17,11 +16,10 @@ import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.openapi.util.io.ByteArraySequence
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
-import com.intellij.openapi.util.io.NioFiles
 import com.intellij.openapi.util.io.toCanonicalPath
 import com.intellij.openapi.vfs.JarFileSystem
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.testFramework.EdtTestUtil
 import com.intellij.testFramework.PsiTestUtil
@@ -30,6 +28,7 @@ import com.intellij.testFramework.RunAll.Companion.runAll
 import com.intellij.testFramework.UsefulTestCase
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
+import com.intellij.testFramework.utils.io.deleteRecursively
 import com.intellij.util.ArrayUtilRt
 import com.intellij.util.PathUtil
 import com.intellij.util.ThrowableRunnable
@@ -63,14 +62,15 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
     get() = projectConfig!!
 
   private var projectRoot: VirtualFile? = null
-  val projectPath: String
-    get() = projectRoot!!.getPath()
-
   var myProjectRoot: VirtualFile
     get() = projectRoot!!
     set(value) {
       projectRoot = value
     }
+  val projectPath: String
+    get() = myProjectRoot.getPath()
+  val projectNioPath: Path
+    get() = myProjectRoot.toNioPath()
 
   private var allConfigs: MutableList<VirtualFile?> = ArrayList()
 
@@ -92,8 +92,8 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
     project = myTestFixture.getProject()
     testDir = Path.of(myProject.basePath!!)
 
-    EdtTestUtil.runInEdtAndWait<RuntimeException?>(ThrowableRunnable {
-      ApplicationManager.getApplication().runWriteAction(Runnable {
+    EdtTestUtil.runInEdtAndWait<RuntimeException> {
+      ApplicationManager.getApplication().runWriteAction {
         try {
           setUpInWriteAction()
         }
@@ -106,8 +106,8 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
           }
           throw RuntimeException(e)
         }
-      })
-    })
+      }
+    }
 
     val allowedRoots: MutableList<String> = ArrayList()
     collectAllowedRoots(allowedRoots)
@@ -137,34 +137,31 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
     if (!projectRootPath.exists()) {
       projectRootPath.createDirectories()
     }
-    projectRoot = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(projectRootPath)
+    projectRoot = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(projectRootPath)
   }
 
   @Throws(Exception::class)
   public override fun tearDown() {
     RunAll(
-      ThrowableRunnable {
+      {
         if (project != null && !project!!.isDisposed()) {
           project!!.getExternalConfigurationDir().delete()
         }
       },
-      ThrowableRunnable { EdtTestUtil.runInEdtAndWait<RuntimeException?>(ThrowableRunnable { tearDownFixtures() }) },
-      ThrowableRunnable { project = null },
-      ThrowableRunnable {
-        if (testDir != null) {
-          NioFiles.deleteRecursively(testDir!!)
-        }
-      },
-      ThrowableRunnable { ExternalSystemProgressNotificationManagerImpl.assertListenersReleased() },
-      ThrowableRunnable { cleanupListeners() },
-      ThrowableRunnable { super.tearDown() },
-      ThrowableRunnable { resetClassFields(javaClass) }
+      { EdtTestUtil.runInEdtAndWait<RuntimeException?> { tearDownFixtures() } },
+      { project = null },
+      { testDir?.deleteRecursively() },
+      { testDir = null },
+      { ExternalSystemProgressNotificationManagerImpl.assertListenersReleased() },
+      { ExternalSystemProgressNotificationManagerImpl.cleanupListeners() },
+      { super.tearDown() },
+      { resetClassFields(javaClass) }
     ).run()
   }
 
   protected open fun tearDownFixtures() {
     runAll(
-      { myTestFixture.tearDown() },
+      { testFixture?.tearDown() },
       { testFixture = null }
     )
   }
@@ -264,7 +261,7 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
   protected fun createProjectSubDir(relativePath: String): VirtualFile? {
     val directory = getProjectPath(relativePath)
     directory.createDirectories()
-    return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(directory)
+    return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(directory)
   }
 
   @Throws(IOException::class)
@@ -277,7 +274,7 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
     if (!file.exists()) {
       throw AssertionError("Unable to create the project sub file: $file")
     }
-    return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)!!
+    return VirtualFileManager.getInstance().refreshAndFindFileByNioPath(file)!!
   }
 
   @Throws(IOException::class)
@@ -299,7 +296,7 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
         }
       }
     }
-    val virtualFile: VirtualFile = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)!!
+    val virtualFile: VirtualFile = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(file)!!
     assertNotNull(virtualFile)
     val jarFile: VirtualFile = JarFileSystem.getInstance().getJarRootForLocalFile(virtualFile)!!
     assertNotNull(jarFile)
@@ -331,14 +328,14 @@ abstract class NioExternalSystemTestCase : UsefulTestCase() {
 
   fun setFileContent(file: VirtualFile, content: String, advanceStamps: Boolean) {
     try {
-      WriteAction.runAndWait<IOException?>(ThrowableRunnable {
+      WriteAction.runAndWait<IOException?> {
         if (advanceStamps) {
           file.setBinaryContent(content.toByteArray(StandardCharsets.UTF_8), -1, file.getTimeStamp() + 4000)
         }
         else {
           file.setBinaryContent(content.toByteArray(StandardCharsets.UTF_8), file.modificationStamp, file.getTimeStamp())
         }
-      })
+      }
     }
     catch (e: IOException) {
       throw RuntimeException(e)

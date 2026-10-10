@@ -1,1 +1,1 @@
- org.jetbrains.kotlin.idea.intentions.ConvertConcatenationToBuildStringIntention
+org.jetbrains.kotlin.idea.codeinsight.intentions.ConvertConcatenationToBuildStringIntention

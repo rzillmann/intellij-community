@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl.event;
 
 import com.intellij.openapi.Disposable;
@@ -200,11 +200,6 @@ public final class EditorEventMulticasterImpl implements EditorEventMulticasterE
   @Override
   public void removeCaretListener(@NotNull CaretListener listener) {
     myCaretMulticaster.removeListener(listener);
-  }
-
-  @Override
-  public void addSelectionListener(@NotNull SelectionListener listener) {
-    mySelectionMulticaster.addListener(listener);
   }
 
   @Override

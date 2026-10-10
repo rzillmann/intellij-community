@@ -1,7 +1,13 @@
 package com.jetbrains.lsp.protocol
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 
 @Serializable
@@ -184,6 +190,13 @@ data class TextDocumentClientCapabilities(
      * @since 3.17.0
      */
     val diagnostic: DiagnosticClientCapabilities? = null,
+
+    /**
+     * Capabilities specific to the `textDocument/inlineCompletion` request.
+     *
+     * @since 3.18.0
+     */
+    val inlineCompletion: InlineCompletionClientCapabilities? = null,
 )
 
 @Serializable
@@ -191,14 +204,14 @@ data class HoverClientCapabilities(
     /**
      * Whether hover supports dynamic registration.
      */
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 
     /**
      * Client supports the follow content formats if the content
      * property refers to a `literal of type MarkupContent`.
      * The order describes the preferred format of the client.
      */
-    val contentFormat: List<MarkupKind>?,
+    val contentFormat: List<MarkupKind>? = null,
 )
 
 @Serializable
@@ -206,13 +219,13 @@ data class SignatureHelpClientCapabilities(
     /**
      * Whether signature help supports dynamic registration.
      */
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 
     /**
      * The client supports the following `SignatureInformation`
      * specific properties.
      */
-    val signatureInformation: SignatureInformation?,
+    val signatureInformation: SignatureInformation? = null,
 
     /**
      * The client supports to send additional context information for a
@@ -222,7 +235,7 @@ data class SignatureHelpClientCapabilities(
      *
      * @since 3.15.0
      */
-    val contextSupport: Boolean?,
+    val contextSupport: Boolean? = null,
 ) {
     @Serializable
     data class SignatureInformation(
@@ -230,12 +243,12 @@ data class SignatureHelpClientCapabilities(
          * Client supports the follow content formats for the documentation
          * property. The order describes the preferred format of the client.
          */
-        val documentationFormat: List<MarkupKind>?,
+        val documentationFormat: List<MarkupKind>? = null,
 
         /**
          * Client capabilities specific to parameter information.
          */
-        val parameterInformation: ParameterInformation?,
+        val parameterInformation: ParameterInformation? = null,
 
         /**
          * The client supports the `activeParameter` property on
@@ -243,7 +256,7 @@ data class SignatureHelpClientCapabilities(
          *
          * @since 3.16.0
          */
-        val activeParameterSupport: Boolean?,
+        val activeParameterSupport: Boolean? = null,
     ) {
         @Serializable
         data class ParameterInformation(
@@ -253,7 +266,7 @@ data class SignatureHelpClientCapabilities(
              *
              * @since 3.14.0
              */
-            val labelOffsetSupport: Boolean?,
+            val labelOffsetSupport: Boolean? = null,
         )
     }
 }
@@ -272,12 +285,12 @@ data class ImplementationClientCapabilities(
 
 @Serializable
 data class ReferenceClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 )
 
 @Serializable
 data class DocumentHighlightClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 )
 
 @Serializable
@@ -291,6 +304,7 @@ data class DocumentSymbolClientCapabilities(
      * Specific capabilities for the `SymbolKind` in the
      * `textDocument/documentSymbol` request.
      */
+    @Serializable(with = SymbolKindValueSetSerializer::class)
     val symbolKind: ValueSet<SymbolKind>? = null,
 
     /**
@@ -305,6 +319,7 @@ data class DocumentSymbolClientCapabilities(
      *
      * @since 3.16.0
      */
+    @Serializable(with = SymbolTagValueSetSerializer::class)
     val tagSupport: ValueSet<SymbolTag>? = null,
 
     /**
@@ -321,7 +336,7 @@ data class CodeActionClientCapabilities(
     /**
      * Whether code action supports dynamic registration.
      */
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 
     /**
      * The client supports code action literals as a valid
@@ -329,21 +344,21 @@ data class CodeActionClientCapabilities(
      *
      * @since 3.8.0
      */
-    val codeActionLiteralSupport: CodeActionLiteralSupport?,
+    val codeActionLiteralSupport: CodeActionLiteralSupport? = null,
 
     /**
      * Whether code action supports the `isPreferred` property.
      *
      * @since 3.15.0
      */
-    val isPreferredSupport: Boolean?,
+    val isPreferredSupport: Boolean? = null,
 
     /**
      * Whether code action supports the `disabled` property.
      *
      * @since 3.16.0
      */
-    val disabledSupport: Boolean?,
+    val disabledSupport: Boolean? = null,
 
     /**
      * Whether code action supports the `data` property which is
@@ -352,7 +367,7 @@ data class CodeActionClientCapabilities(
      *
      * @since 3.16.0
      */
-    val dataSupport: Boolean?,
+    val dataSupport: Boolean? = null,
 
 
     /**
@@ -361,7 +376,7 @@ data class CodeActionClientCapabilities(
      *
      * @since 3.16.0
      */
-    val resolveSupport: Properties<String>?,
+    val resolveSupport: Properties<String>? = null,
 
     /**
      * Whether the client honors the change annotations in
@@ -372,7 +387,7 @@ data class CodeActionClientCapabilities(
      *
      * @since 3.16.0
      */
-    val honorsChangeAnnotations: Boolean?,
+    val honorsChangeAnnotations: Boolean? = null,
 ) {
     @Serializable
     data class CodeActionLiteralSupport(
@@ -382,7 +397,7 @@ data class CodeActionClientCapabilities(
 
 @Serializable
 data class CodeLensClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 )
 
 @Serializable
@@ -407,17 +422,24 @@ data class DocumentColorClientCapabilities(
 
 @Serializable
 data class DocumentFormattingClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 )
 
 @Serializable
 data class DocumentRangeFormattingClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
+
+    /**
+     * Whether the client supports formatting multiple ranges at once.
+     *
+     * @since 3.18.0
+     */
+    val rangesSupport: Boolean? = null,
 )
 
 @Serializable
 data class DocumentOnTypeFormattingClientCapabilities(
-    val dynamicRegistration: Boolean?,
+    val dynamicRegistration: Boolean? = null,
 )
 
 @Serializable(with = PrepareSupportDefaultBehaviorSerializer::class)
@@ -428,7 +450,8 @@ enum class PrepareSupportDefaultBehavior(val value: Int) {
 class PrepareSupportDefaultBehaviorSerializer : EnumAsIntSerializer<PrepareSupportDefaultBehavior>(
     serialName = "PrepareSupportDefaultBehavior",
     serialize = PrepareSupportDefaultBehavior::value,
-    deserialize = { PrepareSupportDefaultBehavior.entries[it - 1] },
+    deserialize = { PrepareSupportDefaultBehavior.entries.getOrNull(it - 1) },
+    fallback = PrepareSupportDefaultBehavior.Identifier,
 )
 
 @Serializable
@@ -540,6 +563,32 @@ enum class FoldingRangeKind {
 
     ;
 
+}
+
+/**
+ * For `FoldingRange.kind` only: reads the name once and maps an unknown one to `null`, which the enum's own serializer
+ * does with a peek and a second read under `coerceInputValues`. The capabilities value sets keep the enum serializer.
+ */
+internal object FoldingRangeKindSerializer : KSerializer<FoldingRangeKind?> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("com.jetbrains.lsp.protocol.FoldingRangeKind", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: FoldingRangeKind?) {
+        when (value) {
+            null -> encoder.encodeNull()
+            FoldingRangeKind.Comment -> encoder.encodeString("comment")
+            FoldingRangeKind.Imports -> encoder.encodeString("imports")
+            FoldingRangeKind.Region -> encoder.encodeString("region")
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): FoldingRangeKind? {
+        return when (decoder.decodeString()) {
+            "comment" -> FoldingRangeKind.Comment
+            "imports" -> FoldingRangeKind.Imports
+            "region" -> FoldingRangeKind.Region
+            else -> null
+        }
+    }
 }
 
 @Serializable

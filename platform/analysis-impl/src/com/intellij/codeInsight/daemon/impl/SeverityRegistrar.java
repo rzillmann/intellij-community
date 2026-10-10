@@ -22,6 +22,7 @@ import org.jetbrains.annotations.ApiStatus.Internal;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import javax.swing.Icon;
 import java.awt.Color;
@@ -29,10 +30,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -57,7 +60,9 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   public static final Topic<Runnable> SEVERITIES_CHANGED_TOPIC = new Topic<>("severities changed", Runnable.class, Topic.BroadcastDirection.TO_PARENT);
   private final @NotNull MessageBus myMessageBus;
 
+  private final Object orderMapLock = new Object();
   private final AtomicReference<Object2IntMap<HighlightSeverity>> orderMap = new AtomicReference<>();
+  private volatile @NotNull StandardSeveritiesState myOrderMapStandardState = getStandardSeveritiesState();
   private JDOMExternalizableStringList myReadOrder;
 
   private static final Map<String, HighlightInfoType> CORE_STANDARD_SEVERITIES;
@@ -85,18 +90,11 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     ourStandardSeveritiesState = buildStandardSeveritiesState(Collections.emptyMap());
   }
 
-  @SuppressWarnings("unused")
   public static void registerStandard(@NotNull HighlightInfoType highlightInfoType, @NotNull HighlightSeverity highlightSeverity) {
-    Map<String, HighlightInfoType> map = new LinkedHashMap<>(1);
-    map.put(highlightSeverity.getName(), highlightInfoType);
-    boolean changed = false;
+    boolean changed;
     synchronized (STANDARD_SEVERITIES_LOCK) {
-      for (Map.Entry<String, ? extends HighlightInfoType> entry : ((Map<String, ? extends HighlightInfoType>)map).entrySet()) {
-        HighlightInfoType previous = REGISTERED_STANDARD_SEVERITIES.put(entry.getKey(), entry.getValue());
-        if (!entry.getValue().equals(previous)) {
-          changed = true;
-        }
-      }
+      HighlightInfoType previous = REGISTERED_STANDARD_SEVERITIES.put(highlightSeverity.getName(), highlightInfoType);
+      changed = !highlightInfoType.equals(previous);
       if (changed) {
         ourStandardSeveritiesState = buildStandardSeveritiesState(getStandardSeveritiesState().providerTypes);
       }
@@ -108,27 +106,17 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   }
 
   @Internal
-  public static @NotNull Collection<String> syncProvidedSeverities(@NotNull Map<String, ? extends HighlightInfoType> map) {
-    return doSyncProvidedSeverities(map, true);
-  }
-
-  @Internal
-  public static @NotNull Collection<String> syncProvidedSeveritiesSilently(@NotNull Map<String, ? extends HighlightInfoType> map) {
-    return doSyncProvidedSeverities(map, false);
-  }
-
-  private static @NotNull Collection<String> doSyncProvidedSeverities(@NotNull Map<String, ? extends HighlightInfoType> map,
-                                                                      boolean notifyListeners) {
-    LinkedHashMap<String, HighlightInfoType> providedTypes = new LinkedHashMap<>(map.size());
-    providedTypes.putAll(map);
-
-    Collection<String> removedNames = List.of();
+  public static @NotNull @Unmodifiable Set<@NotNull String> syncProvidedSeverities(@NotNull Map<String, ? extends HighlightInfoType> providedTypes, boolean notifyListeners) {
     boolean changed = false;
+    Set<String> removedNames;
     synchronized (STANDARD_SEVERITIES_LOCK) {
       StandardSeveritiesState oldState = getStandardSeveritiesState();
-      if (!sameOrderedMap(oldState.providerTypes, providedTypes)) {
+      if (sameOrderedMap(oldState.providerTypes, providedTypes)) {
+        removedNames = Set.of();
+      }
+      else {
         StandardSeveritiesState newState = buildStandardSeveritiesState(providedTypes);
-        LinkedHashSet<String> removed = new LinkedHashSet<>(oldState.allTypes.keySet());
+        Set<String> removed = new HashSet<>(oldState.allTypes.keySet());
         removed.removeAll(newState.allTypes.keySet());
         removedNames = removed;
         ourStandardSeveritiesState = newState;
@@ -159,7 +147,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     if (renderColor != null) {
       myRendererColors.put(severity.getName(), renderColor);
     }
-    orderMap.set(null);
+    setOrderMap(null, getStandardSeveritiesState());
     HighlightDisplayLevel.registerSeverity(severity, getHighlightInfoTypeBySeverity(severity).getAttributesKey(), null);
     severitiesChanged();
   }
@@ -170,12 +158,13 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   }
 
   private void standardSeveritiesChanged() {
-    List<String> orderNames = getOrderNames();
+    StandardSeveritiesState standardState = getStandardSeveritiesState();
+    List<String> orderNames = getOrderNames(orderMap.get());
     if (orderNames == null) {
-      orderMap.set(null);
+      setOrderMap(null, standardState);
     }
     else {
-      orderMap.set(fromList(mergeOrderWithDefault(orderNames, getDefaultOrder())));
+      setOrderMap(buildOrderMap(orderNames, standardState), standardState);
     }
     myReadOrder = null;
     severitiesChanged();
@@ -193,7 +182,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
       return (HighlightInfoType.HighlightInfoTypeImpl)infoType;
     }
 
-    if (severity == HighlightSeverity.INFORMATION){
+    if (severity == HighlightSeverity.INFORMATION) {
       return (HighlightInfoType.HighlightInfoTypeImpl)HighlightInfoType.INFORMATION;
     }
 
@@ -231,14 +220,15 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     myReadOrder = new JDOMExternalizableStringList();
     myReadOrder.readExternal(element);
     List<HighlightSeverity> read = new ArrayList<>(myReadOrder.size());
-    List<HighlightSeverity> knownSeverities = getDefaultOrder();
+    StandardSeveritiesState standardState = getStandardSeveritiesState();
+    List<HighlightSeverity> knownSeverities = getDefaultOrder(standardState);
     for (String name : myReadOrder) {
       HighlightSeverity severity = getSeverity(name);
       if (severity != null && knownSeverities.contains(severity)) {
         read.add(severity);
       }
     }
-    orderMap.set(ensureAllStandardIncluded(read, knownSeverities));
+    setOrderMap(ensureAllStandardIncluded(read, knownSeverities), standardState);
     severitiesChanged();
   }
 
@@ -292,6 +282,12 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     }
   }
 
+  /**
+   * Returns every known severity, sorted by the severity index.
+   * The position of a severity in the list is equal to {@link #getSeverityIdx(HighlightSeverity)},
+   * because the index set has no gap. Use the position when you need both the list and the index.
+   * A second call can return a different list, because another thread can change the registrar.
+   */
   public @NotNull List<HighlightSeverity> getAllSeverities() {
     return getSortedSeverities(getOrderMap());
   }
@@ -351,9 +347,37 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   }
 
   private @NotNull Object2IntMap<HighlightSeverity> getOrderMap() {
+    StandardSeveritiesState standardState = getStandardSeveritiesState();
     Object2IntMap<HighlightSeverity> map = orderMap.get();
-    if (map != null) return map;
-    return orderMap.updateAndGet(oldMap -> oldMap == null ? fromList(getDefaultOrder()) : oldMap);
+    if (map != null && myOrderMapStandardState == standardState) {
+      return map;
+    }
+
+    synchronized (orderMapLock) {
+      map = orderMap.get();
+      standardState = getStandardSeveritiesState();
+      if (map != null && myOrderMapStandardState == standardState) {
+        return map;
+      }
+
+      Object2IntMap<HighlightSeverity> updatedMap = buildOrderMap(getOrderNames(map), standardState);
+      orderMap.set(updatedMap);
+      myOrderMapStandardState = standardState;
+      return updatedMap;
+    }
+  }
+
+  private void setOrderMap(@Nullable Object2IntMap<HighlightSeverity> newOrderMap, @NotNull StandardSeveritiesState standardState) {
+    synchronized (orderMapLock) {
+      orderMap.set(newOrderMap);
+      myOrderMapStandardState = standardState;
+    }
+  }
+
+  private @NotNull Object2IntMap<HighlightSeverity> buildOrderMap(@Nullable List<String> orderNames,
+                                                                  @NotNull StandardSeveritiesState standardState) {
+    List<HighlightSeverity> defaultOrder = getDefaultOrder(standardState);
+    return fromList(orderNames == null ? defaultOrder : mergeOrderWithDefault(orderNames, defaultOrder));
   }
 
   private static @NotNull Object2IntMap<HighlightSeverity> fromList(@NotNull List<HighlightSeverity> orderList) {
@@ -374,8 +398,12 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   }
 
   private @NotNull List<HighlightSeverity> getDefaultOrder() {
-    List<HighlightSeverity> order = new ArrayList<>(getStandardSeveritiesState().defaultOrder.size() + myMap.size());
-    order.addAll(getStandardSeveritiesState().defaultOrder);
+    return getDefaultOrder(getStandardSeveritiesState());
+  }
+
+  private @NotNull List<HighlightSeverity> getDefaultOrder(@NotNull StandardSeveritiesState standardState) {
+    List<HighlightSeverity> order = new ArrayList<>(standardState.defaultOrder.size() + myMap.size());
+    order.addAll(standardState.defaultOrder);
     List<HighlightSeverity> customOrder = new ArrayList<>(myMap.size());
     for (SeverityBasedTextAttributes attributes : myMap.values()) {
       customOrder.add(attributes.getSeverity());
@@ -387,7 +415,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   }
 
   public void setOrder(@NotNull List<HighlightSeverity> orderList) {
-    orderMap.set(ensureAllStandardIncluded(orderList, getDefaultOrder()));
+    setOrderMap(ensureAllStandardIncluded(orderList, getDefaultOrder()), getStandardSeveritiesState());
     myReadOrder = null;
     severitiesChanged();
   }
@@ -467,8 +495,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     return getStandardSeveritiesState().orderedTypes;
   }
 
-  private @Nullable List<String> getOrderNames() {
-    Object2IntMap<HighlightSeverity> currentOrder = orderMap.get();
+  private @Nullable List<String> getOrderNames(@Nullable Object2IntMap<HighlightSeverity> currentOrder) {
     if (currentOrder != null) {
       List<HighlightSeverity> severities = getSortedSeverities(currentOrder);
       List<String> names = new ArrayList<>(severities.size());
@@ -488,7 +515,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
   private static @NotNull List<HighlightSeverity> mergeOrderWithDefault(@NotNull List<String> currentOrderNames,
                                                                         @NotNull List<HighlightSeverity> defaultOrder) {
     LinkedHashMap<String, HighlightSeverity> severitiesByName = new LinkedHashMap<>(defaultOrder.size());
-    LinkedHashMap<String, Integer> defaultIndices = new LinkedHashMap<>(defaultOrder.size());
+    Map<String, Integer> defaultIndices = new HashMap<>(defaultOrder.size());
     for (int i = 0; i < defaultOrder.size(); i++) {
       HighlightSeverity severity = defaultOrder.get(i);
       severitiesByName.put(severity.getName(), severity);
@@ -539,7 +566,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     while (firstIterator.hasNext() && secondIterator.hasNext()) {
       Map.Entry<String, ? extends HighlightInfoType> firstEntry = firstIterator.next();
       Map.Entry<String, ? extends HighlightInfoType> secondEntry = secondIterator.next();
-      if (!firstEntry.getKey().equals(secondEntry.getKey()) || !firstEntry.getValue().equals(secondEntry.getValue())) {
+      if (!firstEntry.equals(secondEntry)) {
         return false;
       }
     }
@@ -559,8 +586,7 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     }
     defaultOrder.sort(null);
 
-    LinkedHashMap<String, HighlightInfoType> providerCopy = new LinkedHashMap<>(providerTypes.size());
-    providerCopy.putAll(providerTypes);
+    LinkedHashMap<String, HighlightInfoType> providerCopy = new LinkedHashMap<>(providerTypes);
     return new StandardSeveritiesState(
       Collections.unmodifiableMap(effectiveTypes),
       Collections.unmodifiableMap(providerCopy),
@@ -577,20 +603,9 @@ public final class SeverityRegistrar implements Comparator<HighlightSeverity>, M
     ApplicationManager.getApplication().getMessageBus().syncPublisher(STANDARD_SEVERITIES_CHANGED_TOPIC).run();
   }
 
-  private static final class StandardSeveritiesState {
-    private final @NotNull Map<String, HighlightInfoType> allTypes;
-    private final @NotNull Map<String, HighlightInfoType> providerTypes;
-    private final @NotNull List<HighlightInfoType> orderedTypes;
-    private final @NotNull List<HighlightSeverity> defaultOrder;
-
-    private StandardSeveritiesState(@NotNull Map<String, HighlightInfoType> allTypes,
-                                    @NotNull Map<String, HighlightInfoType> providerTypes,
-                                    @NotNull List<HighlightInfoType> orderedTypes,
-                                    @NotNull List<HighlightSeverity> defaultOrder) {
-      this.allTypes = allTypes;
-      this.providerTypes = providerTypes;
-      this.orderedTypes = orderedTypes;
-      this.defaultOrder = defaultOrder;
-    }
+  private record StandardSeveritiesState(@NotNull @Unmodifiable Map<String, HighlightInfoType> allTypes,
+                                         @NotNull @Unmodifiable Map<String, HighlightInfoType> providerTypes,
+                                         @NotNull @Unmodifiable List<HighlightInfoType> orderedTypes,
+                                         @NotNull @Unmodifiable List<HighlightSeverity> defaultOrder) {
   }
 }

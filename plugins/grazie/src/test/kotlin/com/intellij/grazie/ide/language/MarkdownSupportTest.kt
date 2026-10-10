@@ -3,7 +3,6 @@
 
 package com.intellij.grazie.ide.language
 
-import com.intellij.grazie.GrazieConfig
 import com.intellij.grazie.GrazieTestBase
 import com.intellij.grazie.jlanguage.Lang
 import com.intellij.openapi.util.Disposer
@@ -17,7 +16,8 @@ import com.intellij.spellchecker.dictionary.Dictionary.LookupStatus.Present
 class MarkdownSupportTest : GrazieTestBase() {
   override val additionalEnabledRules: Set<String> = setOf(
     "LanguageTool.EN.COMMA_COMPOUND_SENTENCE",
-    "LanguageTool.EN.EN_QUOTES"
+    "LanguageTool.EN.EN_QUOTES",
+    "LanguageTool.EN.DASH_RULE"
   )
 
   fun `test grammar check in file`() {
@@ -28,6 +28,10 @@ class MarkdownSupportTest : GrazieTestBase() {
   fun `test grazie spellchecker in file`() {
     enableProofreadingFor(setOf(Lang.GERMANY_GERMAN))
     runHighlightTestForFile("ide/language/markdown/Spellcheck.md")
+  }
+
+  fun `test no false positives in test links`() {
+    runHighlightTestForFile("ide/language/markdown/TestLink.md")
   }
 
   fun `test replacement with markup inside`() {
@@ -53,29 +57,24 @@ class MarkdownSupportTest : GrazieTestBase() {
     myFixture.checkHighlighting()
   }
 
-  fun `test grazie rule controls associated LT rules`() {
-    // ALL_OF_THE is enabled by default in LT, so the style error should be detected
-    GrazieConfig.update { it.copy(userEnabledRules = setOf(), userDisabledRules = setOf()) }
-    myFixture.configureByText("a.md", """
-      <STYLE_SUGGESTION descr="ALL_OF_THE">All of the</STYLE_SUGGESTION> people I know came.
-     """.trimIndent())
+  fun `test html entity excluded before grazie checks`() {
+    myFixture.configureByText("a.md", "You&#39;re here.")
     myFixture.checkHighlighting()
+  }
 
-    // Grazie REDUNDANT_OF rule controls associated ALL_OF_THE LT rule, hence no style error should be detected
-    GrazieConfig.update { it.copy(userEnabledRules = setOf(), userDisabledRules = setOf("Grazie.RuleEngine.En.Style.REDUNDANT_OF")) }
-    myFixture.configureByText("a.md", "All of the people I know came.")
+  fun `test no LT article warning before number starting with a vowel`() {
+    myFixture.configureByText("a.md", "Extract an 8x8 pixel square from an 11x11 square from an 18432x18432 square from an 11000.")
     myFixture.checkHighlighting()
+  }
 
-    // Explicitly enabled ALL_OF_THE rule should still detect the style error
-    GrazieConfig.update {
-      it.copy(
-        userEnabledRules = setOf("LanguageTool.EN.ALL_OF_THE"),
-        userDisabledRules = setOf("Grazie.RuleEngine.En.Style.REDUNDANT_OF")
-      )
-    }
+  fun `test no em dash warning for list bullet in injected markdown`() {
     myFixture.configureByText("a.md", """
-      <STYLE_SUGGESTION descr="ALL_OF_THE">All of the</STYLE_SUGGESTION> people I know came.
-     """.trimIndent())
+      Something
+      ```markdown
+      ## Goals
+      - Primary outcomes the feature must deliver.
+      ```
+    """.trimIndent())
     myFixture.checkHighlighting()
   }
 
@@ -113,6 +112,13 @@ class MarkdownSupportTest : GrazieTestBase() {
     myFixture.configureByText("a.md", mixedText + """
 
       <!-- 将文本粘贴在此，或者检测以下文本 我和她去看了<GRAMMAR_ERROR descr="wa5">二部</GRAMMAR_ERROR>电影。-->
+    """.trimIndent())
+    myFixture.checkHighlighting()
+  }
+
+  fun `test grammar check in html comment`() {
+    myFixture.configureByText("a.md", """
+      <!-- It is <GRAMMAR_ERROR <TYPO descr="Typo: In word 'descr'">descr</TYPO>=\"EN_A_VS_AN\">an</GRAMMAR_ERROR> friend there -->
     """.trimIndent())
     myFixture.checkHighlighting()
   }

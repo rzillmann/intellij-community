@@ -16,24 +16,19 @@ import javax.swing.Icon
 /***
  * Action for showing the CommandQueue window
  */
-class ShowCommandQueueAction(private val consoleView: PythonConsoleView)
+internal class ShowCommandQueueAction(private val consoleView: PythonConsoleView)
   : ToggleAction(PyBundle.message("python.console.command.queue.show.action.text"),
                  PyBundle.message("python.console.command.queue.show.action.description"),
                  emptyQueueIcon), DumbAware {
-
-  companion object {
-    @JvmStatic
-    fun isCommandQueueIcon(icon: Icon): Boolean = icon == emptyQueueIcon || icon == notEmptyQueueIcon
-  }
 
   override fun update(e: AnActionEvent) {
     super.update(e)
     val communication = consoleView.file.getCopyableUserData(CONSOLE_COMMUNICATION_KEY)
     communication?.let {
-      if (PyConsoleUtil.isCommandQueueEnabled(consoleView.project)) {
+      if (consoleView.isCommandQueueEnabled) {
         e.presentation.isEnabled = true
 
-        if (PyConsoleUtil.isCommandQueueEmpty(communication)) {
+        if (PyConsoleUtil.isCommandQueueEmpty(consoleView.project, communication)) {
           e.presentation.icon = emptyQueueIcon
         }
         else {
@@ -68,3 +63,4 @@ class ShowCommandQueueAction(private val consoleView: PythonConsoleView)
 
 private val emptyQueueIcon = PythonIcons.Python.CommandQueue
 private val notEmptyQueueIcon = ExecutionUtil.getLiveIndicator(emptyQueueIcon)
+internal fun isCommandQueueIcon(icon: Icon): Boolean = icon == emptyQueueIcon || icon == notEmptyQueueIcon

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.xdebugger.impl.breakpoints
 
 import com.intellij.openapi.application.EDT
@@ -32,11 +32,13 @@ import com.intellij.platform.debugger.impl.shared.proxy.XLineBreakpointProxy
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.util.DocumentUtil
+import com.intellij.util.asDisposable
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
 import com.intellij.util.containers.isEmpty
 import com.intellij.util.ui.update.DebouncedUpdates
 import com.intellij.xdebugger.XDebuggerUtil
+import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,8 +69,10 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
 
   private fun areInlineBreakpointsEnabled(virtualFile: VirtualFile?) = XDebuggerUtil.areInlineBreakpointsEnabled(virtualFile)
 
-  private fun areInlineBreakpointsEnabled(document: Document) =
-    areInlineBreakpointsEnabled(FileDocumentManager.getInstance().getFile(document))
+  private fun areInlineBreakpointsEnabled(document: Document): Boolean {
+    val virtualFile = FileDocumentManager.getInstance().getFile(document) ?: return false
+    return areInlineBreakpointsEnabled(virtualFile)
+  }
 
   // Breakpoints are modified without borrowing the write lock,
   // so we have to manually track their modifications to prevent races
@@ -76,15 +80,15 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
   private val breakpointModificationStamp = AtomicLong(0)
 
   init {
-    val busConnection = project.messageBus.connect()
     if (!project.isDefault) {
+      val breakpointManager = XDebugManagerProxy.getInstance().getBreakpointManagerProxy(project)
       EditorFactory.getInstance().addEditorFactoryListener(object : EditorFactoryListener {
         override fun editorCreated(event: EditorFactoryEvent) {
           initializeInNewEditor(event.editor)
         }
 
         override fun editorReleased(event: EditorFactoryEvent) {
-          XDebugManagerProxy.getInstance().getBreakpointManagerProxy(project).inlineBreakpointsCache.editorReleased(event.editor)
+          breakpointManager.inlineBreakpointsCache.editorReleased(event.editor)
         }
       }, project)
 
@@ -96,7 +100,7 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
         }, project)
       }
 
-      XDebugManagerProxy.getInstance().getBreakpointManagerProxy(project).subscribeOnBreakpointsChanges(busConnection) {
+      breakpointManager.subscribeOnBreakpointsChanges(scope.asDisposable()) {
         breakpointModificationStamp.incrementAndGet()
       }
     }
@@ -121,21 +125,23 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
    * This request might be merged with subsequent requests for the same location.
    */
   private fun redrawLineQueued(document: Document, line: Int) {
-    if (!areInlineBreakpointsEnabled(document)) return
     redrawQueue.queue(RedrawRequest(document, line, null))
   }
 
   fun redrawDocument(e: DocumentEvent) {
     val document = e.document
-    val file = FileDocumentManager.getInstance().getFile(document)
-    if (file == null) return
-    if (!XDebuggerUtil.areInlineBreakpointsEnabled(file)) return
+    if (!areInlineBreakpointsEnabled(document)) return
     val firstLine: Int = document.getLineNumber(e.offset)
     val lastLine: Int = document.getLineNumber(e.offset + e.newLength)
     redrawLineQueued(document, firstLine)
     if (lastLine != firstLine) {
       redrawLineQueued(document, lastLine)
     }
+  }
+
+  fun redrawDocument(document: Document) {
+    if (!areInlineBreakpointsEnabled(document)) return
+    redrawQueue.queue(RedrawRequest(document, null, null))
   }
 
   /**
@@ -157,9 +163,14 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
     }
   }
 
+  /**
+   * Returns document breakpoints that are eligible for inline inlay rendering.
+   * Only breakpoints which can be placed on a line are taken into account.
+   */
   private fun allBreakpoints(document: Document): Collection<XLineBreakpointProxy> =
     XDebugManagerProxy.getInstance().getBreakpointManagerProxy(project).getLineBreakpointManager()
       .getDocumentBreakpointProxies(document)
+      .filter { it.getPlacement() == XLineBreakpointVerticalPlacement.ON_LINE }
 
   private fun getBreakpointLines(document: Document, onlyLine: Int?): Set<Int> {
     var lines: Set<Int> = allBreakpoints(document).map { it.getLine() }.toHashSet()
@@ -311,7 +322,7 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
     val line: Int,
   )
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   context(_: RedrawSnapshot)
   private fun collectInlayData(
     document: Document,
@@ -354,7 +365,7 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
     return breakpointRange?.startOffset?.coerceIn(lineRange) ?: lineRange.first
   }
 
-  @RequiresWriteLock
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   private fun insertInlays(
     document: Document,
     onlyEditor: Editor?,
@@ -371,7 +382,7 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
     }
   }
 
-  @RequiresWriteLock
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   private fun insertInlays(
     document: Document,
     inlayModel: InlayModel,
@@ -390,7 +401,7 @@ class InlineBreakpointInlayManager(private val project: Project, parentScope: Co
   }
 
   private fun getAllExistingInlays(inlayModel: InlayModel): List<Inlay<out InlineBreakpointInlayRenderer>> {
-    return getExistingInlays(inlayModel, Int.MIN_VALUE, Int.MAX_VALUE)
+    return getExistingInlays(inlayModel, 0, Int.MAX_VALUE)
   }
 
   private fun getExistingInlays(inlayModel: InlayModel, document: Document, onlyLine: Int?): List<Inlay<out InlineBreakpointInlayRenderer>> {

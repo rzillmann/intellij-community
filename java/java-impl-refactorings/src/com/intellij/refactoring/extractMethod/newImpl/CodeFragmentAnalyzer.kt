@@ -1,4 +1,4 @@
-// Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.refactoring.extractMethod.newImpl
 
 import com.intellij.codeInsight.ExceptionUtil
@@ -36,6 +36,7 @@ import com.intellij.psi.PsiThisExpression
 import com.intellij.psi.PsiTypes
 import com.intellij.psi.PsiVariable
 import com.intellij.psi.PsiYieldStatement
+import com.intellij.psi.SyntheticElement
 import com.intellij.psi.controlFlow.AnalysisCanceledException
 import com.intellij.psi.controlFlow.BranchingInstruction
 import com.intellij.psi.controlFlow.ConditionalThrowToInstruction
@@ -49,6 +50,7 @@ import com.intellij.psi.controlFlow.LocalsControlFlowPolicy
 import com.intellij.psi.controlFlow.ReturnInstruction
 import com.intellij.psi.controlFlow.ThrowToInstruction
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.util.PsiTypesUtil
 import com.intellij.psi.util.PsiUtil
 import com.intellij.refactoring.extractMethod.newImpl.ExtractMethodHelper.getReturnedExpression
 import com.intellij.refactoring.util.classMembers.ClassMemberReferencesVisitor
@@ -133,6 +135,16 @@ class CodeFragmentAnalyzer(val elements: List<PsiElement>) {
 
   fun hasObservableThrowExit(): Boolean {
     return ControlFlowUtil.hasObservableThrowExitPoints(flow, flowRange.first, flowRange.last, elements.toTypedArray(), codeFragment)
+  }
+
+  fun keepsReturnOnAllPathsAfterCall(): Boolean {
+    val exitDescription = findExitDescription()
+    if (exitDescription.exitStatements.isNotEmpty() || exitDescription.numberOfExits != 1) return true
+    val returnType = PsiTypesUtil.getMethodReturnType(elements.first())
+    if (returnType == null || returnType == PsiTypes.voidType()) return true
+    if (ControlFlowUtil.canCompleteNormally(flow, flowRange.first, flowRange.last)) return true
+    val canReachMethodEnd = flowRange.last >= flow.size || ControlFlowUtil.canCompleteNormally(flow, flowRange.last, flow.size)
+    return !canReachMethodEnd
   }
 
   fun findExitDescription(): ExitDescription {
@@ -233,10 +245,6 @@ class CodeFragmentAnalyzer(val elements: List<PsiElement>) {
     return ExceptionUtil.getThrownCheckedExceptions(*elements.toTypedArray())
   }
 
-  fun findWrittenVariables(): List<PsiVariable> {
-    return ControlFlowUtil.getWrittenVariables(flow, flowRange.first, flowRange.last, false).toList()
-  }
-
   private fun isExitInside(statement: PsiStatement): Boolean {
     return when (statement) {
       is PsiBreakStatement -> contains(statement.findExitedStatement())
@@ -247,7 +255,7 @@ class CodeFragmentAnalyzer(val elements: List<PsiElement>) {
   }
 
   operator fun contains(element: PsiElement?): Boolean {
-    if (element == null) return false
+    if (element == null || element is SyntheticElement) return false
     val textRange = TextRange(elements.first().textRange.startOffset, elements.last().textRange.endOffset)
     return element.textRange in textRange
   }
@@ -308,7 +316,7 @@ class CodeFragmentAnalyzer(val elements: List<PsiElement>) {
       return try {
         CodeFragmentAnalyzer(elements)
       }
-      catch (e: ExtractException) {
+      catch (_: ExtractException) {
         null
       }
     }

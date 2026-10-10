@@ -1,13 +1,17 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.featureStatistics.fusCollectors;
 
+import com.intellij.diagnostic.DefaultIdeaErrorLogger;
 import com.intellij.diagnostic.VMOptions;
 import com.intellij.ide.GeneralSettings;
+import com.intellij.ide.plugins.PluginUtil;
 import com.intellij.internal.DebugAttachDetector;
 import com.intellij.internal.statistic.collectors.fus.MethodNameRuleValidator;
+import com.intellij.internal.statistic.collectors.fus.ProjectlessData;
 import com.intellij.internal.statistic.eventLog.EventLogGroup;
 import com.intellij.internal.statistic.eventLog.events.BooleanEventField;
 import com.intellij.internal.statistic.eventLog.events.ClassEventField;
+import com.intellij.internal.statistic.eventLog.events.EventDataCollector;
 import com.intellij.internal.statistic.eventLog.events.EventField;
 import com.intellij.internal.statistic.eventLog.events.EventFields;
 import com.intellij.internal.statistic.eventLog.events.EventId;
@@ -23,14 +27,23 @@ import com.intellij.internal.statistic.utils.StatisticsUploadAssistant;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.diagnostic.UnhandledException;
+import com.intellij.openapi.diagnostic.UnhandledExceptionKind;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.project.ProjectManager;
+import com.intellij.openapi.util.NotNullLazyValue;
 import com.intellij.openapi.util.text.Strings;
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider;
+import com.intellij.util.containers.ContainerUtil;
+import kotlin.Unit;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static com.intellij.internal.statistic.utils.PluginInfoDetectorKt.getPlatformPlugin;
 import static com.intellij.internal.statistic.utils.PluginInfoDetectorKt.getPluginInfoById;
@@ -39,7 +52,9 @@ import static com.intellij.internal.statistic.utils.PluginInfoDetectorKt.getPlug
 public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector {
   private static final Logger LOG = Logger.getInstance(LifecycleUsageTriggerCollector.class);
 
-  private static final EventLogGroup LIFECYCLE = new EventLogGroup("lifecycle", 77);
+  private static final EventLogGroup LIFECYCLE = new EventLogGroup("lifecycle", 83);
+
+  private static final AtomicInteger MAX_SIMULTANEOUS_PROJECTS = new AtomicInteger(0);
 
   private static final EventField<Boolean> eapField = EventFields.Boolean("eap");
   private static final EventField<Boolean> testField = EventFields.Boolean("test");
@@ -50,12 +65,24 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
   private static final VarargEventId IDE_EVENT_START = LIFECYCLE.registerVarargEvent(
     "ide.start", eapField, testField, commandLineField, internalField, headlessField, debugAgentField);
 
-  private static final EventId1<Boolean> IDE_CLOSE = LIFECYCLE.registerEvent("ide.close", EventFields.Boolean("restart"));
+  private static final BooleanEventField restartField = EventFields.Boolean("restart");
+  private static final EventField<SessionType> sessionTypeField =
+    EventFields.Enum("session_type", SessionType.class);
+  private static final VarargEventId IDE_CLOSE = LIFECYCLE.registerVarargEvent("ide.close", restartField, sessionTypeField);
 
-  private static final EventId2<Long, Boolean> PROJECT_OPENING_FINISHED =
-    LIFECYCLE.registerEvent("project.opening.finished", EventFields.Long("duration_ms"), EventFields.Boolean("project_tab"));
+  private static final BooleanEventField isWelcomeScreenDummyProjectField =
+    EventFields.Boolean("is_non_modal_welcome_screen_project",
+                        "Flag is used to show if current project is dummy welcome screen project and not a real user project");
 
-  private static final EventId PROJECT_OPENED = LIFECYCLE.registerEvent("project.opened");
+  private static final EventId3<Long, Boolean, Boolean> PROJECT_OPENING_FINISHED =
+    LIFECYCLE.registerEvent("project.opening.finished", EventFields.Long("duration_ms"), EventFields.Boolean("project_tab"),
+                            isWelcomeScreenDummyProjectField);
+
+  private static final VarargEventId PROJECT_OPENED =
+    LIFECYCLE.registerVarargEvent("project.opened", EventFields.Projectless, isWelcomeScreenDummyProjectField);
+
+  private static final EventId1<Integer> PROJECT_MAX_SIMULTANEOUS =
+    LIFECYCLE.registerEvent("project.max.simultaneous", EventFields.BoundedInt("count", new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}));
 
   private static final EventId PROJECT_CLOSED = LIFECYCLE.registerEvent("project.closed"); // actually called before closed and disposed
 
@@ -80,7 +107,8 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
   private static final EventId FREEZE_POPUP_SHOWN = LIFECYCLE.registerEvent("freeze.popup.shown");
 
   private static final EventId3<PluginInfo, Long, Boolean> IDE_FREEZE_DETECTED_PLUGIN =
-    LIFECYCLE.registerEvent("ide.freeze.detected.plugin", EventFields.PluginInfo, EventFields.DurationMs, EventFields.Boolean("reported_to_user"));
+    LIFECYCLE.registerEvent("ide.freeze.detected.plugin", EventFields.PluginInfo, EventFields.DurationMs,
+                            EventFields.Boolean("reported_to_user"));
   private static final EventId1<PluginInfo> IDE_FREEZE_PLUGIN_ISSUE_REPORTED =
     LIFECYCLE.registerEvent("ide.freeze.reported.plugin", EventFields.PluginInfo);
   private static final EventId1<PluginInfo> IDE_FREEZE_PLUGIN_IGNORED =
@@ -100,7 +128,8 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
   private static final EventField<Integer> errorSizeField = EventFields.Int("error_size");
   private static final EventField<Boolean> tooManyErrorsField = EventFields.Boolean("too_many_errors");
   private static final VarargEventId IDE_ERROR = LIFECYCLE.registerVarargEvent(
-    "ide.error", EventFields.PluginInfo, errorField, memoryErrorKindField, errorHashField, errorFramesField, errorSizeField, tooManyErrorsField, unhandledExceptionInteractiveField);
+    "ide.error", EventFields.PluginInfo, errorField, memoryErrorKindField, errorHashField, errorFramesField, errorSizeField,
+    tooManyErrorsField, unhandledExceptionInteractiveField);
 
   private static final EventId IDE_CRASH_DETECTED = LIFECYCLE.registerEvent("ide.crash.detected");
 
@@ -113,14 +142,28 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
     LIFECYCLE.registerEvent("ide.hundred.exceptions.happened.in.plugin", numberOfExceptionsField, EventFields.PluginInfo);
 
   private enum ProjectOpenMode {New, Same, Attach}
-  private static final EventField<ProjectOpenMode> projectOpenModeField = EventFields.Enum("mode", ProjectOpenMode.class, mode -> Strings.toLowerCase(mode.name()));
-  private static final EventId1<ProjectOpenMode> PROJECT_FRAME_SELECTED = LIFECYCLE.registerEvent("project.frame.selected", projectOpenModeField);
+
+  private static final EventField<ProjectOpenMode> projectOpenModeField =
+    EventFields.Enum("mode", ProjectOpenMode.class, mode -> Strings.toLowerCase(mode.name()));
+  private static final EventId1<ProjectOpenMode> PROJECT_FRAME_SELECTED =
+    LIFECYCLE.registerEvent("project.frame.selected", projectOpenModeField);
 
   private static final EventId1<Integer> EARLY_ERRORS =
-    LIFECYCLE.registerEvent("early.errors", EventFields.Int("errors_ignored"));
+    LIFECYCLE.registerEvent("early.errors", EventFields.BoundedInt("errors_ignored", new int[]{1, 10, 100, 1000}));
 
   private static final EventsRateThrottle ourErrorRateThrottle = new EventsRateThrottle(100, 5L * 60 * 1000); // 100 errors per 5 minutes
   private static final EventsIdentityThrottle ourErrorIdentityThrottle = new EventsIdentityThrottle(50, 60L * 60 * 1000); // 1 unique error per 1 hour
+
+  private static final EventId1<Boolean> IDE_MEMORY_REPORT_SENT =
+    LIFECYCLE.registerEvent("ide.memory.report.send", EventFields.Boolean("automatic"));
+
+  private static final EventId IDE_MEMORY_REPORT_VIEW = LIFECYCLE.registerEvent("ide.memory.report.view");
+  private static final EventId IDE_MEMORY_REPORT_PREPARE = LIFECYCLE.registerEvent("ide.memory.report.prepare");
+  private static final EventId IDE_MEMORY_REPORT_FAIL = LIFECYCLE.registerEvent("ide.memory.report.failed");
+
+  private static final EventField<Boolean> IS_OOM_ERROR = EventFields.Boolean("oomError");
+  private static final EventId1<Boolean> IDE_MEMORY_ADJUST = LIFECYCLE.registerEvent("ide.memory.adjust", IS_OOM_ERROR);
+  private static final EventId1<Boolean> IDE_MEMORY_REPORT_PROBLEM = LIFECYCLE.registerEvent("ide.memory.report.problem", IS_OOM_ERROR);
 
   @Override
   public EventLogGroup getGroup() {
@@ -135,19 +178,28 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
       commandLineField.with(app.isCommandLine()),
       internalField.with(app.isInternal()),
       headlessField.with(app.isHeadlessEnvironment()),
-      debugAgentField.with(DebugAttachDetector.isDebugEnabled()));
+      debugAgentField.with(DebugAttachDetector.isDebugEnabled())
+    );
   }
 
   public static void onIdeClose(boolean restart) {
-    IDE_CLOSE.log(restart);
+    var providers = IdeShutdownSessionTypeProvider.EP_NAME.getExtensionList();
+    SessionType sessionType = providers.isEmpty() ? SessionType.SMART_ONLY : providers.getFirst().sessionType();
+    PROJECT_MAX_SIMULTANEOUS.log(MAX_SIMULTANEOUS_PROJECTS.get());
+    IDE_CLOSE.log(restartField.with(restart), sessionTypeField.with(sessionType));
   }
 
   public static void onProjectOpenFinished(@NotNull Project project, long time, boolean isTab) {
-    PROJECT_OPENING_FINISHED.log(project, time, isTab);
+    PROJECT_OPENING_FINISHED.log(project, time, isTab, WelcomeScreenProjectProvider.isWelcomeScreenProject(project));
   }
 
   public static void onProjectOpened(@NotNull Project project) {
-    PROJECT_OPENED.log(project);
+    var data = new ArrayList<EventPair<?>>(2);
+    ContainerUtil.addIfNotNull(data, ProjectlessData.forProject(project));
+    data.add(isWelcomeScreenDummyProjectField.with(WelcomeScreenProjectProvider.isWelcomeScreenProject(project)));
+    PROJECT_OPENED.log(project, data);
+    int current = ProjectManager.getInstance().getOpenProjects().length;
+    MAX_SIMULTANEOUS_PROJECTS.updateAndGet(prev -> Math.max(prev, current));
   }
 
   public static void onBeforeProjectClosed(@NotNull Project project) {
@@ -167,7 +219,8 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
       projectTotalCloseDurationField.with(totalCloseDurationMs),
       projectSaveDurationField.with(saveSettingsDurationMs),
       projectClosingDurationField.with(closingDurationMs),
-      projectDisposeDurationField.with(disposeDurationMs));
+      projectDisposeDurationField.with(disposeDurationMs)
+    );
   }
 
   public static void onProjectModuleAttached(@NotNull Project project) {
@@ -194,31 +247,77 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
     FREEZE_POPUP_SHOWN.log(null);
   }
 
-  public static void onError(
+  /**
+   * Logs the `ide.error` event. The event log thread finds the plugin and builds the frames, so the caller does not wait.
+   * When no event logger builds the event, the collector finds no plugin and does not call `onPluginFound`.
+   *
+   * @param realCause              the cause without an {@link UnhandledException} wrapper
+   * @param unhandledExceptionKind how the exception reached the collector. See IJPL-100 and IJPL-254578.
+   * @param onPluginFound          gets the plugin that caused the error, at most once, on the event log thread
+   */
+  public static void onErrorAsync(
+    @NotNull Throwable realCause,
+    @NotNull UnhandledExceptionKind unhandledExceptionKind,
+    @NotNull Consumer<? super @NotNull PluginId> onPluginFound
+  ) {
+    var time = System.currentTimeMillis();
+    // Each event logger runs the data builder. Build the data once, so that each throttle counts the error once.
+    var errorData = NotNullLazyValue.atomicLazy(() -> {
+      var pluginUtil = PluginUtil.getInstance();
+      if (pluginUtil == null) return List.<EventPair<?>>of();
+
+      var pluginId = pluginUtil.findPluginId(realCause);
+      var data = buildErrorData(pluginId, realCause, unhandledExceptionKind, time);
+      if (pluginId != null) {
+        try {
+          onPluginFound.accept(pluginId);
+        }
+        catch (Exception e) {
+          LOG.warn(e);
+        }
+      }
+      return data;
+    });
+    IDE_ERROR.log(null, (EventDataCollector data) -> {
+      var pairs = errorData.getValue();
+      if (pairs.isEmpty()) {
+        data.skip();
+      }
+      else {
+        data.addAll(pairs);
+      }
+      return Unit.INSTANCE;
+    });
+  }
+
+  /// Returns an empty list when the data cannot be built.
+  private static @NotNull List<EventPair<?>> buildErrorData(
     @Nullable PluginId pluginId,
-    @NotNull Throwable throwable,
-    @Nullable VMOptions.MemoryKind memoryErrorKind
+    @NotNull Throwable realCause,
+    @NotNull UnhandledExceptionKind unhandledExceptionKind,
+    long time
   ) {
     try {
-      var description = new ThrowableDescription(throwable);
+      var description = new ThrowableDescription(realCause);
       var data = new ArrayList<EventPair<?>>();
       data.add(EventFields.PluginInfo.with(pluginId == null ? getPlatformPlugin() : getPluginInfoById(pluginId)));
       data.add(errorField.with(description.getThrowableClass()));
 
-      if (throwable instanceof UnhandledException uh) { // See IJPL-100
-        data.add(unhandledExceptionInteractiveField.with(uh.isInteractive()));
+      if (unhandledExceptionKind != UnhandledExceptionKind.HANDLED) {
+        data.add(unhandledExceptionInteractiveField.with(unhandledExceptionKind == UnhandledExceptionKind.INTERACTIVE));
       }
+      var memoryErrorKind = DefaultIdeaErrorLogger.getOOMErrorKind(realCause);
       if (memoryErrorKind != null) {
         data.add(memoryErrorKindField.with(memoryErrorKind));
       }
 
-      if (ourErrorRateThrottle.tryPass(System.currentTimeMillis())) {
+      if (ourErrorRateThrottle.tryPass(time)) {
         var frames = description.getLastFrames(50);
         var frameHash = frames.hashCode();
 
         data.add(errorHashField.with(frameHash));
 
-        if (ourErrorIdentityThrottle.tryPass(frameHash, System.currentTimeMillis())) {
+        if (ourErrorIdentityThrottle.tryPass(frameHash, time)) {
           data.add(errorFramesField.with(frames));
           data.add(errorSizeField.with(description.getSize()));
         }
@@ -226,11 +325,11 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
       else {
         data.add(tooManyErrorsField.with(true));
       }
-
-      IDE_ERROR.log(data);
+      return data;
     }
     catch (Exception e) {
       LOG.warn(e);
+      return List.of();
     }
   }
 
@@ -243,16 +342,15 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
   }
 
   public static void onProjectFrameSelected(int option) {
-    ProjectOpenMode optionValue;
-    switch (option) {
-      case GeneralSettings.OPEN_PROJECT_NEW_WINDOW -> optionValue = ProjectOpenMode.New;
-      case GeneralSettings.OPEN_PROJECT_SAME_WINDOW -> optionValue = ProjectOpenMode.Same;
-      case GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH -> optionValue = ProjectOpenMode.Attach;
-      default -> {
-        return;
-      }
+    var optionValue = switch (option) {
+      case GeneralSettings.OPEN_PROJECT_NEW_WINDOW -> ProjectOpenMode.New;
+      case GeneralSettings.OPEN_PROJECT_SAME_WINDOW -> ProjectOpenMode.Same;
+      case GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH -> ProjectOpenMode.Attach;
+      default -> null;
+    };
+    if (optionValue != null) {
+      PROJECT_FRAME_SELECTED.log(optionValue);
     }
-    PROJECT_FRAME_SELECTED.log(optionValue);
   }
 
   public static void onEarlyErrorsIgnored(int numErrors) {
@@ -282,5 +380,29 @@ public final class LifecycleUsageTriggerCollector extends CounterUsagesCollector
       PluginInfo pluginInfo = (pluginId != null) ? getPluginInfoById(pluginId) : getPlatformPlugin();
       IDE_HUNDRED_EXCEPTIONS_HAPPENED_IN_PLUGIN.log(numberOfExceptions, pluginInfo);
     }
+  }
+
+  public static void onMemoryReportPrepared() {
+    IDE_MEMORY_REPORT_PREPARE.log();
+  }
+
+  public static void onMemoryReportFailed() {
+    IDE_MEMORY_REPORT_FAIL.log();
+  }
+
+  public static void onMemoryReportReview() {
+    IDE_MEMORY_REPORT_VIEW.log();
+  }
+
+  public static void onReportProblemClicked(boolean oomError) {
+    IDE_MEMORY_REPORT_PROBLEM.log(oomError);
+  }
+
+  public static void onMemoryAdjust(boolean oomError) {
+    IDE_MEMORY_ADJUST.log(oomError);
+  }
+
+  public static void onMemoryReportSubmitted(boolean automatic) {
+    IDE_MEMORY_REPORT_SENT.log(automatic);
   }
 }

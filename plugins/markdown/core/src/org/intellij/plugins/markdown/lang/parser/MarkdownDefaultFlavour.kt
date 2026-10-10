@@ -8,6 +8,7 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.MarkdownFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.flavours.gfm.HighlightDelimiterParser
 import org.intellij.markdown.flavours.gfm.StrikeThroughDelimiterParser
 import org.intellij.markdown.html.GeneratingProvider
 import org.intellij.markdown.html.HtmlGenerator
@@ -26,8 +27,12 @@ import org.intellij.markdown.parser.sequentialparsers.impl.ImageParser
 import org.intellij.markdown.parser.sequentialparsers.impl.InlineLinkParser
 import org.intellij.markdown.parser.sequentialparsers.impl.MathParser
 import org.intellij.markdown.parser.sequentialparsers.impl.ReferenceLinkParser
+import org.intellij.plugins.markdown.lang.parser.at.MarkdownAtPathElementTypes
+import org.intellij.plugins.markdown.lang.parser.at.MarkdownAtPathLexer
+import org.intellij.plugins.markdown.lang.parser.at.MarkdownAtPathSequentialParser
 import org.intellij.plugins.markdown.lang.parser.blocks.DefinitionListMarkerProvider
 import org.intellij.plugins.markdown.lang.parser.blocks.frontmatter.FrontMatterHeaderMarkerProvider
+import org.intellij.plugins.markdown.lang.parser.testlink.TestLinkSequentialParser
 import org.intellij.plugins.markdown.ui.preview.html.HeaderAnchorCache
 import org.intellij.plugins.markdown.ui.preview.html.HeaderGeneratingProvider
 import java.net.URI
@@ -41,7 +46,7 @@ open class MarkdownDefaultFlavour: MarkdownFlavourDescriptor {
   override val sequentialParserManager: SequentialParserManager = DefaultSequentialParserManager()
 
   override fun createInlinesLexer(): MarkdownLexer {
-    return delegate.createInlinesLexer()
+    return MarkdownLexer(MarkdownAtPathLexer(delegate.createInlinesLexer()))
   }
 
   override fun createHtmlGeneratingProviders(linkMap: LinkMap, baseURI: URI?): Map<IElementType, GeneratingProvider> {
@@ -58,6 +63,7 @@ open class MarkdownDefaultFlavour: MarkdownFlavourDescriptor {
     providers[DefinitionListMarkerProvider.TERM] = SimpleInlineTagProvider("dt")
     providers[DefinitionListMarkerProvider.DEFINITION_MARKER] = TransparentInlineHolderProvider()
     providers[FrontMatterHeaderMarkerProvider.FRONT_MATTER_HEADER] = FrontMatterGeneratingProvider()
+    providers[MarkdownAtPathElementTypes.PATH] = TransparentInlineHolderProvider()
   }
 
   private fun addCustomHeaderProviders(providers: MutableMap<IElementType, GeneratingProvider>) {
@@ -80,8 +86,10 @@ open class MarkdownDefaultFlavour: MarkdownFlavourDescriptor {
         MathParser(),
         ImageParser(),
         InlineLinkParser(),
+        TestLinkSequentialParser(),
+        MarkdownAtPathSequentialParser(),
         ReferenceLinkParser(),
-        EmphasisLikeParser(EmphStrongDelimiterParser(), StrikeThroughDelimiterParser())
+        EmphasisLikeParser(EmphStrongDelimiterParser(), StrikeThroughDelimiterParser(), HighlightDelimiterParser())
       )
     }
   }

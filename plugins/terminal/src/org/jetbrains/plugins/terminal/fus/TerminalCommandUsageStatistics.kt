@@ -3,12 +3,13 @@ package org.jetbrains.plugins.terminal.fus
 
 import com.intellij.internal.statistic.eventLog.events.EventFields
 import com.intellij.internal.statistic.eventLog.validator.rules.impl.AllowedItemsResourceWeakRefStorage
-import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.io.OSAgnosticPathUtil
 import com.intellij.util.PathUtil
 import com.intellij.util.execution.ParametersListUtil
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
+import org.jetbrains.plugins.terminal.fus.TerminalCommandUsageStatistics.absolutePathCommand
+import org.jetbrains.plugins.terminal.fus.TerminalCommandUsageStatistics.relativePathCommand
 import java.util.Locale
 import kotlin.math.min
 
@@ -16,6 +17,8 @@ import kotlin.math.min
 object TerminalCommandUsageStatistics {
 
   private const val THIRD_PARTY = "third.party"
+  /** Value to use when process executable can't be determined, for example because there is no shell integration */
+  const val UNKNOWN_EXECUTABLE: String = "<unknown>"
   private val thirdPartyCommand = CommandData(THIRD_PARTY, null)
 
   private val emptyCommand = CommandData("<empty>", null)
@@ -24,7 +27,7 @@ object TerminalCommandUsageStatistics {
   private val absolutePathCommand = CommandData("<absolute path>", null)
   private val knownCommandsData: KnownCommandsData = buildKnownCommandsData()
 
-  fun getKnownCommandValuesList(): List<String> {
+  fun getKnownCommandValuesWithCornerCases(): List<String> {
     val cornerCases = listOf(
       relativePathCommand.command,
       absolutePathCommand.command,
@@ -34,23 +37,34 @@ object TerminalCommandUsageStatistics {
     return cornerCases + knownCommandsData.commands.toList()
   }
 
+  fun getKnownCommandValuesList(): List<String> {
+    return knownCommandsData.commands.toList()
+  }
+
   fun getKnownSubCommandValuesList(): List<String> {
     return knownCommandsData.subCommands.toList()
   }
 
-  internal val commandExecutableField = EventFields.String("command", getKnownCommandValuesList())
+  internal val commandExecutableField = EventFields.String("command", getKnownCommandValuesWithCornerCases())
   internal val subCommandField = EventFields.String("subCommand", getKnownSubCommandValuesList())
 
   /**
    * Parses the provided [userCommandLine] and returns [CommandData] if command line contains known command or pattern,
    * that we are able to log in the statistics. Returns null otherwise.
+   *
+   * @param expandAbsoluteOrRelativePath if it is true and [userCommandLine] contains an absolute or relative path,
+   * it will try to match the path's file name against the known commands instead of returning [absolutePathCommand] or [relativePathCommand].
    */
-  fun getLoggableCommandData(userCommandLine: String): CommandData {
-    return getLoggableCommandData(userCommandLine, knownCommandsData)
+  fun getLoggableCommandData(userCommandLine: String, expandAbsoluteOrRelativePath: Boolean = false): CommandData {
+    return getLoggableCommandData(userCommandLine, knownCommandsData, expandAbsoluteOrRelativePath)
   }
 
   @VisibleForTesting
-  fun getLoggableCommandData(userCommandLine: String, knownCommandsData: KnownCommandsData): CommandData {
+  fun getLoggableCommandData(
+    userCommandLine: String,
+    knownCommandsData: KnownCommandsData,
+    expandAbsoluteOrRelativePath: Boolean,
+  ): CommandData {
     if (userCommandLine.isEmpty()) {
       return emptyCommand
     }
@@ -69,22 +83,34 @@ object TerminalCommandUsageStatistics {
         val gradleCommand = listOf("gradle") + userCommand.drop(1)
         toKnownCommand(gradleCommand, knownCommandsData) ?: thirdPartyCommand
       }
+      else if (expandAbsoluteOrRelativePath) {
+        expandPathAndGetKnownCommand(userCommand, knownCommandsData) ?: thirdPartyCommand
+      }
       else relativePathCommand
     }
     return if (OSAgnosticPathUtil.isAbsolute(OSAgnosticPathUtil.expandUserHome(executable)) && executable.length > 3) {
-      absolutePathCommand
+      if (expandAbsoluteOrRelativePath) {
+        expandPathAndGetKnownCommand(userCommand, knownCommandsData) ?: thirdPartyCommand
+      }
+      else absolutePathCommand
     }
     else thirdPartyCommand
   }
 
+  private fun expandPathAndGetKnownCommand(commandLine: List<String>, knownCommandsData: KnownCommandsData): CommandData? {
+    val executable = commandLine.firstOrNull() ?: return null
+    val executableFileName = PathUtil.getFileName(executable)
+    val commandLine = listOf(executableFileName) + commandLine.drop(1)
+    return toKnownCommand(commandLine, knownCommandsData)
+  }
+
   private fun isRelativePath(executable: String): Boolean {
-    return executable.startsWith("./") || SystemInfo.isWindows && executable.startsWith(".\\")
+    return executable.startsWith("./") || executable.startsWith(".\\")
   }
 
   private fun toKnownCommand(userCommand: List<String>, knownCommandsData: KnownCommandsData): CommandData? {
-    val executable: String = (userCommand.getOrNull(0) ?: return null).let {
-      if (SystemInfo.isWindows) it.removeSuffix(".exe") else it
-    }.lowercase(Locale.ENGLISH)
+    val executableWithExt = userCommand.getOrNull(0) ?: return null
+    val executable: String = TerminalShellInfoStatistics.trimKnownExt(executableWithExt.lowercase(Locale.ENGLISH))
 
     if (executable !in knownCommandsData.commands) {
       return null

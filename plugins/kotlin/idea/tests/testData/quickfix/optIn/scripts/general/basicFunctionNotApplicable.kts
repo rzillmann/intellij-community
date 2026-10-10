@@ -9,6 +9,12 @@
 // ERROR: This declaration needs opt-in. Its usage must be marked with '@BasicFunctionNotApplicable.MyExperimentalAPI' or '@OptIn(BasicFunctionNotApplicable.MyExperimentalAPI::class)'
 // ERROR: This declaration needs opt-in. Its usage must be marked with '@BasicFunctionNotApplicable.MyExperimentalAPI' or '@OptIn(BasicFunctionNotApplicable.MyExperimentalAPI::class)'
 // ERROR: This annotation is not applicable to target 'member function'
+// K2_ERROR: OPT_IN_USAGE_ERROR
+// K2_ERROR: OPT_IN_USAGE_ERROR
+// K2_ERROR: WRONG_ANNOTATION_TARGET
+// K2_AFTER_ERROR: OPT_IN_USAGE_ERROR
+// K2_AFTER_ERROR: OPT_IN_USAGE_ERROR
+// K2_AFTER_ERROR: WRONG_ANNOTATION_TARGET
 
 @RequiresOptIn
 @Target(AnnotationTarget.CLASS)

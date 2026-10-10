@@ -21,7 +21,7 @@
       "codeQualityCategory": "Reliability"
     },
     {
-      "id": "UnsatisfiedRequirementInspection",
+      "id": "DependenciesInspection",
       "codeQualityCategory": "Reliability"
     },
     {
@@ -61,7 +61,11 @@
       "codeQualityCategory": "Sanity"
     },
     {
-      "id": "OutdatedRequirementInspection",
+      "id": "PyTypeIgnoreWithoutCodeInspection",
+      "codeQualityCategory": "Reliability"
+    },
+    {
+      "id": "PyUnknownIgnoreCodeInspection",
       "codeQualityCategory": "Reliability"
     }
   ]

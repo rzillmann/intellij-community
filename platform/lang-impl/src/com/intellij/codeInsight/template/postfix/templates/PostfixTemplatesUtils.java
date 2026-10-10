@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.template.postfix.templates;
 
 import com.intellij.codeInsight.CodeInsightBundle;
@@ -51,7 +51,7 @@ public final class PostfixTemplatesUtils {
    * @return all templates registered in the given provider, including the edited templates and builtin templates in their current state.
    */
   public static @NotNull Set<PostfixTemplate> getAvailableTemplates(@NotNull PostfixTemplateProvider provider) {
-    Set<PostfixTemplate> result = new HashSet<>(provider.getTemplates());
+    Set<PostfixTemplate> result = new LinkedHashSet<>(provider.getTemplates());
     for (PostfixTemplate template : PostfixTemplateStorage.getInstance().getTemplates(provider)) {
       if (template instanceof PostfixChangedBuiltinTemplate) {
         result.remove(((PostfixChangedBuiltinTemplate)template).getBuiltinTemplate());
@@ -71,6 +71,9 @@ public final class PostfixTemplatesUtils {
                                    @NotNull PsiElement expr) {
     Project project = expr.getProject();
     if (surrounder instanceof ModCommandSurrounder modCommandSurrounder) {
+      CommandProcessor commandProcessor = CommandProcessor.getInstance();
+      String currentCommandName = commandProcessor.getCurrentCommandName();
+      Object currentCommandGroupId = commandProcessor.getCurrentCommandGroupId();
       ActionContext context = ActionContext.from(editor, expr.getContainingFile());
       SmartPsiElementPointer<PsiElement> exprPointer = SmartPointerManager.createPointer(expr);
       ReadAction.nonBlocking(
@@ -86,10 +89,12 @@ public final class PostfixTemplatesUtils {
             showErrorHint(project, editor);
           }
           else {
+            String message = currentCommandName != null ? currentCommandName : CodeInsightBundle.message("command.expand.postfix.template");
+            Object groupId = currentCommandGroupId != null ? currentCommandGroupId : PostfixLiveTemplate.POSTFIX_TEMPLATE_ID;
             CommandProcessor.getInstance().executeCommand(
               project, () -> ModCommandExecutor.getInstance().executeInteractively(context, command, editor),
-              CodeInsightBundle.message("command.expand.postfix.template"),
-              PostfixLiveTemplate.POSTFIX_TEMPLATE_ID);
+              message,
+              groupId);
           }
         })
         .submit(AppExecutorUtil.getAppExecutorService());
@@ -181,5 +186,33 @@ public final class PostfixTemplatesUtils {
 
   public static boolean readExternalTopmostAttribute(@NotNull Element template) {
     return Boolean.parseBoolean(template.getAttributeValue(TOPMOST_ATTR));
+  }
+
+  /**
+   * Computes the key range for postfix template expansion based on the current action context.
+   *
+   * @param actionContext the action context containing file and selection info
+   * @param key          the matched key (prefix typed so far)
+   * @param templateKey  the full template key
+   * @return the text range corresponding to the key in the document
+   */
+  public static @NotNull TextRange computeKeyRange(@NotNull ActionContext actionContext,
+                                                    @NotNull String key,
+                                                    @NotNull String templateKey) {
+    int selectionEndOffset = actionContext.selection().getEndOffset();
+    String textBeforeCaret = actionContext.file().getFileDocument().getText().substring(0, selectionEndOffset);
+    if (textBeforeCaret.endsWith(key)) {
+      return new TextRange(selectionEndOffset - key.length() + 1, selectionEndOffset);
+    }
+    else if (textBeforeCaret.endsWith(templateKey)) {
+      return new TextRange(selectionEndOffset - templateKey.length() + 1, selectionEndOffset);
+    }
+    else if (templateKey.substring(1)
+      .startsWith(actionContext.selection().substring(actionContext.file().getFileDocument().getText()))) {
+      return new TextRange(actionContext.selection().getStartOffset(), actionContext.selection().getEndOffset());
+    }
+    else {
+      return new TextRange(selectionEndOffset, selectionEndOffset);
+    }
   }
 }

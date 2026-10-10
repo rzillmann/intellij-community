@@ -22,6 +22,7 @@ import com.intellij.execution.actions.ChooseRunConfigurationPopup
 import com.intellij.execution.configurations.ConfigurationCreationListener
 import com.intellij.execution.configurations.ConfigurationFactory
 import com.intellij.execution.configurations.ConfigurationType
+import com.intellij.execution.configurations.OngoingRunConfigurationProvider
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RuntimeConfigurationError
@@ -35,6 +36,7 @@ import com.intellij.execution.runToolbar.RunToolbarSlotManager
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.execution.runners.ProgramRunner
+import com.intellij.execution.ui.RunConfigurationStartHistory
 import com.intellij.ide.ActivityTracker
 import com.intellij.ide.plugins.DynamicPluginListener
 import com.intellij.ide.plugins.IdeaPluginDescriptor
@@ -268,7 +270,7 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
   internal val dotIdeaRunConfigurationsPath: String
     get() = FileUtilRt.toSystemIndependentName(projectSchemeManager.rootDirectory.path)
 
-  private val rcInArbitraryFileManager = RCInArbitraryFileManager(project)
+  private val rcInArbitraryFileManager = RCInArbitraryFileManager(this, lock)
 
   private val isFirstLoadState = AtomicBoolean(true)
 
@@ -405,11 +407,15 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
     }
 
     val key = getFactoryKey(factory)
-    return lock.read { templateIdToConfiguration.get(key) } ?: lock.write {
+    val existingTemplate = lock.read { templateIdToConfiguration[key] }
+    if (existingTemplate != null) {
+      return existingTemplate
+    }
+    val newTemplate = createTemplateSettings(factory)
+    return lock.write {
       templateIdToConfiguration.getOrPut(key) {
-        val template = createTemplateSettings(factory)
-        workspaceSchemeManager.addScheme(template)
-        template
+        workspaceSchemeManager.addScheme(newTemplate)
+        newTemplate
       }
     }
   }
@@ -429,7 +435,7 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
   private fun deleteRunConfigsFromArbitraryFilesNotWithinProjectContent() {
     ReadAction
       .nonBlocking(Callable {
-        lock.read { rcInArbitraryFileManager.findRunConfigsThatAreNotWithinProjectContent() }
+        rcInArbitraryFileManager.findRunConfigsThatAreNotWithinProjectContent()
       })
       .coalesceBy(this)
       .expireWith(project)
@@ -460,7 +466,7 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
 
     for (filePath in updatedFilePaths) {
       val deletedAndAddedRunConfigs = runReadActionBlocking {
-        lock.read { rcInArbitraryFileManager.loadChangedRunConfigsFromFile(this, filePath) }
+        rcInArbitraryFileManager.loadChangedRunConfigsFromFile(filePath)
       }
 
       for (runConfig in deletedAndAddedRunConfigs.addedRunConfigs) {
@@ -598,17 +604,18 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
   }
 
   fun checkRecentsLimit() {
+    val pinnedIds = RunConfigurationStartHistory.getInstance(project).pinned()
     var removed: MutableList<RunnerAndConfigurationSettings>? = null
     lock.write {
       trimUsageListToLimit()
 
-      var excess = idToSettings.values.count { it.isTemporary } - config.recentsLimit
+      var excess = idToSettings.values.count { it.isTemporary && !pinnedIds.contains(it.uniqueID) } - config.recentsLimit
       if (excess <= 0) {
         return
       }
 
       for (settings in idToSettings.values) {
-        if (settings.isTemporary && !recentlyUsedTemporaries.contains(settings)) {
+        if (settings.isTemporary && !recentlyUsedTemporaries.contains(settings) && !pinnedIds.contains(settings.uniqueID)) {
           if (removed == null) {
             removed = ArrayList()
           }
@@ -688,7 +695,7 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
     }
 
   override suspend fun save() {
-    rcInArbitraryFileManager.saveRunConfigs(lock)
+    rcInArbitraryFileManager.save()
   }
 
   override fun getState(): Element {
@@ -1270,6 +1277,8 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
           ExecutionUtil.withLiveIndicator(icon)
         runningDescriptors.size > 1 -> icon =
           if (ExperimentalUI.isNewUI()) newUiRunningIcon(icon) else IconUtil.addText(icon, runningDescriptors.size.toString())
+        OngoingRunConfigurationProvider.EP_NAME.extensionList.any { it.hasRunConfigurationRunning(project, settings) } -> icon =
+          ExecutionUtil.withLiveIndicator(icon)
       }
     }
     return icon
@@ -1508,7 +1517,7 @@ const val PROJECT_RUN_MANAGER_COMPONENT_NAME: String = "ProjectRunConfigurationM
 @Service(Service.Level.PROJECT)
 @State(name = PROJECT_RUN_MANAGER_COMPONENT_NAME, useLoadedStateAsExisting = false /* ProjectRunConfigurationManager is used only for IPR,
 avoid relative cost call getState */)
-private class IprRunManagerImpl(private val project: Project) : PersistentStateComponent<Element> {
+internal class IprRunManagerImpl(private val project: Project) : PersistentStateComponent<Element> {
   val lastLoadedState = AtomicReference<Element>()
 
   override fun getState(): Element? {

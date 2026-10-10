@@ -5,15 +5,18 @@ module(
 
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "bazel_worker_api", version = "0.0.10")
-bazel_dep(name = "hermetic_cc_toolchain", version = "4.0.1")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "llvm", version = "0.8.24")
 bazel_dep(name = "rules_apple", version = "4.3.3")  # added explicitly to fix `No 'swiftc' executable found in $PATH` error
-bazel_dep(name = "rules_java", version = "9.3.0")
+bazel_dep(name = "rules_java", version = "9.6.1")
 bazel_dep(name = "rules_jvm_external", version = "6.10")
 single_version_override(
     module_name = "rules_jvm_external",
     patches = [
         "rules-jvm-external-6.10-make-coursier-repo-targets-shell-free-and-hermetic.patch",
-        "rules-jvm-external-6.10-default-to-maven-resolver.patch",
+        "rules-jvm-external-6.10-optional-source-jars.patch",
+        "rules-jvm-external-6.10-coursier-optional-file-field.patch",
+        "rules-jvm-external-6.10-fix-multi-repo-hash.patch",
     ],
     version = "6.10",
 )
@@ -37,27 +40,27 @@ single_version_override(
 bazel_dep(name = "rules_kotlin", version = "2.2.2")
 archive_override(
     module_name = "rules_kotlin",
-    sha256 = "6c7550c333f10fd49c59a5c05714c2747802077906822be066bc738c10038324",
-    strip_prefix = "rules_kotlin-2f7b666442f78bfcb5fd6360a3150b2938233cef",
-    url = "https://github.com/JetBrains/rules_kotlin/archive/2f7b666442f78bfcb5fd6360a3150b2938233cef.zip",
+    sha256 = "f9e4ad312589048535bf9bdbbc9b0c8df22727d3d2b0bd224f9aba10f3069230",
+    strip_prefix = "rules_kotlin-f67028ddfa868b004432036d712bc8a79c9a1f30",
+    url = "https://github.com/JetBrains/rules_kotlin/archive/f67028ddfa868b004432036d712bc8a79c9a1f30.zip",
 )
 
 bazel_dep(name = "rules_pkg", version = "1.2.0")
-bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "rules_python", version = "1.8.0")
 bazel_dep(name = "rules_swift", version = "3.4.1")  # same as above
 
 # bazel tool to be used in jvm builder tests
 test_bazel_tool = use_extension("//:test_bazel_tool.bzl", "extension")
 
-test_bazel_version = "8.4.2-jb_20251027_92"
+test_bazel_version = "9.1.0-jb_20260505_126"
 
 test_bazel_tool.config(
-    sha256_darwin_arm64 = "ac07be2a25647be6ecdcf780cd9ebded1048149ebadd7a81087e19f7372da706",
-    sha256_darwin_x86_64 = "681ed55cac703c63a31ae46b94f5dcf283c002ce989ab893d230572b4d913ee7",
-    sha256_linux_arm64 = "06513528cff8eacc8674585463bce6e72dd229c52fe53fd14dc1bdbc83e38977",
-    sha256_linux_x86_64 = "b85195356864e3a6dbaf21ab438e66b6e686229f83e3d4e08ac2fb9b79d57d45",
-    sha256_windows_arm64 = "35857356462fd05ebee367278c3008c3da43300a122cc25d5d246406404de07e",
-    sha256_windows_x86_64 = "3f1922b13c84a6ccb0f2c738bc80e0eb90cefd118fa066109d1d3aaa0d44a828",
+    sha256_darwin_arm64 = "40e5eb5ed845fcc7830cbbbf3c2401d2cb394fd7313ec8716a7bf58f9a6bb134",
+    sha256_darwin_x86_64 = "20d7ab7344a1455a9be7823e1ded3437b0dc41e6bfced53b1496715da7dbb498",
+    sha256_linux_arm64 = "f8c01f3a711fabac2ae48d7c3aab6449f0ada5710b380020a62cb774460d0df2",
+    sha256_linux_x86_64 = "f56d370e050010239fb01c70cc78e33986b537dc2a5adb1aec535b8e81e07bd8",
+    sha256_windows_arm64 = "2ed65ae86995434f4bf7694bef7b2fa2b22ba490b9e95238f78b8872afe18b63",
+    sha256_windows_x86_64 = "c6420dea77223ea77e775eb1bf3f701cb43f719aa2b8bb76043a1bc7c4b3d021",
     url_darwin_arm64 = "https://github.com/JetBrains/bazel/releases/download/{ver}/bazel-{ver}-darwin-arm64".format(ver = test_bazel_version),
     url_darwin_x86_64 = "https://github.com/JetBrains/bazel/releases/download/{ver}/bazel-{ver}-darwin-x86_64".format(ver = test_bazel_version),
     url_linux_arm64 = "https://github.com/JetBrains/bazel/releases/download/{ver}/bazel-{ver}-linux-arm64".format(ver = test_bazel_version),
@@ -77,13 +80,46 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "protobuf-33.4-reuse-win64-for-arm.patch",
+        "protobuf-33.4-fail-on-java-core-source-build.patch",
     ],
     version = protobuf_version,
 )
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
-kotlin_compiler_version = "2.3.20"
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# Binaryen (wasm-opt) for optimizing Kotlin/Wasm production binaries (see rules/opt-wasmjs.bzl).
+# version_125 is what the Kotlin Gradle plugin 2.4.10-RC2 downloads; keep in sync with _KOTLIN_VERSION.
+BINARYEN_PLATFORMS = {
+    "arm64-macos": "28bab047c4ce845c5c1da111222ffee5fafcec0bbedd046ad8b3dcae0fd57076",
+    "x86_64-macos": "72a98df1bfb81dd1e241d2b022e15c72edbd49e29d84abc6a1129c7d083072dd",
+    "x86_64-linux": "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4",
+    "aarch64-linux": "d0382de3c189a7cbb9fdda93e2966f4557f6a00f201e2c4937c27ca01cead4fc",
+    "x86_64-windows": "7d20f9f22ee1d1a195aecccb21390f8c599b5025219520c7c9f04673b39d2c20",
+    "arm64-windows": "eebde647c9f24bcd3b8988891ef3f3ab404877aa1317c868a7c39824ccacca0d",
+}
+
+[
+    http_archive(
+        name = "binaryen_%s" % platform,
+        build_file = "//:BUILD.binaryen.bazel",
+        sha256 = hash,
+        strip_prefix = "binaryen-version_125",
+        url = "https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-%s.tar.gz" % platform,
+    )
+    for platform, hash in BINARYEN_PLATFORMS.items()
+]
+
+# Loading-phase compilation-backend switch (JPS vs rules_kotlin/BTA); see backend_config.bzl.
+backend_config_repo = use_repo_rule("//:backend_config.bzl", "backend_config_repo")
+
+backend_config_repo(name = "ij_backend_config")
+
+# Parsed by `BazelProjectStructureTest` (to assert alignment with `.idea/kotlinc.xml`) and by
+# `com.intellij.monorepo.devkit.bazel.ComposeCompilerPluginProjectPathMacroContributor` (to resolve the
+# `KOTLIN_COMPOSE_COMPILER_PLUGIN` path macro). If you rename this variable, update both regexes too.
+_KOTLIN_VERSION = "2.4.21-RC"
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(
@@ -94,14 +130,16 @@ use_repo(python, "python_3_14")
 
 register_toolchains("@python_3_14//:all")
 
-toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains", dev_dependency = True)  # `dev_dependency = True` to avoid leaking the extension in modules using that module
-use_repo(toolchains, "zig_sdk")
-
 register_toolchains(
-    "@zig_sdk//toolchain/...",
-    "@zig_sdk//libc_aware/toolchain/...",
+    "@llvm//toolchain:all",
     dev_dependency = True,
 )  # `dev_dependency = True` to avoid registering toolchains in modules using that module
+
+# Not a dev_dependency on purpose: dependent modules must also resolve this
+# toolchain, or they compile `@protobuf//java/core` from source.
+register_toolchains("//:protoc_java_toolchain_toolchain")
+
+register_toolchains("//:kotlin_multiplex_toolchain")
 
 http_file(
     name = "protobuf-java_http",
@@ -157,13 +195,6 @@ http_file(
     downloaded_file_path = "caffeine-3.2.0-sources.jar",
     sha256 = "67e14ef5c04c193a7fcafa788b55b89a079fd584b202469721ce6d2d6c753090",
     url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/github/ben-manes/caffeine/caffeine/3.2.0/caffeine-3.2.0-sources.jar",
-)
-
-http_file(
-    name = "forms_http",
-    downloaded_file_path = "forms-1.1-preview.jar",
-    sha256 = "26b0fc745ea051b57462be22a150c7600dbac6716b24cc60a5ecc0e8085c41a0",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/jgoodies/forms/1.1-preview/forms-1.1-preview.jar",
 )
 
 http_file(
@@ -223,13 +254,6 @@ http_file(
 )
 
 http_file(
-    name = "jaxen_http",
-    downloaded_file_path = "jaxen-1.2.0.jar",
-    sha256 = "70feef9dd75ad064def05a3ce8975aeba515ee7d1be146d12199c8828a64174c",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/jaxen/jaxen/1.2.0/jaxen-1.2.0.jar",
-)
-
-http_file(
     name = "javax_annotation-api_http",
     downloaded_file_path = "javax.annotation-api-1.3.2.jar",
     sha256 = "e04ba5195bcd555dc95650f7cc614d151e4bcd52d29a10b8aa2197f3ab89ab9b",
@@ -238,16 +262,16 @@ http_file(
 
 http_file(
     name = "jps-javac-extension_http",
-    downloaded_file_path = "jps-javac-extension-10.jar",
-    sha256 = "86b9d2a2378cff951f3bd0750d56ff4cef64f78dbb33e9f7abd9c7e6e14d99de",
-    url = "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/jps/jps-javac-extension/10/jps-javac-extension-10.jar",
+    downloaded_file_path = "jps-javac-extension-11.jar",
+    sha256 = "56805dd4b0fbc40988c2d15993ff8f7c7a6609a95a5871d5f67b521f2f6f100e",
+    url = "https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/jps/jps-javac-extension/11/jps-javac-extension-11.jar",
 )
 
 http_file(
     name = "jvm-abi-gen-embeddable_http",
-    downloaded_file_path = "jvm-abi-gen-embeddable-%s.jar" % kotlin_compiler_version,
-    sha256 = "80983d54e7069f1b2b638fcc40ccb8dfaaaf7d2ce591e5730939349890b67a64",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/jvm-abi-gen-embeddable/%s/jvm-abi-gen-embeddable-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "jvm-abi-gen-embeddable-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "b75fc4233781d1bd7ca9be12b0a79c929a0ffeed2a711475a531b338781f3703",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/jvm-abi-gen-embeddable/%s/jvm-abi-gen-embeddable-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
@@ -259,79 +283,93 @@ http_file(
 
 http_file(
     name = "kotlin-build-tools-impl_http",
-    downloaded_file_path = "kotlin-build-tools-impl-%s.jar" % kotlin_compiler_version,
-    sha256 = "9681bc2164a8bd9f6ddf4c085cf4a836b92d27506667d73bab9f6d855336c910",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-build-tools-impl/%s/kotlin-build-tools-impl-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-build-tools-impl-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "0ef70c4b47dadf5808f03a96c48509b9f8abb7b69d5973b151c6ceee38ab3eed",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-build-tools-impl/%s/kotlin-build-tools-impl-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
+)
+
+http_file(
+    name = "kotlin-tooling-core_http",
+    downloaded_file_path = "kotlin-tooling-core-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "5fc5db083803232857408ed5c25bcc307c703b04bdef6cb2c34ebf4db611a622",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-tooling-core/%s/kotlin-tooling-core-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-compiler-embeddable_http",
-    downloaded_file_path = "kotlin-compiler-embeddable-%s.jar" % kotlin_compiler_version,
-    sha256 = "976f989d0b5f5d80e8e8a8ad4b73da0bfc27fdd965b9fa38362b2be79ecc1337",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/%s/kotlin-compiler-embeddable-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-compiler-embeddable-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "0bfd7a573eb94751463c76841ed0a799d50e91751ee27baa4ce1a894aa3ea144",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/%s/kotlin-compiler-embeddable-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-daemon-client_http",
-    downloaded_file_path = "kotlin-daemon-client-%s.jar" % kotlin_compiler_version,
-    sha256 = "c71a7c1be8fbff04e0af45c9ee8cb7a61d8953bca6b8bf225a5719c725a90b44",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-daemon-client/%s/kotlin-daemon-client-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-daemon-client-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "4528eff2be8ecfa44038de7f54f9ec27fdec6e5bbe253225424d9d3f53e69f42",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-daemon-client/%s/kotlin-daemon-client-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-compose-compiler-plugin-embeddable_http",
-    downloaded_file_path = "kotlin-compose-compiler-plugin-embeddable-%s.jar" % kotlin_compiler_version,
-    sha256 = "e1024c542f1d021e170cd040e4e1730f2fd76ce8ed76fc9e3496988ca643a2e0",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compose-compiler-plugin-embeddable/%s/kotlin-compose-compiler-plugin-embeddable-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-compose-compiler-plugin-embeddable-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "82e45223efa3e7407f6bd86757872eb8453a46eabb54ef22255f725b17ef5334",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compose-compiler-plugin-embeddable/%s/kotlin-compose-compiler-plugin-embeddable-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-metadata-jvm_http",
-    downloaded_file_path = "kotlin-metadata-jvm-%s.jar" % kotlin_compiler_version,
-    sha256 = "17264b9690feed34aa8b8e7d556fb2e7951f6800462f117243fba96201014f7d",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-metadata-jvm/%s/kotlin-metadata-jvm-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-metadata-jvm-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "ce7a0385fb0f803a887f64019b8bdd911ac803c31ff3d3eb54e1a913641679da",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-metadata-jvm/%s/kotlin-metadata-jvm-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-reflect_http",
-    downloaded_file_path = "kotlin-reflect-%s.jar" % kotlin_compiler_version,
-    sha256 = "e346fa3c3ff4451f5f707a312887fd4c8555da48cc15fa9db2ba93c33f89f813",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/%s/kotlin-reflect-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-reflect-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "b48a382c9714a766bc68d3f4698b2b3a37e88e9a927f795606d37a0dccc077be",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/%s/kotlin-reflect-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-script-runtime_http",
-    downloaded_file_path = "kotlin-script-runtime-%s.jar" % kotlin_compiler_version,
-    sha256 = "6fcdb7da6e65cf8cc43e5aabab94bdcc48825e7933686f8a1bf694eb88f8e00e",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/%s/kotlin-script-runtime-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-script-runtime-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "25b20b5340a77b8b5b9564b9fd5fc3477a988b037a02b4c84daf62fc71ec84c9",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/%s/kotlin-script-runtime-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-serialization-compiler-plugin-embeddable_http",
-    downloaded_file_path = "kotlin-serialization-compiler-plugin-embeddable-%s.jar" % kotlin_compiler_version,
-    sha256 = "178edb62cda3e255fc80e270656f2848b6e0752f7b4b4c27e4a88cc537bea674",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-serialization-compiler-plugin-embeddable/%s/kotlin-serialization-compiler-plugin-embeddable-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-serialization-compiler-plugin-embeddable-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "9dbd9b05078c2b05e5205952fe00e3eae36eff93f8eda78358870a49ba7cfe1f",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-serialization-compiler-plugin-embeddable/%s/kotlin-serialization-compiler-plugin-embeddable-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-stdlib_http",
-    downloaded_file_path = "kotlin-stdlib-%s.jar" % kotlin_compiler_version,
-    sha256 = "0ae12504a5040ebaf37703908483420d1a5624dd1d93f357665f8c77c848a01e",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/%s/kotlin-stdlib-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-stdlib-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "1ac10d64c98f420b80f6b54add4dad1f0bbf96a18c94ec3d3212035681741439",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/%s/kotlin-stdlib-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
+)
+
+http_file(
+    name = "kotlin-stdlib-sources_http",
+    downloaded_file_path = "kotlin-stdlib-sources-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "1e29c0668b0aa555e7b154e5da2e8094e1b755cfee25737839195bbbdad8a4a2",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/%s/kotlin-stdlib-%s-sources.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-stdlib-jdk7_http",
-    downloaded_file_path = "kotlin-stdlib-jdk7-%s.jar" % kotlin_compiler_version,
-    sha256 = "18231e75c68026d90f5487c8dc753be307c273a5eed574cee5a7118dfb04bc14",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/%s/kotlin-stdlib-jdk7-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-stdlib-jdk7-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "deaaec89af0291736d3e0d980c10fdc7f2e3087bbd333c0998a0f776f12aceff",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/%s/kotlin-stdlib-jdk7-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
     name = "kotlin-stdlib-jdk8_http",
-    downloaded_file_path = "kotlin-stdlib-jdk8-%s.jar" % kotlin_compiler_version,
-    sha256 = "4d2f1d22a64efd04554108ba71297e10ff399fc0d61f56feb7a9266104be757d",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/%s/kotlin-stdlib-jdk8-%s.jar" % (kotlin_compiler_version, kotlin_compiler_version),
+    downloaded_file_path = "kotlin-stdlib-jdk8-%s.jar" % _KOTLIN_VERSION,
+    sha256 = "570ec8903d404a90d72bc6ed84b14ae7d8a3ac8215cf26b88e0f07b4d0922b16",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/%s/kotlin-stdlib-jdk8-%s.jar" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
 )
 
 http_file(
@@ -605,4 +643,159 @@ http_file(
     downloaded_file_path = "opentest4j-1.3.0.jar",
     sha256 = "48e2df636cab6563ced64dcdff8abb2355627cb236ef0bf37598682ddf742f1b",
     url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.jar",
+)
+
+# -----------------------------------------------------------------------------------------------
+# wasmjs-test-harness (the wasmjs_test browser test runner) dependencies
+# -----------------------------------------------------------------------------------------------
+
+# Playwright's prebuilt chromium headless-shell, the browser the wasmjs_test rule drives (see
+# rules/test-wasmjs.bzl). The revision comes from playwright 1.56.1's browsers.json and pins
+# chromium 141.0.7390.37; bump the revision and all hashes together.
+# Playwright publishes no arm64 Windows build, so Windows-on-ARM runs the win64 shell under x64
+# emulation — see the select in wasmjs-test-harness/BUILD.bazel.
+CHROMIUM_HEADLESS_SHELL_REVISION = "1194"
+
+# platform -> (archive infix, archive top-level directory, sha256)
+CHROMIUM_HEADLESS_SHELL_PLATFORMS = {
+    "arm64-macos": ("mac-arm64", "chrome-mac", "c4c97caab34c16f9a2bb411da0e68505deacb35c86d70db63dc117381a5e6d60"),
+    "x86_64-macos": ("mac", "chrome-mac", "a84cf791a7c7d195c3fdfced9e28c591383522d396a15242602304587b825755"),
+    "x86_64-linux": ("linux", "chrome-linux", "d745c7210cc88b73c7991a22c9624819960d84bc3de77ac7336d2de841a8c91f"),
+    "aarch64-linux": ("linux-arm64", "chrome-linux", "6b963b7651119c81fa51312c1176429d3235bbefb56d5c687730cf44a5b1fdd7"),
+    "x86_64-windows": ("win64", "chrome-win", "c745ef87016c69b11f461ca5eced32c69abcf1ae450e37b450585de9f446e103"),
+}
+
+[
+    http_archive(
+        name = "chromium_headless_shell_%s" % platform,
+        build_file = "//:BUILD.chromium-headless-shell.bazel",
+        sha256 = sha256,
+        strip_prefix = archive_root,
+        url = "https://playwright.azureedge.net/builds/chromium/%s/chromium-headless-shell-%s.zip" % (
+            CHROMIUM_HEADLESS_SHELL_REVISION,
+            archive,
+        ),
+    )
+    for platform, (archive, archive_root, sha256) in CHROMIUM_HEADLESS_SHELL_PLATFORMS.items()
+]
+
+# TeamCity service message parsing (kotlin-test browser output); published on
+# intellij-dependencies, not Maven Central.
+http_file(
+    name = "teamcity-service-messages_http",
+    downloaded_file_path = "serviceMessages-2024.07.jar",
+    sha256 = "5280d3e4bae23c4f1cc59bab77dab9f7a9626aeceeaa0bb07a9868bcedae2da9",
+    url = "https://cache-redirector.jetbrains.com/intellij-dependencies/org/jetbrains/teamcity/serviceMessages/2024.07/serviceMessages-2024.07.jar",
+)
+
+http_file(
+    name = "teamcity-service-messages-sources_http",
+    downloaded_file_path = "serviceMessages-2024.07-sources.jar",
+    sha256 = "38f4ec9c53269331a3e0c399b0cc8d74f75087cae6c998f15634da0fbf9be591",
+    url = "https://cache-redirector.jetbrains.com/intellij-dependencies/org/jetbrains/teamcity/serviceMessages/2024.07/serviceMessages-2024.07-sources.jar",
+)
+
+# Coroutine/cancellation-friendly process handling (browser process ownership).
+http_file(
+    name = "amper-async-processes_http",
+    downloaded_file_path = "async-processes-0.12.0-dev-4182.jar",
+    sha256 = "bbb677483c0b429b4648e1ca312fbd571e97b0b69369da32a07ce43c0184cef7",
+    url = "https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/amper/async-processes/0.12.0-dev-4182/async-processes-0.12.0-dev-4182.jar",
+)
+
+http_file(
+    name = "amper-async-processes-sources_http",
+    downloaded_file_path = "async-processes-0.12.0-dev-4182-sources.jar",
+    sha256 = "e086386fee69098e87839a732776fe1506a529121410c71d9de5c6c7723d19a4",
+    url = "https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/amper/async-processes/0.12.0-dev-4182/async-processes-0.12.0-dev-4182-sources.jar",
+)
+
+# chrome-devtools-kotlin (Chrome DevTools protocol client) and its ktor/kotlinx closure.
+# Keyed by repo name (an `_http` suffix is added); the version alignment notes live next to
+# the conflicting entries.
+WASMJS_TEST_HARNESS_JARS = {
+    "chrome-devtools-kotlin": ("org/hildan/chrome/chrome-devtools-kotlin-jvm/8.3.0-1589152/chrome-devtools-kotlin-jvm-8.3.0-1589152.jar", "f89f9b12d590a7786f90b10fbcda4a8d19dfb29fbad3699a860854fbb73d02d5"),
+    "ktor-client-core-jvm": ("io/ktor/ktor-client-core-jvm/3.3.3/ktor-client-core-jvm-3.3.3.jar", "6c403b39cac342892839c251275cc441b27c7f194983b9226cb46bc3a44259f9"),
+    # JDK HttpClient engine: websocket-capable, no native dependencies.
+    "ktor-client-java-jvm": ("io/ktor/ktor-client-java-jvm/3.3.3/ktor-client-java-jvm-3.3.3.jar", "09d0e87fcd17ca3dde4b9f1f50fc54894eb89cb07784081eb7d69ca29e7da306"),
+    "ktor-client-content-negotiation-jvm": ("io/ktor/ktor-client-content-negotiation-jvm/3.3.3/ktor-client-content-negotiation-jvm-3.3.3.jar", "e9fecc899324b16811961dd46bedd2fd190691337ebc95cb6dc29c8385af7ad8"),
+    "ktor-events-jvm": ("io/ktor/ktor-events-jvm/3.3.3/ktor-events-jvm-3.3.3.jar", "0d786a12576309dedc16f9a2ff464016d51cfc1fe20d7890912200ff2abce0ea"),
+    "ktor-http-jvm": ("io/ktor/ktor-http-jvm/3.3.3/ktor-http-jvm-3.3.3.jar", "7f70cf5011d9cbafc0a2cc8dc51943e47aea5b25d6fb20b2dfb8b5dc6d591085"),
+    "ktor-http-cio-jvm": ("io/ktor/ktor-http-cio-jvm/3.3.3/ktor-http-cio-jvm-3.3.3.jar", "ff43508bf8fcc179bf672ac6e5e058f8010a62adf944a1e0cf0982b6657e064f"),
+    "ktor-io-jvm": ("io/ktor/ktor-io-jvm/3.3.3/ktor-io-jvm-3.3.3.jar", "c1bead8c0a2218456a3b7c2bdfea79ac1395ad5b20f2c502a7f39e35911b2710"),
+    "ktor-network-jvm": ("io/ktor/ktor-network-jvm/3.3.3/ktor-network-jvm-3.3.3.jar", "f50c3898289c2bfb76aae862b4fa1b19de32e11ed5e3d8090b49eeb57ddf6626"),
+    "ktor-serialization-jvm": ("io/ktor/ktor-serialization-jvm/3.3.3/ktor-serialization-jvm-3.3.3.jar", "5a77106c9737f5abe3a13c41e567148eb9f3d7223fb2bc9613ec28175920fdf7"),
+    "ktor-serialization-kotlinx-jvm": ("io/ktor/ktor-serialization-kotlinx-jvm/3.3.3/ktor-serialization-kotlinx-jvm-3.3.3.jar", "6d5366c19b87a681a8feefec7358e91fbc70559055137ec474a9b2a8bb84be17"),
+    "ktor-serialization-kotlinx-json-jvm": ("io/ktor/ktor-serialization-kotlinx-json-jvm/3.3.3/ktor-serialization-kotlinx-json-jvm-3.3.3.jar", "f29c0b2be7ec7dea560c19ebe5a0442fa2736d90c5078b249d6c7bca80245b94"),
+    "ktor-sse-jvm": ("io/ktor/ktor-sse-jvm/3.3.3/ktor-sse-jvm-3.3.3.jar", "a87a8a0168671af46bdc762d9f345daca1ea8133a9c9d367334cc1e9b2c4ae2c"),
+    "ktor-utils-jvm": ("io/ktor/ktor-utils-jvm/3.3.3/ktor-utils-jvm-3.3.3.jar", "ad020bd9cd5cae0f5f5d743fc8786dfbffb9dc1d8efb76a6b1972b3578c81d7a"),
+    "ktor-websocket-serialization-jvm": ("io/ktor/ktor-websocket-serialization-jvm/3.3.3/ktor-websocket-serialization-jvm-3.3.3.jar", "3fc9047c79ca3f174d86c37855ea846025d56341f7774addd1d369668fcb4f82"),
+    "ktor-websockets-jvm": ("io/ktor/ktor-websockets-jvm/3.3.3/ktor-websockets-jvm-3.3.3.jar", "129cf6de3ee4ef12ad2a265acb932056eac9243ab6e5f053e8eb02e9cb14d894"),
+    "kotlinx-atomicfu-jvm": ("org/jetbrains/kotlinx/atomicfu-jvm/0.31.0/atomicfu-jvm-0.31.0.jar", "23d7df008cb51a2012fc17ee72919aee860a103a4e5539bd983021f21f32e46c"),
+    "kotlinx-coroutines-jdk8": ("org/jetbrains/kotlinx/kotlinx-coroutines-jdk8/1.10.2/kotlinx-coroutines-jdk8-1.10.2.jar", "f861f9fa3b3088e6f7c59bc92a91adacf687b5bdeb081cf3608c5454f7739625"),
+    "kotlinx-coroutines-slf4j": ("org/jetbrains/kotlinx/kotlinx-coroutines-slf4j/1.10.2/kotlinx-coroutines-slf4j-1.10.2.jar", "d65dee3cafa6f7bfaefedb493fc68b5c63abe750734fb8af92fac7a0d3101457"),
+    "kotlinx-io-core-jvm": ("org/jetbrains/kotlinx/kotlinx-io-core-jvm/0.8.0/kotlinx-io-core-jvm-0.8.0.jar", "610770cc855edf1c57d9fcd7c69fd040af57adaf8834505f91805de680783d13"),
+    "kotlinx-io-bytestring-jvm": ("org/jetbrains/kotlinx/kotlinx-io-bytestring-jvm/0.8.0/kotlinx-io-bytestring-jvm-0.8.0.jar", "3da805e9da2ff3cb119f744dcd11de6a18e32a5b933518f17418ba5795cfa775"),
+    # Serialization family aligned to 1.10.0 (chrome-devtools-kotlin's pin; ktor declares 1.9.0).
+    "kotlinx-serialization-core-jvm": ("org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.10.0/kotlinx-serialization-core-jvm-1.10.0.jar", "14d6f27ce28f61ebc4a516d562f911b7bc01cfbe5397fb884c45ea0db044c635"),
+    "kotlinx-serialization-json-jvm": ("org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.10.0/kotlinx-serialization-json-jvm-1.10.0.jar", "af1e3e1e8ee3176468e1ec729df853b2066071de94a84c412ad9fa135cb37f3a"),
+    "kotlinx-serialization-json-io-jvm": ("org/jetbrains/kotlinx/kotlinx-serialization-json-io-jvm/1.10.0/kotlinx-serialization-json-io-jvm-1.10.0.jar", "6fc1a9f0e2bbc2d48c6602ce5ad2d83ef6ed6cf3a349c90f5691e824cf0b4821"),
+    "slf4j-api": ("org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar", "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832"),
+    "slf4j-nop": ("org/slf4j/slf4j-nop/2.0.17/slf4j-nop-2.0.17.jar", "3716f83649ec66161a2edefd4f49df34d1dd1c51cdcf941996c6987260f0a829"),
+}
+
+[
+    http_file(
+        name = "%s_http" % name,
+        downloaded_file_path = path.rpartition("/")[2],
+        sha256 = sha256,
+        url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/%s" % path,
+    )
+    for name, (path, sha256) in WASMJS_TEST_HARNESS_JARS.items()
+]
+
+# Kotlin wasmJs klibs for the wasmjs_test e2e module; must match _KOTLIN_VERSION.
+http_file(
+    name = "kotlin-stdlib-wasm-js_http",
+    downloaded_file_path = "kotlin-stdlib-wasm-js-%s.klib" % _KOTLIN_VERSION,
+    sha256 = "b72040e4b90d5a518cf74854d17c0be6ca81922196b36870017ef1a445b48d4e",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-js/%s/kotlin-stdlib-wasm-js-%s.klib" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
+)
+
+http_file(
+    name = "kotlin-test-wasm-js_http",
+    downloaded_file_path = "kotlin-test-wasm-js-%s.klib" % _KOTLIN_VERSION,
+    sha256 = "9d26ad464d42660b1ca9a3cd4c19d9d0e8e6101c3e4a71bba41ff554686cfde2",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-test-wasm-js/%s/kotlin-test-wasm-js-%s.klib" % (_KOTLIN_VERSION, _KOTLIN_VERSION),
+)
+
+_KOTLIN_DATETIME_VERSION = "0.8.0"  # The version does not matter here, it's only used in WasmJS e2e tests to exercise a klib-declared npm dependency (@js-joda/core)
+
+http_file(
+    name = "kotlinx-datetime-wasm-js_http",
+    downloaded_file_path = "kotlinx-datetime-wasm-js-%s.klib" % _KOTLIN_DATETIME_VERSION,
+    sha256 = "5d84e1a3fb30f15337bf78259ca76ca4bba67a7690d9ae07da9bdbc75b88b5ed",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-datetime-wasm-js/%s/kotlinx-datetime-wasm-js-%s.klib" % (_KOTLIN_DATETIME_VERSION, _KOTLIN_DATETIME_VERSION),
+)
+
+# npm packages consumable through the npm_packages attributes of the wasmjs rules; only for the
+# e2e tests — in the monorepo, klib-declared npm dependencies are resolved by the kmp_deps
+# extension. The kotlinx-datetime klib requests @js-joda/core 3.2.0; 5.7.0 is a deliberately
+# newer, API-compatible version.
+http_archive(
+    name = "js_joda_core",
+    build_file = "//:BUILD.npm.bazel",
+    sha256 = "c603b2ca15a1304b9b5107019c5847a3f74a89873ac694589836959867ef9b90",
+    strip_prefix = "package",
+    url = "https://registry.npmjs.org/@js-joda/core/-/core-5.7.0.tgz",
+)
+
+# Only used in WasmJS e2e tests to validate the explicit npm_packages import-map path
+# (and the `exports`-map branch of npm entry resolution, which @js-joda/core does not cover).
+http_archive(
+    name = "nanoid",
+    build_file = "//:BUILD.npm.bazel",
+    sha256 = "5cade80a39ccf4fd174c8e412eca13accfce36c9c2a0982b4ea23403d729a8d8",
+    strip_prefix = "package",
+    url = "https://registry.npmjs.org/nanoid/-/nanoid-6.0.0.tgz",
 )

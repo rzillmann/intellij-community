@@ -8,6 +8,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.refactoring.safeDelete.SafeDeleteHandler
 import com.intellij.testFramework.PlatformTestUtil
+import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.base.util.getString
 import org.jetbrains.kotlin.idea.refactoring.AbstractMultifileRefactoringTest
 import org.jetbrains.kotlin.idea.refactoring.loadTestConfiguration
@@ -26,7 +27,7 @@ abstract class AbstractMultiModuleSafeDeleteTest : KotlinMultiFileTestCase() {
             val elementClass = Class.forName(config.getString("elementClass")) as Class<PsiElement>
             val element = elementsAtCaret.single().getNonStrictParentOfType(elementClass)!!
             val project = mainFile.project
-            with (KotlinSafeDeleteSettings) {
+            with(KotlinSafeDeleteSettings) {
                 project.ALLOW_LIFTING_ACTUAL_PARAMETER_TO_EXPECTED = config.get("liftParameterToExpected")?.asBoolean ?: true
             }
             SafeDeleteHandler.invoke(project, arrayOf(element), null, true, null)
@@ -47,8 +48,8 @@ abstract class AbstractMultiModuleSafeDeleteTest : KotlinMultiFileTestCase() {
     override fun fileNameMapper(file: VirtualFile): String =
         file.name.replace(".k2.kt", ".kt")
 
-    override fun getTestRoot(): String = "/refactoring/safeDeleteMultiModule/"
-    override fun getTestDataDirectory() = IDEA_TEST_DATA_DIR
+    override fun getTestRoot(): String = "/safeDeleteMultiModule/"
+    override fun getTestDataDirectory() = KotlinRoot.DIR.resolve("refactorings/kotlin.refactorings.tests.k2/testData")
 
     protected open fun getAlternativeConflictsFile(): String? = null
 
@@ -57,7 +58,7 @@ abstract class AbstractMultiModuleSafeDeleteTest : KotlinMultiFileTestCase() {
 
         isMultiModule = true
 
-        val isEnabled = config.get("enabledIn${pluginMode.name}")?.asBoolean != false
+        val isEnabled = config.get("enabledInK2")?.asBoolean != false
 
         val results = runCatching {
             doTestCommittingDocuments { rootDir, _ ->

@@ -8,26 +8,24 @@
 - <init>(java.util.List,java.util.List):V
 - f:getModuleIds():java.util.List
 - f:getPluginIds():java.util.List
-*:com.intellij.ide.plugins.PluginEnabler
-- sf:HEADLESS:com.intellij.ide.plugins.PluginEnabler$Headless
-- a:disable(java.util.Collection):Z
-- disableById(java.util.Set):Z
-- a:enable(java.util.Collection):Z
-- enableById(java.util.Set):Z
-- s:getInstance():com.intellij.ide.plugins.PluginEnabler
-- a:isDisabled(com.intellij.openapi.extensions.PluginId):Z
-*:com.intellij.ide.plugins.PluginEnabler$Headless
-- com.intellij.ide.plugins.PluginEnabler
-- a:isIgnoredDisabledPlugins():Z
-- a:setIgnoredDisabledPlugins(Z):V
-f:com.intellij.ide.plugins.PluginManagerCore
-- *sf:isLoaded(com.intellij.openapi.extensions.PluginDescriptor):Z
-*:com.intellij.ide.plugins.PluginNonLoadReason
-- a:getDetailedMessage():java.lang.String
-- a:getLogMessage():java.lang.String
-- a:getPlugin():com.intellij.ide.plugins.IdeaPluginDescriptor
-- a:getShortMessage():java.lang.String
-- a:getShouldNotifyUser():Z
+*f:com.intellij.ide.plugins.PluginDetailsService$ModuleDependencyInfo$OnModule
+- com.intellij.ide.plugins.PluginDetailsService$ModuleDependencyInfo
+- f:getName():java.lang.String
+*f:com.intellij.ide.plugins.PluginDetailsService$ModuleDependencyInfo$OnPlugin
+- com.intellij.ide.plugins.PluginDetailsService$ModuleDependencyInfo
+- f:getPluginId():com.intellij.openapi.extensions.PluginId
+*f:com.intellij.ide.plugins.PluginPermissionJavaShim
+- sf:INSTANCE:com.intellij.ide.plugins.PluginPermissionJavaShim
+- sf:withPermission(com.intellij.ide.plugins.PluginPermissionRequest,kotlin.jvm.functions.Function1):java.util.concurrent.CompletableFuture
+*f:com.intellij.ide.plugins.PluginPermissionNotGrantedException
+- java.lang.RuntimeException
+- <init>(java.lang.String):V
+*:com.intellij.ide.plugins.PluginPermissionRequest
+*:com.intellij.ide.plugins.PluginPermissionService
+- *sf:Companion:com.intellij.ide.plugins.PluginPermissionService$Companion
+- a:withPermission-0E7RQCE(com.intellij.ide.plugins.PluginPermissionRequest,kotlin.jvm.functions.Function2,kotlin.coroutines.Continuation):java.lang.Object
+*f:com.intellij.ide.plugins.PluginPermissionService$Companion
+- f:getInstance():com.intellij.ide.plugins.PluginPermissionService
 *c:com.intellij.lang.impl.TokenSequence
 - com.intellij.lexer.TokenList
 - asLexer():com.intellij.lexer.Lexer
@@ -60,18 +58,18 @@ a:com.intellij.openapi.application.ex.ApplicationInfoEx
 a:com.intellij.openapi.fileEditor.impl.FileDocumentManagerBase
 - com.intellij.openapi.fileEditor.FileDocumentManager
 - *s:isTrackable(com.intellij.openapi.vfs.VirtualFile):Z
-*f:com.intellij.psi.DummyBlockType
-- sf:DUMMY_BLOCK:com.intellij.psi.tree.IElementType
-- <init>():V
-*c:com.intellij.psi.DummyBlockType$DummyBlock
-- com.intellij.psi.impl.source.tree.CompositePsiElement
-- <init>():V
-- getLanguage():com.intellij.lang.Language
-- getReferences():com.intellij.psi.PsiReference[]
+a:com.intellij.psi.AbstractFileViewProvider
+- com.intellij.openapi.util.UserDataHolderBase
+- com.intellij.psi.FileViewProvider
+- *p:cacheContentInVersionedEnvironment():Z
+c:com.intellij.psi.impl.GeneratedMarkerVisitor
+- com.intellij.psi.impl.source.tree.RecursiveTreeElementWalkingVisitor
+- *:<init>(com.intellij.lang.ASTNode):V
 a:com.intellij.psi.impl.PsiDocumentManagerBase
 - com.intellij.openapi.Disposable
 - com.intellij.openapi.editor.event.DocumentListener
 - com.intellij.psi.PsiDocumentManager
+- *:allowIsolatedCommits(com.intellij.openapi.editor.Document,java.util.function.Supplier):java.lang.Object
 - *:getPsiFile(com.intellij.openapi.editor.Document,com.intellij.codeInsight.multiverse.CodeInsightContext):com.intellij.psi.PsiFile
 *:com.intellij.psi.impl.PsiDocumentTransactionListenerBackgroundable
 - com.intellij.psi.impl.PsiDocumentTransactionListener
@@ -107,3 +105,17 @@ c:com.intellij.psi.impl.source.resolve.ResolveCache
 - *:resolveWithCaching(com.intellij.model.psi.PsiSymbolReference,Z,com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver):java.util.Collection
 *:com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver
 - a:resolve(com.intellij.model.psi.PsiSymbolReference):java.util.Collection
+c:com.intellij.psi.impl.source.tree.AstBufferUtil$BufferVisitor
+- com.intellij.psi.impl.source.tree.RecursiveTreeElementWalkingVisitor
+- *:<init>(com.intellij.lang.ASTNode,Z,Z,I,C[]):V
+a:com.intellij.psi.impl.source.tree.RecursiveTreeElementWalkingVisitor
+- com.intellij.psi.impl.source.tree.TreeElementVisitor
+- com.intellij.psi.PsiRecursiveVisitor
+- *p:<init>(com.intellij.lang.ASTNode):V
+- *p:<init>(com.intellij.lang.ASTNode,Z):V
+*a:com.intellij.psi.impl.source.tree.mvcc.userData.VersionedUserDataHolderBase
+- com.intellij.openapi.util.UserDataHolderBase
+- <init>():V
+- p:changeUserMap(com.intellij.util.keyFMap.KeyFMap,com.intellij.util.keyFMap.KeyFMap):Z
+- liveVersionChanged(J):V
+- p:setUserMap(com.intellij.util.keyFMap.KeyFMap):V

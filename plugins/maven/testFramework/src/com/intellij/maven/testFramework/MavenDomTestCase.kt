@@ -1,4 +1,4 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.maven.testFramework
 
 import com.intellij.codeInsight.CodeInsightSettings
@@ -54,7 +54,6 @@ import org.jetbrains.idea.maven.dom.inspections.MavenModelInspection
 import org.jetbrains.idea.maven.dom.model.MavenDomProjectModel
 import org.jetbrains.idea.maven.dom.references.MavenPsiElementWrapper
 import org.jetbrains.idea.maven.model.MavenRepoArtifactInfo
-import org.jetbrains.idea.maven.onlinecompletion.model.MavenRepositoryArtifactInfo
 import org.jetbrains.idea.maven.utils.MavenLog
 import org.junit.ComparisonFailure
 import java.nio.file.Path
@@ -62,6 +61,23 @@ import java.util.*
 import java.util.concurrent.Callable
 import java.util.function.Function
 
+/**
+ * @deprecated Use JUnit 5 with [com.intellij.maven.testFramework.fixtures.mavenDomFixture] instead.
+ *
+ * Example:
+ * ```kotlin
+ * @TestApplication
+ * @ParameterizedClass
+ * @ArgumentsSource(MavenVersionArguments::class)
+ * class MyTest(mavenVersion: String, modelVersion: String) {
+ *   private val maven by mavenDomFixture(mavenVersion, modelVersion)
+ *
+ *   @Test
+ *   fun myTest() = runBlocking { ... }
+ * }
+ * ```
+ */
+@Deprecated("Use JUnit 5 with mavenDomFixture() from com.intellij.maven.testFramework.fixtures instead")
 abstract class MavenDomTestCase : MavenMultiVersionImportingTestCase() {
   private var myFixture: CodeInsightTestFixture? = null
   private val myConfigTimestamps: MutableMap<VirtualFile, Long> = HashMap()
@@ -363,8 +379,9 @@ abstract class MavenDomTestCase : MavenMultiVersionImportingTestCase() {
     vararg expected: String?,
   ) {
     val actual = getCompletionVariants(f, lookupElementStringFunction)
-    assertNotEmpty(actual)
-    assertUnorderedElementsAreEqual(actual!!.toList(), expected.toList())
+    val expectedList = expected.toList()
+    assertNotNull("Expected $expectedList but got null", actual)
+    assertUnorderedElementsAreEqual(actual!!.toList(), expectedList)
   }
 
   protected suspend fun assertCompletionVariantsInclude(
@@ -526,9 +543,9 @@ abstract class MavenDomTestCase : MavenMultiVersionImportingTestCase() {
     }
   }
 
-  protected suspend fun assertRenameResult(value: String, expectedXml: String?) {
+  protected suspend fun assertRenameResult(value: String, expectedXml: String?, omitModelVersionTag: Boolean = false) {
     doRename(projectPom, value)
-    assertEquals(createPomXml(expectedXml), getTestPsiFile(projectPom).text)
+    assertEquals(createPomXml(expectedXml, omitModelVersionTag), getTestPsiFile(projectPom).text)
   }
 
   protected suspend fun doRename(f: VirtualFile, value: String) {

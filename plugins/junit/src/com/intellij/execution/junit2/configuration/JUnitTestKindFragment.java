@@ -28,15 +28,17 @@ import com.intellij.psi.PsiElement;
 import com.intellij.ui.EditorTextFieldWithBrowseButton;
 import com.intellij.ui.InsertPathAction;
 import com.intellij.ui.RawCommandLineEditor;
-import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.TextAccessor;
 import com.intellij.ui.components.fields.ExpandableTextField;
+import com.intellij.ui.dsl.listCellRenderer.BuilderKt;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.IconUtil;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import javax.swing.DefaultComboBoxModel;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -62,7 +64,6 @@ import static com.intellij.execution.junit2.configuration.JUnitConfigurationMode
 public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfiguration, JPanel> {
 
   private final JUnitConfigurationModel myModel;
-  private final ConfigurationModuleSelector myModuleSelector;
   private final ComboBox<Integer> myTypeChooser;
   private final JComponent[] myFields = new JComponent[BY_SOURCE_CHANGES + 1];
   private final Map<JComponent, String> myHints = new HashMap<>();
@@ -75,14 +76,13 @@ public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfigura
     super("junit.test.kind", null, null, new JPanel(new GridBagLayout()), 90, null, null, configuration -> true);
     myModel = new JUnitConfigurationModel(project);
     myModel.setListener((oldKind, kind) -> kindChanged(oldKind, kind));
-    myModuleSelector = moduleSelector;
     myTypeChooser = new ComboBox<>();
     CommandLinePanel.setMinimumWidth(component(), 500);
     component().add(myTypeChooser, new GridBagConstraints());
-    myModel.reloadTestKindModel(myTypeChooser, myModuleSelector.getModule(), () -> {
+    myModel.reloadTestKindModel(myTypeChooser, moduleSelector.getModule(), () -> {
       myTypeChooser.addActionListener(e -> myModel.setType(myTypeChooser.getItem()));
     });
-    myTypeChooser.setRenderer(SimpleListCellRenderer.create("", value -> getKindName(value)));
+    myTypeChooser.setRenderer(BuilderKt.textListCellRenderer("", value -> getKindName(value)));
 
     EditorTextFieldWithBrowseButton packageField = new EditorTextFieldWithBrowseButton(project, false);
     TextFieldWithBrowseButton pattern = new TextFieldWithBrowseButton(new ExpandableTextField(text -> Arrays.asList(text.split("\\|\\|")),
@@ -104,8 +104,8 @@ public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfigura
     InsertPathAction.addTo(directoryField.getTextField(), dirFileChooser);
     FileChooserFactory.getInstance().installFileCompletion(directoryField.getTextField(), dirFileChooser, true, null);
 
-    BrowseModuleValueActionListener<?>[] browsers = JUnitConfigurable.createBrowsers(project, moduleSelector, packageField, pattern, category, () -> getClassName());
-    JavaCodeFragment.VisibilityChecker classVisibilityChecker = JUnitConfigurable.createClassVisibilityChecker((JUnitConfigurable.TestClassBrowser)browsers[CLASS]);
+    BrowseModuleValueActionListener<?>[] browsers = JUnitBrowsers.createBrowsers(project, moduleSelector, packageField, pattern, category, () -> getClassName());
+    JavaCodeFragment.VisibilityChecker classVisibilityChecker = JUnitBrowsers.createClassVisibilityChecker((JUnitBrowsers.TestClassBrowser<?>)browsers[CLASS]);
     myClassField = ClassEditorField.createClassField(project, () -> moduleSelector.getModule(), classVisibilityChecker, browsers[CLASS]);
     EditorTextFieldWithBrowseButton methodField = new EditorTextFieldWithBrowseButton(project, true,
                                                                                       JavaCodeFragment.VisibilityChecker.EVERYTHING_VISIBLE,
@@ -130,7 +130,7 @@ public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfigura
     setupField(TAGS, myTagsField, null, null, null);
 
     myChangeLists = new ComboBox<>();
-    JUnitConfigurable.setupChangeLists(project, myChangeLists);
+    setupChangeLists(project, myChangeLists);
     setupField(BY_SOURCE_CHANGES, myChangeLists, null, null, null);
     setupField(BY_SOURCE_POSITION, new JLabel(), null, null, null); // empty stub
     setValidation((configuration) -> {
@@ -149,6 +149,21 @@ public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfigura
       infos.add(RuntimeConfigurationException.validate(component, () -> testObject.checkConfiguration()));
       return infos;
     });
+  }
+
+  private static void setupChangeLists(Project project, JComboBox<String> comboBox) {
+    final DefaultComboBoxModel<String> model = new DefaultComboBoxModel<>();
+    comboBox.setModel(model);
+    for (var name : JUnitTestDiscoveryProvider.getInstance().getChangeListNames(project)) {
+      model.addElement(name);
+    }
+  }
+
+  private static String[] setArrayFromText(String text) {
+    if (text.isEmpty()) {
+      return ArrayUtil.EMPTY_STRING_ARRAY;
+    }
+    return text.split("\u001B");
   }
 
   @Override
@@ -218,10 +233,10 @@ public class JUnitTestKindFragment extends SettingsEditorFragment<JUnitConfigura
 
   @Override
   protected void applyEditorTo(@NotNull JUnitConfiguration s) {
-    s.getPersistentData().setUniqueIds(JUnitConfigurable.setArrayFromText(myUniqueIdField.getText()));
+    s.getPersistentData().setUniqueIds(setArrayFromText(myUniqueIdField.getText()));
     s.getPersistentData().setTags(myTagsField.getText());
     s.getPersistentData().setChangeList(myChangeLists.getItem());
-    myModel.apply(myModuleSelector.getModule(), s, myClassField);
+    myModel.apply(s, myClassField);
     validate(s);
   }
 }

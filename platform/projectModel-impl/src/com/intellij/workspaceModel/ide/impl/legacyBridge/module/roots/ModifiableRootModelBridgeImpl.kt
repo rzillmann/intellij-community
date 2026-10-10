@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.ide.impl.legacyBridge.module.roots
 
 import com.intellij.configurationStore.serializeStateInto
@@ -66,6 +66,7 @@ import com.intellij.workspaceModel.ide.impl.legacyBridge.LegacyBridgeModifiableB
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridgeImpl
 import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
+import com.intellij.workspaceModel.ide.impl.legacyBridge.module.moduleEntityNotResolved
 import com.intellij.workspaceModel.ide.legacyBridge.ModifiableRootModelBridge
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleExtensionBridge
@@ -96,7 +97,7 @@ internal class ModifiableRootModelBridgeImpl(
 
   init {
     savedModuleEntity = getModuleEntity(entityStorageOnDiff.current, module)
-                        ?: error("Cannot find module entity for ${module.moduleEntityId}. Bridge: '$moduleBridge'. Store: $diff")
+                        ?: module.moduleEntityNotResolved(entityStorageOnDiff.current)
   }
 
   private fun getModuleEntity(current: EntityStorage, myModuleBridge: ModuleBridge): ModuleEntity? {
@@ -240,7 +241,7 @@ internal class ModifiableRootModelBridgeImpl(
   }
 
   private fun addEntityAndContentEntry(url: String, entitySource: EntitySource): ContentEntry {
-    val virtualFileUrl = virtualFileManager.getOrCreateFromUrl(url)
+    val virtualFileUrl = virtualFileManager.storeAndGet(url)
     val existingEntry = contentEntries.firstOrNull { it.contentEntryUrl == virtualFileUrl }
     if (existingEntry != null) {
       return existingEntry
@@ -730,11 +731,16 @@ internal class ModifiableRootModelBridgeImpl(
   }
 
   override fun getSdk(): Sdk? = (orderEntriesArray.find { it is JdkOrderEntry } as JdkOrderEntry?)?.jdk
+
   override fun getSourceRoots(): Array<VirtualFile> = currentModel.sourceRoots
+
   override fun getSourceRoots(includingTests: Boolean): Array<VirtualFile> = currentModel.getSourceRoots(includingTests)
-  override fun getSourceRoots(rootType: JpsModuleSourceRootType<*>): MutableList<VirtualFile> = currentModel.getSourceRoots(rootType)
-  override fun getSourceRoots(rootTypes: MutableSet<out JpsModuleSourceRootType<*>>): MutableList<VirtualFile> = currentModel.getSourceRoots(
-    rootTypes)
+
+  override fun getSourceRoots(rootType: JpsModuleSourceRootType<*>): List<VirtualFile> = currentModel.getSourceRoots(rootType)
+
+  override fun getSourceRoots(rootTypes: MutableSet<out JpsModuleSourceRootType<*>>): List<VirtualFile> {
+    return currentModel.getSourceRoots(rootTypes)
+  }
 
   override fun getContentRoots(): Array<VirtualFile> = currentModel.contentRoots
   override fun getContentRootUrls(): Array<String> = currentModel.contentRootUrls

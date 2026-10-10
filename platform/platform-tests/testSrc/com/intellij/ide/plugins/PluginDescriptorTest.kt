@@ -10,8 +10,9 @@ import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleVisibilityV
 import com.intellij.platform.testFramework.loadDescriptorInTest
 import com.intellij.platform.testFramework.plugins.ContentModuleSpec
 import com.intellij.platform.testFramework.plugins.PluginPackagingConfig
-import com.intellij.platform.testFramework.plugins.buildDir
 import com.intellij.platform.testFramework.plugins.content
+import com.intellij.platform.testFramework.plugins.dependencies
+import com.intellij.platform.testFramework.plugins.installAt
 import com.intellij.platform.testFramework.plugins.module
 import com.intellij.platform.testFramework.plugins.plugin
 import com.intellij.testFramework.PlatformTestUtil
@@ -26,6 +27,7 @@ import org.assertj.core.api.Assertions
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.intellij.lang.annotations.Language
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.RegisterExtension
 import java.io.File
 import java.net.URL
@@ -159,8 +161,8 @@ class PluginDescriptorTest {
     val descriptor = loadDescriptorInTest(tempDir)
     assertThat(descriptor).isNotNull
     assertThat(descriptor.pluginId.idString).isEqualTo("foo.bar")
-    assertThat(descriptor.jarFiles).isNotNull()
-    assertThat(descriptor.jarFiles!!.map { it.name }).isEqualTo(listOf("classes", "empty.jar"))
+    assertThat(descriptor.ownClassPath).isNotNull()
+    assertThat(descriptor.ownClassPath!!.map { it.name }).isEqualTo(listOf("classes", "empty.jar"))
   }
 
   @Test
@@ -182,8 +184,8 @@ class PluginDescriptorTest {
     val descriptor = loadDescriptorInTest(tempDir)
     assertThat(descriptor).isNotNull
     assertThat(descriptor.pluginId.idString).isEqualTo("foo.bar")
-    assertThat(descriptor.jarFiles).isNotNull()
-    assertThat(descriptor.jarFiles!!.map { it.name }).isEqualTo(listOf("classes", "empty.jar"))
+    assertThat(descriptor.ownClassPath).isNotNull()
+    assertThat(descriptor.ownClassPath!!.map { it.name }).isEqualTo(listOf("classes", "empty.jar"))
   }
 
   @Test
@@ -221,66 +223,62 @@ class PluginDescriptorTest {
 
   @Test
   fun `descriptor with a v2 content module with a slash in its name loads if module descriptor file has a dot instead of a slash`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       content {
         module("bar/module", loadingRule = ModuleLoadingRuleValue.REQUIRED) { packagePrefix = "bar.module" }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.descriptorFilename: String get() = "bar.module.xml"
     })
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+    val descriptor = loadDescriptorInTest(barPath)
     assertThat(descriptor).isNotNull
-      .isMarkedEnabled()
-      .hasExactlyEnabledContentModules("bar/module")
+      .hasExactlyContentModules("bar/module")
   }
 
   @Test
   fun `descriptor with a v2 content module with a slash in its name does not load if module descriptor file is placed in a subdirectory`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       content {
         module("bar/module", loadingRule = ModuleLoadingRuleValue.REQUIRED) { packagePrefix = "bar.module" }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.descriptorFilename: String get() = "bar/module.xml"
     })
     assertThatThrownBy {
-      val descriptor = loadDescriptorInTest(pluginDirPath)
+      val descriptor = loadDescriptorInTest(barPath)
       assertThat(descriptor).isNotNull
-        .isNotMarkedEnabled()
-        .doesNotHaveEnabledContentModules()
+        .doesNotHaveContentModules()
     }.hasMessageContaining("Cannot resolve bar.module.xml")
   }
 
   @Test
   fun `descriptor with a v2 content module with multiple slashes in its name does not load`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       content {
         module("bar/module/sub", loadingRule = ModuleLoadingRuleValue.REQUIRED) { packagePrefix = "bar.module.sub" }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.descriptorFilename: String get() = "bar.module.sub.xml"
     })
     assertThatThrownBy {
-      val descriptor = loadDescriptorInTest(pluginDirPath)
+      val descriptor = loadDescriptorInTest(barPath)
       assertThat(descriptor).isNotNull
-        .isNotMarkedEnabled()
-        .doesNotHaveEnabledContentModules()
+        .doesNotHaveContentModules()
     }.hasMessageContaining("Cannot resolve bar/module.sub.xml") // note that only the last slash is substituted
   }
 
   @Test
   fun `descriptor with a v2 content module with multiple slashes in its name loads from a subdirectory`() { // FIXME
-    plugin("bar") {
+    val barPath = plugin("bar") {
       content {
         module("bar/module/sub", loadingRule = ModuleLoadingRuleValue.REQUIRED) { packagePrefix = "bar.module.sub" }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.descriptorFilename: String get() = "bar/module.sub.xml"
     })
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+    val descriptor = loadDescriptorInTest(barPath)
     assertThat(descriptor).isNotNull
-      .isMarkedEnabled()
-      .hasExactlyEnabledContentModules("bar/module/sub")
+      .hasExactlyContentModules("bar/module/sub")
   }
 
   @Test
@@ -301,23 +299,21 @@ class PluginDescriptorTest {
     """.trimIndent())
     val descriptor = loadDescriptorInTest(pluginDirPath)
     assertThat(descriptor).isNotNull
-      .isMarkedEnabled()
-      .hasExactlyEnabledContentModules("foo.module")
+      .hasExactlyContentModules("foo.module")
     assertThat(descriptor.contentModules[0])
-      .isMarkedEnabled()
       .hasExactlyApplicationServices("foo.module.service")
   }
 
   @Test
   fun `id, version, name are inherited in content modules`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       name = "Bar"
       version = "1.0.0"
       content { module("bar.sub") { } }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.packageToMainJar: Boolean get() = true
     })
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+    val descriptor = loadDescriptorInTest(barPath)
     assertThat(descriptor).isNotNull
     assertThat(descriptor.pluginId.idString).isEqualTo("bar")
     assertThat(descriptor.name).isEqualTo("Bar")
@@ -331,7 +327,7 @@ class PluginDescriptorTest {
 
   @Test
   fun `id, version, name can't overridden in submodules`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       name = "Bar"
       version = "1.0.0"
       content {
@@ -341,10 +337,10 @@ class PluginDescriptorTest {
           version = "2.0.0"
         }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.packageToMainJar: Boolean get() = true
     })
-    val (descriptor, errs) = runAndReturnWithLoggedErrors { loadDescriptorInTest(pluginDirPath) }
+    val (descriptor, errs) = runAndReturnWithLoggedErrors { loadDescriptorInTest(barPath) }
     Assertions.assertThat(errs.joinToString { it.message ?: "" }).isNotNull
       .contains("bar.sub", "element 'version'", "element 'name'", "element 'id'")
     assertThat(descriptor).isNotNull
@@ -360,17 +356,17 @@ class PluginDescriptorTest {
 
   @Test
   fun `resource bundle is not inherited in content modules`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       resourceBundle = "resourceBundle"
       content {
         module("bar.opt", loadingRule = ModuleLoadingRuleValue.OPTIONAL) {}
         module("bar.req", loadingRule = ModuleLoadingRuleValue.REQUIRED) {}
         module("bar.emb", loadingRule = ModuleLoadingRuleValue.EMBEDDED) {}
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.packageToMainJar: Boolean get() = true
     })
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+    val descriptor = loadDescriptorInTest(barPath)
     assertThat(descriptor).isNotNull
     assertThat(descriptor.pluginId.idString).isEqualTo("bar")
     assertThat(descriptor.resourceBundleBaseName).isEqualTo("resourceBundle")
@@ -380,17 +376,17 @@ class PluginDescriptorTest {
 
   @Test
   fun `resource bundle can be set in content modules`() {
-    plugin("bar") {
+    val barPath = plugin("bar") {
       resourceBundle = "resourceBundle"
       content {
         module("bar.opt", loadingRule = ModuleLoadingRuleValue.OPTIONAL) { resourceBundle = "bar.opt" }
         module("bar.req", loadingRule = ModuleLoadingRuleValue.REQUIRED) { resourceBundle = "bar.req" }
         module("bar.emb", loadingRule = ModuleLoadingRuleValue.EMBEDDED) { resourceBundle = "bar.emb" }
       }
-    }.buildDir(pluginDirPath, object : PluginPackagingConfig() {
+    }.installAt(pluginDirPath, object : PluginPackagingConfig() {
       override val ContentModuleSpec.packageToMainJar: Boolean get() = true
     })
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+    val descriptor = loadDescriptorInTest(barPath)
     assertThat(descriptor).isNotNull
     assertThat(descriptor.pluginId.idString).isEqualTo("bar")
     assertThat(descriptor.resourceBundleBaseName).isEqualTo("resourceBundle")
@@ -399,44 +395,26 @@ class PluginDescriptorTest {
   }
 
   @Test
-  fun `core plugin has implicit host and product mode plugin aliases`() {
-    plugin(PluginManagerCore.CORE_PLUGIN_ID) {}.buildDir(pluginDirPath)
-    val descriptor = loadDescriptorInTest(pluginDirPath)
+  fun `core plugin has implicit host and arch plugin aliases`() {
+    val path = plugin(PluginManagerCore.CORE_PLUGIN_ID) {}.installAt(pluginDirPath)
+    val descriptor = loadDescriptorInTest(path)
     assertThat(descriptor).isNotNull
     val hostIds = IdeaPluginOsRequirement.getHostOsModuleIds()
     if (hostIds.isEmpty()) {
       logger<PluginDescriptorTest>().warn("No host OS plugin aliases")
     }
-    val productAliases = productModeAliasesForCorePlugin()
-    if (productAliases.isEmpty()) {
-      logger<PluginDescriptorTest>().warn("No product mode plugin aliases")
+    val archIds = PluginCpuArchRequirement.getHostCpuArchModuleIds()
+    if (archIds.isEmpty()) {
+      logger<PluginDescriptorTest>().warn("No cpu arch plugin aliases")
     }
     assertThat(descriptor.pluginAliases)
       .containsAll(hostIds)
-      .containsAll(productAliases)
-  }
-
-  @Test
-  fun `core plugin has implicit CPU arch mode plugin alias`() {
-    plugin(PluginManagerCore.CORE_PLUGIN_ID) {}.buildDir(pluginDirPath)
-    val descriptor = loadDescriptorInTest(pluginDirPath)
-    assertThat(descriptor).isNotNull
-    val hostIds = PluginCpuArchRequirement.getHostCpuArchModuleIds()
-    if (hostIds.isEmpty()) {
-      logger<PluginDescriptorTest>().warn("No host arch plugin aliases")
-    }
-    val productAliases = productModeAliasesForCorePlugin()
-    if (productAliases.isEmpty()) {
-      logger<PluginDescriptorTest>().warn("No product mode plugin aliases")
-    }
-    assertThat(descriptor.pluginAliases)
-      .containsAll(hostIds)
-      .containsAll(productAliases)
+      .containsAll(archIds)
   }
 
   @Test
   fun `content module's content modules are disregarded`() {
-    plugin("bar") {
+    val pluginPath = plugin("bar") {
       content {
         module("bar.module", loadingRule = ModuleLoadingRuleValue.REQUIRED) {
           packagePrefix = "bar.module"
@@ -447,24 +425,21 @@ class PluginDescriptorTest {
           }
         }
       }
-    }.buildDir(pluginDirPath)
-    val (bar, err) = runAndReturnWithLoggedError { loadDescriptorInTest(pluginDirPath) }
+    }.installAt(pluginDirPath)
+    val (bar, err) = runAndReturnWithLoggedError { loadDescriptorInTest(pluginPath) }
     assertThat(err).hasMessageContainingAll("bar.module", "plugin 'bar'", "element 'content'")
     assertThat(bar).isNotNull
-      .isMarkedEnabled()
-      .hasExactlyEnabledContentModules("bar.module")
+      .hasExactlyContentModules("bar.module")
     val barModule = bar.contentModules[0]
     assertThat(barModule).isNotNull
-      .isMarkedEnabled()
-      .doesNotHaveEnabledContentModules()
+      .doesNotHaveContentModules()
     assertThat(barModule.contentModules).hasSize(0)
   }
 
   @Test
   fun `namespace and visibility of content modules`() {
-    plugin("foo") {
-      namespace = "my.namespace"
-      content {
+    val pluginPath = plugin("foo") {
+      content(namespace = "my_namespace") {
         module("foo.internal") {
           moduleVisibility = ModuleVisibilityValue.INTERNAL
         }
@@ -475,57 +450,115 @@ class PluginDescriptorTest {
           moduleVisibility = ModuleVisibilityValue.PUBLIC
         }
       }
-    }.buildDir(pluginDirPath)
-    val foo = loadDescriptorInTest(pluginDirPath)
-    assertThat(foo).hasExactlyEnabledContentModules("foo.internal", "foo.private", "foo.public")
+    }.installAt(pluginDirPath)
+    val foo = loadDescriptorInTest(pluginPath)
+    assertThat(foo).hasExactlyContentModules("foo.internal", "foo.private", "foo.public")
     val contentModules = foo.contentModules.sortedBy { it.moduleId.name }
     assertThat(contentModules[0].visibility).isEqualTo(ModuleVisibility.INTERNAL)
     assertThat(contentModules[1].visibility).isEqualTo(ModuleVisibility.PRIVATE)
     assertThat(contentModules[2].visibility).isEqualTo(ModuleVisibility.PUBLIC)
-    assertThat(foo.namespace).isEqualTo("my.namespace")
+    assertThat(contentModules[0].moduleId.namespace).isEqualTo("my_namespace")
   }
 
   @Test
   fun `multiple namespaces in content tags`() {
-    val (plugin, errors) = runAndReturnWithLoggedErrors { loadDescriptorFromTestDataDir("multipleNamespaces") as PluginMainDescriptor }
-    assertThat(errors.joinToString { it.message ?: "" }).contains("already set namespace", "my.namespace.1", "my.namespace.2")
-    assertThat(plugin).hasExactlyEnabledContentModules("module1", "module2")
-    assertThat(plugin.namespace).isEqualTo("my.namespace.1")
+    val pluginPath = plugin("foo") {
+      content(namespace = "my_namespace_1") {
+        module("module1") {}
+      }
+      content(namespace = "my_namespace_2") {
+        module("module2") {}
+      }
+    }.installAt(pluginDirPath)
+    val plugin = loadDescriptorInTest(pluginPath)
+    assertThat(plugin).hasExactlyContentModules("module1", "module2")
+    assertThat(plugin.contentModules[0].moduleId).isEqualTo(PluginModuleId("module1", "my_namespace_1"))
+    assertThat(plugin.contentModules[1].moduleId).isEqualTo(PluginModuleId("module2", "my_namespace_2"))
+  }
+
+  @Test
+  fun `unexpected symbols in namespace in content tag`() {
+    val pluginPath = plugin("foo") {
+      content(namespace = $$"$my_invalid_namespace") {
+        module("module") {}
+      }
+    }.installAt(pluginDirPath)
+    val error = assertThrows<Exception> { loadDescriptorInTest(pluginPath) }
+    assertThat(error.message).contains($$"Namespace '$my_invalid_namespace' doesn't match the pattern")
+  }
+
+  @Test
+  fun `too short namespace in content tag`() {
+    val pluginPath = plugin("foo") {
+      content(namespace = "0") {
+        module("module") {}
+      }
+    }.installAt(pluginDirPath)
+    val error = assertThrows<Exception> { loadDescriptorInTest(pluginPath) }
+    assertThat(error.message).contains("Length of namespace '0' is not in range 5..30")
+  }
+
+  @Test
+  fun `unexpected symbols in namespace in dependency element`() {
+    val pluginPath = plugin("foo") {
+      dependencies {
+        module("module", namespace = $$"$synthetic_namespace")
+      }
+    }.installAt(pluginDirPath)
+    val error = assertThrows<Exception> { loadDescriptorInTest(pluginPath) }
+    assertThat(error.message).contains($$"Namespace '$synthetic_namespace' doesn't match the pattern")
+  }
+
+  @Test
+  fun `multiple content modules with the same name in the same plugin are not allowed`() {
+    val pluginPath = plugin("foo") {
+      content(namespace = "my_namespace1") {
+        module("module") {
+          //to ensure that the module will be packed into the main JAR to avoid assertion about two files with the same name in modules/ dir
+          packagePrefix = "foo"
+        }
+      }
+      content(namespace = "my_namespace2") {
+        module("module") {}
+      }
+    }.installAt(pluginDirPath)
+    val error = assertThrows<Exception> { loadDescriptorInTest(pluginPath) }
+    assertThat(error.message).contains("Multiple content modules with the same name 'module'")
   }
 
   @Test
   fun `unexpected visibility value for content module`() {
     val (plugin, errors) = runAndReturnWithLoggedErrors { loadDescriptorFromTestDataDir("unexpectedVisibility") as PluginMainDescriptor }
     assertThat(errors.joinToString { it.message ?: "" }).contains("Unexpected", "visibility", "foo")
-    assertThat(plugin).hasExactlyEnabledContentModules("my.module")
+    assertThat(plugin).hasExactlyContentModules("my.module")
     assertThat(plugin.contentModules[0].visibility).isEqualTo(ModuleVisibility.PRIVATE)
   }
 
   @Test
   fun `visibility is not allowed for plugin descriptor`() {
-    plugin {
+    val pluginPath = plugin {
       moduleVisibility = ModuleVisibilityValue.PUBLIC
-    }.buildDir(pluginDirPath)
-    val (_, errors) = runAndReturnWithLoggedErrors { loadDescriptorInTest(pluginDirPath) }
+    }.installAt(pluginDirPath)
+    val (_, errors) = runAndReturnWithLoggedErrors { loadDescriptorInTest(pluginPath) }
     assertThat(errors.joinToString { it.message ?: "" }).contains("visibility", "has no effect")
   }
 
   @Test
   fun `strict-until-build attribute`() {
-    plugin {
+    val pluginPath = plugin {
       strictUntilBuild = "253.0"
-    }.buildDir(pluginDirPath)
-    val plugin = loadDescriptorInTest(pluginDirPath)
+    }.installAt(pluginDirPath)
+    val plugin = loadDescriptorInTest(pluginPath)
     assertThat(plugin.untilBuild).isEqualTo("253.0")
   }
 
   @Test
   fun `strict-until-build attribute overrides until-build attribute`() {
-    plugin {
+    val pluginPath = plugin {
       untilBuild = "252.0"
       strictUntilBuild = "253.0"
-    }.buildDir(pluginDirPath)
-    val plugin = loadDescriptorInTest(pluginDirPath)
+    }.installAt(pluginDirPath)
+    val plugin = loadDescriptorInTest(pluginPath)
     assertThat(plugin.untilBuild).isEqualTo("253.0")
   }
 

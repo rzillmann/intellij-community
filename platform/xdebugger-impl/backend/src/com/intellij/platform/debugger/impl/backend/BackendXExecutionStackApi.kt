@@ -19,17 +19,13 @@ import com.intellij.xdebugger.impl.rpc.models.findValue
 import com.intellij.xdebugger.impl.settings.XDebuggerSettingManagerImpl
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ProducerScope
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.future.await
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -41,7 +37,7 @@ internal class BackendXExecutionStackApi : XExecutionStackApi {
     val executionStackModel = executionStackId.findValue() ?: return emptyFlow()
     return channelFlow {
       val executionStack = executionStackModel.executionStack
-      val pendingPresentationJobs = mutableListOf<Job>()
+      val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
       executionStack.computeStackFrames(firstFrameIndex, object : XStackFrameContainerEx {
         override fun addStackFrames(stackFrames: List<XStackFrame>, last: Boolean) {
@@ -53,55 +49,53 @@ internal class BackendXExecutionStackApi : XExecutionStackApi {
           toSelect: XStackFrame?,
           last: Boolean,
         ) {
-          // Create a copy of stackFrames to avoid concurrent modification
-          val framesCopy = stackFrames.toList()
+          events.trySend {
+            // Create a copy of stackFrames to avoid concurrent modification
+            val framesCopy = stackFrames.toList()
 
-          val session = executionStackModel.session
-          val frameDtos = framesCopy.map { frame ->
-            frame.toRpc(executionStackModel.coroutineScope, session)
+            val session = executionStackModel.session
+            val frameDtos = framesCopy.map { frame ->
+              frame.toRpc(executionStackModel.coroutineScope, session)
+            }
+            val frameToSelectId = toSelect?.let {
+              val index = framesCopy.indexOf(it)
+              if (index >= 0) frameDtos[index].stackFrameId else null
+            }
+            send(XStackFramesEvent.XNewStackFrames(frameDtos, frameToSelectId, last))
+            frameDtos.zip(framesCopy).forEach { (dto, frame) ->
+              subscribeToPresentationUpdates(dto.stackFrameId, frame)
+            }
           }
-          val frameToSelectId = toSelect?.let {
-            val index = framesCopy.indexOf(it)
-            if (index >= 0) frameDtos[index].stackFrameId else null
+          if (last) {
+            // channelFlow waits for its child presentation coroutines before completing.
+            events.close()
           }
-          trySend(XStackFramesEvent.XNewStackFrames(frameDtos, frameToSelectId, last))
-          val framesWithIds = frameDtos.zip(framesCopy) { dto, frame -> dto.stackFrameId to frame }
-          subscribeToPresentationUpdates(executionStackId, framesWithIds, last)
         }
 
-        private fun ProducerScope<XStackFramesEvent>.subscribeToPresentationUpdates(executionStackId: XExecutionStackId,
-                                                                                    framesWithIds: List<Pair<XStackFrameId, XStackFrame>>,
-                                                                                    last: Boolean) {
-          pendingPresentationJobs.addAll(framesWithIds.map { (id, frame) ->
-            launch(CoroutineName("Presentation update for $id")) {
-              frame.customizePresentation().collectLatest { presentation ->
-                val fragments = buildList {
-                  presentation.fragments.forEach { (text, attributes) ->
-                    add(XStackFramePresentationFragment(text, attributes.rpcId()))
-                  }
+        private fun subscribeToPresentationUpdates(id: XStackFrameId, frame: XStackFrame) {
+          launch(CoroutineName("Presentation update for $id")) {
+            // returns a finite flow, as stated in its doc
+            frame.customizePresentation().collectLatest { presentation ->
+              val fragments = buildList {
+                presentation.fragments.forEach { (text, attributes) ->
+                  add(XStackFramePresentationFragment(text, attributes.rpcId()))
                 }
-                val newPresentation = XStackFramePresentation(fragments, presentation.icon?.rpcId(), presentation.tooltipText)
-                this@channelFlow.trySend(XStackFramesEvent.NewPresentation(id, newPresentation))
               }
-            }
-          })
-          if (last) {
-            // here I rely on two things:
-            // 1. subscribeToPresentationUpdates is always called synchronously, because `addStackFrames` is synchronous
-            // 2. XStackFrame.customizePresentation() returns a finite flow, as stated in its doc.
-            launch(CoroutineName("computeStackFrames finisher for $executionStackId")) {
-              pendingPresentationJobs.joinAll()
-              this@channelFlow.close()
+              val newPresentation = XStackFramePresentation(fragments, presentation.icon?.rpcId(), presentation.tooltipText)
+              send(XStackFramesEvent.NewPresentation(id, newPresentation))
             }
           }
         }
 
         override fun errorOccurred(errorMessage: @NlsContexts.DialogMessage String) {
-          trySend(XStackFramesEvent.ErrorOccurred(errorMessage))
+          events.trySend { XStackFramesEvent.ErrorOccurred(errorMessage) }
         }
       })
-      awaitClose()
-    }.buffer(Channel.UNLIMITED)
+
+      for (eventComputation in events) {
+        eventComputation()
+      }
+    }.buffer(Channel.BUFFERED)
   }
 
   override suspend fun canDrop(sessionId: XDebugSessionId, stackFrameId: XStackFrameId): Boolean {

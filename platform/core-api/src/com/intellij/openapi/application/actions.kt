@@ -2,19 +2,18 @@
 package com.intellij.openapi.application
 
 import com.intellij.openapi.command.CommandProcessor
-import com.intellij.openapi.util.Computable
 import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.ApiStatus.Obsolete
 
 /** Use [edtWriteAction]. */
 fun <T> runWriteAction(runnable: () -> T): T {
-  return ApplicationManager.getApplication().runWriteAction(Computable(runnable))
+  return ApplicationManager.getApplication().runWriteAction(lambdaToComputable(runnable))
 }
 
 fun <T> runUndoTransparentWriteAction(runnable: () -> T): T {
   return CommandProcessor.getInstance().withUndoTransparentAction().use {
-    ApplicationManager.getApplication().runWriteAction(Computable(runnable))
+    ApplicationManager.getApplication().runWriteAction(lambdaToComputable(runnable))
   }
 }
 
@@ -40,13 +39,14 @@ fun <T> runReadAction(runnable: () -> T): T = runReadActionBlocking(runnable)
  * @see NonBlockingReadAction.executeSynchronously() for synchronous execution in background threads
  * @see readAction for suspend contexts
  */
-@RequiresBlockingContext
+@RequiresBlockingContext(replaceWith = ReplaceWith(expression = "readActionBlocking(runnable)",
+                                                   imports = ["com.intellij.openapi.application.readActionBlocking"]))
 fun <T> runReadActionBlocking(runnable: () -> T): T {
   val application = ApplicationManager.getApplication()
   if (application.isReadAllowedButNotWrite()) {
     return runnable()
   }
-  return application.runReadAction(Computable(runnable))
+  return application.runReadAction(lambdaToComputable(runnable))
 }
 
 /**
@@ -60,9 +60,19 @@ fun <T> invokeAndWaitIfNeeded(modalityState: ModalityState? = null, runnable: ()
   }
   else {
     var resultRef: T? = null
-    app.invokeAndWait({ resultRef = runnable() }, modalityState ?: ModalityState.defaultModalityState())
-    @Suppress("UNCHECKED_CAST")
-    return resultRef as T
+    var exception: Throwable? = null
+    app.invokeAndWait({ try {
+        resultRef = runnable()
+      } catch (e: Throwable) {
+        exception = e
+      }
+    }, modalityState ?: ModalityState.defaultModalityState())
+    if (exception != null) {
+      throw exception
+    } else {
+      @Suppress("UNCHECKED_CAST")
+      return resultRef as T
+    }
   }
 }
 

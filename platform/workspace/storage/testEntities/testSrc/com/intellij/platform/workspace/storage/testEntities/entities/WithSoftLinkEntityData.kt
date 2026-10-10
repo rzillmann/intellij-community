@@ -51,6 +51,7 @@ interface NamedEntity : WorkspaceEntityWithSymbolicId {
 
 interface NamedChildEntity : WorkspaceEntity {
   val childProperty: String
+
   @Parent
   val parentEntity: NamedEntity
 
@@ -89,3 +90,71 @@ interface ComposedIdSoftRefEntity : WorkspaceEntityWithSymbolicId {
   override val symbolicId: ComposedId get() = ComposedId(myName, link)
 
 }
+
+// -------------------------------------------- Parent-Child-Dependent SymbolicIds --------------------------------------------
+data class PCDId1(private val name: String) : SymbolicEntityId<PcdParent1Entity> {
+  override val presentableName: String
+    get() = "PCD1 / $name"
+}
+
+data class PCDId2(private val version: Int) : SymbolicEntityId<PcdParent2Entity> {
+  override val presentableName: String
+    get() = "PCD2 / $version"
+}
+
+data class PCDIdChild(private val data: Boolean, private val id1: PCDId1, private val id2: PCDId2) : SymbolicEntityId<PcdChildEntity> {
+  override val presentableName: String
+    get() = "PCD3 / $data / ${id1.presentableName} / ${id2.presentableName}"
+}
+
+data class PCDIdExtension(private val data: Float, private val parentId: PCDId1) : SymbolicEntityId<PcdExtensionChild> {
+  override val presentableName: String
+    get() = "PCD3 / $data / ${parentId.presentableName}"
+}
+
+// -------------------------------------------- CMPLX Entites --------------------------------------------
+interface PcdParent1Entity : WorkspaceEntityWithSymbolicId {
+  val name: String
+  val version: Int
+  val child: PcdChildEntity?
+  override val symbolicId: PCDId1
+    get() = PCDId1(name)
+}
+
+interface PcdParent2Entity : WorkspaceEntityWithSymbolicId {
+  val name: String
+  val version: Int
+  val children: List<PcdChildEntity>
+  override val symbolicId: PCDId2
+    get() = PCDId2(version)
+}
+
+interface PcdChildEntity : WorkspaceEntityWithSymbolicId {
+  val data: Boolean
+
+  @Parent
+  val parent1: PcdParent1Entity
+
+  @Parent
+  val parent2: PcdParent2Entity
+  override val symbolicId: PCDIdChild
+    get() = PCDIdChild(data, parent1.symbolicId, parent2.symbolicId)
+}
+
+interface PcdChildReferencer : WorkspaceEntity {
+  val data: String
+  val relatedChildEntity: PCDIdChild
+}
+
+interface PcdExtensionChild : WorkspaceEntityWithSymbolicId {
+  val data: Float
+
+  @Parent
+  val parent: PcdParent1Entity
+
+  override val symbolicId: PCDIdExtension
+    get() = PCDIdExtension(data, parent.symbolicId)
+}
+
+val PcdParent1Entity.extensionChildren: List<PcdExtensionChild>
+  by WorkspaceEntity.extension()

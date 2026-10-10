@@ -5,7 +5,8 @@ import com.intellij.core.CoreBundle
 import com.intellij.diagnostic.Activity
 import com.intellij.diagnostic.CoroutineTracerShim
 import com.intellij.diagnostic.LoadingState
-import com.intellij.ide.plugins.DisabledPluginsState.Companion.invalidate
+import com.intellij.ide.plugins.PluginCompatibilityUtils.checkBuildNumberCompatibility
+import com.intellij.ide.plugins.PluginUtils.findEnabledOrInstalledPlugin
 import com.intellij.ide.plugins.cl.PluginAwareClassLoader
 import com.intellij.idea.AppMode
 import com.intellij.openapi.application.ApplicationInfo
@@ -18,17 +19,9 @@ import com.intellij.openapi.extensions.PluginDescriptor
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.BuildNumber
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.text.HtmlChunk
-import com.intellij.ui.IconManager
-import com.intellij.ui.PlatformIcons
 import com.intellij.util.PlatformUtils
 import com.intellij.util.lang.ZipEntryResolverPool
-import com.intellij.util.system.CpuArch
-import com.intellij.util.system.LowLevelLocalMachineAccess
-import com.intellij.util.system.OS
-import com.intellij.util.text.VersionComparatorUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -37,28 +30,25 @@ import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Contract
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.VisibleForTesting
-import java.awt.GraphicsEnvironment
+import java.lang.ref.WeakReference
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.IdentityHashMap
-import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
-import java.util.function.Supplier
-import javax.swing.JOptionPane
 import kotlin.io.path.name
 
 private const val PLATFORM_ALIAS_DEPENDENCY_PREFIX = "com.intellij.module"
 
-private val QODANA_PLUGINS_THIRD_PARTY_ACCEPT = System.getProperty("idea.qodana.thirdpartyplugins.accept").toBoolean()
-private val FLEET_BACKEND_PLUGINS_THIRD_PARTY_ACCEPT = System.getProperty("fleet.backend.third-party.plugins.accept").toBoolean()
+internal val QODANA_PLUGINS_THIRD_PARTY_ACCEPT = System.getProperty("idea.qodana.thirdpartyplugins.accept").toBoolean()
+internal val FLEET_BACKEND_PLUGINS_THIRD_PARTY_ACCEPT = System.getProperty("fleet.backend.third-party.plugins.accept").toBoolean()
 
 /**
  * See [Plugin Model](https://youtrack.jetbrains.com/articles/IJPL-A-31/Plugin-Model) documentation.
  *
  * @implNote Prefer to use only JDK classes. Any post-start-up functionality should be placed in [PluginManager] class.
+ * @see PluginDetailsService for information about plugins for applied functionality
+ * @see PluginPermissionService for suggestions to enable/disable plugins to users
  */
-@OptIn(LowLevelLocalMachineAccess::class)
 object PluginManagerCore {
   const val META_INF: String = "META-INF/"
   const val CORE_PLUGIN_ID: String = "com.intellij"
@@ -66,8 +56,14 @@ object PluginManagerCore {
   const val PLUGIN_XML_PATH: String = META_INF + PLUGIN_XML
   const val VENDOR_JETBRAINS: String = "JetBrains"
   const val VENDOR_JETBRAINS_SRO: String = "JetBrains s.r.o."
+  @ApiStatus.ScheduledForRemoval // drop after 26.3 release
+  @Deprecated("replace with literal at use site")
   const val DISABLE: String = "disable"
+  @ApiStatus.ScheduledForRemoval // drop after 26.3 release
+  @Deprecated("replace with literal at use site")
   const val ENABLE: String = "enable"
+  @ApiStatus.ScheduledForRemoval // drop after 26.3 release
+  @Deprecated("replace with literal at use site")
   const val EDIT: String = "edit"
 
   @JvmField val CORE_ID: PluginId = PluginId.getId(CORE_PLUGIN_ID)
@@ -99,50 +95,9 @@ object PluginManagerCore {
   class PluginsMutableState {
     @Volatile
     var nullablePluginSet: PluginSet? = null
-    private val pluginNonLoadReasons: MutableMap<PluginId, PluginNonLoadReason> = hashMapOf()
-    private val pluginErrors: MutableList<PluginLoadingError> = ArrayList()
-    var pluginsToDisable: List<PluginStateChangeData> = emptyList()
-    var pluginsToEnable: List<PluginStateChangeData> = emptyList()
 
-    /**
-     * Bundled plugins that were updated.
-     * When we update a bundled plugin, it becomes non-bundled, so it is more challenging for analytics to use that data.
-     */
-    var shadowedBundledPlugins: Set<PluginId> = emptySet()
-    @Volatile
-    var thirdPartyPluginsNoteAccepted: Boolean? = null
     @Volatile
     var initFuture: Deferred<PluginSet>? = null
-
-    @Synchronized
-    fun setErrorsForNotificationReporterAndLogger(errors: List<PluginLoadingError>) {
-      pluginErrors.clear()
-      pluginErrors.addAll(errors)
-    }
-
-    @Synchronized
-    fun getAndClearPluginLoadingErrors(): List<PluginLoadingError> {
-      val result = pluginErrors.toList()
-      pluginErrors.clear()
-      return result
-    }
-
-    @Synchronized
-    fun getStartupActionsPluginsToEnableDisable(): Pair<List<PluginStateChangeData>, List<PluginStateChangeData>> {
-      val toEnable = pluginsToEnable
-      val toDisable = pluginsToDisable
-      return toEnable to toDisable
-    }
-
-    fun getPluginNonLoadReason(pluginId: PluginId): PluginNonLoadReason? = pluginNonLoadReasons[pluginId]
-
-    fun clearPluginNonLoadReason(pluginId: PluginId) {
-      pluginNonLoadReasons.remove(pluginId)
-    }
-
-    fun addPluginNonLoadReasons(pluginNonLoadReasons: Map<PluginId, PluginNonLoadReason>) {
-      this.pluginNonLoadReasons.putAll(pluginNonLoadReasons)
-    }
   }
 
   private var isRunningFromSources: Boolean? = null
@@ -154,6 +109,18 @@ object PluginManagerCore {
   private val pluginsStateLazy = lazy { PluginsMutableState() }
   private val pluginsState: PluginsMutableState
     get() = pluginsStateSupplier?.invoke() ?: pluginsStateLazy.value
+
+
+  private class ShadowedBundledPluginsCache(
+    val pluginSetRef: WeakReference<PluginSet>,
+    val pluginIds: Set<PluginId>,
+  )
+
+  /**
+   * Bundled plugins that were updated.
+   * When we update a bundled plugin, it becomes non-bundled, so it is more challenging for analytics to use that data.
+   */
+  private var shadowedBundledPluginsCache: ShadowedBundledPluginsCache? = null // TODO consider moving this out of here somewhere to PluginManager
 
   /**
    * Returns `true` if the IDE is running from source code **without using 'dev build'**.
@@ -178,7 +145,10 @@ object PluginManagerCore {
    * Use [loadedPlugins] if you need to get loaded plugins only.
    *
    * Do not call this method during bootstrap, should be called in a copy of PluginManager, loaded by PluginClassLoader.
+   *
+   * @see PluginDetailsService instead for usage in plugins
    */
+  @get:ApiStatus.Internal
   @JvmStatic
   val plugins: Array<IdeaPluginDescriptor>
     get() = getPluginSet().allPlugins.toTypedArray<IdeaPluginDescriptor>()
@@ -194,10 +164,18 @@ object PluginManagerCore {
   /**
    * Returns descriptors of plugins which are successfully loaded into the IDE.
    * The result is sorted in a way that if each plugin comes after the plugins it depends on.
+   *
+   * @see PluginDetailsService instead for usage in plugins
    */
+  @get:ApiStatus.Internal
   @JvmStatic
   val loadedPlugins: List<IdeaPluginDescriptor>
     get() = getPluginSet().enabledPlugins
+
+  @JvmStatic
+  fun getLoadedPluginIds(): Collection<PluginId> {
+    return getPluginSet().enabledPlugins.map { it.pluginId }
+  }
 
   @JvmStatic
   fun isLoaded(id: PluginId): Boolean {
@@ -205,12 +183,12 @@ object PluginManagerCore {
     return plugin != null && isLoaded(plugin)
   }
 
-  @ApiStatus.Experimental
+  /**
+   * @see PluginDetailsService instead for usage in plugins
+   */
+  @ApiStatus.Internal
   @JvmStatic
   fun isLoaded(plugin: PluginDescriptor): Boolean = (plugin as? IdeaPluginDescriptorImpl)?.isLoaded ?: false
-
-  @ApiStatus.Internal
-  fun getAndClearPluginLoadingErrors(): List<PluginLoadingError> = pluginsState.getAndClearPluginLoadingErrors()
 
   @ApiStatus.Internal
   @JvmStatic
@@ -230,14 +208,24 @@ object PluginManagerCore {
 
   /**
    * Marks the plugin with a given id as disabled (a persistent setting). Note that this method does not unload the plugin.
+   *
+   * Internal. Plugins may not disable plugins this way.
+   *
+   * @see PluginPermissionService instead for suggestions to users
    */
   @JvmStatic
+  @ApiStatus.Internal
   fun disablePlugin(id: PluginId): Boolean = PluginEnabler.HEADLESS.disableById(setOf(id))
 
   /**
    * Marks the plugin with a given id as enabled (a persistent setting). Note that this method does not load the plugin.
+   *
+   * Internal. Plugins may not enable plugins this way.
+   *
+   * @see PluginPermissionService instead for suggestions to users
    */
   @JvmStatic
+  @ApiStatus.Internal
   fun enablePlugin(id: PluginId): Boolean = PluginEnabler.HEADLESS.enableById(setOf(id))
 
   @ApiStatus.Internal
@@ -302,80 +290,6 @@ object PluginManagerCore {
 
   @JvmStatic
   fun isVendorJetBrains(vendorItem: String): Boolean = VENDOR_JETBRAINS == vendorItem || VENDOR_JETBRAINS_SRO == vendorItem
-
-  @Synchronized
-  @JvmStatic
-  fun invalidatePlugins() {
-    pluginsState.nullablePluginSet = null
-    val future = pluginsState.initFuture
-    if (future != null) {
-      pluginsState.initFuture = null
-      future.cancel(CancellationException("invalidatePlugins"))
-    }
-    invalidate()
-    pluginsState.shadowedBundledPlugins = emptySet()
-  }
-
-  @Suppress("LoggingSimilarMessage")
-  private fun preparePluginErrors(
-    pluginNonLoadReasons: Map<PluginId, PluginNonLoadReason>,
-    descriptorLoadingErrors: List<PluginDescriptorLoadingError>,
-    cycleErrors: List<PluginLoadingError>,
-    initContext: PluginInitializationContext,
-  ): List<PluginLoadingError> {
-    // name shadowing is intended
-    val pluginNonLoadReasons = pluginNonLoadReasons.filterValues {
-      it !is PluginIsMarkedDisabled && !initContext.isPluginDisabled(it.plugin.pluginId)
-    }
-    val globalErrors = ArrayList<PluginLoadingError>().apply {
-      for (descriptorLoadingError in descriptorLoadingErrors) {
-        add(PluginLoadingError(
-          reason = null,
-          htmlMessageSupplier = Supplier {
-            HtmlChunk.text(CoreBundle.message("plugin.loading.error.text.file.contains.invalid.plugin.descriptor",
-                                              PluginUtils.pluginPathToUserString(descriptorLoadingError.path)))
-          },
-          error = descriptorLoadingError.error,
-        ))
-      }
-      addAll(cycleErrors)
-    }
-    if (pluginNonLoadReasons.isEmpty() && globalErrors.isEmpty()) {
-      return emptyList()
-    }
-
-    // the log includes all messages, not only those which need to be reported to the user
-    val loadingErrors = pluginNonLoadReasons.values
-    val logMessage =
-      "Problems found loading plugins:\n  " +
-      (globalErrors.asSequence().map { it.htmlMessage.toString() } + loadingErrors.asSequence().map { it.logMessage })
-        .joinToString(separator = "\n  ")
-    if (isUnitTestMode || !GraphicsEnvironment.isHeadless()) {
-      if (!isUnitTestMode) {
-        logger.warn(logMessage)
-      }
-      else {
-        logger.info(logMessage)
-      }
-      val mappedLoadingErrors = loadingErrors.asSequence()
-        .filter { it.shouldNotifyUser }
-        .map { reason -> PluginLoadingError(reason, htmlMessageSupplier = { HtmlChunk.text(reason.detailedMessage) }, error = null) }
-      return (globalErrors.asSequence() + mappedLoadingErrors).toList()
-    }
-    else if (PlatformUtils.isFleetBackend()) {
-      logger.warn(logMessage)
-    }
-    else {
-      logger.error(logMessage)
-    }
-    return emptyList()
-  }
-
-  @ApiStatus.Internal
-  fun getPluginNonLoadReason(pluginId: PluginId): PluginNonLoadReason? = pluginsState.getPluginNonLoadReason(pluginId)
-
-  @ApiStatus.Internal
-  fun clearPluginNonLoadReasonFor(pluginId: PluginId): Unit = pluginsState.clearPluginNonLoadReason(pluginId)
 
   @ApiStatus.Internal
   fun scheduleDescriptorLoading(coroutineScope: CoroutineScope) {
@@ -450,260 +364,23 @@ object PluginManagerCore {
     checkBuildNumberCompatibility(descriptor, buildNumber ?: PluginManagerCore.buildNumber) != null
 
   @ApiStatus.Internal
-  fun getUnfulfilledOsRequirement(descriptor: IdeaPluginDescriptor): IdeaPluginOsRequirement? {
-    return descriptor.getDependencies().asSequence()
-      .mapNotNull { dep -> IdeaPluginOsRequirement.fromModuleId(dep.pluginId).takeIf { !dep.isOptional } }
-      .firstOrNull { osReq -> !osReq.isHostOs() }
-  }
-
-  @ApiStatus.Internal
-  fun getUnfulfilledCpuArchRequirement(descriptor: IdeaPluginDescriptor): PluginCpuArchRequirement? {
-    return descriptor.getDependencies().asSequence()
-      .mapNotNull { dep -> PluginCpuArchRequirement.fromPluginId(dep.pluginId).takeIf { !dep.isOptional } }
-      .firstOrNull { osReq -> !osReq.isHostArch() }
-  }
-
-  @JvmStatic
-  fun checkBuildNumberCompatibility(descriptor: IdeaPluginDescriptor, ideBuildNumber: BuildNumber): PluginNonLoadReason? {
-    val requiredOs = getUnfulfilledOsRequirement(descriptor)
-    if (requiredOs != null) {
-      return PluginIsIncompatibleWithHostPlatform(descriptor, requiredOs, OS.CURRENT.name)
-    }
-
-    val requiredArch = getUnfulfilledCpuArchRequirement(descriptor)
-    if (requiredArch != null) {
-      return PluginIsIncompatibleWithHostCpu(descriptor, requiredArch, CpuArch.CURRENT)
-    }
-
-    if (isIgnoreCompatibility) {
-      return null
-    }
-
-    try {
-      val sinceBuild = descriptor.getSinceBuild()
-      if (sinceBuild != null) {
-        val pluginName = descriptor.getName()
-        val sinceBuildNumber = try {
-          BuildNumber.fromString(sinceBuild, pluginName, null)
-        }
-        catch (e: RuntimeException) {
-          logger.error(e)
-          null
-        }
-        if (sinceBuildNumber != null && sinceBuildNumber > ideBuildNumber) {
-          return PluginSinceBuildConstraintViolation(descriptor, ideBuildNumber)
-        }
-      }
-
-      val untilBuild = descriptor.getUntilBuild()
-      if (untilBuild != null) {
-        val pluginName = descriptor.getName()
-        val untilBuildNumber = BuildNumber.fromString(untilBuild, pluginName, null)
-        if (untilBuildNumber != null && untilBuildNumber < ideBuildNumber) {
-          return PluginUntilBuildConstraintViolation(descriptor, ideBuildNumber)
-        }
-      }
-    }
-    catch (e: Exception) {
-      logger.error(e)
-      return PluginMalformedSinceUntilConstraints(descriptor)
-    }
-    return null
-  }
-
-  @ApiStatus.Internal
   fun initializePlugins(
-    descriptorLoadingErrors: List<PluginDescriptorLoadingError>,
     initContext: PluginInitializationContext,
     discoveredPlugins: PluginsDiscoveryResult,
     coreLoader: ClassLoader,
     parentActivity: Activity?,
-  ): PluginManagerState {
-    val excludedFromLoading = IdentityHashMap<PluginMainDescriptor, PluginNonLoadReason>()
-    val pluginsToLoad = initContext.selectPluginsToLoad(discoveredPlugins.pluginLists) { plugin, reason ->
-      excludedFromLoading[plugin] = reason
-    }
-    val incompletePlugins = HashMap<PluginId, PluginMainDescriptor>()
-    val shadowedBundledIds = HashSet<PluginId>()
-    for (pluginList in discoveredPlugins.pluginLists) {
-      for (plugin in pluginList.plugins) {
-        val exclusionReason = excludedFromLoading[plugin]
-        if (exclusionReason != null) {
-          plugin.isMarkedForLoading = false
-        }
-        if (pluginsToLoad.resolvePluginId(plugin.pluginId) == null && exclusionReason != null && exclusionReason !is PluginVersionIsSuperseded) {
-          val existing = incompletePlugins[plugin.pluginId]
-          if (existing == null || VersionComparatorUtil.compare(plugin.version, existing.version) > 0) {
-            incompletePlugins[plugin.pluginId] = plugin
-          }
-        }
-        if ((pluginList.source == PluginsSourceContext.Bundled ||
-             pluginList.source == PluginsSourceContext.ClassPathProvided) && // FIXME checking only Bundled should be sufficient here
-            exclusionReason is PluginVersionIsSuperseded) {
-          shadowedBundledIds.add(plugin.pluginId)
-        }
-      }
-    }
-    val ambiguousPluginSet = AmbiguousPluginSet.build(pluginsToLoad.plugins + incompletePlugins.values)
-    val pluginNonLoadReasons = incompletePlugins.values.associateByTo(mutableMapOf(), { it.pluginId }, { excludedFromLoading[it]!! })
-    val fullIdMap = ambiguousPluginSet.buildFullPluginIdMapping().mapValues { it.value.first() }
-    val fullContentModuleIdMap = ambiguousPluginSet.buildFullContentModuleIdMapping().mapValues { it.value.first() }
+    configureClassLoaders: Boolean,
+  ): PluginSet {
+    var initStagesActivity = parentActivity?.startChild("computeTargetState") // no safe end() call, because if it fails, it won't matter
+    val pluginSet = initContext.computeTargetState(discoveredPlugins, isStartupInit = true, parentActivity = initStagesActivity)
 
-    if (initContext.checkEssentialPlugins && pluginsToLoad.resolvePluginId(CORE_ID) == null) {
-      throw EssentialPluginMissingException(listOf("$CORE_ID (platform prefix: ${System.getProperty(PlatformUtils.PLATFORM_PREFIX_KEY)})"))
-        .apply { pluginNonLoadReasons[CORE_ID]?.let { addSuppressed(Exception(it.logMessage)) } }
+    if (configureClassLoaders) {
+      initStagesActivity = initStagesActivity?.endAndStart("ClassLoaderConfigurator")
+      ClassLoaderConfigurator(pluginSet, coreLoader).configure()
     }
 
-    checkThirdPartyPluginsPrivacyConsent(parentActivity, pluginsToLoad)
-
-    val pluginSetBuilder = PluginSetBuilder(pluginsToLoad.plugins.toSet())
-    val cycleErrors = pluginSetBuilder.checkPluginCycles()
-    val pluginsToDisable = HashMap<PluginId, PluginStateChangeData>()
-    val pluginsToEnable = HashMap<PluginId, PluginStateChangeData>()
-    
-    fun registerLoadingError(loadingError: PluginNonLoadReason) {
-      pluginNonLoadReasons[loadingError.plugin.pluginId] = loadingError
-      pluginsToDisable[loadingError.plugin.pluginId] = PluginStateChangeData(loadingError.plugin.pluginId, loadingError.plugin.name)
-      if (loadingError is PluginDependencyIsDisabled) {
-        val disabledDependencyId = loadingError.dependencyId
-        if (initContext.isPluginDisabled(disabledDependencyId)) {
-          val disabledPlugin = fullIdMap[disabledDependencyId]
-          if (disabledPlugin != null) {
-            pluginsToEnable[disabledDependencyId] = PluginStateChangeData(disabledPlugin.pluginId, disabledPlugin.name)
-          }
-        }
-      }
-    }
-
-    val idMap = pluginsToLoad.buildFullPluginIdMapping()
-    val additionalErrors = pluginSetBuilder.computeEnabledModuleMap(
-      incompletePlugins = incompletePlugins.values.toList(),
-      initContext = initContext,
-      disabler = { descriptor, disabledModuleToProblematicPlugin ->
-        val loadingError = pluginSetBuilder.initEnableState(
-          descriptor, idMap, fullIdMap, fullContentModuleIdMap, initContext::isPluginDisabled, pluginNonLoadReasons, disabledModuleToProblematicPlugin
-        )
-        if (loadingError != null) {
-          registerLoadingError(loadingError)
-        }
-        if (loadingError != null || initContext.isPluginExpired(descriptor.getPluginId())) {
-          descriptor.isMarkedForLoading = false
-        }
-        !descriptor.isMarkedForLoading
-      }
-    )
-    for (loadingError in additionalErrors) {
-      registerLoadingError(loadingError)
-    }
-
-    pluginsState.addPluginNonLoadReasons(pluginNonLoadReasons.filter { it.value !is PluginIsMarkedDisabled })
-    pluginsState.setErrorsForNotificationReporterAndLogger(preparePluginErrors(pluginNonLoadReasons, descriptorLoadingErrors, cycleErrors, initContext))
-
-    if (initContext.checkEssentialPlugins) {
-      checkEssentialPluginsAreAvailable(idMap, initContext.essentialPlugins, pluginNonLoadReasons)
-    }
-
-    val pluginSet = pluginSetBuilder.createPluginSet(incompletePlugins.values.toList())
-    ClassLoaderConfigurator(pluginSet, coreLoader).configure()
-    return PluginManagerState(pluginSet, pluginsToDisable.values.toList(), pluginsToEnable.values.toList(), incompletePlugins.values.toList(), shadowedBundledIds)
-  }
-
-  /**
-   * processes postponed consent check from the previous run (e.g., when the previous run was headless)
-   * see usages of [ThirdPartyPluginsWithoutConsentFile.appendAliens]
-   */
-  private fun checkThirdPartyPluginsPrivacyConsent(parentActivity: Activity?, idMap: UnambiguousPluginSet) {
-    val activity = parentActivity?.startChild("3rd-party plugins consent")
-    val aliens = ThirdPartyPluginsWithoutConsentFile.consumeAliensFile().mapNotNull { idMap.resolvePluginId(it)?.getMainDescriptor() }
-    if (!aliens.isEmpty()) {
-      checkThirdPartyPluginsPrivacyConsent(aliens)
-    }
-    activity?.end()
-  }
-
-  private fun checkEssentialPluginsAreAvailable(
-    idMap: Map<PluginId, IdeaPluginDescriptorImpl>,
-    essentialPlugins: Set<PluginId>,
-    pluginNonLoadReasons: Map<PluginId, PluginNonLoadReason>,
-  ) {
-    val corePlugin = idMap[CORE_ID]
-    if (corePlugin != null) {
-      @Suppress("DEPRECATION")
-      val disabledModulesOfCorePlugin = corePlugin.contentModules.filter { it.moduleLoadingRule.required && !it.isMarkedForLoading }
-      if (disabledModulesOfCorePlugin.isNotEmpty()) {
-        throw EssentialPluginMissingException(disabledModulesOfCorePlugin.map { it.moduleId.name })
-      }
-    }
-    var missing: MutableList<Pair<String, PluginNonLoadReason?>>? = null
-    for (id in essentialPlugins) {
-      val descriptor = idMap[id]
-      if (descriptor == null || !descriptor.isMarkedForLoading) {
-        if (missing == null) {
-          missing = ArrayList()
-        }
-        missing.add(id.idString to pluginNonLoadReasons[id])
-      }
-    }
-    if (missing != null) {
-      throw EssentialPluginMissingException(missing.map { it.first })
-        .apply { missing.forEach { (_, reason) -> if (reason != null) addSuppressed(Exception(reason.logMessage)) } }
-    }
-  }
-
-  private fun checkThirdPartyPluginsPrivacyConsent(aliens: List<IdeaPluginDescriptorImpl>) {
-    fun disableThirdPartyPlugins() {
-      for (descriptor in aliens) {
-        descriptor.isMarkedForLoading = false
-      }
-      PluginEnabler.HEADLESS.disable(aliens)
-    }
-
-    if (GraphicsEnvironment.isHeadless()) {
-      if (QODANA_PLUGINS_THIRD_PARTY_ACCEPT || FLEET_BACKEND_PLUGINS_THIRD_PARTY_ACCEPT) {
-        pluginsState.thirdPartyPluginsNoteAccepted = true
-        return
-      }
-      logger.info("3rd-party plugin privacy note not accepted yet; disabling plugins for this headless session")
-      for (descriptor in aliens) {
-        descriptor.isMarkedForLoading = false
-      }
-      //write the list of third-party plugins back to ensure that the privacy note will be shown next time
-      ThirdPartyPluginsWithoutConsentFile.appendAliens(aliens.map { it.pluginId })
-    }
-    else if (AppMode.isRemoteDevHost()) {
-      logger.warn("""
-        |New third-party plugins were installed, they will be disabled because asking for consent to use third-party plugins during startup
-        |isn't supported in remote development mode:
-        |  ${aliens.joinToString(separator = "\n  ") { it.name }} 
-        |Use '--give-consent-to-use-third-party-plugins' option in 'installPlugins' option to approve installed third-party plugins automatically.
-        |""".trimMargin())
-      disableThirdPartyPlugins()
-    }
-    else if (!askThirdPartyPluginsPrivacyConsent(aliens)) {
-      logger.info("3rd-party plugin privacy note declined; disabling plugins")
-      disableThirdPartyPlugins()
-      pluginsState.thirdPartyPluginsNoteAccepted = false
-    }
-    else {
-      pluginsState.thirdPartyPluginsNoteAccepted = true
-    }
-  }
-
-  @ApiStatus.Internal
-  fun consumeThirdPartyPluginsNoteAcceptedFlag(): Boolean? {
-    val result = pluginsState.thirdPartyPluginsNoteAccepted
-    pluginsState.thirdPartyPluginsNoteAccepted = null
-    return result
-  }
-
-  private fun askThirdPartyPluginsPrivacyConsent(descriptors: List<IdeaPluginDescriptorImpl>): Boolean {
-    val title = CoreBundle.message("third.party.plugins.privacy.note.title")
-    val pluginList = descriptors.joinToString(separator = "<br>") { "&nbsp;&nbsp;&nbsp;${getPluginNameAndVendor(it)}" }
-    val text = CoreBundle.message("third.party.plugins.privacy.note.text", pluginList, ApplicationInfoImpl.getShadowInstance().shortCompanyName)
-    val buttons = arrayOf(CoreBundle.message("third.party.plugins.privacy.note.accept"), CoreBundle.message("third.party.plugins.privacy.note.disable"))
-    val icon = IconManager.getInstance().getPlatformIcon(PlatformIcons.WarningDialog)
-    val choice = JOptionPane.showOptionDialog(null, text, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, icon, buttons, buttons[0])
-    return choice == 0
+    initStagesActivity?.end()
+    return pluginSet
   }
 
   @JvmStatic
@@ -718,21 +395,22 @@ object PluginManagerCore {
   }
 
   internal suspend fun initializeAndSetPlugins(
-    descriptorLoadingErrors: List<PluginDescriptorLoadingError>,
     initContext: PluginInitializationContext,
     discoveredPlugins: PluginsDiscoveryResult,
-  ): PluginManagerState {
+  ): PluginSet {
     val tracerShim = CoroutineTracerShim.coroutineTracer
     return tracerShim.span("plugin initialization") {
       val coreLoader = PluginManagerCore::class.java.classLoader
-      val initResult = initializePlugins(descriptorLoadingErrors, initContext, discoveredPlugins, coreLoader, tracerShim.getTraceActivity())
-      val pluginState = pluginsState
-      pluginState.pluginsToDisable = initResult.pluginToDisable
-      pluginState.pluginsToEnable = initResult.pluginToEnable
-      pluginState.shadowedBundledPlugins = initResult.shadowedBundledPlugins
-      //activity.setDescription("plugin count: ${initResult.pluginSet.enabledPlugins.size}")
-      pluginState.nullablePluginSet = initResult.pluginSet
-      initResult
+      val parentActivity = tracerShim.getTraceActivity()
+      val pluginSet = initializePlugins(
+        initContext = initContext,
+        discoveredPlugins = discoveredPlugins,
+        coreLoader = coreLoader,
+        parentActivity = parentActivity,
+        configureClassLoaders = true,
+      )
+      pluginsState.nullablePluginSet = pluginSet
+      pluginSet
     }
   }
 
@@ -743,6 +421,7 @@ object PluginManagerCore {
   val logger: Logger
     get() = Logger.getInstance("#com.intellij.ide.plugins.PluginManager")
 
+  @ApiStatus.Internal
   @Contract("null -> null")
   @JvmStatic
   fun getPlugin(id: PluginId?): IdeaPluginDescriptor? = if (id == null) null else findPlugin(id)
@@ -750,8 +429,7 @@ object PluginManagerCore {
   @ApiStatus.Internal
   @JvmStatic
   fun findPlugin(id: PluginId): IdeaPluginDescriptorImpl? {
-    val pluginSet = pluginsState.nullablePluginSet ?: return null
-    return pluginSet.findEnabledPlugin(id) ?: pluginSet.findInstalledPlugin(id)
+    return pluginsState.nullablePluginSet?.findEnabledOrInstalledPlugin(id)
   }
 
   @JvmStatic
@@ -820,9 +498,34 @@ object PluginManagerCore {
   }
 
   @ApiStatus.Internal
-  @Synchronized
   @JvmStatic
-  fun isUpdatedBundledPlugin(plugin: PluginDescriptor): Boolean = !plugin.isBundled && pluginsState.shadowedBundledPlugins.contains(plugin.getPluginId())
+  fun isUpdatedBundledPlugin(plugin: PluginDescriptor): Boolean =
+    !plugin.isBundled && getShadowedBundledPluginIds(getPluginSet()).contains(plugin.getPluginId())
+
+  @Synchronized
+  private fun getShadowedBundledPluginIds(pluginSet: PluginSet): Set<PluginId> {
+    val cached = shadowedBundledPluginsCache
+    if (cached != null && cached.pluginSetRef.get() === pluginSet) {
+      return cached.pluginIds
+    }
+
+    val result = HashSet<PluginId>()
+    for (pluginList in pluginSet.input.discoveryResult.pluginLists) {
+      if (
+        pluginList.source != PluginsSourceContext.Bundled &&
+        pluginList.source != PluginsSourceContext.ClassPathProvided // FIXME checking only Bundled should be sufficient here
+      ) {
+        continue
+      }
+      for (plugin in pluginList.plugins) {
+        if (pluginSet.excludedFromCandidateSubset[plugin] is PluginVersionIsSuperseded) {
+          result.add(plugin.pluginId)
+        }
+      }
+    }
+    shadowedBundledPluginsCache = ShadowedBundledPluginsCache(pluginSetRef = WeakReference(pluginSet), pluginIds = result)
+    return result
+  }
 
   @ApiStatus.Internal
   fun dependsOnUltimateOptionally(pluginDescriptor: IdeaPluginDescriptor?): Boolean {
@@ -848,7 +551,7 @@ object PluginManagerCore {
   fun isRequiredForEssentialPlugin(pluginDescriptor: PluginMainDescriptor): Boolean {
     // FIXME id map building should be lifted out (likewise in other methods too)
     //  this method should actually be an extension on ActivePluginSet or something
-    val initContext = ProductPluginInitContext()
+    val initContext = PluginInitContextFactory.getInstance().createActualContext()
     val pluginIdMap = buildPluginIdMap()
     val contentModuleIdMap = getPluginSet().buildContentModuleIdMap()
     for (essentialPluginId in initContext.essentialPlugins) {
@@ -857,7 +560,8 @@ object PluginManagerCore {
         if (dependency.getMainDescriptor() === pluginDescriptor) {
           logger.debug { "Plugin ${pluginDescriptor.pluginId} is required for essential plugin $essentialPluginId" }
           FileVisitResult.TERMINATE
-        } else {
+        }
+        else {
           FileVisitResult.CONTINUE
         }
       }
@@ -881,10 +585,8 @@ object PluginManagerCore {
     return true
   }
 
-  @ApiStatus.Internal
-  fun getStartupActionsPluginsToEnableDisable(): Pair<List<PluginStateChangeData>, List<PluginStateChangeData>> = pluginsState.getStartupActionsPluginsToEnableDisable()
-
   //<editor-fold desc="Deprecated stuff.">
+  @ApiStatus.ScheduledForRemoval
   @Deprecated("The platform code should use [JAVA_PLUGIN_ALIAS_ID] instead, plugins aren't supposed to use this", level = DeprecationLevel.ERROR)
   @JvmField val JAVA_MODULE_ID: PluginId = JAVA_PLUGIN_ALIAS_ID
 
@@ -902,17 +604,6 @@ object PluginManagerCore {
   @JvmStatic
   fun disablePlugin(id: String): Boolean = disablePlugin(PluginId.getId(id))
 
-  @ApiStatus.ScheduledForRemoval
-  @Deprecated("Use {@link #enablePlugin(PluginId)}", level = DeprecationLevel.ERROR)
-  @JvmStatic
-  fun enablePlugin(id: String): Boolean = enablePlugin(PluginId.getId(id))
-
-  @ApiStatus.ScheduledForRemoval
-  @Deprecated("Use {@link DisabledPluginsState#addDisablePluginListener} directly", level = DeprecationLevel.ERROR)
-  @JvmStatic
-  fun addDisablePluginListener(listener: Runnable) {
-    DisabledPluginsState.addDisablePluginListener(listener)
-  }
   //</editor-fold>
 
   private fun processAllNonOptionalDependencies(
@@ -972,9 +663,11 @@ object PluginManagerCore {
     }
     return true
   }
-
 }
 
+/**
+ * @see com.intellij.openapi.application.PluginPathManager instead
+ */
 @ApiStatus.Internal
 fun getPluginDistDirByClass(aClass: Class<*>): Path? {
   val pluginDir = (aClass.classLoader as? PluginAwareClassLoader)?.pluginDescriptor?.pluginPath
@@ -989,6 +682,7 @@ fun getPluginDistDirByClass(aClass: Class<*>): Path? {
     }
     return jarInsideLib
       .parent
+      .let { if (it.name == "modules") it.parent else it }
       .also { check(it.name == "lib") { "$it should be lib directory" } }
       .parent
   }
@@ -1047,7 +741,6 @@ fun pluginRequiresUltimatePlugin(
  * Checks if the class is a part of the platform or included in a built-in plugin provided by the JetBrains vendor.
  */
 @ApiStatus.Internal
-@IntellijInternalApi
 fun isPlatformOrJetBrainsDistributionPlugin(aClass: Class<*>): Boolean {
   val classLoader = aClass.classLoader
   return when {

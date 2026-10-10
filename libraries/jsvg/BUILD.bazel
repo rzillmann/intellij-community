@@ -1,35 +1,51 @@
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.libraries.jsvg` start
+content_module_jar(
+    libraries = ["@lib//:libraries-jsvg-jsvg"],
+    module = ":jsvg",
+)
+### auto-generated section `dev intellij.libraries.jsvg` end
+
 ### auto-generated section `build intellij.libraries.jsvg` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "jsvg_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "jsvg",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.libraries.jsvg",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-jsvg-jsvg"],
+    runtime_deps = ["@lib//:libraries-jsvg-jsvg"],
 )
 
 jvm_library(
-  name = "jsvg",
-  module_name = "intellij.libraries.jsvg",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":jsvg_resources"],
-  exports = ["@lib//:libraries-jsvg-jsvg"],
-  runtime_deps = ["@lib//:libraries-jsvg-jsvg"]
-)
-
-jvm_library(
-  name = "jsvg_test_lib",
-  module_name = "intellij.libraries.jsvg",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  kotlinc_opts = "@community//:k8",
-  exports = ["@lib//:libraries-jsvg-jsvg"],
-  runtime_deps = [":jsvg"]
+    name = "jsvg_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    kotlinc_opts = "@community//:k8",
+    module_name = "intellij.libraries.jsvg",
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-jsvg-jsvg"],
+    runtime_deps = [":jsvg"],
 )
 ### auto-generated section `build intellij.libraries.jsvg` end
 
 ### auto-generated section `iml intellij.libraries.jsvg` start
-exports_files([
-  "intellij.libraries.jsvg.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.libraries.jsvg.iml",
+        "resources/intellij.libraries.jsvg.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.libraries.jsvg` end

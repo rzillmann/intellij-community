@@ -1,35 +1,51 @@
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.libraries.jsch.agent.proxy` start
+content_module_jar(
+    libraries = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
+    module = ":jsch-agent-proxy",
+)
+### auto-generated section `dev intellij.libraries.jsch.agent.proxy` end
+
 ### auto-generated section `build intellij.libraries.jsch.agent.proxy` start
-load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
-
-resourcegroup(
-  name = "jsch-agent-proxy_resources",
-  srcs = glob(["resources/**/*"]),
-  strip_prefix = "resources"
+jvm_library(
+    name = "jsch-agent-proxy",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.libraries.jsch.agent.proxy",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
+    runtime_deps = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
 )
 
 jvm_library(
-  name = "jsch-agent-proxy",
-  module_name = "intellij.libraries.jsch.agent.proxy",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  resources = [":jsch-agent-proxy_resources"],
-  exports = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
-  runtime_deps = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"]
-)
-
-jvm_library(
-  name = "jsch-agent-proxy_test_lib",
-  module_name = "intellij.libraries.jsch.agent.proxy",
-  visibility = ["//visibility:public"],
-  srcs = glob([], allow_empty = True),
-  kotlinc_opts = "@community//:k8",
-  exports = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
-  runtime_deps = [":jsch-agent-proxy"]
+    name = "jsch-agent-proxy_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    kotlinc_opts = "@community//:k8",
+    module_name = "intellij.libraries.jsch.agent.proxy",
+    visibility = ["//visibility:public"],
+    exports = ["@lib//:libraries-jsch-agent-proxy-jsch-agent-proxy"],
+    runtime_deps = [":jsch-agent-proxy"],
 )
 ### auto-generated section `build intellij.libraries.jsch.agent.proxy` end
 
 ### auto-generated section `iml intellij.libraries.jsch.agent.proxy` start
-exports_files([
-  "intellij.libraries.jsch.agent.proxy.iml",
-], visibility = ["//visibility:public"])
+exports_files(
+    [
+        "intellij.libraries.jsch.agent.proxy.iml",
+        "resources/intellij.libraries.jsch.agent.proxy.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
 ### auto-generated section `iml intellij.libraries.jsch.agent.proxy` end

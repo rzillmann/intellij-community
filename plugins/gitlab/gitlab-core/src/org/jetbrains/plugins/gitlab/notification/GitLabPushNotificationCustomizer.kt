@@ -9,10 +9,10 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import git4idea.GitRemoteBranch
 import git4idea.push.GitPushNotificationCustomizer
-import git4idea.push.GitPushNotificationUtil
 import git4idea.push.GitPushRepoResult
 import git4idea.push.findRemoteBranch
 import git4idea.push.isSuccessful
+import git4idea.remote.hosting.GitPushNotificationUtil
 import git4idea.remote.hosting.knownRepositories
 import git4idea.repo.GitRepository
 import kotlinx.coroutines.CancellationException
@@ -78,9 +78,7 @@ internal class GitLabPushNotificationCustomizer(private val project: Project) : 
     remoteBranch: GitRemoteBranch,
     projectMapping: GitLabProjectMapping,
   ): List<AnAction> {
-    val accountManager = serviceAsync<GitLabAccountManager>()
-    val token = accountManager.findCredentials(account) ?: return emptyList()
-    val api = serviceAsync<GitLabApiManager>().getClient(account.server, token)
+    val api = serviceAsync<GitLabApiManager>().getClient(account)
 
     if (!canCreateReview(api, projectFullPath, remoteBranch)) {
       return emptyList()
@@ -132,7 +130,7 @@ internal class GitLabPushNotificationCustomizer(private val project: Project) : 
 
   private suspend fun getRepositoryInfo(api: GitLabApi, projectFullPath: GitLabProjectPath) =
     try {
-      api.graphQL.findProject(projectFullPath).body()?.repository
+      api.graphQL.findProject(projectFullPath)?.repository
     }
     catch (ce: CancellationException) {
       throw ce
@@ -154,7 +152,7 @@ internal class GitLabPushNotificationCustomizer(private val project: Project) : 
 
     return withContext(Dispatchers.IO) {
       try {
-        val mrs = api.graphQL.findMergeRequestsByBranch(targetProjectPath, GitLabMergeRequestState.OPENED, remoteBranchName).body()!!.nodes
+        val mrs = api.graphQL.findMergeRequestsByBranch(targetProjectPath, GitLabMergeRequestState.OPENED, listOf(remoteBranchName))!!.nodes
         mrs.filter { it.targetProject.fullPath == targetProjectPath.fullPath() && it.sourceProject?.fullPath == targetProjectPath.fullPath() }
       }
       catch (ce: CancellationException) {

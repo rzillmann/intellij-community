@@ -68,7 +68,7 @@ class TerminalCommandCompletionService(
 
   private val fallbackContributor: TerminalCommandCompletionContributor = TerminalFilesCompletionContributor()
 
-  @get:RequiresEdt
+  @get:RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   internal var activeProcess: TerminalCommandCompletionProcess? = null
     private set
 
@@ -97,7 +97,7 @@ class TerminalCommandCompletionService(
     }
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun invokeCompletion(
     terminalView: TerminalView,
     editor: Editor,
@@ -114,6 +114,10 @@ class TerminalCommandCompletionService(
     editor.caretModel.primaryCaret.moveToOffset(cursorOffset.toRelative(outputModel))
 
     val activeBlock = shellIntegration.blocksModel.activeBlock as TerminalCommandBlock
+    val commandStartOffset = activeBlock.commandStartOffset ?: return
+    if (cursorOffset < commandStartOffset) {
+      return // Something is definitely wrong, so let's do not trigger completion
+    }
     val commandText = getRawCommandText(activeBlock, outputModel) ?: return
 
     val context = TerminalCommandCompletionContext(
@@ -122,7 +126,7 @@ class TerminalCommandCompletionService(
       editor = editor,
       outputModel = outputModel,
       shellIntegration = shellIntegration,
-      commandStartOffset = activeBlock.commandStartOffset!!,
+      commandStartOffset = commandStartOffset,
       initialCursorOffset = cursorOffset,
       commandText = commandText,
       isAutoPopup = isAutoPopup,
@@ -227,7 +231,7 @@ class TerminalCommandCompletionService(
    * Returns true if the cursor is at the same position and there is the same command text that was
    * at the initialization of the completion context.
    */
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun checkContextValid(context: TerminalCommandCompletionContext): Boolean {
     val outputModel = context.outputModel
     val activeBlock = context.shellIntegration.blocksModel.activeBlock as TerminalCommandBlock
@@ -243,7 +247,7 @@ class TerminalCommandCompletionService(
            && curCommandText == contextCommandText
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun createCompletionProcess(
     context: TerminalCommandCompletionContext,
     coroutineScope: CoroutineScope,
@@ -268,7 +272,7 @@ class TerminalCommandCompletionService(
 
   /**
    * Returns command text with possible trailing new lines and spaces.
-   * Returns null if the cursor is in the incorrect place or the block is invalid.
+   * Returns null if the block is invalid.
    */
   private fun getRawCommandText(block: TerminalCommandBlock, model: TerminalOutputModel): String? {
     val start = block.commandStartOffset ?: return null
@@ -281,7 +285,7 @@ class TerminalCommandCompletionService(
     return model.getText(start, end).toString()
   }
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   private fun obtainLookup(editor: Editor, project: Project, isAutoPopup: Boolean): LookupImpl {
     val existing = LookupManager.getActiveLookup(editor) as? LookupImpl
     if (existing != null && existing.isCompletion) {
@@ -308,7 +312,8 @@ class TerminalCommandCompletionService(
     val nextSuggestions = TerminalCompletionUtil.getNextSuggestionsString(this).takeIf { it.isNotEmpty() }
 
     val element = LookupElementBuilder.create(this, name)
-      .withPresentableText(displayName ?: name)
+      // Escape a control character, so the item is not shown as a plain name. It could hide a command otherwise.
+      .withPresentableText((displayName ?: name).escapeControlCharacters())
       .withTailText(nextSuggestions, true)
       .withIcon(TerminalStatefulDelegatingIcon(actualIcon))
     // Actual insertion logic is performed in TerminalLookupListener

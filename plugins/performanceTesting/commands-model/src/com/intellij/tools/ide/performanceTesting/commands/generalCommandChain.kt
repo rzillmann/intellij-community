@@ -1,7 +1,6 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.tools.ide.performanceTesting.commands
 
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.intellij.tools.ide.performanceTesting.commands.dto.BuildToolsAutoReloadType
 import com.intellij.tools.ide.performanceTesting.commands.dto.BuildType
 import com.intellij.tools.ide.performanceTesting.commands.dto.GradleTaskInfoDto
@@ -13,6 +12,7 @@ import com.intellij.tools.ide.performanceTesting.commands.dto.MoveFilesData
 import com.intellij.tools.ide.performanceTesting.commands.dto.NewGradleProjectDto
 import com.intellij.tools.ide.performanceTesting.commands.dto.NewMavenProjectDto
 import com.intellij.tools.ide.performanceTesting.commands.dto.NewSpringProjectDto
+import tools.jackson.module.kotlin.jacksonObjectMapper
 import java.io.File
 import java.lang.reflect.Modifier
 import java.nio.file.Path
@@ -21,6 +21,7 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.reflect.KFunction
 import kotlin.reflect.jvm.javaMethod
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 private const val CMD_PREFIX = '%'
 
@@ -30,6 +31,15 @@ val objectMapper = jacksonObjectMapper()
 
 fun <T : CommandChain> T.waitForSmartMode(): T = apply {
   addCommand("${CMD_PREFIX}waitForSmart")
+}
+
+/** Fails the script when the product mode of the IDE is not [modeId], a `ProductMode.id` such as `monolith` or `light_monolith`. */
+fun <T : CommandChain> T.assertProductMode(modeId: String): T = apply {
+  addCommand("${CMD_PREFIX}assertProductMode $modeId")
+}
+
+fun <T : CommandChain> T.waitForFirstScanningToFinish(): T = apply {
+  addCommand("${CMD_PREFIX}waitForFirstScanningToFinish")
 }
 
 fun <T : CommandChain> T.replaceBrowser(): T = apply {
@@ -283,8 +293,8 @@ fun <T : CommandChain> T.project(project: File): T = apply {
   addCommand("%%project ${project.absolutePath}")
 }
 
-fun <T : CommandChain> T.exitApp(forceExit: Boolean = true): T = apply {
-  takeScreenshot("exitApp")
+fun <T : CommandChain> T.exitApp(forceExit: Boolean = true, takeScreenshot: Boolean = true): T = apply {
+  if (takeScreenshot) takeScreenshot("exitApp")
   addCommand("${CMD_PREFIX}exitApp", forceExit.toString())
 }
 
@@ -302,6 +312,10 @@ fun <T : CommandChain> T.startProfile(profileFileName: String, profilerParams: S
 
 fun <T : CommandChain> T.stopProfile(profilerParams: String = "jfr"): T = apply {
   addCommand("${CMD_PREFIX}stopProfile $profilerParams")
+}
+
+fun <T : CommandChain> T.mark(name: String): T = apply {
+  addCommand("${CMD_PREFIX}mark $name")
 }
 
 fun <T : CommandChain> T.memoryDump(): T = apply {
@@ -921,8 +935,9 @@ fun <T : CommandChain> T.selectAll(): T = apply {
   executeEditorAction("\$SelectAll")
 }
 
-fun <T : CommandChain> T.checkoutBranch(branch: String, newBranchName: String = branch): T = apply {
-  addCommand("${CMD_PREFIX}gitCheckout $branch $newBranchName")
+fun <T : CommandChain> T.checkoutBranch(branch: String, newBranchName: String = branch, alwaysSmartCheckout: Boolean = false): T = apply {
+  val alwaysSmart = if (alwaysSmartCheckout) " --alwaysSmartCheckout " else ""
+  addCommand("${CMD_PREFIX}gitCheckout $branch $newBranchName $alwaysSmart")
 }
 
 fun <T : CommandChain> T.showFileHistory(): T = apply {
@@ -1050,6 +1065,10 @@ fun <T : CommandChain> T.debugStep(debugStepTypes: DebugStepTypes): T = apply {
 
 fun <T : CommandChain> T.stopDebugProcess(): T = apply {
   addCommand("${CMD_PREFIX}stopDebugProcess")
+}
+
+fun <T : CommandChain> T.waitForDebugSessionsEnd(timeout: Duration = 1.minutes): T = apply {
+  addCommand("${CMD_PREFIX}waitForNoDebugSessions ${timeout.inWholeMilliseconds}")
 }
 
 fun <T : CommandChain> T.waitForCodeAnalysisFinished(): T = apply {
@@ -1389,7 +1408,20 @@ fun <T : CommandChain> T.detectProjectLeaks(): T = apply {
   addCommand("${CMD_PREFIX}detectProjectLeaks")
 }
 
+fun <T : CommandChain> T.logProjectLibrariesAndSdks(): T = apply {
+  addCommand("${CMD_PREFIX}logProjectLibrariesAndSdks")
+}
+
 fun <T : CommandChain> T.hideAllToolWindows(): T = apply {
   addCommand("${CMD_PREFIX}takeScreenshot before_close_all_tabs")
   addCommand("${CMD_PREFIX}hideAllToolWindows")
+}
+
+fun <T : CommandChain> T.optimizeImportsOnDirectory(directoryPath: String = ""): T = apply {
+  if (directoryPath.isEmpty()) addCommand("${CMD_PREFIX}optimizeImportsOnDirectory")
+  else addCommand("${CMD_PREFIX}optimizeImportsOnDirectory $directoryPath")
+}
+
+fun <T : CommandChain> T.retypeFile(filePath: String, delayMs: Int = 20): T = apply {
+  addCommand("${CMD_PREFIX}retypeFile $filePath $delayMs")
 }

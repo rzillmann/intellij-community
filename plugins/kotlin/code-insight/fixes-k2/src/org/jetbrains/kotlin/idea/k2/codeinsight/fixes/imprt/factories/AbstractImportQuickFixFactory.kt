@@ -2,6 +2,7 @@
 package org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.factories
 
 import com.intellij.codeInsight.intention.IntentionAction
+import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.diagnostics.KaDiagnosticWithPsi
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.KtSymbolFromIndexProvider
@@ -12,28 +13,30 @@ import org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.ImportPositionTypeAn
 import org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.ImportQuickFixProvider
 import org.jetbrains.kotlin.name.Name
 
-/**
- * Note: Do not confuse with [org.jetbrains.kotlin.idea.k2.codeinsight.fixes.imprt.KotlinAddImportActionFactory].
- */
-internal abstract class AbstractImportQuickFixFactory : KotlinQuickFixFactory.IntentionBased<KaDiagnosticWithPsi<*>> {
+@Internal
+abstract class AbstractImportQuickFixFactory : KotlinQuickFixFactory.IntentionBased<KaDiagnosticWithPsi<*>> {
 
     /**
      * Returns the detected [ImportPositionTypeAndReceiver] for the given diagnostic.
      */
-    protected abstract fun KaSession.detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext?
+    context(session: KaSession)
+    internal abstract fun detectPositionContext(diagnostic: KaDiagnosticWithPsi<*>): ImportContext?
 
-    protected abstract fun provideUnresolvedNames(diagnostic: KaDiagnosticWithPsi<*>, importContext: ImportContext): Set<Name>
+    internal abstract fun provideUnresolvedNames(diagnostic: KaDiagnosticWithPsi<*>, importContext: ImportContext): Set<Name>
 
-    protected abstract fun KaSession.provideImportCandidates(
+    context(session: KaSession)
+    internal abstract fun provideImportCandidates(
         unresolvedName: Name,
         importContext: ImportContext,
         indexProvider: KtSymbolFromIndexProvider,
     ): List<ImportCandidate>
 
-    override fun KaSession.createQuickFixes(diagnostic: KaDiagnosticWithPsi<*>): List<IntentionAction> =
+    context(session: KaSession)
+    override fun createQuickFixes(diagnostic: KaDiagnosticWithPsi<*>): List<IntentionAction> =
         createQuickFixes(setOf(diagnostic))
 
-    fun KaSession.createQuickFixes(diagnostics: Set<KaDiagnosticWithPsi<*>>): List<IntentionAction> {
+    context(session: KaSession)
+    fun createQuickFixes(diagnostics: Set<KaDiagnosticWithPsi<*>>): List<IntentionAction> {
         return diagnostics
             .mapNotNull { diagnostic ->
                 val positionContext = detectPositionContext(diagnostic) ?: return@mapNotNull null

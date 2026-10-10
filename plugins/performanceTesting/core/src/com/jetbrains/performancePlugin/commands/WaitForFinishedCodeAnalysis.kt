@@ -2,6 +2,7 @@
 package com.jetbrains.performancePlugin.commands
 
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerEx
 import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl
 import com.intellij.codeInsight.daemon.impl.TrafficLightRenderer
 import com.intellij.diagnostic.StartUpMeasurer
@@ -9,7 +10,7 @@ import com.intellij.ide.lightEdit.LightEdit
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.ex.ApplicationManagerEx
-import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -52,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.measureTime
@@ -77,10 +79,12 @@ private fun isTrafficLightExists(editor: Editor): Boolean {
 
 private fun checkTrafficLightRenderer() = java.lang.Boolean.getBoolean("is.test.traffic.light")
 
+private fun isDumbModeHighlightingFinal() = java.lang.Boolean.getBoolean(CodeAnalysisStateListener.DUMB_MODE_HIGHLIGHTING_IS_FINAL_PROPERTY)
+
+private val LOG = logger<WaitForFinishedCodeAnalysis>()
 class WaitForFinishedCodeAnalysis(text: String, line: Int) : PerformanceCommandCoroutineAdapter(text, line) {
   companion object {
-    const val PREFIX = CMD_PREFIX + "waitForFinishedCodeAnalysis"
-    val LOG = logger<WaitForFinishedCodeAnalysis>()
+    const val PREFIX: String = CMD_PREFIX + "waitForFinishedCodeAnalysis"
   }
 
   override suspend fun doExecute(context: PlaybackContext) {
@@ -98,9 +102,12 @@ class WaitForFinishedCodeAnalysis(text: String, line: Int) : PerformanceCommandC
 
 @Service(Service.Level.PROJECT)
 class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
-
-  internal companion object {
-    val LOG = logger<WaitForFinishedCodeAnalysis>()
+  companion object {
+    /**
+     * A product that holds the project in dumb mode on purpose, such as JetBrains Light, highlights in dumb mode only.
+     * When this system property is `true`, a daemon pass that finishes in dumb mode counts as the complete highlighting.
+     */
+    const val DUMB_MODE_HIGHLIGHTING_IS_FINAL_PROPERTY: String = "performance.testing.dumb.mode.highlighting.is.final"
   }
 
   private val stateLock = Any()
@@ -130,7 +137,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
       if (sessions.isEmpty() && filesYetToStartHighlighting.isEmpty()) {
         LOG.info("""
           Highlighting done,
-          Total opening time is : ${(System.nanoTime() - StartUpMeasurer.getStartTime()).nanoseconds.inWholeMilliseconds}
+          Total opening time is : ${(System.nanoTime() - StartUpMeasurer.getStartTime()).nanoseconds.inWholeMilliseconds} ms
          """)
         for (job in waitingJobs) {
           job.complete(Unit)
@@ -141,8 +148,12 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
       else {
         //Printing additional information to get information why highlighting was stuck
         //TODO Temporary disable printStatistic(). AT-2276
-        LOG.info("Highlighting still in progress: ${sessions.keys.joinToString(separator = ",\n") { it.description }},\n" +
-                 "files ${filesYetToStartHighlighting.keys.joinToString(separator = ",\n") { it.name }}")
+        LOG.info("""Highlighting still in progress. 
+                  Remaining sessions:
+                     ${sessions.keys.joinToString(separator = ";\n    ") { it.description }}
+                  Remaining files:
+                    ${filesYetToStartHighlighting.keys.joinToString(separator = ";\n    ") { it.name }}
+                  """)
       }
     }
   }
@@ -150,7 +161,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
   /**
    * @throws TimeoutException when stopped due to provided [timeout]
    */
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   suspend fun waitAnalysisToFinish(timeout: Duration = 5.minutes, throws: Boolean = false, logsError: Boolean = true) {
     if (EDT.isCurrentThreadEdt()) {
       throw AssertionError("waitAnalysisToFinish should not be called from EDT otherwise there will be freezes")
@@ -163,7 +174,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
         while (true) {
           @Suppress("TestOnlyProblems")
           if (!ApplicationManagerEx.getApplication().isHeadlessEnvironment && !FUSProjectHotStartUpMeasurer.isHandlingFinished() && !future.isDone) {
-            delay(500)
+            delay(500.milliseconds)
           }
           else {
             break
@@ -203,7 +214,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
         throw TimeoutException(errorText)
       }
     }
-    LOG.info("Code analysis waiting finished")
+    LOG.info("Code analysis complete")
   }
 
   private fun registerToWaitForAnalysisToFinish(future: CompletableFuture<Unit>) {
@@ -250,7 +261,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
 
   fun registerDaemonStarted(fileEditors: Collection<TextEditor>) {
     val errors = mutableListOf<AssertionError>()
-    val isStartedInDumbMode = runReadAction { DumbService.isDumb(project) }
+    val isStartedInDumbMode = !isDumbModeHighlightingFinal() && runReadActionBlocking { DumbService.isDumb(project) }
     synchronized(stateLock) {
       for (editor in fileEditors) {
         val previousSessionStartTrace = sessions.put(editor, ExceptionWithTime.createForAnalysisStart(editor, isStartedInDumbMode))
@@ -289,14 +300,21 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
     }
 
     companion object {
-      @RequiresReadLock
-      fun create(editor: TextEditor, project: Project, isCancelled: Boolean, isFinishedInDumbMode: Boolean): HighlightedEditor {
+      fun createCancelled(editor: TextEditor): HighlightedEditor {
         if (!UIUtil.isShowing(editor.getComponent())) {
-          LOG.info("Creating invisible editor ${editor.description}")
-          return InvisibleEditor(editor)
+          return createInvisible(editor)
         }
-        else if (isFinishedInDumbMode || isCancelled) {
-          LOG.info("Creating unfinished editor isFinishedInDumbMode=$isFinishedInDumbMode, isCancelled=$isCancelled ${editor.description}")
+        LOG.info("Creating unfinished editor isCancelled=true ${editor.description}")
+        return IncompletelyHighlightedEditor(editor)
+      }
+
+      @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+      fun create(editor: TextEditor, project: Project, isFinishedInDumbMode: Boolean): HighlightedEditor {
+        if (!UIUtil.isShowing(editor.getComponent())) {
+          return createInvisible(editor)
+        }
+        else if (isFinishedInDumbMode) {
+          LOG.info("Creating unfinished editor isFinishedInDumbMode=true ${editor.description}")
           return IncompletelyHighlightedEditor(editor)
         }
         else {
@@ -304,6 +322,11 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
           LOG.info("Creating visible editor ${editor.description}\nisHighlighted $isHighlighted")
           return VisibleEditor(editor, isHighlighted)
         }
+      }
+
+      private fun createInvisible(editor: TextEditor): HighlightedEditor {
+        LOG.info("Creating invisible editor ${editor.description}")
+        return InvisibleEditor(editor)
       }
     }
   }
@@ -350,14 +373,6 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
         }
       }
 
-      sessions.forEach {
-        val editor = it.key
-        LOG.info("Remaining session ${editor.description}; isHighlightingCompleted = ${
-          DaemonCodeAnalyzerImpl.isHighlightingCompleted(editor,
-                                                         project)
-        }")
-      }
-
       if (!filesYetToStartHighlighting.isEmpty()) {
         val fileEditorManager = FileEditorManager.getInstance(project)
         val filesIterator = filesYetToStartHighlighting.entries.iterator()
@@ -389,8 +404,7 @@ class CodeAnalysisStateListener(val project: Project, val cs: CoroutineScope) {
     try {
       ReadAction.run<Throwable> {
         LOG.info("Analyzer status for ${editor.description}\n ${
-          TrafficLightRenderer(project,
-                               editor.editor.document).use { it.daemonCodeAnalyzerStatus }
+          TrafficLightRenderer(project, editor.editor).use { it.daemonCodeAnalyzerStatus }
         }")
       }
     }
@@ -431,20 +445,19 @@ internal class WaitForFinishedCodeAnalysisListener(private val project: Project)
   }
 
   override fun daemonStarting(fileEditors: Collection<FileEditor>) {
-    CodeAnalysisStateListener.LOG.info("Daemon starting with ${fileEditors.size} unfiltered editors: " +
-                                       fileEditors.joinToString(separator = "\n") { it.description })
+    LOG.info(""""Daemon starting, editors size = ${fileEditors.size}, editors:
+                                       ${fileEditors.joinToString(separator = "\n    ") { it.description }}
+                                       """)
     project.service<CodeAnalysisStateListener>().registerDaemonStarted(fileEditors.getWorthy())
   }
 
   override fun daemonCanceled(reason: String, fileEditors: Collection<FileEditor>) {
     val traceId = UUID.randomUUID()
-    CodeAnalysisStateListener.LOG.info("Daemon canceled by the reason of '$reason', traceId = $traceId")
     daemonFinishedOrCancelled(fileEditors, true, traceId, reason)
   }
 
   override fun daemonFinished(fileEditors: Collection<FileEditor>) {
     val traceId = UUID.randomUUID()
-    CodeAnalysisStateListener.LOG.info("Daemon finished, traceId = $traceId")
     daemonFinishedOrCancelled(fileEditors, false, traceId)
   }
 
@@ -455,26 +468,30 @@ internal class WaitForFinishedCodeAnalysisListener(private val project: Project)
     val worthy = fileEditors.getWorthy()
     if (worthy.isEmpty()) return
 
-    val highlightedEditors: Map<TextEditor, CodeAnalysisStateListener.HighlightedEditor> = runReadAction {
-      val isFinishedInDumbMode = DumbService.isDumb(project)
-      worthy.associateWith {
-        CodeAnalysisStateListener.HighlightedEditor.create(it,
-                                                           project,
-                                                           isCancelled = isCancelled,
-                                                           isFinishedInDumbMode = isFinishedInDumbMode)
+    val highlightedEditors: Map<TextEditor, CodeAnalysisStateListener.HighlightedEditor> =
+      if (isCancelled) {
+        // Take no read lock here. daemonCanceled can run under the DaemonCodeAnalyzerImpl monitor.
+        worthy.associateWith { CodeAnalysisStateListener.HighlightedEditor.createCancelled(it) }
       }
-    }
+      else {
+        runReadActionBlocking {
+          val isFinishedInDumbMode = !isDumbModeHighlightingFinal() && DumbService.isDumb(project)
+          worthy.associateWith {
+            CodeAnalysisStateListener.HighlightedEditor.create(it, project, isFinishedInDumbMode = isFinishedInDumbMode)
+          }
+        }
+      }
 
     project.service<CodeAnalysisStateListener>().registerDaemonFinishedOrCancelled(highlightedEditors, status, traceId)
   }
 
   fun printFileEditors(fileEditors: Collection<FileEditor>, status: String, traceId: UUID, reason: String) {
     try {
-      val editorsMessage = fileEditors.map { fileEditor -> fileEditor.description }.joinToString(separator = "\n")
-      CodeAnalysisStateListener.LOG.info("Daemon analyzer was $status, editors size = ${fileEditors.size}, reason = $reason ,traceId = $traceId, editorsMessage = $editorsMessage")
+      val editorsMessage = fileEditors.joinToString(separator = "\n    ") { fileEditor -> fileEditor.description }
+      LOG.info("Daemon analyzer status $status, editors size = ${fileEditors.size}, reason = $reason, traceId = $traceId, editors = $editorsMessage; fileStatusMap:${DaemonCodeAnalyzerEx.getInstanceEx(project).fileStatusMap}")
     }
     catch (e: Exception) {
-      CodeAnalysisStateListener.LOG.warn(e)
+      LOG.warn(e)
     }
   }
 }
@@ -496,7 +513,7 @@ private sealed class ExceptionWithTime(override val message: String?) : Exceptio
   abstract val wasStartedInLimitedSetup: Boolean
 
   companion object {
-    val highlightingScopeName = "highlighting"
+    val highlightingScopeName: String = "highlighting"
 
     private class DaemonAnalysisStarted(editor: TextEditor, override val wasStartedInLimitedSetup: Boolean) :
       ExceptionWithTime(message = "Previous daemon start trace (editor = ${editor.description})") {

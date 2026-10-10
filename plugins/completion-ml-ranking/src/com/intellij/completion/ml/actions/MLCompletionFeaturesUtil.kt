@@ -1,7 +1,6 @@
 // Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.intellij.completion.ml.actions
 
-import com.fasterxml.jackson.jr.ob.JSON
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.codeInsight.lookup.impl.LookupImpl
@@ -13,11 +12,12 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.ide.CopyPasteManager
+import tools.jackson.jr.ob.JSON
 import java.awt.datatransfer.StringSelection
 
 object MLCompletionFeaturesUtil {
   fun getCommonFeatures(lookup: LookupImpl): CommonFeatures {
-    val storage = LookupStorage.get(lookup) ?: return CommonFeatures()
+    val storage = LookupStorage.getStorage(lookup) ?: return CommonFeatures()
     return CommonFeatures(storage.userFactors,
                           storage.sessionFactors.getLastUsedCommonFactors(),
                           storage.contextFactors)
@@ -25,7 +25,7 @@ object MLCompletionFeaturesUtil {
 
   fun getElementFeatures(lookup: LookupImpl, element: LookupElement): ElementFeatures {
     val id = element.idString()
-    val storage = LookupStorage.get(lookup) ?: return ElementFeatures(id)
+    val storage = LookupStorage.getStorage(lookup) ?: return ElementFeatures(id)
     val features = storage.getItemStorage(id).getLastUsedFactors() ?: return ElementFeatures(id)
     return ElementFeatures(id, features.mapValues { it.value.toString() })
   }

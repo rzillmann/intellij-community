@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.jetbrains.annotations.ApiStatus
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -27,9 +28,10 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 private object ConnectionLoop {
-  val logger = logger<ConnectionLoop>()
+  val logger by lazy { logger<ConnectionLoop>() }
 }
 
+@ApiStatus.Internal
 sealed class ConnectionStatus<T> {
   class Connecting<T> : ConnectionStatus<T>()
 
@@ -45,6 +47,7 @@ private val minReconnectDelay = 1.milliseconds
 private val maxReconnectDelay = 30.seconds
 internal val Exponential = DelayStrategy.exponential(minReconnectDelay, maxReconnectDelay)
 
+@ApiStatus.Internal
 fun <T> connectionLoop(
   transportFactory: TransportFactory,
   transportStats: MutableStateFlow<TransportStats>? = null,
@@ -73,14 +76,16 @@ fun <T> connectionLoop(
           ex
         }
         attempt++
+        val reason = ex.causeOfType<TransportDisconnectedException>() ?: ex
         val delayJob = launch {
-          ConnectionLoop.logger.info { "Reconnect by <${coroutineName.name}> attempt #$attempt in $curDelay" }
+          ConnectionLoop.logger.debug(reason) { "Connection broken <${coroutineName.name}>" }
+          ConnectionLoop.logger.info { "Reconnect by <${coroutineName.name}> attempt #$attempt in $curDelay, reason: $reason" }
           delay(curDelay)
         }
         status.value = ConnectionStatus.TemporarilyDisconnected(
           connectionScheduledFor = Clock.System.now() + curDelay,
           delayJob = delayJob,
-          reason = ex.causeOfType<TransportDisconnectedException>() ?: ex)
+          reason = reason)
         delayJob.join()
         curDelay = delayStrategy.nextDelay(curDelay)
       }
@@ -91,6 +96,7 @@ fun <T> connectionLoop(
 
 typealias ServiceFn<T> = suspend CoroutineScope.(T) -> Nothing
 
+@ApiStatus.Internal
 suspend fun <T> serviceConnectionLoop(
   transportFactory: suspend (ServiceFn<T>) -> Nothing,
   debugName: String? = null,
@@ -113,7 +119,7 @@ suspend fun <T> serviceConnectionLoop(
     val reason = ex.causeOfType<TransportDisconnectedException>() ?: ex
     ConnectionLoop.logger.debug(reason) { "Connection broken <${debugName}>" }
     attempt++
-    ConnectionLoop.logger.info { "Reconnect by <${debugName}> attempt #$attempt in $curDelay" }
+    ConnectionLoop.logger.info { "Reconnect by <${debugName}> attempt #$attempt in $curDelay, reason: $reason" }
     delay(curDelay)
     curDelay = delayStrategy.nextDelay(curDelay)
   }

@@ -1,10 +1,12 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.options.newEditor;
 
 import com.intellij.icons.AllIcons;
+import com.intellij.ide.IdeBundle;
 import com.intellij.ide.plugins.PluginManagerCore;
 import com.intellij.ide.projectView.PresentationData;
 import com.intellij.ide.ui.UISettings;
+import com.intellij.ide.ui.search.SearchUtilKt;
 import com.intellij.internal.inspector.PropertyBean;
 import com.intellij.internal.inspector.UiInspectorTreeRendererContextProvider;
 import com.intellij.internal.inspector.UiInspectorUtil;
@@ -12,6 +14,7 @@ import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.PluginDescriptor;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.options.Configurable;
@@ -21,6 +24,7 @@ import com.intellij.openapi.options.ConfigurableTreeRenderer;
 import com.intellij.openapi.options.SearchableConfigurable;
 import com.intellij.openapi.options.UnnamedConfigurable;
 import com.intellij.openapi.options.ex.ConfigurableExtensionPointUtil;
+import com.intellij.openapi.options.ex.ConfigurableVisitor;
 import com.intellij.openapi.options.ex.ConfigurableWrapper;
 import com.intellij.openapi.options.ex.SortedConfigurableGroup;
 import com.intellij.openapi.options.ex.Weighted;
@@ -40,10 +44,12 @@ import com.intellij.ui.TreeUIHelper;
 import com.intellij.ui.UIBundle;
 import com.intellij.ui.components.Badge;
 import com.intellij.ui.components.GradientViewport;
+import com.intellij.ui.paint.PaintUtil;
 import com.intellij.ui.render.RenderingUtil;
 import com.intellij.ui.scale.JBUIScale;
 import com.intellij.ui.tree.AsyncTreeModel;
 import com.intellij.ui.tree.FilteringTreeModel;
+import com.intellij.ui.tree.RestoreSelectionListener;
 import com.intellij.ui.tree.ui.Control;
 import com.intellij.ui.tree.ui.DefaultControl;
 import com.intellij.ui.treeStructure.CachingSimpleNode;
@@ -98,10 +104,10 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
@@ -109,6 +115,7 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Ellipse2D;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -117,14 +124,18 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+@ApiStatus.Internal
 public class SettingsTreeView extends JComponent implements Accessible, Disposable, OptionsEditorColleague {
+  private static final Logger LOG = Logger.getInstance(SettingsTreeView.class);
   private static final int ICON_GAP = 5;
   private static final String NODE_ICON = "settings.tree.view.icon";
   private static final Color WRONG_CONTENT = JBColor.namedColor("Tree.errorForeground", JBColor.RED);
   private static final Color MODIFIED_CONTENT = JBColor.namedColor("Tree.modifiedItemForeground", JBColor.BLUE);
+  private static final Icon NEW_BADGE_DOT = new LargeBlueDotIcon();
 
   private final SimpleTree myTree;
 
@@ -136,6 +147,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
 
   private final MyRoot myRoot;
   private final FilteringTreeModel myModel;
+  private final SettingsNewBadgeState myNewBadgeState = new SettingsNewBadgeState();
 
   private Configurable myQueuedConfigurable;
   private MyControl myControl;
@@ -155,6 +167,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     myTree.setCellRenderer(new MyRenderer());
     myTree.setRootVisible(false);
     myTree.setExpandableItemsEnabled(false);
+    myTree.addTreeSelectionListener(new RestoreSelectionListener());
     RelativeFont.BOLD.install(myTree);
     setComponentPopupMenuTo(myTree);
 
@@ -405,7 +418,9 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
   private static @Nullable Project findConfigurableProject(@NotNull MyNode node) {
     Configurable configurable = node.myConfigurable;
     Project project = node.getProject();
-    Configurable.VariableProjectAppLevel wrapped = ConfigurableWrapper.cast(Configurable.VariableProjectAppLevel.class, configurable);
+    // Do not instantiate a not-yet-created configurable here, as its construction may block the EDT
+    // (for example, on a persistent state read over IJent/WSL).
+    Configurable.VariableProjectAppLevel wrapped = ConfigurableWrapper.castIfCreated(Configurable.VariableProjectAppLevel.class, configurable);
     if (wrapped != null) return wrapped.isProjectLevel() ? project : null;
     if (configurable instanceof ConfigurableWrapper) return project;
     if (configurable instanceof SortedConfigurableGroup) return project;
@@ -518,6 +533,13 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
   }
 
   private @NotNull Promise<?> fireSelected(Configurable configurable) {
+    if (configurable != null && myNewBadgeState.markOpened(configurable)) {
+      MyNode node = findNode(configurable);
+      if (node != null) {
+        node.invalidateNewOptionsCache();
+      }
+      myTree.repaint();
+    }
     return myFilter.context.fireSelected(configurable, this);
   }
 
@@ -565,8 +587,15 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       }
       ArrayList<MyNode> list = new ArrayList<>();
       for (ConfigurableGroup group : myGroups) {
-        for (Configurable configurable : group.getConfigurables()) {
-          list.add(new MyNode(this, configurable, 0));
+        Configurable[] configurables = SearchUtilKt.getConfigurablesSafely(group);
+        if (configurables == null) {
+          continue;
+        }
+        for (Configurable configurable : configurables) {
+          MyNode node = createNodeSafely(this, configurable, 0);
+          if (node != null) {
+            list.add(node);
+          }
         }
       }
       return list.toArray(new SimpleNode[0]);
@@ -580,6 +609,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     private final int myLevel;
     private ConfigurableTreeRenderer myRenderer;
     private boolean myPrepareRenderer = true;
+    private Boolean myHasNewOptions;
 
     private MyNode(CachingSimpleNode parent, @NotNull Configurable configurable, int level) {
       super(prepareProject(parent, configurable), parent);
@@ -615,16 +645,19 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       if (myComposite == null) {
         return NO_CHILDREN;
       }
-      Configurable[] configurables = myComposite.getConfigurables();
-      if (configurables.length == 0) {
+      Configurable[] configurables = SearchUtilKt.getConfigurablesSafely(myComposite);
+      if (configurables == null || configurables.length == 0) {
         return NO_CHILDREN;
       }
-      SimpleNode[] result = new SimpleNode[configurables.length];
-      for (int i = 0; i < configurables.length; i++) {
-        result[i] = new MyNode(this, configurables[i], myLevel + 1);
-        myFilter.context.registerKid(myConfigurable, configurables[i]);
+      ArrayList<SimpleNode> result = new ArrayList<>(configurables.length);
+      for (Configurable configurable : configurables) {
+        MyNode node = createNodeSafely(this, configurable, myLevel + 1);
+        if (node != null) {
+          result.add(node);
+          myFilter.context.registerKid(myConfigurable, configurable);
+        }
       }
-      return result;
+      return result.isEmpty() ? NO_CHILDREN : result.toArray(new SimpleNode[0]);
     }
 
     @Override
@@ -637,6 +670,36 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     public boolean isAlwaysLeaf() {
       return myComposite == null;
     }
+
+    private boolean hasNewOptions() {
+      if (myHasNewOptions == null) {
+        boolean result = myNewBadgeState.hasNewOptions(myConfigurable);
+        if (!result) {
+          // Roll the badge up over the tree nodes, which exist already, and never over the configurables,
+          // because that expands a dynamic composite and builds every child of it on the EDT.
+          SimpleNode[] children = getCached();
+          if (children != null) {
+            for (SimpleNode child : children) {
+              if (child instanceof MyNode node && node.hasNewOptions()) {
+                result = true;
+                break;
+              }
+            }
+          }
+        }
+        myHasNewOptions = result;
+      }
+      return myHasNewOptions;
+    }
+
+    private void invalidateNewOptionsCache() {
+      MyNode node = this;
+      while (node != null) {
+        node.myHasNewOptions = null;
+        SimpleNode parent = node.getParent();
+        node = parent instanceof MyNode ? (MyNode)parent : null;
+      }
+    }
   }
 
   private final class MyRenderer extends CellRendererPanel implements TreeCellRenderer, UiInspectorTreeRendererContextProvider {
@@ -644,6 +707,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     final JLabel myNodeIcon = new JLabel();
     final JLabel myProjectIcon = new JLabel();
     Pair<Component, ConfigurableTreeRenderer.Layout> myRenderInfo;
+    @NlsContexts.Label String myAccessibleBadgeText;
 
     MyRenderer() {
       setLayout(new BorderLayout(JBUIScale.scale(ICON_GAP - 1), 0));
@@ -669,7 +733,8 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     private final class MyAccessibleContext extends JPanel.AccessibleJPanel {
       @Override
       public String getAccessibleName() {
-        return myTextLabel.getCharSequence(true).toString();
+        @NlsContexts.Label String text = myTextLabel.getCharSequence(true).toString();
+        return myAccessibleBadgeText == null ? text : text + " " + myAccessibleBadgeText;
       }
 
       @Override
@@ -688,6 +753,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
                                                   boolean focused) {
       myTextLabel.clear();
       myTextLabel.setIconOnTheRight(false);
+      myAccessibleBadgeText = null;
       setPreferredSize(null);
 
       MyNode node = extractNode(value);
@@ -727,16 +793,18 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       }
 
       if (isBeta(configurable)) {
-        myTextLabel.setIconOnTheRight(true);
-        myTextLabel.setIconTextGap(JBUIScale.scale(8));
-        myTextLabel.setIcon(Badge.getBeta());
+        setRightIcon(Badge.beta);
+        myAccessibleBadgeText = IdeBundle.message("badge.text.beta");
       }
 
-      Configurable.Promo promo = asPromo(configurable);
-      if (promo != null) {
-        myTextLabel.setIconOnTheRight(true);
-        myTextLabel.setIconTextGap(JBUIScale.scale(8));
-        myTextLabel.setIcon(promo.getPromoIcon());
+      Icon promoIcon = getPromoIcon(configurable);
+      if (promoIcon != null) {
+        setRightIcon(promoIcon);
+      }
+
+      if (node != null && node.hasNewOptions() && (leaf || !expanded)) {
+        setRightIcon(NEW_BADGE_DOT);
+        myAccessibleBadgeText = IdeBundle.message("badge.text.new");
       }
 
       if (node != null && UISettings.getInstance().getShowInplaceCommentsInternal()) {
@@ -781,6 +849,12 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       return this;
     }
 
+    private void setRightIcon(@NotNull Icon icon) {
+      myTextLabel.setIconOnTheRight(true);
+      myTextLabel.setIconTextGap(JBUIScale.scale(8));
+      myTextLabel.setIcon(icon);
+    }
+
     private void prepareRenderer(boolean visible, MyNode node, @Nullable UnnamedConfigurable configurable, boolean selected) {
       myRenderInfo = null;
       if (visible) {
@@ -814,9 +888,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
         myRenderInfo.second.layoutBeforePaint(myRenderInfo.first, bounds, text, right, baseline);
 
         Rectangle paintBounds = myRenderInfo.first.getBounds();
-        Graphics2D g2 = (Graphics2D)g.create(paintBounds.x, paintBounds.y, paintBounds.width, paintBounds.height);
-        myRenderInfo.first.paint(g2);
-        g2.dispose();
+        PaintUtil.use(g.create(paintBounds.x, paintBounds.y, paintBounds.width, paintBounds.height), myRenderInfo.first::paint);
 
         myRenderInfo = null;
       }
@@ -856,19 +928,62 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     }
   }
 
-  private static boolean isBeta(Configurable c) {
-    return c instanceof Configurable.Beta ||
-           (c instanceof ConfigurableWrapper w && w.getConfigurable() instanceof Configurable.Beta);
+  /**
+   * The declaration is the only source of the badge, so the answer costs no class load and no construction.
+   * A configurable component that carries {@code Configurable.Beta} and declares no attribute shows no badge.
+   * A child that a parent page builds itself has no wrapper, so it answers through {@link BetaConfigurable}.
+   */
+  private static boolean isBeta(@Nullable Configurable c) {
+    if (c instanceof ConfigurableWrapper wrapper) {
+      return wrapper.getExtensionPoint().beta;
+    }
+    return c instanceof BetaConfigurable beta && beta.isBeta();
   }
 
-  private static @Nullable Configurable.Promo asPromo(Configurable c) {
-    if (c instanceof Configurable.Promo) return (Configurable.Promo)c;
+  /**
+   * Returns the promo badge of the configurable, or {@code null} when it advertises nothing.
+   * The declaration is the only source of the badge, so the icon cannot change when the page is built later.
+   * A configurable component that carries {@code Configurable.Promo} and declares no attribute shows no badge.
+   */
+  private static @Nullable Icon getPromoIcon(@Nullable Configurable c) {
+    if (!(c instanceof ConfigurableWrapper wrapper)) {
+      return null;
+    }
+    ConfigurableEP<?> ep = wrapper.getExtensionPoint();
+    Icon declared = ep.lazyPromoIcon.getValue();
+    if (declared != null) {
+      return declared;
+    }
+    return ep.promo ? AllIcons.Ultimate.Lock : null;
+  }
 
-    if (c instanceof ConfigurableWrapper w && w.getConfigurable() instanceof Configurable.Promo) {
-      return (Configurable.Promo)w.getConfigurable();
+  private static final class LargeBlueDotIcon implements Icon {
+    private static final int ICON_HEIGHT = 16;
+    private static final int DOT_DIAMETER = 6;
+
+    @Override
+    public void paintIcon(Component c, Graphics g, int x, int y) {
+      PaintUtil.useCopy(g, g2 -> {
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+        float diameter = JBUIScale.scale((float)DOT_DIAMETER);
+        float dotX = x + (getIconWidth() - diameter) / 2.0f;
+        float dotY = y + (getIconHeight() - diameter) / 2.0f;
+
+        g2.setColor(JBUI.CurrentTheme.IconBadge.INFORMATION);
+        g2.fill(new Ellipse2D.Float(dotX, dotY, diameter, diameter));
+      });
     }
 
-    return null;
+    @Override
+    public int getIconWidth() {
+      return JBUIScale.scale(DOT_DIAMETER);
+    }
+
+    @Override
+    public int getIconHeight() {
+      return JBUIScale.scale(ICON_HEIGHT);
+    }
   }
 
   @SuppressWarnings("unused")
@@ -1032,11 +1147,25 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     return accessibleContext;
   }
 
+  @ApiStatus.Internal
   protected final class AccessibleSettingsTreeView extends AccessibleJComponent {
     @Override
     public AccessibleRole getAccessibleRole() {
       return AccessibleRole.PANEL;
     }
+  }
+
+  /**
+   * Triggers an async tree refilter and selects the given configurable after the tree is rebuilt.
+   * Unlike {@link #select(Configurable)}, this method goes through {@link FilteringTreeModel#updateTree}
+   * which atomically refilters the tree structure and adjusts the selection, avoiding race conditions
+   * when the filter state has just been cleared synchronously.
+   * <p>
+   * The configurable must belong to this tree, because the node is found by instance identity.
+   * A caller resolves its target in {@link SettingsNonModalDialog#getGroups()} of the open window.
+   */
+  void refilterAndSelect(@Nullable Configurable configurable) {
+    myModel.updateTree(myTree, !myFilter.isEmptyFilter(), findNode(configurable));
   }
 
   void reloadWithSelection(@Nullable Configurable toSelect) {
@@ -1060,4 +1189,18 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       }
     });
   }
+
+  private @Nullable MyNode createNodeSafely(@NotNull CachingSimpleNode parent, @NotNull Configurable configurable, int level) {
+    try {
+      return new MyNode(parent, configurable, level);
+    }
+    catch (CancellationException e) {
+      throw e;
+    }
+    catch (Throwable e) {
+      LOG.error("Failed to load configurable " + configurable.getClass().getName(), e);
+      return null;
+    }
+  }
+
 }

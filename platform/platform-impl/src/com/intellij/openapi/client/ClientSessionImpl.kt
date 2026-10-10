@@ -24,8 +24,8 @@ import com.intellij.openapi.project.impl.projectMethodType
 import com.intellij.platform.kernel.util.kernelCoroutineContext
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.serviceContainer.ComponentManagerImpl
-import com.intellij.serviceContainer.executeRegisterTaskForOldContent
 import com.intellij.serviceContainer.findConstructorOrNull
+import com.intellij.serviceContainer.newInstanceOrThrow
 import com.intellij.util.SystemProperties
 import com.intellij.util.messages.MessageBus
 import kotlinx.collections.immutable.persistentListOf
@@ -33,11 +33,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.plus
 import org.jetbrains.annotations.ApiStatus
-import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
+import java.lang.reflect.Constructor
 
 private val LOG: Logger
   get() = logger<ClientSessionImpl>()
@@ -67,15 +66,15 @@ abstract class ClientSessionImpl(
     registerServiceInstance(ClientSession::class.java, this, fakeCorePluginDescriptor)
   }
 
-  override fun <T : Any> findConstructorAndInstantiateClass(lookup: MethodHandles.Lookup, aClass: Class<T>): T {
+  override fun <T : Any> findConstructorAndInstantiateClass(constructors: Array<Constructor<*>>, aClass: Class<T>): T {
     @Suppress("UNCHECKED_CAST")
-    return (lookup.findConstructorOrNull(aClass, sessionConstructorMethodType)?.invoke(this) as T?)
-           ?: super.findConstructorAndInstantiateClass(lookup, aClass)
+    return (constructors.findConstructorOrNull(sessionConstructorMethodType)?.newInstanceOrThrow(this) as T?)
+           ?: super.findConstructorAndInstantiateClass(constructors, aClass)
   }
 
   override val supportedSignaturesOfLightServiceConstructors: List<MethodType> = persistentListOf(
     sessionConstructorMethodType,
-  ).addAll(super.supportedSignaturesOfLightServiceConstructors)
+  ).addingAll(super.supportedSignaturesOfLightServiceConstructors)
 
   fun preloadServices(syncScope: CoroutineScope) {
     assert(containerState.get() == ContainerState.PRE_INIT)
@@ -98,15 +97,12 @@ abstract class ClientSessionImpl(
    * only per-client services are supported (no components, extensions, listeners)
    */
   final override fun registerComponents(
-    modules: List<IdeaPluginDescriptorImpl>,
+    descriptors: Sequence<IdeaPluginDescriptorImpl>,
     app: Application?,
     listenerCallbacks: MutableList<ExtensionPointDeferredListenersNotification>?
   ) {
-    for (rootModule in modules) {
-      registerServices(getContainerDescriptor(rootModule).services, rootModule)
-      executeRegisterTaskForOldContent(rootModule) { module ->
-        registerServices(getContainerDescriptor(module).services, module)
-      }
+    for (module in descriptors) {
+      registerServices(getContainerDescriptor(module).services, module)
     }
   }
 
@@ -198,7 +194,7 @@ abstract class ClientAppSessionImpl(
   override val supportedSignaturesOfLightServiceConstructors: List<MethodType> = persistentListOf(
     appSessionConstructorMethodType,
     appSessionAndScopeConstructorMethodType
-  ).addAll(super.supportedSignaturesOfLightServiceConstructors)
+  ).addingAll(super.supportedSignaturesOfLightServiceConstructors)
 }
 
 private val sessionConstructorMethodType = MethodType.methodType(Void.TYPE, ClientAppSession::class.java)
@@ -224,11 +220,11 @@ open class ClientProjectSessionImpl(
                                                                                        componentManager = project,
                                                                                        project = project)
 
-  override fun <T : Any> findConstructorAndInstantiateClass(lookup: MethodHandles.Lookup, aClass: Class<T>): T {
+  override fun <T : Any> findConstructorAndInstantiateClass(constructors: Array<Constructor<*>>, aClass: Class<T>): T {
     @Suppress("UNCHECKED_CAST")
-    return ((lookup.findConstructorOrNull(aClass, projectMethodType)?.invoke(project)
-            ?: lookup.findConstructorOrNull(aClass, projectSessionConstructorMethodType)?.invoke(this) ) as T?)
-           ?: super.findConstructorAndInstantiateClass(lookup, aClass)
+    return ((constructors.findConstructorOrNull(projectMethodType)?.newInstanceOrThrow(project)
+            ?: constructors.findConstructorOrNull(projectSessionConstructorMethodType)?.newInstanceOrThrow(this) ) as T?)
+           ?: super.findConstructorAndInstantiateClass(constructors, aClass)
   }
 
   override val supportedSignaturesOfLightServiceConstructors: List<MethodType> = persistentListOf(
@@ -236,7 +232,7 @@ open class ClientProjectSessionImpl(
     projectAndScopeMethodType,
     projectSessionConstructorMethodType,
     projectSessionAndScopeConstructorMethodType,
-  ).addAll(super.supportedSignaturesOfLightServiceConstructors)
+  ).addingAll(super.supportedSignaturesOfLightServiceConstructors)
 
   override fun getContainerDescriptor(pluginDescriptor: IdeaPluginDescriptorImpl): ContainerDescriptor {
     return pluginDescriptor.projectContainerDescriptor

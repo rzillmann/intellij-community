@@ -9,6 +9,7 @@ import com.intellij.ide.impl.ProjectUtil;
 import com.intellij.lang.LangBundle;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory;
@@ -77,6 +78,7 @@ public class ProjectSettingsStepBase<T> extends AbstractActionWithPanel implemen
   protected final NotNullLazyValue<File> myProjectDirectory;
   protected JButton myCreateButton;
   protected JLabel myErrorLabel;
+  private final @NotNull FixButton myFixButton;
   protected NotNullLazyValue<ProjectGeneratorPeer<T>> myLazyGeneratorPeer;
   private AbstractNewProjectStep<T> myProjectStep;
   private static final String DEFAULT_PROJECT_NAME = "untitled";
@@ -100,10 +102,19 @@ public class ProjectSettingsStepBase<T> extends AbstractActionWithPanel implemen
     super();
     getTemplatePresentation().setIcon(projectGenerator.getLogo());
     getTemplatePresentation().setText(projectGenerator.getName());
+    Icon secondaryIcon = projectGenerator.getSecondaryIcon();
+    if (secondaryIcon != null) {
+      getTemplatePresentation().putClientProperty(ActionUtil.SECONDARY_ICON, secondaryIcon);
+      getTemplatePresentation().putClientProperty(ActionUtil.SECONDARY_ICON_RIGHT_ALIGNED, Boolean.TRUE);
+    }
     myProjectGenerator = projectGenerator;
     myCallback = callback;
     myProjectDirectory = NotNullLazyValue.lazy(() -> findSequentNonExistingUntitled().toFile());
     myNewProjectName = newProjectName != null ? newProjectName : DEFAULT_PROJECT_NAME;
+    myFixButton = new FixButton(() -> {
+      checkValid();
+      return Unit.INSTANCE;
+    });
   }
 
   @Override
@@ -146,6 +157,7 @@ public class ProjectSettingsStepBase<T> extends AbstractActionWithPanel implemen
 
     bottomPanel.add(label, BorderLayout.NORTH);
     bottomPanel.add(button, BorderLayout.EAST);
+    bottomPanel.add(myFixButton.getComponent(), BorderLayout.WEST);
     mainPanel.add(bottomPanel, BorderLayout.SOUTH);
     checkValid();
     return mainPanel;
@@ -261,6 +273,7 @@ public class ProjectSettingsStepBase<T> extends AbstractActionWithPanel implemen
 
   public boolean checkValid() {
     if (myLocationField == null) return true;
+    myFixButton.setFix(null);
 
     String projectPath = myLocationField.getText().trim();
     if (projectPath.isEmpty()) {
@@ -279,6 +292,7 @@ public class ProjectSettingsStepBase<T> extends AbstractActionWithPanel implemen
       ValidationResult validationResult = myProjectGenerator.validate(projectPath);
       if (!validationResult.isOk()) {
         setErrorText(validationResult.getErrorMessage());
+        myFixButton.setFix(validationResult.getQuickFix());
         return false;
       }
 

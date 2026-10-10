@@ -1,18 +1,14 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.buildScripts.testFramework.pluginModel
 
-import com.intellij.platform.distributionContent.testFramework.FileEntry
-import com.intellij.platform.distributionContent.testFramework.deserializeContentData
-import com.intellij.platform.pluginSystem.testFramework.MissingModuleSetDescriptorException
-import com.intellij.platform.pluginSystem.testFramework.buildStalePackagingDataMessage
-import com.intellij.platform.pluginSystem.testFramework.resolveModuleSet
-import org.jetbrains.jps.model.JpsProject
-import org.jetbrains.jps.model.java.JpsJavaExtensionService
+import com.intellij.platform.buildScripts.testFramework.distributionContent.ParsedContentReport
+import com.intellij.platform.distributionContent.FileEntry
+import com.intellij.platform.distributionContent.PluginContentReport
+import org.jetbrains.intellij.build.ModuleOutputProvider
+import org.jetbrains.intellij.build.PLUGIN_XML_RELATIVE_PATH
+import org.jetbrains.intellij.build.mapConcurrent
 import org.jetbrains.jps.model.module.JpsModule
-import org.jetbrains.jps.util.JpsPathUtil
 import java.nio.file.Path
-import kotlin.io.path.exists
-import kotlin.io.path.readText
 
 /**
  * Provides information about layout of plugins for [PluginDependenciesValidator].
@@ -21,6 +17,7 @@ interface PluginLayoutProvider {
   fun loadCorePluginLayout(): PluginLayoutDescription
   fun loadMainModulesOfBundledPlugins(): List<String>
   fun loadPluginLayout(mainModule: JpsModule): PluginLayoutDescription?
+  fun findModuleLibraryRoots(moduleName: String): List<Path> = emptyList()
   val messageDescribingHowToUpdateLayoutData: String
 }
 
@@ -34,110 +31,82 @@ data class PluginLayoutDescription(
    * Names of JPS modules which are included in the classpath of the main plugin module.
    */
   val jpsModulesInClasspath: Set<String>,
+  /**
+   * Resolved roots of libraries which are included in the classpath of the main plugin module.
+   */
+  val libraryRootsInClasspath: List<Path> = emptyList(),
 )
 
-/**
- * Creates a description of plugins using data from IDE and plugins' content.yaml files.
- * @param includeOnlyPluginsSpecifiedInYamlFile if `true`, checks only bundled and non-bundled plugins specified in [ideContentYamlPath];
- *                                              if `false`, checks all plugins which has `plugin-content.yaml` file in their content roots.
- */
-fun createLayoutProviderByContentYamlFiles(
-  ideContentYamlPath: Path,
-  ultimateHome: Path,
+fun createLayoutProviderByContentReport(
+  content: ParsedContentReport,
   mainModuleOfCorePlugin: String,
   corePluginDescriptorPath: String,
-  nameOfTestWhichGeneratesFiles: String,
-  project: JpsProject,
+  outputProvider: ModuleOutputProvider,
 ): PluginLayoutProvider {
-  return YamlFileBasedPluginLayoutProvider(
-    ideContentYamlPath = ideContentYamlPath,
+  return ContentReportBasedPluginLayoutProvider(
+    content = content,
     mainModuleOfCorePlugin = mainModuleOfCorePlugin,
     corePluginDescriptorPath = corePluginDescriptorPath,
-    nameOfTestWhichGeneratesFiles = nameOfTestWhichGeneratesFiles,
-    project = project,
-    ultimateHome = ultimateHome,
+    outputProvider = outputProvider,
+    mainModulesWithPluginDescriptor = collectMainModulesWithPluginDescriptor(content = content, outputProvider = outputProvider),
   )
 }
 
-private class YamlFileBasedPluginLayoutProvider(
-  private val ideContentYamlPath: Path,
+private fun collectMainModulesWithPluginDescriptor(
+  content: ParsedContentReport,
+  outputProvider: ModuleOutputProvider,
+): Set<String> {
+  val mainModules = LinkedHashSet<String>()
+  for (item in content.bundled + content.nonBundled) {
+    mainModules.add(item.mainModule)
+  }
+
+  return mainModules.mapConcurrent { mainModule ->
+    val module = outputProvider.findModule(mainModule) ?: return@mapConcurrent null
+    val descriptorContent = outputProvider.readFileContentFromModuleOutput(
+      module = module,
+      relativePath = PLUGIN_XML_RELATIVE_PATH,
+      forTests = false,
+    )
+    mainModule.takeIf { descriptorContent != null }
+  }.filterNotNullTo(HashSet())
+}
+
+private class ContentReportBasedPluginLayoutProvider(
+  private val content: ParsedContentReport,
   private val mainModuleOfCorePlugin: String,
   private val corePluginDescriptorPath: String,
-  private val nameOfTestWhichGeneratesFiles: String,
-  private val project: JpsProject,
-  private val ultimateHome: Path,
+  private val outputProvider: ModuleOutputProvider,
+  private val mainModulesWithPluginDescriptor: Set<String>,
 ) : PluginLayoutProvider {
-  private val ideContentData by lazy {
-    deserializeContentData(ideContentYamlPath.readText())
+  override fun findModuleLibraryRoots(moduleName: String): List<Path> {
+    val module = outputProvider.findModule(moduleName) ?: return emptyList()
+    return module.libraryCollection.libraries.flatMap { library ->
+      outputProvider.findLibraryRoots(library.name, moduleLibraryModuleName = moduleName)
+    }
   }
+
   private val mainModulesOfBundledPlugins by lazy {
-    ideContentData.asSequence().flatMap { it.bundled }.mapTo(LinkedHashSet()) { it.mainModule }
+    content.bundled.mapTo(LinkedHashSet()) { it.mainModule }
   }
-  private val mainModulesOfNonBundledPlugins by lazy {
-    ideContentData.asSequence().flatMap { it.nonBundled }.mapTo(LinkedHashSet()) { it.mainModule }
+
+  private val mainModuleToPluginContent by lazy {
+    val result = LinkedHashMap<String, PluginContentReport>()
+    for (item in content.bundled + content.nonBundled) {
+      result.putIfAbsent(item.mainModule, item)
+    }
+    result
   }
 
   private val mergedContentDataForEmbeddedModules by lazy {
-    loadMergedDataForEmbeddedModules()
-  }
-
-  private fun loadMergedDataForEmbeddedModules(): List<FileEntry> {
-    val baseEntries = ideContentData.toMutableList()
-
-    // Collect productModules and productEmbeddedModules separately, expanding module sets
-    val productModuleNames: List<String>
-    val productEmbeddedModuleNames: List<String>
-    try {
-      productModuleNames = ideContentData
-        .asSequence()
-        .flatMap { it.productModules }
-        .flatMap { moduleName -> resolveModuleSet(moduleName, embeddedOnly = true, ultimateHome) }
-        .distinct()
-        .toList()
-
-      productEmbeddedModuleNames = ideContentData
-        .asSequence()
-        .flatMap { it.productEmbeddedModules }
-        .flatMap { moduleName -> resolveModuleSet(moduleName, embeddedOnly = true, ultimateHome) }
-        .distinct()
-        .toList()
-    }
-    catch (e: MissingModuleSetDescriptorException) {
-      throw PluginModuleConfigurationError(
-        pluginModelModuleName = mainModuleOfCorePlugin,
-        errorMessage = e.buildStalePackagingDataMessage(
-          contentYamlPath = ideContentYamlPath,
-          projectRoot = ultimateHome,
-          generatorTestName = nameOfTestWhichGeneratesFiles,
-        ),
-      )
-    }
-
-    for (moduleName in (productModuleNames + productEmbeddedModuleNames)) {
-      loadAndMergeModuleContent(moduleName, baseEntries)
-    }
-
-    return baseEntries
-  }
-
-  private fun loadAndMergeModuleContent(moduleName: String, baseEntries: MutableList<FileEntry>) {
-    val module = project.findModuleByName(moduleName) ?: return
-    val contentRootUrl = module.contentRootsList.urls.firstOrNull() ?: return
-    val moduleContentPath = JpsPathUtil.urlToNioPath(contentRootUrl).resolve("module-content.yaml")
-
-    if (!moduleContentPath.exists()) {
-      return
-    }
-
-    val moduleEntries = deserializeContentData(moduleContentPath.readText())
-
-    // replace <file> placeholder with actual jar path
-    for (entry in moduleEntries) {
-      if (entry.name == "<file>") {
-        baseEntries.add(entry.copy(name = "dist.all/lib/$moduleName.jar"))
-      }
-      else {
-        baseEntries.add(entry)
+    content.platform + content.productModules.flatMap { productModule ->
+      productModule.content.map { fileEntry ->
+        if (fileEntry.name == "<file>") {
+          fileEntry.copy(name = "dist.all/lib/${productModule.mainModule}.jar")
+        }
+        else {
+          fileEntry
+        }
       }
     }
   }
@@ -148,7 +117,8 @@ private class YamlFileBasedPluginLayoutProvider(
       mainModuleName = mainModuleOfCorePlugin,
       pluginDescriptorPath = corePluginDescriptorPath,
       mainLibDir = "dist.all/lib",
-      jarsToIgnore = setOf("dist.all/lib/testFramework.jar")
+      jarsToIgnore = setOf("dist.all/lib/testFramework.jar"),
+      libraryRootResolver = outputProvider::findLibraryRoots,
     )
   }
 
@@ -157,36 +127,31 @@ private class YamlFileBasedPluginLayoutProvider(
   }
 
   override fun loadPluginLayout(mainModule: JpsModule): PluginLayoutDescription? {
-    if (mainModule.name !in mainModulesOfBundledPlugins && mainModule.name !in mainModulesOfNonBundledPlugins) {
-      return null
-    }
-    val contentRootUrl = mainModule.contentRootsList.urls.firstOrNull() ?: return null
-    val pluginContentPath = "plugin-content.yaml"
-    val contentDataPath = JpsPathUtil.urlToNioPath(contentRootUrl).resolve(pluginContentPath)
-    if (!contentDataPath.exists()) return null
-    val pluginDescriptorPath = "META-INF/plugin.xml"
-    if (JpsJavaExtensionService.getInstance().findSourceFileInProductionRoots(mainModule, pluginDescriptorPath) == null) {
+    val pluginContent = mainModuleToPluginContent[mainModule.name] ?: return null
+    if (mainModule.name !in mainModulesWithPluginDescriptor) {
       throw PluginModuleConfigurationError(
         pluginModelModuleName = mainModule.name,
         errorMessage = """
-                '$pluginDescriptorPath' file is not found in source and resource roots of module '"${mainModule.name}', but '$pluginContentPath' is present in it.
-                If '${mainModule.name}' is not the main module of a plugin anymore, delete '$pluginContentPath' to avoid confusion. 
+                '$PLUGIN_XML_RELATIVE_PATH' file is not found in production output of module '${mainModule.name}'.
+                The module is present in the content report; if it is not the main module of a plugin anymore,
+                update the product layout to avoid confusion.
               """.trimIndent(),
       )
     }
 
-    val contentData = deserializeContentData(contentDataPath.readText())
     return toPluginLayoutDescription(
-      entries = contentData,
+      entries = pluginContent.content,
       mainModuleName = mainModule.name,
-      pluginDescriptorPath = pluginDescriptorPath,
+      pluginDescriptorPath = PLUGIN_XML_RELATIVE_PATH,
       mainLibDir = "lib",
-      jarsToIgnore = emptySet()
+      jarsToIgnore = emptySet(),
+      libraryRootResolver = outputProvider::findLibraryRoots,
     )
   }
 
   override val messageDescribingHowToUpdateLayoutData: String
-    get() = "Note that the test uses the data from *content.yaml files, so if you changed the layouts, run '$nameOfTestWhichGeneratesFiles' to make sure that they are up-to-date."
+    get() = "Note that the validation uses the generated content report from AllProductsPackagingTest, " +
+            "so content snapshots are checked by the same test."
 }
 
 internal fun toPluginLayoutDescription(
@@ -195,13 +160,37 @@ internal fun toPluginLayoutDescription(
   pluginDescriptorPath: String,
   mainLibDir: String,
   jarsToIgnore: Set<String>,
+  libraryRootResolver: (libraryName: String, moduleLibraryModuleName: String?) -> List<Path> = { _, _ -> emptyList() },
 ): PluginLayoutDescription {
+  val libEntries = entries
+    .asSequence()
+    .filter { it.name.substringBeforeLast('/', "") == mainLibDir && it.name !in jarsToIgnore }
+    .toList()
+  val projectLibraries = libEntries
+    .asSequence()
+    .flatMap { entry ->
+      val projectLibraryNames = entry.projectLibraries.asSequence().map { it.name }
+      val fileProjectLibraryName = listOfNotNull(entry.library.takeIf { entry.module == null }).asSequence()
+      projectLibraryNames + fileProjectLibraryName
+    }
+    .toCollection(LinkedHashSet())
+  val moduleLibraries = libEntries
+    .asSequence()
+    .flatMap { entry ->
+      val mergedLibraries = (entry.modules + entry.contentModules).asSequence()
+        .flatMap { module -> module.libraries.keys.asSequence().map { it to module.name } }
+      val fileLibrary = entry.library?.let { library -> entry.module?.let { module -> library to module } }
+      mergedLibraries + listOfNotNull(fileLibrary).asSequence()
+    }
+    .filterNot { (library, _) -> library.endsWith(".jar") }
+    .toCollection(LinkedHashSet())
+
   return PluginLayoutDescription(
     mainJpsModule = mainModuleName,
     pluginDescriptorPath = pluginDescriptorPath,
-    jpsModulesInClasspath = entries
-      .asSequence()
-      .filter { it.name.substringBeforeLast('/', "") == mainLibDir && it.name !in jarsToIgnore }
-      .flatMapTo(LinkedHashSet()) { entry -> entry.modules.map { it.name } }
+    jpsModulesInClasspath = libEntries
+      .flatMapTo(LinkedHashSet()) { entry -> entry.modules.map { it.name } },
+    libraryRootsInClasspath = projectLibraries.flatMap { libraryRootResolver(it, null) } +
+                              moduleLibraries.flatMap { (libraryName, moduleName) -> libraryRootResolver(libraryName, moduleName) },
   )
 }

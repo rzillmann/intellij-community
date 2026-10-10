@@ -60,11 +60,13 @@ import com.intellij.psi.impl.source.PsiFileImpl;
 import com.intellij.psi.impl.source.resolve.FileContextUtil;
 import com.intellij.psi.impl.source.tree.FileElement;
 import com.intellij.psi.impl.source.tree.TreeUtil;
+import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning;
 import com.intellij.psi.injection.ReferenceInjector;
 import com.intellij.psi.templateLanguages.TemplateLanguageFileViewProvider;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.PsiUtilCore;
+import com.intellij.psi.util.PsiVersioningService;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.PathUtil;
 import com.intellij.util.SmartList;
@@ -308,9 +310,10 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     String fileName = PathUtil.makeFileName(myHostVirtualFile.getName(), fileExtension);
 
     ASTNode[] parsedNodes =
-      parseFile(myLanguage, forcedLanguage, documentWindow, myHostVirtualFile, myHostDocument, myHostPsiFile, myProject,
-                documentWindow.getText(),
-                placeInfos, decodedChars, fileName, myDocumentManagerBase);
+      PsiVersioningService.createVersionedPsiElements(myHostPsiFile, () ->
+        parseFile(myLanguage, forcedLanguage, documentWindow, myHostVirtualFile, myHostDocument, myHostPsiFile, myProject,
+                  documentWindow.getText(),
+                  placeInfos, decodedChars, fileName, myDocumentManagerBase));
     for (ASTNode node : parsedNodes) {
       PsiFile psiFile = (PsiFile)node.getPsi();
       InjectedFileViewProvider viewProvider = (InjectedFileViewProvider)psiFile.getViewProvider();
@@ -386,7 +389,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
                                   @NotNull ASTNode parsedNode,
                                   @NotNull CharSequence documentText) throws PatchException {
     Runnable patch = () -> {
-      LeafPatcher patcher = new LeafPatcher(placeInfos, parsedNode.getTextLength());
+      LeafPatcher patcher = new LeafPatcher(parsedNode, placeInfos, parsedNode.getTextLength());
       patcher.patch(parsedNode, placeInfos);
     };
     if (viewProvider instanceof SingleRootInjectedFileViewProvider single) {
@@ -531,9 +534,11 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
                                                    @NotNull PsiFile hostPsiFile,
                                                    @NotNull PsiDocumentManager documentManager) {
     List<DocumentWindow> injected = InjectedLanguageUtilBase.getCachedInjectedDocuments(hostPsiFile);
+    Segment[] newHostRanges = newDocumentWindow.getHostRanges();
 
     for (int i = injected.size() - 1; i >= 0; i--) {
       DocumentWindowImpl oldDocument = (DocumentWindowImpl)injected.get(i);
+      if (!mayOverlap(oldDocument, newHostRanges)) continue;
       PsiFileImpl oldFile = (PsiFileImpl)documentManager.getCachedPsiFile(oldDocument);
       if (oldFile == null ||
           !oldFile.isValid() ||
@@ -571,6 +576,24 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     return newInjectedPsi;
   }
 
+  /**
+   * Whether a shred of {@code oldDocument} has the same host range as, or intersects, one of {@code newHostRanges}, as
+   * {@link DocumentWindowImpl#areRangesEqual} and {@link #intersect} need. True for a shred without a host range: the window is invalid.
+   */
+  private static boolean mayOverlap(@NotNull DocumentWindowImpl oldDocument, Segment @NotNull [] newHostRanges) {
+    for (PsiLanguageInjectionHost.Shred shred : oldDocument.getShreds()) {
+      Segment oldRange = shred.getHostRangeMarker();
+      if (oldRange == null) return true;
+      for (Segment newRange : newHostRanges) {
+        if (TextRange.areSegmentsEqual(oldRange, newRange) ||
+            Math.max(oldRange.getStartOffset(), newRange.getStartOffset()) < Math.min(oldRange.getEndOffset(), newRange.getEndOffset())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private static void mergePsi(@NotNull PsiFile oldFile,
                                @NotNull ASTNode oldFileNode,
                                @NotNull PsiFile injectedPsi,
@@ -578,9 +601,12 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     if (!oldFile.textMatches(injectedPsi)) {
       InjectedFileViewProvider oldViewProvider = (InjectedFileViewProvider)oldFile.getViewProvider();
       oldViewProvider.performNonPhysically(() -> DebugUtil.performPsiModification("injected tree diff", () -> {
-        DiffLog diffLog = BlockSupportImpl.mergeTrees((PsiFileImpl)oldFile, oldFileNode, injectedNode, new DaemonProgressIndicator(),
-                                                      oldFileNode.getText());
-        diffLog.doActualPsiChange(oldFile);
+        InternalPsiVersioning.runModificationOfVersionedPsi(() -> {
+          DiffLog diffLog = BlockSupportImpl.mergeTrees((PsiFileImpl)oldFile, oldFileNode, injectedNode, new DaemonProgressIndicator(),
+                                                        oldFileNode.getText());
+          diffLog.doActualPsiChange(oldFile);
+          return null;
+        });
       }));
     }
   }
@@ -659,6 +685,11 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       if (hostInjectionRange == null) {
         return null;
       }
+      if (hostInjectionRange.getStartOffset() < newInjectionHostRange.getStartOffset()) {
+        // Injection range is before host element start — inconsistent state after document change.
+        // Return null to recreate the injection from scratch.
+        return null;
+      }
       TextRange rangeInsideHost = TextRange.create(hostInjectionRange).shiftLeft(newInjectionHostRange.getStartOffset());
 
       PlaceInfo info = new PlaceInfo(shred.getPrefix(), shred.getSuffix(), newDummyInjectionHost, rangeInsideHost);
@@ -679,9 +710,9 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
 
     assert documentManager.isUncommited(hostDocument);
     String fileName = ((VirtualFileWindowImpl)oldInjectedVirtualFile).getName();
-    ASTNode[] parsedNodes = parseFile(language, language, oldDocumentWindow,
-                                      hostVirtualFile, hostDocument, hostPsiFile, project, newDocumentText, placeInfos, chars,
-                                      fileName, documentManager);
+    ASTNode[] parsedNodes = PsiVersioningService.createVersionedPsiElements(oldNode, () -> parseFile(language, language, oldDocumentWindow,
+                                                                                                     hostVirtualFile, hostDocument, hostPsiFile, project, newDocumentText, placeInfos, chars,
+                                                                                                     fileName, documentManager));
     List<PsiFile> oldFiles = ((AbstractFileViewProvider)oldInjectedPsiViewProvider).getCachedPsiFiles();
     synchronized (InjectedLanguageManagerImpl.ourInjectionPsiLock) {
       DiffLog[] diffLogs = new DiffLog[parsedNodes.length];
@@ -755,7 +786,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
           psiFile.setContentElementType(elementType);
         }
       }
-      ASTNode parsedNode = keepTreeFromChameleoningBack(psiFile);
+      ASTNode parsedNode = InternalPsiVersioning.runModificationOfVersionedPsi(() -> keepTreeFromChameleoningBack(psiFile));
 
       assert parsedNode instanceof FileElement : "Parsed to " + parsedNode + " instead of FileElement";
 
@@ -765,7 +796,24 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
         finalLanguage, hostPsiFile, hostVirtualFile,
         hostDocument, placeInfos, documentManager);
       try {
-        patchLeaves(placeInfos, viewProvider, parsedNode, documentText);
+        try {
+          // todo: tricky to remove write modification
+          InternalPsiVersioning.runModificationOfVersionedPsi(() -> {
+            try {
+              patchLeaves(placeInfos, viewProvider, parsedNode, documentText);
+              return null;
+            }
+            catch (PatchException e) {
+              throw new RuntimeException(e);
+            }
+          });
+        } catch (RuntimeException e) {
+          if (e.getCause() instanceof PatchException) {
+            throw (PatchException)e.getCause();
+          } else {
+            throw e;
+          }
+        }
       }
       catch (PatchException e) {
         throw new RuntimeException(
@@ -775,8 +823,11 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       }
 
       try {
+        // a headless analyzer has no color scheme
         List<InjectedLanguageUtilBase.TokenInfo> tokens =
-          obtainHighlightTokensFromLexer(decodedChars, virtualFile, finalLanguage, project, placeInfos);
+          EditorColorsManager.getInstance() == null
+          ? List.of()
+          : obtainHighlightTokensFromLexer(decodedChars, virtualFile, finalLanguage, project, placeInfos);
         InjectedLanguageUtilBase.setHighlightTokens(psiFile, tokens);
       }
       catch (ProcessCanceledException e) {

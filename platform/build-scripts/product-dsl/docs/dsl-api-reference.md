@@ -112,7 +112,6 @@ Adds an xi:include directive to include XML content from a module's resources.
 
 **Example:**
 ```kotlin
-deprecatedInclude("intellij.platform.resources", "META-INF/PlatformLangPlugin.xml")
 deprecatedInclude("intellij.ultimate.resources", "META-INF/UltimatePlugin.xml")
 deprecatedInclude("intellij.rider.languages", "intellij.rider.languages.xml", optional = true)
 ```
@@ -197,7 +196,38 @@ discovered from this module.
 
 **Example:**
 ```kotlin
-requiredModule("intellij.libraries.junit5")
+requiredModule("intellij.libraries.junit6")
+```
+
+---
+
+### `privateModule()` / `embeddedPrivateModule()` - Add Private Module
+
+```kotlin
+fun privateModule(name: String, allowedMissingPluginIds: List<String> = emptyList())
+fun embeddedPrivateModule(name: String, allowedMissingPluginIds: List<String> = emptyList())
+```
+
+Adds a module to this spec's *implicit* namespace instead of the shared `jetbrains` one.
+
+Use it for library wrapper modules whose descriptor is `<idea-plugin visibility="private">` and that only a closed set
+of consumers needs. Every owner declares its own copy; the implicit namespace keeps those copies from clashing at
+runtime, so the module does not have to join a shared module set to be reachable. The generated XML is a `<content>`
+block with no `namespace` attribute.
+
+`embeddedPrivateModule()` is the `loading="embedded"` variant - needed when the consumer reaches the library from the
+main classloader (a plain module packed into the plugin jar, or code that resolves classes reflectively) rather than
+through its own declared dependency.
+
+A **module set cannot hold a private module**: `buildModuleSetXml` always emits
+`<content namespace="jetbrains">`, so a `namespace` passed to a module-set member would be silently dropped. That is why
+these functions exist only on the product/plugin spec builder.
+
+**Example:**
+```kotlin
+// the sqlite JDBC driver `intellij.ide.startup.importSettings` needs, kept out of the core module sets
+privateModule("intellij.libraries.sqlite")
+embeddedPrivateModule("intellij.libraries.objenesis")
 ```
 
 ---
@@ -286,18 +316,16 @@ fun moduleSet(
   alias: String? = null,
   outputModule: String? = null,
   selfContained: Boolean = false,
-  includeDependencies: Boolean = false,
   block: ModuleSetBuilder.() -> Unit
 ): ModuleSet
 ```
 
 | Parameter | Description |
 |-----------|-------------|
-| `name` | Identifier for the set (e.g., `"vcs"`, `"essential.minimal"`) |
+| `name` | Identifier for the set (e.g., `"vcs"`, `"split.core"`) |
 | `alias` | Optional module alias for `<module value="..."/>` |
 | `outputModule` | Module whose resources dir receives generated XML |
 | `selfContained` | If true, validates in isolation (all deps must be within set) |
-| `includeDependencies` | Default for embedded modules to include transitive deps |
 
 **Examples:**
 ```kotlin
@@ -318,18 +346,17 @@ fun xml() = moduleSet("xml", alias = "com.intellij.modules.xml") {
 fun corePlatform() = moduleSet("core.platform", outputModule = "intellij.platform.ide.core") {
   // ...
 }
-
-// With dependency auto-inclusion
-fun essential() = moduleSet("essential", includeDependencies = true) {
-  embeddedModule("intellij.platform.core")  // Inherits includeDependencies=true
-}
 ```
 
 ---
 
 ## Module Set Builder Functions
 
-These functions are available inside the `moduleSet() {}` block:
+These functions are available inside the `moduleSet() {}` block.
+
+Every member of a module set is in the shared `jetbrains` namespace - `buildModuleSetXml` emits a single
+`<content namespace="jetbrains">` block. A module set therefore cannot hold a private module; use
+[`privateModule()`](#privatemodule--embeddedprivatemodule---add-private-module) in a product or plugin spec instead.
 
 ### `module()` - Add Regular Module
 
@@ -390,30 +417,13 @@ fun ideCommon() = moduleSet("ide.common") {
 
 ---
 
-### `plugin(name)` - Create Pluginized Module Set
+### Module-Set Wrapper Plugins
 
-```kotlin
-fun plugin(
-  name: String,
-  pluginId: String? = null,
-  outputModule: String? = null,
-  addToMainModule: Boolean = true,
-  block: ModuleSetBuilder.() -> Unit
-): ModuleSet
-```
+Module-set wrapper plugins are not created by the Product DSL. Existing wrappers under
+`community/module-set-plugins/generated/` and `module-set-plugins/generated/` are static checked-in plugin modules pending migration.
 
-Creates a module set and marks it to be materialized as a standalone bundled plugin wrapper.
-The Product DSL pipeline generates the wrapper module files, `plugin-content.yaml`, and `modules.xml` entries during generation.
-Do not pass the result to product-level or nested `moduleSet(...)` composition APIs; bundle the generated wrapper plugin module instead.
-
-**Example:**
-```kotlin
-fun recentFiles() = plugin("recentFiles") {
-  module("intellij.platform.recentFiles")
-  module("intellij.platform.recentFiles.frontend")
-  module("intellij.platform.recentFiles.backend")
-}
-```
+Create new wrappers as normal plugin modules with a `plugin.xml`, and bundle those modules through product layout configuration.
+A wrapper needs no packaging file of its own. The dev distribution derives the jar layout from the plugin's own `<content>`, so run `./build/jpsModelToBazel.cmd` after you register the module.
 
 ---
 
@@ -468,9 +478,9 @@ Represents a module with optional loading attribute.
 
 ```kotlin
 data class ContentModule(
-  val name: String,
-  val loading: ModuleLoadingRuleValue? = null,
-  val includeDependencies: Boolean = false
+  val moduleId: PluginModuleId,
+  val loading: ModuleLoadingRuleValue = ModuleLoadingRuleValue.OPTIONAL,
+  val requiredIfAvailable: PluginModuleId? = null,
 )
 ```
 

@@ -6,9 +6,10 @@ package com.intellij.platform.workspace.storage.testEntities.entities
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.EntityType
 import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
-import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.testEntities.entities.impl.SelfLinkedEntityImpl
 
 @GeneratedCodeApiVersion(3)
 interface SelfLinkedEntityBuilder : WorkspaceEntityBuilder<SelfLinkedEntity> {
@@ -17,7 +18,8 @@ interface SelfLinkedEntityBuilder : WorkspaceEntityBuilder<SelfLinkedEntity> {
 }
 
 internal object SelfLinkedEntityType : EntityType<SelfLinkedEntity, SelfLinkedEntityBuilder>() {
-  override val entityClass: Class<SelfLinkedEntity> get() = SelfLinkedEntity::class.java
+  override val entityImplClass: Class<*> get() = SelfLinkedEntityImpl::class.java
+  override val entityImplBuilderClass: Class<*> get() = SelfLinkedEntityImpl.Builder::class.java
   operator fun invoke(
     entitySource: EntitySource,
     init: (SelfLinkedEntityBuilder.() -> Unit)? = null,
@@ -36,7 +38,6 @@ fun MutableEntityStorage.modifySelfLinkedEntity(
 
 var SelfLinkedEntityBuilder.children: List<SelfLinkedEntityBuilder>
   by WorkspaceEntity.extensionBuilder(SelfLinkedEntity::class.java)
-
 
 @JvmOverloads
 @JvmName("createSelfLinkedEntity")

@@ -1,10 +1,11 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.community.services.systemPython.impl.providers
 
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelPlatform
 import com.intellij.platform.eel.isMac
+import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.utils.Path
 import com.intellij.python.community.services.systemPython.SystemPythonProvider
 import com.jetbrains.python.PyToolUIInfo
@@ -30,7 +31,11 @@ internal class UnixSystemPythonProvider : SystemPythonProvider {
 
   override suspend fun findSystemPythons(eelApi: EelApi): PyResult<Set<PythonBinary>> {
     // Check if we're on a Unix system that's not Mac
-    if (eelApi.platform !is EelPlatform.Posix || eelApi.platform.isMac || useLegacyPythonProvider()) {
+    val unixNotMac = when (eelApi.platform) {
+      is EelPlatform.Darwin, is EelPlatform.Windows -> false
+      is EelPlatform.FreeBSD, is EelPlatform.Linux, is EelPlatform.OHOS -> true
+    }
+    if (!unixNotMac) {
       return PyResult.success(emptySet())
     }
 
@@ -38,8 +43,8 @@ internal class UnixSystemPythonProvider : SystemPythonProvider {
       try {
         return@withContext collectPythonsInPaths(directories.map { Path(it, eelApi.descriptor) }, names)
       }
-      catch (e: RuntimeException) {
-        LOGGER.error("Failed to discover unix system pythons", e)
+      catch (e: EelPathException) {
+        LOGGER.error("Failed to discover UNIX system pythons", e)
       }
 
       return@withContext emptySet()

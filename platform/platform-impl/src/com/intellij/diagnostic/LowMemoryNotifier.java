@@ -3,8 +3,8 @@ package com.intellij.diagnostic;
 
 import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.diagnostic.VMOptions.MemoryKind;
-import com.intellij.diagnostic.hprof.action.HeapDumpSnapshotRunnable;
 import com.intellij.diagnostic.report.MemoryReportReason;
+import com.intellij.featureStatistics.fusCollectors.LifecycleUsageTriggerCollector;
 import com.intellij.ide.IdeBundle;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationAction;
@@ -29,6 +29,7 @@ import java.util.Set;
 import static com.intellij.openapi.util.LowMemoryWatcher.LowMemoryWatcherType.ONLY_AFTER_GC;
 import static com.intellij.platform.diagnostic.telemetry.PlatformScopesKt.PlatformMetrics;
 import static com.intellij.util.SystemProperties.getFloatProperty;
+import static com.intellij.util.SystemProperties.getIntProperty;
 import static com.intellij.util.SystemProperties.getLongProperty;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -40,7 +41,6 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * time period, to separate a long-term memory deficit.
  */
 @ApiStatus.Internal
-@VisibleForTesting
 public final class LowMemoryNotifier implements Disposable {
   private static final Logger LOG = Logger.getInstance(LowMemoryNotifier.class);
 
@@ -49,6 +49,7 @@ public final class LowMemoryNotifier implements Disposable {
   private static final long SUMMARISING_WINDOW_MS = getLongProperty("LowMemoryNotifier.SUMMARISING_WINDOW_MS", MINUTES.toMillis(15));
   private static final long THROTTLING_PERIOD_MS = getLongProperty("LowMemoryNotifier.THROTTLING_PERIOD_MS", SECONDS.toMillis(20));
   private static final double LONG_TERM_MEMORY_DEFICIT_THRESHOLD = getFloatProperty("LowMemoryNotifier.LONG_TERM_MEMORY_DEFICIT_THRESHOLD", 5);
+  private static final int MINIMUM_MAX_MEMORY_TO_CAPTURE_HEAP_DUMP_IN_MB = getIntProperty("LowMemoryNotifier.MINIMUM_MAX_MEMORY_TO_CAPTURE_HEAP_DUMP_IN_MB", 800); // should be defined per product
 
   private final ThrottlingWindowedFilter throttlingFilter = new ThrottlingWindowedFilter(
     SUMMARISING_WINDOW_MS,
@@ -94,7 +95,7 @@ public final class LowMemoryNotifier implements Disposable {
     showNotification(MemoryKind.HEAP, true, true);
   }
 
-  static void showNotification(@NotNull MemoryKind kind, boolean oomError) {
+  public static void showNotification(@NotNull MemoryKind kind, boolean oomError) {
     showNotification(kind, oomError, false);
   }
 
@@ -114,20 +115,44 @@ public final class LowMemoryNotifier implements Disposable {
 
     var message = oomError ? IdeBundle.message("low.memory.notification.error", kind.label()) : IdeBundle.message("low.memory.notification.warning");
     var type = oomError ? NotificationType.ERROR : NotificationType.WARNING;
-    var notification = new Notification("Low Memory", IdeBundle.message("low.memory.notification.title"), message, type);
+    var notification = new Notification("Low Memory", IdeBundle.message("low.memory.notification.title"), message, type)
+      .setSuggestionType(true);
 
-    if (!fromCrashReport) {
-      notification.addAction(NotificationAction.createSimpleExpiring(
-        IdeBundle.message("low.memory.notification.analyze.action"),
-        () -> new HeapDumpSnapshotRunnable(MemoryReportReason.UserInvoked, HeapDumpSnapshotRunnable.AnalysisOption.SCHEDULE_ON_NEXT_START).run()
-      ));
+    var heapDumpAnalyzer = HeapDumpAnalyzer.getInstanceOrNull();
+    if (!fromCrashReport && heapDumpAnalyzer != null) {
+      // Only process heap OOME when max heap size (-Xmx) is above defined threshold
+      if (MemoryKind.HEAP.equals(kind) && Runtime.getRuntime().maxMemory() / 1_000_000 >= MINIMUM_MAX_MEMORY_TO_CAPTURE_HEAP_DUMP_IN_MB) {
+        notification.addAction(NotificationAction.createSimpleExpiring(
+          IdeBundle.message("low.memory.notification.analyze.action"),
+          () -> {
+            LOG.info("Preparing heap dump for analysis");
+
+            LifecycleUsageTriggerCollector.onReportProblemClicked(oomError);
+
+            heapDumpAnalyzer.captureHeapDumpForAnalysis(
+              oomError ? MemoryReportReason.OutOfMemory : MemoryReportReason.FrequentLowMemoryNotification, false);
+          }
+        ));
+      }
     }
 
     var userOptionsFile = EditMemorySettingsService.getInstance().getUserOptionsFile();
     if (userOptionsFile != null) {
       notification.addAction(NotificationAction.createSimpleExpiring(
         IdeBundle.message("low.memory.notification.action"),
-        () -> new EditMemorySettingsDialog(userOptionsFile, kind, true).show()
+        () -> {
+          LOG.info("Adjusting memory options");
+
+          LifecycleUsageTriggerCollector.onMemoryAdjust(oomError);
+
+          if (oomError && heapDumpAnalyzer != null) {
+            LOG.info("Scheduling heap dump analysis anyway, OOM happened");
+            // analyze and prepare report nonetheless, even if users decide to adjust memory
+            heapDumpAnalyzer.captureHeapDumpForAnalysis(MemoryReportReason.OutOfMemory, true);
+          }
+
+          new EditMemorySettingsDialog(userOptionsFile, kind, true).show();
+        }
       ));
     }
 
@@ -137,10 +162,10 @@ public final class LowMemoryNotifier implements Disposable {
   }
 
   /**
-   * 'Filter' here is used in 'signal processing' sense, not usual software-engineering sense.
+   * 'Filter' here is used in the 'signal processing' sense, not the usual software-engineering sense.
    * The class extracts the signals that are 'regular', i.e., more-or-less evenly spaced.
    * More specifically, the class:
-   * 1. Throttles out too close subsequent signals: all the signals that come in {@link #throttlingPeriodMs} are counted as 1
+   * 1. Throttles out the too close following signals: all the signals that come in {@link #throttlingPeriodMs} are counted as 1
    * 2. Sums up all the (throttled) signals inside {@link #windowSizeMs}.
    * This way short bursts of signals are dampened, but signals that are more evenly spaced are not.
    */

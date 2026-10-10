@@ -3,6 +3,7 @@ package com.intellij.devkit.workspaceModel.codegen.writer
 
 import com.intellij.application.options.CodeStyle
 import com.intellij.application.options.codeStyle.cache.CodeStyleCachingService
+import com.intellij.copyright.withCopyrightUpdateDisabled
 import com.intellij.devkit.workspaceModel.CodegenJarLoader
 import com.intellij.devkit.workspaceModel.DevKitWorkspaceModelBundle
 import com.intellij.devkit.workspaceModel.codegen.writer.CodeWriter.addGeneratedObjModuleFile
@@ -11,17 +12,19 @@ import com.intellij.lang.LanguageImportStatements
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.command.executeCommand
-import com.intellij.openapi.components.service
+import com.intellij.openapi.application.writeIntentReadAction
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.ide.progress.withModalProgress
+import com.intellij.platform.util.progress.reportRawProgress
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
@@ -42,13 +45,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.io.JsonReaderEx
 import org.jetbrains.io.JsonUtil
+import org.jetbrains.kotlin.idea.base.psi.addModifierKeyword
+import org.jetbrains.kotlin.idea.base.psi.setPackageFqName
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.psiUtil.isPublic
 import org.jetbrains.kotlin.psi.psiUtil.visibilityModifierType
 import org.jetbrains.kotlin.resolve.ImportPath
-import java.io.IOException
 import java.net.URI
 import java.util.ServiceLoader
 import java.util.jar.Manifest
@@ -56,7 +60,7 @@ import java.util.jar.Manifest
 private val LOG = logger<CodeWriter>()
 
 object CodeWriter {
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   suspend fun generate(
     project: Project, module: Module, sourceFolder: VirtualFile,
     processAbstractTypes: Boolean, explicitApiEnabled: Boolean,
@@ -103,23 +107,18 @@ object CodeWriter {
 
     val generatedFiles = ArrayList<KtFile>()
 
-    withContext(Dispatchers.EDT) {
-      executeCommand(project,
-                     DevKitWorkspaceModelBundle.message("command.name.generate.code.for.workspace.entities.in", sourceFolder.name)) {
-        val title = DevKitWorkspaceModelBundle.message("progress.title.generating.code")
-        ApplicationManagerEx.getApplicationEx().runWriteActionWithCancellableProgressInDispatchThread(title, project, null) { indicator ->
-          indicator.text = DevKitWorkspaceModelBundle.message("progress.text.collecting.classes.metadata")
+    val commandName = DevKitWorkspaceModelBundle.message("command.name.generate.code.for.workspace.entities.in", sourceFolder.name)
 
-          val metaLoader: WorkspaceMetaModelProvider = service<WorkspaceMetaModelProvider>()
-          val (objModules, metaProblems) = metaLoader.loadObjModules(ktClasses, module, processAbstractTypes, isTestSourceFolder)
+    withCopyrightUpdateDisabled(project) {
+      withModalProgress(project, commandName) {
+        reportRawProgress { reporter ->
+          reporter.text(DevKitWorkspaceModelBundle.message("progress.text.collecting.classes.metadata"))
+          val (objModules, metaProblems) = readAction {
+            WorkspaceMetaModelProvider().loadObjModules(ktClasses, module, processAbstractTypes, isTestSourceFolder)
+          }
           if (metaProblems.isNotEmpty()) {
             WorkspaceCodegenProblemsProvider.getInstance(project).reportMetaProblem(metaProblems)
-            val genFolder = existingTargetFolder.invoke()
-            if (genFolder != null) {
-              indicator.text = DevKitWorkspaceModelBundle.message("progress.text.removing.old.code")
-              removeGeneratedCode(genFolder)
-            }
-            return@runWriteActionWithCancellableProgressInDispatchThread
+            return@withModalProgress
           }
 
           val results = generate(codeGenerator, objModules, explicitApiEnabled, isTestModule)
@@ -128,79 +127,74 @@ object CodeWriter {
           WorkspaceCodegenProblemsProvider.getInstance(project).reportProblems(problems)
 
           if (generatedCode.isEmpty() || problems.any { it.level == GenerationProblem.Level.ERROR }) {
-            return@runWriteActionWithCancellableProgressInDispatchThread
+            return@withModalProgress
           }
 
           val genFolder = existingTargetFolder.invoke() ?: targetFolderGenerator.invoke()
           if (genFolder == null) {
             LOG.info("Generated source folder doesn't exist. Skip processing source folder with path: ${sourceFolder}")
-            return@runWriteActionWithCancellableProgressInDispatchThread
+            return@withModalProgress
           }
 
-          indicator.text = DevKitWorkspaceModelBundle.message("progress.text.removing.old.code")
-          removeGeneratedCode(genFolder)
+          reporter.text(DevKitWorkspaceModelBundle.message("progress.text.removing.old.code"))
+          writeCommandActionWithGroupId(project, commandName) {
+            removeGeneratedCode(genFolder)
+          }
+
+          reporter.text(DevKitWorkspaceModelBundle.message("progress.text.writing.code"))
 
           val importsByFile = FactoryMap.create<KtFile, Imports> { Imports(it.packageFqName.asString()) }
-
-          indicator.text = DevKitWorkspaceModelBundle.message("progress.text.writing.code")
-          indicator.isIndeterminate = false
-
           generatedCode.forEachIndexed { i, code ->
-            val psiFactory = KtPsiFactory(project)
-            indicator.fraction = 0.15 + 0.1 * i / generatedCode.size
-            when (code) {
-              is ObjModuleFileGeneratedCode ->
-                addGeneratedObjModuleFile(
-                  code, generatedFiles, project,
-                  sourceFolder, genFolder,
-                  sourceFilePerObjModule, importsByFile, psiFactory
-                )
-              is ObjClassGeneratedCode ->
-                addGeneratedObjClassFile(
-                  code, generatedFiles, project,
-                  sourceFolder, genFolder,
-                  ktClasses, importsByFile, psiFactory,
-                )
+            writeCommandActionWithGroupId(project, commandName) {
+              val psiFactory = KtPsiFactory(project)
+              reporter.fraction(0.15 + 0.1 * i / generatedCode.size)
+              when (code) {
+                is ObjModuleFileGeneratedCode ->
+                  addGeneratedObjModuleFile(
+                    code, generatedFiles, project,
+                    sourceFolder, genFolder,
+                    sourceFilePerObjModule, importsByFile, psiFactory)
+                is ObjClassGeneratedCode ->
+                  addGeneratedObjClassFile(
+                    code, generatedFiles, project,
+                    sourceFolder, genFolder,
+                    ktClasses, importsByFile, psiFactory,
+                  )
+              }
             }
           }
-
-          importsByFile.forEach { (file, imports) ->
-            addImports(file, imports)
+          writeCommandActionWithGroupId(project, commandName) {
+            importsByFile.forEach { (file, imports) ->
+              addImports(file, imports)
+            }
           }
-        }
-      }
-    }
-    if (!formatCode) return
+          if (!formatCode) return@withModalProgress
 
-    for (file in generatedFiles) {
-      // this has to be invoked outside EDT because the callback scheduleWhenSettingsComputed is invoked on EDT
-      // so unfortunately I have to split the Command into two
-      file.awaitCodeStyleCalculation()
-    }
+          reporter.text(DevKitWorkspaceModelBundle.message("progress.title.project.analysis"))
 
-    DumbService.getInstance(project).waitForSmartMode()
+          DumbService.getInstance(project).waitForSmartMode()
 
-    withContext(Dispatchers.EDT) {
-      executeCommand(project,
-                     DevKitWorkspaceModelBundle.message("command.name.reformat.code.for.workspace.entities.in", sourceFolder.name)) {
-        val title = DevKitWorkspaceModelBundle.message("progress.title.reformatting.code")
-        ApplicationManagerEx.getApplicationEx()
-          .runWriteActionWithCancellableProgressInDispatchThread(title, project, null) { indicator ->
-            for ((i, file) in generatedFiles.withIndex()) {
-              DumbService.getInstance(project).completeJustSubmittedTasks()
-              indicator.fraction = 0.25 + 0.7 * i / generatedFiles.size
-              deleteAutomaticCopyright(file)
+          reporter.text(DevKitWorkspaceModelBundle.message("progress.title.reformatting.code"))
+
+          for ((i, file) in generatedFiles.withIndex()) {
+            reporter.fraction(0.25 + 0.7 * i / generatedFiles.size)
+            DumbService.getInstance(project).waitForSmartMode()
+            // this has to be invoked outside EDT because the callback scheduleWhenSettingsComputed is invoked on EDT
+            file.awaitCodeStyleCalculation()
+
+            writeCommandActionWithGroupId(project, commandName) {  // same groupId chains them
               addCopyright(file, ktClasses)
               LanguageImportStatements.INSTANCE.forFile(file).forEach { it.processFile(file).run() }
               PsiDocumentManager.getInstance(file.project).doPostponedOperationsAndUnblockDocument(file.viewProvider.document!!)
               CodeStyleManager.getInstance(project).reformat(file)
             }
           }
+        }
       }
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private suspend fun PsiFile.awaitCodeStyleCalculation() {
     val latch = CompletableDeferred<Unit>()
     CodeStyle.getSettings(this) // trigger settings computation
@@ -208,17 +202,6 @@ object CodeWriter {
       latch.complete(Unit)
     }
     latch.await()
-  }
-
-  private fun deleteAutomaticCopyright(file: KtFile) { // delete copyright that is added by CopyrightManagerDocumentListener
-    val firstNonComment = file.fileAnnotationList?.node ?: file.packageDirective?.node ?: return
-    val parent = firstNonComment.treeParent
-    var nodeToRemove = firstNonComment.treePrev
-    while (nodeToRemove != null) {
-      val toRemove = nodeToRemove
-      nodeToRemove = nodeToRemove.treePrev
-      parent.removeChild(toRemove)
-    }
   }
 
   private fun addCopyright(file: KtFile, ktClasses: HashMap<String, KtClassOrObject>) {
@@ -233,16 +216,53 @@ object CodeWriter {
     copyHeaderComment(sourceFile, file)
   }
 
+  private data class ApiVersion(val major: Int, val minor: Int, val patch: Int) : Comparable<ApiVersion> {
+
+    fun compatible(other: ApiVersion): Boolean {
+      return major == other.major && minor == other.minor
+    }
+
+    override fun toString(): String = "$major.$minor.$patch"
+
+    override fun compareTo(other: ApiVersion): Int {
+      return when {
+        major != other.major -> major - other.major
+        minor != other.minor -> minor - other.minor
+        else -> patch - other.patch
+      }
+    }
+  }
+
   private fun codegenApiVersionsAreCompatible(project: Project, codeGeneratorFromDownloadedJar: CodeGenerator): Boolean {
     val apiVersionInDevkit = getApiVersionFromJSON(CodeGenerator::class.java)
     val apiVersionFromDownloadedJar = getApiVersionFromManifest(codeGeneratorFromDownloadedJar::class.java)
+    if (apiVersionInDevkit == null || apiVersionFromDownloadedJar == null) {
+      val where = if (apiVersionInDevkit == null) "devkit plugin" else "codegen-impl"
+      val groupId = DevKitWorkspaceModelBundle.message("notification.workspace.code.generation.not.available")
+      val message = DevKitWorkspaceModelBundle.message("notification.workspace.incompatible.codegen.api.versions.content.none", where)
+      NotificationGroupManager.getInstance()
+        .getNotificationGroup(groupId)
+        .createNotification(title = groupId, message, NotificationType.ERROR)
+        .notify(project)
+      return false
+    }
 
-    if (apiVersionInDevkit == apiVersionFromDownloadedJar) {
+    if (apiVersionInDevkit.compatible(apiVersionFromDownloadedJar)) {
+      if (apiVersionInDevkit.patch == apiVersionFromDownloadedJar.patch)
+        return true
+      val groupId = DevKitWorkspaceModelBundle.message("notification.workspace.compatible.but.different.codegen.api.versions")
+      val message = DevKitWorkspaceModelBundle.message("notification.workspace.compatible.but.different.codegen.api.versions.content",
+                                                       apiVersionInDevkit,
+                                                       apiVersionFromDownloadedJar)
+      NotificationGroupManager.getInstance()
+        .getNotificationGroup(groupId)
+        .createNotification(title = groupId, message, NotificationType.WARNING)
+        .notify(project)
       return true
     }
 
     val message =
-      if (apiVersionFromDownloadedJar == CodegenApiVersion.UNKNOWN_VERSION || apiVersionInDevkit > apiVersionFromDownloadedJar) {
+      if (apiVersionInDevkit > apiVersionFromDownloadedJar) {
         DevKitWorkspaceModelBundle.message("notification.workspace.incompatible.codegen.api.versions.content.newer",
                                            apiVersionInDevkit,
                                            apiVersionFromDownloadedJar)
@@ -262,7 +282,7 @@ object CodeWriter {
     return false
   }
 
-  private fun getApiVersionFromJSON(clazz: Class<*>): String {
+  private fun getApiVersionFromJSON(clazz: Class<*>): ApiVersion? {
     return getApiVersionFromJarFile(clazz, CodegenApiVersion.JSON_RELATIVE_PATH) { jsonPath ->
       URI(jsonPath).toURL().openStream().reader().use { reader ->
         val jsonReader = JsonReaderEx(reader.readText())
@@ -272,7 +292,7 @@ object CodeWriter {
     }
   }
 
-  private fun getApiVersionFromManifest(clazz: Class<*>): String {
+  private fun getApiVersionFromManifest(clazz: Class<*>): ApiVersion? {
     return getApiVersionFromJarFile(clazz, CodegenApiVersion.MANIFEST_RELATIVE_PATH) { manifestPath ->
       URI(manifestPath).toURL().openStream().use {
         val manifest = Manifest(it)
@@ -282,23 +302,34 @@ object CodeWriter {
     }
   }
 
-  private fun getApiVersionFromJarFile(clazz: Class<*>, relativePathToFile: String, readApiVersionFromFile: (String) -> String?): String {
+  private fun getApiVersionFromJarFile(
+    clazz: Class<*>,
+    relativePathToFile: String,
+    readApiVersionFromFile: (String) -> String?,
+  ): ApiVersion? {
     val classPath = "${clazz.name.replace(".", "/")}.class"
     val classAbsolutePath = clazz.getResource("${clazz.simpleName}.class")?.toString() // Absolute path is jar path + class path
-                            ?: error("Absolute path for the class $clazz was not found")
+    if (classAbsolutePath == null) {
+      LOG.warn("Failed to read codegen-api version: Absolute path for the class $clazz was not found")
+      return null
+    }
 
     val fileAbsolutePath = classAbsolutePath.replace(classPath, relativePathToFile)
 
-    val apiVersion: String?
+    var apiVersion: ApiVersion? = null
     try {
-      apiVersion = readApiVersionFromFile(fileAbsolutePath)
+      val stringVersion = readApiVersionFromFile(fileAbsolutePath)
+      if (stringVersion != null) {
+        val (major, minor, patch) = stringVersion.split(".", "-").take(3).map { it.toInt() }
+        apiVersion = ApiVersion(major, minor, patch)
+      }
     }
-    catch (e: IOException) {
-      LOG.info("Failed to read codegen-api version from file \"$fileAbsolutePath\": " + e.message)
-      return CodegenApiVersion.UNKNOWN_VERSION
+    catch (e: Exception) {
+      LOG.warn("Failed to read codegen-api version from file \"$fileAbsolutePath\": " + e.message)
+      return null
     }
 
-    return apiVersion ?: CodegenApiVersion.UNKNOWN_VERSION
+    return apiVersion
   }
 
   private fun generate(
@@ -308,6 +339,8 @@ object CodeWriter {
     val generatorSettings = GeneratorSettings(explicitApiEnabled = explicitApiEnabled, testModeEnabled = isTestModule)
     val entitiesImplementations = objModules.map { codeGenerator.generateEntitiesImplementation(it, generatorSettings) }
       .filter { it.generatedCode.isNotEmpty() || it.problems.isNotEmpty() }
+    if (entitiesImplementations.any { it.problems.any { problem -> problem.level == GenerationProblem.Level.ERROR } })
+      return entitiesImplementations
     val metadataStorageImplementation = codeGenerator.generateMetadataStoragesImplementation(objModules, generatorSettings)
     return entitiesImplementations + metadataStorageImplementation
   }
@@ -385,7 +418,7 @@ object CodeWriter {
       val topLevelCode = code.topLevelCode ?: ""
       val filename = "${code.target.name}$GENERATED_MODIFICATIONS_SUFFIX"
       val generatedModificationsFile = psiFactory.createFile(filename, generatedApiImports.findAndRemoveFqns(topLevelCode))
-      generatedModificationsFile.packageFqName = apiPackageFqName
+      generatedModificationsFile.setPackageFqName(apiPackageFqName)
 
       val declarations = generatedModificationsFile.declarations
       for (declaration in declarations) {
@@ -397,7 +430,14 @@ object CodeWriter {
 
       val visibility = apiClass.visibilityModifierType().takeIf { !apiClass.isPublic }
       if (visibility != null) {
-        generatedModificationsFile.declarations.forEach { it.addModifier(visibility) }
+        generatedModificationsFile.declarations.forEach { it.addModifierKeyword(visibility) }
+      }
+
+      val apiClassFileAnnotationsNoJvmName = apiClass.containingKtFile.annotationEntries.filter { it.shortName?.asString() != "JvmName" }
+      val generatedModificationsFileAnnotations = generatedModificationsFile.fileAnnotationList
+                                                  ?: error("Generated EntityModifications file should have at least JvmName annotation, but it is missing for ${generatedModificationsFile.name}")
+      apiClassFileAnnotationsNoJvmName.forEach { annotation ->
+        generatedModificationsFileAnnotations.add(annotation)
       }
 
       val apiTargetDirectory = targetDirectory.parent!!
@@ -488,7 +528,20 @@ object CodeWriter {
     const val MANIFEST_RELATIVE_PATH = "META-INF/MANIFEST.MF"
 
     const val ATTRIBUTE_NAME = "Codegen-Api-Version"
+  }
+}
 
-    const val UNKNOWN_VERSION = "unknown version"
+private suspend fun <T> writeCommandActionWithGroupId(
+  project: Project,
+  @NlsContexts.Command commandName: String,
+  action: () -> T,
+): T {
+  return withContext(Dispatchers.EDT) {
+    writeIntentReadAction {
+      WriteCommandAction.writeCommandAction(project)
+        .withName(commandName)
+        .withGroupId(commandName)
+        .compute<T, Throwable>(action)
+    }
   }
 }

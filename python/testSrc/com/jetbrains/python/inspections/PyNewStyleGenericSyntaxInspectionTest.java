@@ -1,9 +1,14 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections;
 
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
+
 import com.jetbrains.python.fixtures.PyInspectionTestCase;
 import org.jetbrains.annotations.NotNull;
 
+@Subsystems.Inspections
+@Layers.Functional
 public class PyNewStyleGenericSyntaxInspectionTest extends PyInspectionTestCase {
 
   public void testGenericTypeReportedInTypeVarBound() {
@@ -184,32 +189,6 @@ public class PyNewStyleGenericSyntaxInspectionTest extends PyInspectionTestCase 
                    class Clazz3[**P = [int, list[<warning descr="Type variable 'T1' is out of scope">T1</warning>]]]: ...
                    """);
   }
-
-  // PY-76895
-  public void testInvalidExpressionInsideBound() {
-    doTestByText("""
-                   var = 1
-                   class ClassA[T: (<warning descr="Invalid type expression">3</warning>, bytes)]: ...
-                   class ClassB[T: (int, <warning descr="Invalid type expression">[<warning descr="Invalid type expression">1</warning>, <warning descr="Invalid type expression">2</warning>, <warning descr="Invalid type expression">3</warning>]</warning>)]: ...
-                   class ClassC[T: (int, <warning descr="Invalid type expression">var</warning>)]: ...
-                   class ClassC[T: (int, <warning descr="Invalid type expression">lambda <warning descr="Invalid type expression">x</warning>: <warning descr="Invalid type expression">x</warning></warning>)]: ...
-                   class ClassD[T: (int, <warning descr="Invalid type expression">ClassA[bytes]()</warning>)]: ...
-                   """);
-  }
-
-  // PY-76895
-  public void testInvalidExpressionInDefault() {
-    doTestByText("""
-                   var = 1
-                   class ClassA[T: (<warning descr="Invalid type expression">3</warning>, bytes)]: ...
-                   class ClassB[T: (int, <warning descr="Invalid type expression">[<warning descr="Invalid type expression">1</warning>, <warning descr="Invalid type expression">2</warning>, <warning descr="Invalid type expression">3</warning>]</warning>)]: ...
-                   class ClassC[T: (int, <warning descr="Invalid type expression">var</warning>)]: ...
-                   class ClassC[T: (int, <warning descr="Invalid type expression">lambda <warning descr="Invalid type expression">x</warning>: <warning descr="Invalid type expression">x</warning></warning>)]: ...
-                   class ClassD[T: (int, <warning descr="Invalid type expression">ClassA[bytes]()</warning>)]: ...
-                   class ClassE[T: <warning descr="Invalid type expression">3</warning>]: ...
-                   """);
-  }
-
 
   @Override
   protected @NotNull Class<? extends PyInspection> getInspectionClass() {

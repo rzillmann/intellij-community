@@ -1,8 +1,9 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.execution.configurations;
 
 import com.intellij.execution.CantRunException;
 import com.intellij.execution.configurations.JavaParameters;
+import com.intellij.java.roots.ModuleRootManagerTestCase;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
@@ -15,10 +16,12 @@ import com.intellij.openapi.roots.libraries.Library;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.pom.java.LanguageLevel;
 import com.intellij.project.IntelliJProjectConfiguration;
-import com.intellij.roots.ModuleRootManagerTestCase;
 import com.intellij.testFramework.IdeaTestUtil;
 import com.intellij.util.lang.JavaVersion;
 import org.intellij.lang.annotations.MagicConstant;
+
+import java.util.Collections;
+import java.util.List;
 
 public class JavaParametersTest extends ModuleRootManagerTestCase {
   public void testLibrary() throws Exception {
@@ -30,7 +33,7 @@ public class JavaParametersTest extends ModuleRootManagerTestCase {
   }
 
   private Library createFastUtilLibrary() {
-    return createLibrary("fastutil-min", getFastUtilJar(), IntelliJProjectConfiguration.getJarFromSingleJarProjectLibrary("gson"));
+    return createLibrary("fastutil-min", getFastUtilJar(), IntelliJProjectConfiguration.getJarFromSingleJarModuleLibrary("intellij.libraries.gson", "gson"));
   }
 
   public void testModuleSourcesAndOutput() throws Exception {
@@ -127,5 +130,34 @@ public class JavaParametersTest extends ModuleRootManagerTestCase {
     javaParameters = new JavaParameters();
     javaParameters.configureByModule(myModule, JavaParameters.CLASSES_AND_TESTS);
     assertFalse(javaParameters.getVMParametersList().hasParameter(JavaParameters.JAVA_ENABLE_PREVIEW_PROPERTY));
+  }
+
+  /**
+   * A dependency at a preview language level needs the flag, and one flag is enough. The enumeration visits the whole
+   * graph, so a plain dependency after a preview one must neither hide the flag nor add it again.
+   */
+  public void testPreviewLanguageFeaturesInDependencies() throws CantRunException {
+    Sdk mockJdk = IdeaTestUtil.getMockJdk(JavaVersion.compose(14));
+    WriteAction.runAndWait(() -> ProjectJdkTable.getInstance().addJdk(mockJdk, myProject));
+    ModuleRootModificationUtil.updateModel(myModule, (model) -> model.setSdk(mockJdk));
+
+    Module preview = createModule("preview");
+    ModuleRootModificationUtil.updateModel(preview, (model) -> model.getModuleExtension(LanguageLevelModuleExtension.class)
+                                                                    .setLanguageLevel(LanguageLevel.JDK_21_PREVIEW));
+    Module alsoPreview = createModule("alsoPreview");
+    ModuleRootModificationUtil.updateModel(alsoPreview, (model) -> model.getModuleExtension(LanguageLevelModuleExtension.class)
+                                                                        .setLanguageLevel(LanguageLevel.JDK_21_PREVIEW));
+    Module plain = createModule("plain");
+    ModuleRootModificationUtil.updateModel(plain, (model) -> model.getModuleExtension(LanguageLevelModuleExtension.class)
+                                                                  .setLanguageLevel(LanguageLevel.JDK_15));
+
+    ModuleRootModificationUtil.addDependency(myModule, preview, DependencyScope.COMPILE, false);
+    ModuleRootModificationUtil.addDependency(myModule, plain, DependencyScope.COMPILE, false);
+    ModuleRootModificationUtil.addDependency(myModule, alsoPreview, DependencyScope.COMPILE, false);
+
+    JavaParameters javaParameters = new JavaParameters();
+    javaParameters.configureByModule(myModule, JavaParameters.CLASSES_AND_TESTS);
+    List<String> vmParameters = javaParameters.getVMParametersList().getList();
+    assertEquals(vmParameters.toString(), 1, Collections.frequency(vmParameters, JavaParameters.JAVA_ENABLE_PREVIEW_PROPERTY));
   }
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.refactoring.inline;
 
 import com.intellij.codeInsight.TargetElementUtilBase;
@@ -302,7 +302,7 @@ public final class PyInlineLocalHandler extends InlineActionHandler {
     for (final PsiElement ref : refsToInline) {
       final List<PsiElement> elems = new ArrayList<>();
       final List<Instruction> latestDefs =
-        PyDefUseUtil.getLatestDefs(containerBlock, local.getName(), ref, false, false, TypeEvalContext.codeInsightFallback(project));
+        PyDefUseUtil.getLatestDefs(containerBlock, local.getName(), ref, false, false, TypeEvalContext.codeInsightFallback(project)).defs();
       for (Instruction i : latestDefs) {
         elems.add(i.getElement());
       }
@@ -411,7 +411,7 @@ public final class PyInlineLocalHandler extends InlineActionHandler {
     if (expr != null) {
       try {
         final List<Instruction> candidates =
-          PyDefUseUtil.getLatestDefs(containerBlock, local.getName(), expr, true, true, TypeEvalContext.codeInsightFallback(project));
+          PyDefUseUtil.getLatestDefs(containerBlock, local.getName(), expr, true, true, TypeEvalContext.codeInsightFallback(project)).defs();
         if (candidates.size() == 1) {
           final PyStatement expression = getAssignmentByLeftPart((PyElement)candidates.get(0).getElement());
           return Pair.create(expression, false);

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.projectRoots.impl.jdkDownloader
 
 import com.intellij.execution.wsl.WslPath
@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
+import java.io.IOException
 import java.nio.file.Path
 import kotlin.coroutines.resume
 
@@ -44,10 +45,10 @@ object JdkDownloadUtil {
     val downloadRequest = try {
       JdkInstaller.getInstance().prepareJdkInstallation(jdkItem, jdkHome)
     }
-    catch (ex: JdkInstallationException) {
+    catch (ex: IOException) {
       withContext(Dispatchers.EDT) {
         Messages.showErrorDialog(project,
-                                 ProjectBundle.message("error.message.text.jdk.download.failed", ex.reason),
+                                 ProjectBundle.message("error.message.text.jdk.download.failed", jdkHome, ex),
                                  ProjectBundle.message("error.message.title.download.jdk")
         )
       }
@@ -64,7 +65,7 @@ object JdkDownloadUtil {
   }
 
   @ApiStatus.Internal
-  @RequiresWriteLock
+  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   fun createDownloadSdkInternal(sdkType: SdkType, sdkDownloadTask: SdkDownloadTask): Sdk {
     val sdkTable = ProjectJdkTable.getInstance()
     val sdks = sdkTable.allJdks.asList()
@@ -73,11 +74,16 @@ object JdkDownloadUtil {
     return sdk
   }
 
+  @Deprecated(message = "Use #downloadSdk(Project?, Sdk) for proper background progress", replaceWith = ReplaceWith("downloadSdk(project, sdk)"))
   suspend fun downloadSdk(sdk: Sdk): Boolean {
+    return downloadSdk(null, sdk)
+  }
+
+  suspend fun downloadSdk(project: Project?, sdk: Sdk): Boolean {
     return withContext(Dispatchers.EDT) {
       Disposer.newDisposable("The JdkDownloader#downloadSdk lifecycle").use { disposable ->
         val tracker = SdkDownloadTracker.getInstance()
-        tracker.startSdkDownloadIfNeeded(sdk)
+        tracker.startSdkDownloadIfNeeded(project, sdk)
         suspendCancellableCoroutine { continuation ->
           val registered = tracker.tryRegisterDownloadingListener(sdk, disposable, null) {
             continuation.resume(it)

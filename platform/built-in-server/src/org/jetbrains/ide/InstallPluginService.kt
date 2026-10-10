@@ -63,7 +63,7 @@ internal class InstallPluginService : RestService() {
     }
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
   private fun checkCompatibility(
     request: FullHttpRequest,

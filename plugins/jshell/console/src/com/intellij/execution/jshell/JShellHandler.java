@@ -18,7 +18,7 @@ import com.intellij.execution.process.OSProcessHandler;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.process.ProcessListener;
-import com.intellij.execution.process.ProcessOutputTypes;
+import com.intellij.execution.process.ProcessOutputType;
 import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.execution.ui.RunContentDescriptor;
 import com.intellij.execution.ui.RunContentManager;
@@ -29,6 +29,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.FileEditorManagerListener;
@@ -62,6 +63,7 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -81,7 +83,6 @@ public final class JShellHandler {
   private static final Charset ourCharset = StandardCharsets.UTF_8;
 
   private static final Executor EXECUTOR = DefaultRunExecutor.getRunExecutorInstance();
-  private static final String JSHELL_FRONTEND_JAR = "jshell-frontend.jar";
 
   private final @NotNull Project myProject;
   private final @NotNull RunContentDescriptor myRunContent;
@@ -111,7 +112,7 @@ public final class JShellHandler {
     processHandler.addProcessListener(new ProcessListener() {
       @Override
       public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
-        if (outputType == ProcessOutputTypes.STDOUT) {
+        if (ProcessOutputType.isStdout(outputType)) {
           try {
             readerSink.write(event.getText());
             readerSink.flush();
@@ -121,7 +122,7 @@ public final class JShellHandler {
           }
         }
         else {
-          myConsoleView.print(event.getText(), outputType == ProcessOutputTypes.STDERR? ConsoleViewContentType.ERROR_OUTPUT : ConsoleViewContentType.SYSTEM_OUTPUT);
+          myConsoleView.print(event.getText(), ProcessOutputType.isStderr(outputType)? ConsoleViewContentType.ERROR_OUTPUT : ConsoleViewContentType.SYSTEM_OUTPUT);
         }
       }
 
@@ -175,7 +176,7 @@ public final class JShellHandler {
     final Computable<OrderEnumerator> orderEnumerator = module != null ?
                                                         () -> ModuleRootManager.getInstance(module).orderEntries() :
                                                         () -> ProjectRootManager.getInstance(project).orderEntries();
-    ApplicationManager.getApplication().runReadAction(() -> {
+    ReadAction.runBlocking(() -> {
       cp.addAll(orderEnumerator.compute().recursively().withoutSdk().getPathsList().getPathList());
     });
     if (!cp.isEmpty()) {
@@ -239,9 +240,9 @@ public final class JShellHandler {
       throw new ExecException("Cannot determine path to VM executable for JDK " + sdk.getName() + ". Please re-configure the JDK.");
     }
     final File executableFile = new File(vmExePath);
-    final String frontEndPath = findFrontEndLibrary();
+    final String frontEndPath = JShellClasspath.findFrontendJar();
     if (frontEndPath == null) {
-      throw new ExecException("Library " + JSHELL_FRONTEND_JAR + " not found in IDE classpath");
+      throw new ExecException("The JShell frontend classes are not in the IDE classpath");
     }
     final GeneralCommandLine cmdLine = new GeneralCommandLine();
     cmdLine.setExePath(executableFile.getAbsolutePath());
@@ -252,7 +253,7 @@ public final class JShellHandler {
     }
 
     final StringBuilder launchCp = new StringBuilder().append(frontEndPath);
-    final String protocolJar = getLibPath(Endpoint.class);
+    final Path protocolJar = PathManager.getJarForClass(Endpoint.class);
     if (protocolJar != null) {
       launchCp.append(File.pathSeparator).append(protocolJar);
     }
@@ -260,7 +261,7 @@ public final class JShellHandler {
       cmdLine.addParameter("-classpath");
       cmdLine.addParameter(launchCp.toString());
     }
-    cmdLine.addParameter("com.intellij.execution.jshell.frontend.Main");
+    cmdLine.addParameter(JShellClasspath.FRONTEND_MAIN_CLASS);
 
     // init classpath for evaluation
     //final Set<String> cp = new LinkedHashSet<>();
@@ -296,15 +297,6 @@ public final class JShellHandler {
     //  });
     //}
     return processHandler;
-  }
-
-  private static String findFrontEndLibrary() {
-    final String path = PathManager.getResourceRoot(JShellHandler.class.getClassLoader(), "com/intellij/execution/jshell/frontend/Marker.class");
-    return path != null? path : JSHELL_FRONTEND_JAR;
-  }
-
-  private static String getLibPath(final Class<?> aClass) {
-    return PathManager.getResourceRoot(aClass, "/" + aClass.getName().replace('.', '/') + ".class");
   }
 
   public void stop() {

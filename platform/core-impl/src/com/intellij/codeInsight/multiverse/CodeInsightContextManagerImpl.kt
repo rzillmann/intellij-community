@@ -3,11 +3,14 @@ package com.intellij.codeInsight.multiverse
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.EditorLockFreeTyping
-import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.backgroundWriteAction
+import com.intellij.openapi.application.runWriteAction
+import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.extensions.LoadingOrder
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectLocator
 import com.intellij.openapi.util.Key
@@ -18,24 +21,22 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.psi.FileViewProvider
 import com.intellij.psi.impl.PsiManagerEx
+import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning
+import com.intellij.testFramework.LightVirtualFile
 import com.intellij.util.AtomicMapCache
 import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.util.concurrency.ThreadingAssertions.assertWriteAccess
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.containers.CollectionFactory
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
-import java.util.concurrent.CancellationException
-import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 @ApiStatus.Internal
@@ -43,8 +44,6 @@ class CodeInsightContextManagerImpl(
   private val project: Project,
   private val cs: CoroutineScope,
 ) : CodeInsightContextManager, Disposable.Default {
-  private val invalidationJob = SupervisorJob(cs.coroutineContext[Job])
-  val invalidationCs: CoroutineScope = CoroutineScope(cs.coroutineContext + invalidationJob)
 
   companion object {
     @JvmStatic
@@ -52,43 +51,22 @@ class CodeInsightContextManagerImpl(
       CodeInsightContextManager.getInstance(project) as CodeInsightContextManagerImpl
   }
 
-  private val allContexts: AtomicMapCache<VirtualFile, ContextOrArray, ConcurrentMap<VirtualFile, ContextOrArray>> =
+  private val allContexts: AtomicMapCache<VirtualFile, ContextOrArray> =
     AtomicMapCache { CollectionFactory.createConcurrentWeakKeySoftValueMap() }
 
-  private val preferredContext: AtomicMapCache<VirtualFile, CodeInsightContext, ConcurrentMap<VirtualFile, CodeInsightContext>> =
+  private val preferredContext: AtomicMapCache<VirtualFile, CodeInsightContext> =
     AtomicMapCache { CollectionFactory.createConcurrentWeakKeySoftValueMap() }
 
-  private val _changeFlow = MutableSharedFlow<Unit>()
-
-  /** invalidation job needs to be canceled and recreated on extension point update */
-  @Volatile
-  private var invalidationProcessorJob: Job? = null
-
-  @TestOnly
-  fun isContextInvalidationComplete(): Boolean {
-    return invalidationJob.children.toList().isEmpty()
-  }
-
-  private fun invalidateAllContexts() {
-    // it's unnecessary here to serialize invalidation requests because they are all equal, and it's unimportant, which is called first.
-    // once more granular invalidation requests are added, it's necessary to add serialization (e.g., via a flow)
-    invalidationCs.launch {
-      edtWriteAction {
-        preferredContext.invalidate()
-        allContexts.invalidate()
-
-        project.messageBus.syncPublisher(CodeInsightContextManager.topic).contextsChanged()
-        log.trace { "all contexts are invalidated" }
-      }
-      _changeFlow.emit(Unit)
-    }
-  }
+  // The buffer lets tryEmit succeed when subscribers are present. A zero-capacity flow rejects tryEmit and drops the invalidation event.
+  private val _changeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
   init {
     EP_NAME.addChangeListener(cs) {
-      invalidationCs.launch {
+      cs.launch {
         subscribeToChanges()
-        invalidateAllContexts()
+        backgroundWriteAction {
+          invalidateAllContexts()
+        }
       }
     }
     subscribeToChanges()
@@ -96,55 +74,100 @@ class CodeInsightContextManagerImpl(
   }
 
   private fun subscribeToChanges() {
-    invalidationProcessorJob?.cancel()
-    invalidationProcessorJob = cs.launch {
-      EP_NAME.extensionList.map { it.invalidationRequestFlow(project) }.merge().collectLatest {
-        invalidateAllContexts()
-      }
+    val invalidator = { invalidateAllContexts() }
+    EP_NAME.forEachExtensionSafe { provider ->
+      provider.subscribeToChanges(project, invalidator)
     }
   }
 
-  @RequiresReadLock
-  @RequiresBackgroundThread
-  override fun getCodeInsightContexts(file: VirtualFile): List<CodeInsightContext> {
-    // FIXME: the assert had never worked due to IJPL-221633, but when it is enabled some tests fail
-    // ThreadingAssertions.softAssertBackgroundThread()
-    ThreadingAssertions.softAssertReadAccess()
-
-    if (!isSharedSourceSupportEnabled(project)) return listOf(defaultContext())
-
-    return allContexts.getOrPut(file) {
-      log.trace { "requested all contexts of file ${file.path}" }
-      getContextSequence(file).toContextOrArray()
-    }.wrapToList()
+  private fun invalidateAllContexts() {
+    assertWriteAccess()
+    preferredContext.invalidate()
+    allContexts.invalidate()
+    project.messageBus.syncPublisher(CodeInsightContextManager.topic).contextsChanged()
+    val emitted = _changeFlow.tryEmit(Unit)
+    log.assertTrue(emitted, "failed to emit a context invalidation event, subscribers are not notified")
+    log.debug { "[ctx-diag] all contexts invalidated" }
+    log.trace { "all contexts are invalidated" }
   }
 
-  private fun getContextSequence(file: VirtualFile): Sequence<CodeInsightContext> {
-    if (!isSharedSourceSupportEnabled(project)) return emptySequence()
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  override fun getCodeInsightContexts(file: VirtualFile): List<CodeInsightContext> {
+    if (!isSharedSourceSupportEnabled(project)) return listOf(defaultContext())
 
-    return EP_NAME.lazySequence().flatMap { provider ->
-      provider.getContextSafely(file)
-    }.appendIfEmpty(defaultContext())
+    ensureReadAccess(file)
+
+    return getContextsOf(file).wrapToList()
+  }
+
+  /** lazySequence, not extensionList: getContexts can cost a workspace-index query, so providers past the owner are not asked. */
+  private fun getContextsOf(file: VirtualFile): ContextOrArray = allContexts.getOrPut(file) {
+    log.trace { "requested all contexts of file ${file.path}" }
+
+    for (provider in EP_NAME.lazySequence()) {
+      val contexts = provider.getContextSafely(file) ?: continue
+      return@getOrPut contexts.ifEmpty { listOf(defaultContext()) }.asSequence().toContextOrArray().also {
+        log.debug { "[ctx-diag] computed contexts of ${file.path}: ${it.wrapToList()}" }
+      }
+    }
+
+    defaultContext()
+  }
+
+  /** The provider whose contexts [file] carries. Derived from the contexts, so the cache stores no owner per file. */
+  private fun findOwner(file: VirtualFile): CodeInsightContextProvider? {
+    val context = getContextsOf(file).getFirstContextOrNull() ?: return null
+    return EP_NAME.lazySequence().firstOrNull { runSafely { it.isOwnerOf(context) } == true }
   }
 
   override val changeFlow: Flow<Unit> = _changeFlow.asSharedFlow()
 
-  @RequiresBackgroundThread
-  @RequiresReadLock
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   override fun getPreferredContext(file: VirtualFile): CodeInsightContext {
     if (!isSharedSourceSupportEnabled(project)) return defaultContext()
 
-    // FIXME: the assert had never worked due to IJPL-221633, but when it is enabled some tests fail
-    // ThreadingAssertions.softAssertBackgroundThread()
-    if (EditorLockFreeTyping.isReadAccessNeeded(file)) {
-      ThreadingAssertions.softAssertReadAccess()
-    }
+    ensureReadAccess(file)
 
     log.trace { "requested preferred context of file ${file.path}" }
 
-    return preferredContext.getOrPut(file) {
-      findFirstContext(file).also { log.assertTrue(it !== anyContext()) { "preferredContext must not be anyContext" } }
+    // selectPreferredContext returns a member of the context list. One context therefore determines
+    // the result, and the cache does not need an entry for it.
+    val contexts = getContextsOf(file)
+    if (contexts !is Array<*>) {
+      val preferred = contexts as CodeInsightContext
+      log.assertTrue(preferred !== anyContext()) { "preferredContext must not be anyContext" }
+      return preferred
     }
+
+    return preferredContext.getOrPut(file) {
+      val preferred = selectPreferredContext(file)
+      log.assertTrue(preferred !== anyContext()) { "preferredContext must not be anyContext" }
+      preferred
+    }
+  }
+
+  @RequiresReadLock
+  @RequiresBackgroundThread
+  override fun <T> withOwnerOf(file: VirtualFile, block: (CodeInsightContextProvider) -> T): T? {
+    if (!isSharedSourceSupportEnabled(project)) return null
+
+    ensureReadAccess(file)
+
+    val provider = findOwner(file) ?: return null
+    return runSafely { block(provider) }
+  }
+
+  private fun selectPreferredContext(file: VirtualFile): CodeInsightContext {
+    val contexts = getContextsOf(file).wrapToList()
+    val owner = findOwner(file) ?: return contexts.first()
+
+    val nominee = runSafely { owner.getPreferredContext(file, project, contexts) } ?: return contexts.first()
+    if (nominee in contexts) return nominee
+
+    log.warn("${owner.javaClass.name}.getPreferredContext returned $nominee, not among the contexts offered for ${file.path}")
+    return contexts.first()
   }
 
   override fun getCodeInsightContext(fileViewProvider: FileViewProvider): CodeInsightContext {
@@ -152,9 +175,7 @@ class CodeInsightContextManagerImpl(
 
     log.trace { "requested context of FileViewProvider ${fileViewProvider.virtualFile.path}" }
 
-    // FIXME: the assert had never worked due to IJPL-221633, but when it is enabled some tests fail
-    // ThreadingAssertions.softAssertBackgroundThread()
-    ThreadingAssertions.softAssertReadAccess()
+    ensureReadAccess(fileViewProvider.virtualFile)
 
     val context = getCodeInsightContextRaw(fileViewProvider)
 
@@ -165,25 +186,17 @@ class CodeInsightContextManagerImpl(
     return context
   }
 
-  private fun findFirstContext(file: VirtualFile?): CodeInsightContext {
-    if (file == null) return defaultContext()
-
-    // todo IJPL-339 implement a better way to select the current context
-    val firstContext = getContextSequence(file).first()
-    return firstContext
+  /** `null` when the provider does not own [file], or when it threw. A provider that throws is broken, so we isolate it. */
+  private fun CodeInsightContextProvider.getContextSafely(file: VirtualFile): List<CodeInsightContext>? {
+    return runSafely { this.getContexts(file, project) }
   }
 
-
-  private fun CodeInsightContextProvider.getContextSafely(file: VirtualFile): List<CodeInsightContext> {
-    return runSafely { this.getContexts(file, project) } ?: emptyList()
-  }
-
-  private inline fun <T : Any> runSafely(block: () -> T): T? {
+  private inline fun <T> runSafely(block: () -> T): T? {
     try {
       return block()
     }
     catch (e: Throwable) {
-      if (e is CancellationException) throw e
+      rethrowControlFlowException(e)
       log.error(e)
       return null
     }
@@ -196,12 +209,17 @@ class CodeInsightContextManagerImpl(
 
     val setContext = trySetContext(fileViewProvider, preferredContext)
 
+    if (setContext != anyContext()) {
+      // at the moment, we do not allow context assignment in versioned environment
+      InternalPsiVersioning.assertNotInFreezePsiVersion()
+    }
+
     log.trace { "context of FileViewProvider ${fileViewProvider.virtualFile.path} is set to $setContext" }
 
     return setContext
   }
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   private fun trySetContext(
     fileViewProvider: FileViewProvider,
     context: CodeInsightContext,
@@ -224,13 +242,30 @@ class CodeInsightContextManagerImpl(
   override fun getCodeInsightContextRaw(fileViewProvider: FileViewProvider): CodeInsightContext =
     fileViewProvider.getUserData(codeInsightContextKey) ?: defaultContext()
 
-  @RequiresReadLock
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   fun setCodeInsightContext(fileViewProvider: FileViewProvider, context: CodeInsightContext) {
     log.trace { "set context of FileViewProvider ${fileViewProvider.virtualFile.path} to $context" }
 
     val effectiveContext = context.takeUnless { it == defaultContext() }
     fileViewProvider.putUserData(codeInsightContextKey, effectiveContext)
   }
+
+  @TestOnly
+  override fun registerTestOnlyCodeInsightContextProvider(provider: CodeInsightContextProvider, disposable: Disposable) {
+    if (!ApplicationManager.getApplication().isUnitTestMode) {
+      throw IllegalStateException("This method is only available in tests")
+    }
+
+    // First, so a test provider owns the files it claims, like a product provider declaring order="first".
+    EP_NAME.point.registerExtension(provider, LoadingOrder.FIRST, disposable)
+
+    // The EP change listener invalidates asynchronously, so invalidate here too: a test reading contexts right after
+    // registering would otherwise see the pre-registration cache.
+    runWriteAction {
+      invalidateAllContexts()
+    }
+  }
+
 
   private class InvalidationBulkFileListener : BulkFileListenerBackgroundable {
     override fun before(events: List<VFileEvent>) {
@@ -241,8 +276,7 @@ class CodeInsightContextManagerImpl(
 
       for (project in projects) {
         val manager = CodeInsightContextManager.getInstance(project) as CodeInsightContextManagerImpl
-        manager.preferredContext.invalidate()
-        manager.allContexts.invalidate()
+        manager.invalidateAllContexts()
       }
     }
 
@@ -267,23 +301,17 @@ private val codeInsightContextKey = Key.create<CodeInsightContext>("codeInsightC
 private val log = logger<CodeInsightContextManagerImpl>()
 
 /**
- * appends an item to the sequence if the sequence is empty
- */
-private fun <T> Sequence<T>.appendIfEmpty(item: T) = sequence {
-  var isEmpty = true
-  for (item in this@appendIfEmpty) {
-    yield(item)
-    isEmpty = false
-  }
-  if (isEmpty) {
-    yield(item)
-  }
-}
-
-/**
  * a single [CodeInsightContext] or an array of [CodeInsightContext]s
  */
 private typealias ContextOrArray = Any
+
+private fun ContextOrArray.getFirstContextOrNull(): CodeInsightContext? {
+  @Suppress("UNCHECKED_CAST")
+  return when (this) {
+    is Array<*> -> (this as Array<CodeInsightContext>).firstOrNull()
+    else -> this as CodeInsightContext
+  }
+}
 
 private fun ContextOrArray.wrapToList(): List<CodeInsightContext> {
   @Suppress("UNCHECKED_CAST")
@@ -306,4 +334,12 @@ private fun Sequence<CodeInsightContext>.toContextOrArray(): ContextOrArray {
     arrayList.add(iterator.next())
   }
   return arrayList.toTypedArray()
+}
+
+private fun ensureReadAccess(file: VirtualFile) {
+  if (file !is LightVirtualFile) {
+    // FIXME: the assert had never worked due to IJPL-221633, but when it is enabled some tests fail
+    // ThreadingAssertions.softAssertBackgroundThread()
+    ThreadingAssertions.softAssertReadAccess()
+  }
 }

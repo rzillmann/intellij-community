@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2025 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.typeRepresentation
 
 import com.intellij.lang.SyntaxTreeBuilder
@@ -104,6 +90,13 @@ class PyTypeRepresentationParser : PyParser() {
         }
       }
       annotationMarker.done(PyTypeRepresentationElementTypes.PLACEHOLDER)
+    }
+
+    override fun parsePrimaryExpression(isTargetExpression: Boolean): Boolean {
+      // Try to parse as a callable type when we see '(' — handles cases like ((int) -> int) | (str) -> str
+      // where the inner callable must be recognized within a parenthesized expression context.
+      if (!isTargetExpression && atToken(PyTokenTypes.LPAR) && parseFunctionType()) return true
+      return super.parsePrimaryExpression(isTargetExpression)
     }
 
     fun parseFunctionType(): Boolean {
@@ -322,6 +315,40 @@ class PyTypeRepresentationParser : PyParser() {
       }
       checkMatches(PyTokenTypes.RPAR, PyParsingBundle.message("PARSE.expected.rpar"))
       listMark.done(PyTypeRepresentationElementTypes.PARAMETER_TYPE_LIST)
+    }
+
+    override fun parseSubscriptionIndexArgumentList() {
+      // In type representation mode, subscript content may contain callable types like (int) -> int.
+      // Override the standard parsing to try callable types first for each element.
+      if (myBuilder.eof() || atToken(PyTokenTypes.RBRACKET)) {
+        myBuilder.error(PyParsingBundle.message("PARSE.expected.expression"))
+      }
+      else {
+        val tupleMarker = myBuilder.mark()
+        parseSubscriptionTypeArgument()
+        var multipleElements = false
+        while (atToken(PyTokenTypes.COMMA)) {
+          multipleElements = true
+          myBuilder.advanceLexer()
+          if (atToken(PyTokenTypes.RBRACKET)) break
+          parseSubscriptionTypeArgument()
+        }
+        if (multipleElements) {
+          tupleMarker.done(PyElementTypes.TUPLE_EXPRESSION)
+        }
+        else {
+          tupleMarker.drop()
+        }
+      }
+      checkMatches(PyTokenTypes.RBRACKET, PyParsingBundle.message("PARSE.expected.rbracket"))
+    }
+
+    private fun parseSubscriptionTypeArgument() {
+      if (!parseFunctionType()) {
+        if (!parseNamedTestExpression(false, false)) {
+          myBuilder.error(PyParsingBundle.message("PARSE.expected.expression"))
+        }
+      }
     }
 
     fun recoverUntilMatches(errorMessage: @NlsContexts.ParsingError String, vararg types: IElementType) {

@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.util;
 
 import com.intellij.ide.IdeBundle;
@@ -17,6 +17,7 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.DumbUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.util.Disposer;
@@ -49,6 +50,7 @@ import com.intellij.util.indexing.FindSymbolParameters;
 import com.intellij.util.ui.JBEmptyBorder;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -146,7 +148,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
   }
 
   private Filter<? super T> allFilter() {
-    return __ -> true;
+    return _ -> true;
   }
 
   @Override
@@ -207,7 +209,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
       }
     }.installOn(myTree);
 
-    myTree.addTreeSelectionListener(__ -> handleSelectionChanged());
+    myTree.addTreeSelectionListener(_ -> handleSelectionChanged());
 
     TreeUIHelper.getInstance().installTreeSpeedSearch(myTree);
 
@@ -241,7 +243,9 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
         super.initUI(callback, modalityState, allowMultipleSelection);
         dummyPanel.add(myGotoByNamePanel.getPanel(), BorderLayout.CENTER);
         if (myProject != null && !myProject.isDefault() && DumbService.getInstance(myProject).isDumb()) {
-          JBLabel dumbLabel = new JBLabel(IdeBundle.message("dumb.mode.analyzing.project"), SwingConstants.LEFT);
+          JBLabel dumbLabel = new JBLabel(DumbUtil.dumbModeMessage(IdeBundle.message("dumb.mode.analyzing.project"),
+                                                                   IdeBundle.message("dumb.mode.light.analyzing.project")),
+                                          SwingConstants.LEFT);
           dumbLabel.setIcon(AnimatedIcon.Default.INSTANCE);
           dumbLabel.setBorder(new JBEmptyBorder(10, 3, 0, 3));
           dummyPanel.add(dumbLabel, BorderLayout.SOUTH);
@@ -272,7 +276,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
 
     myGotoByNamePanel.invoke(new MyCallback(), getModalityState(), false);
 
-    myTabbedPane.addChangeListener(__ -> handleSelectionChanged());
+    myTabbedPane.addChangeListener(_ -> handleSelectionChanged());
 
     return myTabbedPane.getComponent();
   }
@@ -306,6 +310,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
   /**
    * Makes sense only in case of not null base class.
    */
+  @ApiStatus.Internal
   protected @Nullable BaseClassInheritorsProvider<T> getInheritorsProvider(@NotNull T baseClass) {
     return null;
   }
@@ -412,7 +417,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
     return myClassFilter;
   }
 
-  T getBaseClass() {
+  protected T getBaseClass() {
     return myBaseClass;
   }
 
@@ -437,6 +442,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
     myGotoByNamePanel.setInitialSelection(initialSelection);
   }
 
+  @ApiStatus.Internal
   protected static class MyGotoClassModel<T extends PsiNamedElement> extends GotoClassModel2 {
     private final AbstractTreeClassChooserDialog<T> myTreeClassChooserDialog;
 
@@ -485,6 +491,7 @@ public abstract class AbstractTreeClassChooserDialog<T extends PsiNamedElement> 
     }
   }
 
+  @ApiStatus.Internal
   public abstract static class BaseClassInheritorsProvider<T> {
     private final T myBaseClass;
     private final GlobalSearchScope myScope;

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.daemon.impl;
 
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
@@ -20,6 +20,7 @@ import com.intellij.ide.plugins.DynamicPluginListener;
 import com.intellij.ide.plugins.IdeaPluginDescriptor;
 import com.intellij.ide.plugins.cl.PluginAwareClassLoader;
 import com.intellij.ide.todo.TodoConfiguration;
+import com.intellij.ide.todo.TodoConfigurationPropertyChangeListener;
 import com.intellij.lang.ExternalLanguageAnnotators;
 import com.intellij.lang.LanguageAnnotators;
 import com.intellij.openapi.Disposable;
@@ -46,6 +47,7 @@ import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.actionSystem.DocCommandGroupId;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
+import com.intellij.openapi.editor.elf.Elf;
 import com.intellij.openapi.editor.event.CaretEvent;
 import com.intellij.openapi.editor.event.CaretListener;
 import com.intellij.openapi.editor.event.DocumentEvent;
@@ -79,6 +81,8 @@ import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectCoreUtil;
+import com.intellij.openapi.project.ProjectManager;
+import com.intellij.openapi.project.ProjectManagerListener;
 import com.intellij.openapi.project.ProjectUtil;
 import com.intellij.openapi.roots.AdditionalLibraryRootsListener;
 import com.intellij.openapi.roots.ModuleRootEvent;
@@ -90,15 +94,15 @@ import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.ModificationTracker;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
-import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable;
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent;
 import com.intellij.profile.ProfileChangeAdapter;
+import com.intellij.psi.PsiCodeFragment;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiFileSystemItem;
 import com.intellij.psi.PsiManager;
-import com.intellij.psi.PsiTreeChangeAdapter;
 import com.intellij.psi.PsiTreeChangeEvent;
 import com.intellij.psi.impl.PsiManagerEx;
 import com.intellij.psi.impl.file.impl.FileManagerEx;
@@ -116,13 +120,16 @@ import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.io.storage.HeavyProcessLatch;
 import com.intellij.util.messages.SimpleMessageBusConnection;
 import com.intellij.util.ui.EdtInvocationManager;
+import com.intellij.util.ui.UIUtil;
+import kotlinx.coroutines.CoroutineScope;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import java.beans.PropertyChangeEvent;
-import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -131,6 +138,8 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * listen for any daemon-related activities and restart the daemon if needed
@@ -143,22 +152,30 @@ public final class DaemonListeners implements Disposable {
   volatile boolean cutOperationJustHappened;
   private List<Editor> myActiveEditors = Collections.emptyList();
   private final AtomicLong myFoldingStateChanged = new AtomicLong();
-  private final Alarm myRecomputeExcludedFlag = new Alarm(Alarm.ThreadToUse.POOLED_THREAD, this);
+  // some expensive flags, e.g. isMarkedExcluded and isCodeFragment are computed in BGT
+  private final Alarm myRecomputeFlagsInBGT;
 
-  DaemonListeners(@NotNull Project project, @NotNull DaemonCodeAnalyzerImpl daemonCodeAnalyzer) {
+  DaemonListeners(@NotNull Project project, @NotNull DaemonCodeAnalyzerImpl daemonCodeAnalyzer, @NotNull CoroutineScope coroutineScope) {
     myProject = project;
     myDaemonCodeAnalyzer = daemonCodeAnalyzer;
+    myRecomputeFlagsInBGT = new Alarm(coroutineScope, Alarm.ThreadToUse.POOLED_THREAD);
 
     if (project.isDefault()) {
       myPsiChangeHandler = null;
       return;
     }
 
-    SimpleMessageBusConnection connection = myProject.getMessageBus().simpleConnect();
+    SimpleMessageBusConnection connection = project.getMessageBus().connect(coroutineScope);
     connection.subscribe(AppLifecycleListener.TOPIC, new AppLifecycleListener() {
       @Override
       public void appClosing() {
         stopDaemon(false, "App closing");
+      }
+    });
+    connection.subscribe(ProjectManager.TOPIC, new ProjectManagerListener() {
+      @Override
+      public void projectClosing(@NotNull Project project) {
+        stopDaemon(false, "Project closing");
       }
     });
 
@@ -170,10 +187,14 @@ public final class DaemonListeners implements Disposable {
       public void beforeDocumentChange(@NotNull DocumentEvent e) {
         Document document = e.getDocument();
         VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
-        Project project = virtualFile == null ? null : guessProject(virtualFile);
-        //no need to stop daemon if something happened in the console or in non-physical document
-        if (!myProject.isDisposed() && ApplicationManager.getApplication().isDispatchThread() && worthBothering(document, project)) {
-          // do not restart daemon yet, wait for the psi events fired after the doc committed, PsiChangeHandler handled these events, updated FileStatusMap and called daemon restart
+        // No need to stop daemon if something happened in the console or in non-physical document.
+        if (!myProject.isDisposed() &&
+            ApplicationManager.getApplication().isDispatchThread() &&
+            worthBothering(document, () -> virtualFile == null ? null : guessProject(virtualFile)) &&
+            !document.isInBulkUpdate() // If the document is in bulk mode, daemon was already stopped in bulkUpdateStarting().
+        ) {
+          // Do not restart daemon yet. Wait for the PSI events after the document is committed; PsiChangeHandler handles them,
+          // updates FileStatusMap, and restarts the daemon.
           stopDaemon(false, "Before document change");
           UpdateHighlightersUtil.updateHighlightersByTyping(myProject, e);
           myDaemonCodeAnalyzer.getFileStatusMap().markFileScopeDirtyDefensively(document, e);
@@ -182,26 +203,36 @@ public final class DaemonListeners implements Disposable {
 
       @Override
       public void bulkUpdateStarting(@NotNull Document document) {
-        if (worthBothering(document, myProject)) {
+        if (worthBothering(document, () -> myProject)) {
           // avoid restarts until bulk mode is finished and daemon restarted
           stopDaemon(false, "Document bulk modifications started");
         }
       }
+
+      @Override
+      public void bulkUpdateFinished(@NotNull Document document) {
+        if (worthBothering(document, () -> myProject)) {
+          stopDaemon(true, "Document bulk modifications finished");
+        }
+      }
     }, this);
 
+    PsiDocumentManager psiDocumentManager = PsiDocumentManager.getInstance(project);
+    IntentionsUI intentionsUI = IntentionsUI.getInstance(project);
     eventMulticaster.addCaretListener(new CaretListener() {
       @Override
       public void caretPositionChanged(@NotNull CaretEvent e) {
         myEscPressed = false; // clear "Escape was pressed" flag on each caret change
 
         Editor editor = e.getEditor();
-        if (ComponentUtil.isShowing(editor.getContentComponent(), true) && worthBothering(editor.getDocument(), editor.getProject())) {
+        if (ComponentUtil.isShowing(editor.getContentComponent(), true) && worthBothering(editor.getDocument(), editor::getProject)) {
           ApplicationManager.getApplication().invokeLater(() -> {
             if (!myProject.isDisposed() && ComponentUtil.isShowing(editor.getContentComponent(), true)) {
-              IntentionsUI.getInstance(myProject).invalidateForEditor(editor);
+              intentionsUI.invalidateForEditor(editor);
             }
           }, ModalityState.current(), myProject.getDisposed());
-          if (!PsiDocumentManager.getInstance(myProject).hasEventSystemEnabledUncommittedDocuments()) {
+          boolean elfGuard = Elf.getElf().isUnsupportedOperationGuardActive(); // hasEventSystemEnabledUncommittedDocuments is not supported yet for lock-free typing
+          if (elfGuard || !psiDocumentManager.hasEventSystemEnabledUncommittedDocuments()) {
             // daemon might want to auto-import a reference if the caret is close enough
             // but do not restart a daemon too early before PSI is committed,
             // because the typing would cause canceling daemon twice otherwise: on caret movement during typing and later on PSI commit after the doc modification
@@ -241,7 +272,7 @@ public final class DaemonListeners implements Disposable {
 
         Document document = editor.getDocument();
         boolean showing = ComponentUtil.isShowing(editor.getContentComponent(), true);
-        boolean worthBothering = worthBothering(document, editorProject);
+        boolean worthBothering = worthBothering(document, editor::getProject);
         if (!showing || !worthBothering) {
           if (DaemonCodeAnalyzerImpl.LOG.isDebugEnabled()) {
             DaemonCodeAnalyzerImpl.LOG.debug("Not worth bothering about editor created for: " + editor.getVirtualFile() + " because editor isShowing(): " +
@@ -255,16 +286,8 @@ public final class DaemonListeners implements Disposable {
         }
 
         // worthBothering() checks for getCachedPsiFile, so call getPsiFile
-        PsiFile psiFile = editorProject == null ? null : PsiDocumentManager.getInstance(editorProject).getPsiFile(document);
         ErrorStripeUpdateManager errorStripeManager = ErrorStripeUpdateManager.getInstance(myProject);
-        // ScratchLineMarkersTestGenerated/FileEditorManagerTest is failed for some reason, so, let's execute now if test in EDT
-        if (ApplicationManager.getApplication().isUnitTestMode()) {
-          //noinspection deprecation
-          errorStripeManager.repaintErrorStripePanel(editor, psiFile);
-        }
-        else {
-          errorStripeManager.launchRepaintErrorStripePanel(editorMarkup, psiFile);
-        }
+        errorStripeManager.launchRepaintErrorStripePanel(editorMarkup, editorProject);
         Disposable disposable = Disposer.newDisposable();
         FoldingModelEx foldingModel = (FoldingModelEx)editor.getFoldingModel();
         foldingModel.addListener(new FoldingListener() {
@@ -310,22 +333,8 @@ public final class DaemonListeners implements Disposable {
         modCount = myFoldingStateChanged.get(); // daemon will restart by its own
       }
     });
-    myPsiChangeHandler = new PsiChangeHandler(myProject, daemonCodeAnalyzer, this);
-    PsiManager.getInstance(myProject).addPsiTreeChangeListener(myPsiChangeHandler, this);
-    PsiManager.getInstance(myProject).addPsiTreeChangeListener(new PsiTreeChangeAdapter() {
-      @Override
-      public void beforeChildrenChange(@NotNull PsiTreeChangeEvent event) {
-        // this event sent always before every PSI change, even not significant one (like after quick typing/backspacing char)
-        // mark file dirty just in case
-        PsiFile psiFile = event.getFile();
-        if (psiFile != null) {
-          Document document = PsiDocumentManager.getInstance(myProject).getCachedDocument(psiFile);
-          if (document != null && worthBothering(document, project)) {
-            myDaemonCodeAnalyzer.getFileStatusMap().markFileScopeDirtyDefensively(document, event);
-          }
-        }
-      }
-    }, this);
+    Predicate<Document> isDocumentWorthBothering = document -> worthBothering(document, () -> project);
+    myPsiChangeHandler = new PsiChangeHandler(project, daemonCodeAnalyzer.getFileStatusMap(), this, coroutineScope, isDocumentWorthBothering);
 
     connection.subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
       @Override
@@ -335,7 +344,7 @@ public final class DaemonListeners implements Disposable {
         reInitTrafficLightRendererForAllEditors();
       }
     });
-    connection.subscribe(AdditionalLibraryRootsListener.TOPIC, (_1, _2, _3, _4) -> stopDaemonAndRestartAllFiles("Additional libraries changed"));
+    connection.subscribe(AdditionalLibraryRootsListener.TOPIC, (_, _, _, _) -> stopDaemonAndRestartAllFiles("Additional libraries changed"));
 
     connection.subscribe(DumbService.DUMB_MODE, new DumbService.DumbModeListener() {
       @Override
@@ -357,32 +366,31 @@ public final class DaemonListeners implements Disposable {
       }
       stopDaemonAndRestartAllFiles("Power save mode changed to " + PowerSaveMode.isEnabled());
     });
-    connection.subscribe(EditorColorsManager.TOPIC, __ -> stopDaemonAndRestartAllFiles("Editor color scheme changed"));
+    connection.subscribe(EditorColorsManager.TOPIC, _ -> stopDaemonAndRestartAllFiles("Editor color scheme changed"));
     connection.subscribe(CommandListener.TOPIC, new MyCommandListener());
     connection.subscribe(ProfileChangeAdapter.TOPIC, new MyProfileChangeListener());
 
-    PsiDocumentManager psiDocumentManager = PsiDocumentManager.getInstance(project);
     ApplicationManagerEx.getApplicationEx().addWriteActionListener(new WriteActionListener() {
       @Override
       public void beforeWriteActionStart(@NotNull Class<?> action) {
-        if (myDaemonCodeAnalyzer.isRunning()) {
+        if (myDaemonCodeAnalyzer.isRunning() && !myProject.isDisposed()) {
           stopDaemon(false, "Write action start: " + action);
         } // we'll restart in writeActionFinished()
       }
 
       @Override
       public void writeActionFinished(@NotNull Class<?> action) {
-        // otherwise we'll restart when PSI commit happens
-        if (!psiDocumentManager.hasEventSystemEnabledUncommittedDocuments()) {
+        // otherwise we'll restart when PSI commit happens, or changed PSI elements will be handled in PsiChangeHandler
+        if (!psiDocumentManager.hasEventSystemEnabledUncommittedDocuments() && !myProject.isDisposed()) {
           stopDaemon(true, "Write action finish: "+action);
         }
       }
-    }, project);
+    }, this);
 
-    connection.subscribe(TodoConfiguration.PROPERTY_CHANGE, new MyTodoListener());
+    connection.subscribe(TodoConfigurationPropertyChangeListener.TOPIC, new MyTodoListener());
 
     connection.subscribe(AnActionListener.TOPIC, new MyAnActionListener());
-    connection.subscribe(VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+    connection.subscribe(VirtualFileManager.VFS_CHANGES_BG, new BulkFileListenerBackgroundable() {
       @Override
       public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
         boolean isDaemonShouldBeStopped = false;
@@ -426,7 +434,7 @@ public final class DaemonListeners implements Disposable {
     connection.subscribe(FileTypeManager.TOPIC, new FileTypeListener() {
       @Override
       public void fileTypesChanged(@NotNull FileTypeEvent event) {
-        IntentionsUI.getInstance(project).invalidate();
+        intentionsUI.invalidate();
       }
     });
 
@@ -481,21 +489,22 @@ public final class DaemonListeners implements Disposable {
     listenForExtensionChange(LineMarkerProviders.EP_NAME, "line marker providers list changed");
     listenForExtensionChange(ExternalLanguageAnnotators.EP_NAME, "external annotators list changed");
 
+    PsiManager psiManager = PsiManager.getInstance(project);
     connection.subscribe(DynamicPluginListener.TOPIC, new DynamicPluginListener() {
       @Override
       public void pluginLoaded(@NotNull IdeaPluginDescriptor pluginDescriptor) {
-        PsiManager.getInstance(myProject).dropPsiCaches();
+        psiManager.dropPsiCaches();
         stopDaemonAndRestartAllFiles("Plugin installed");
       }
 
       @Override
       public void beforePluginUnload(@NotNull IdeaPluginDescriptor pluginDescriptor, boolean isUpdate) {
-        PsiManager.getInstance(myProject).dropPsiCaches();
+        psiManager.dropPsiCaches();
         myDaemonCodeAnalyzer.cancelAllUpdateProgresses(false, "plugin unload: " + pluginDescriptor);
         removeHighlightersOnPluginUnload(pluginDescriptor);
         myDaemonCodeAnalyzer.clearProgressIndicator();
         myDaemonCodeAnalyzer.cleanAllFileLevelHighlights();
-        IntentionsUI.getInstance(project).invalidate();
+        intentionsUI.invalidate();
       }
 
       @Override
@@ -503,12 +512,12 @@ public final class DaemonListeners implements Disposable {
         stopDaemonAndRestartAllFiles("Plugin unloaded");
       }
     });
-    connection.subscribe(FileHighlightingSettingListener.SETTING_CHANGE, (root, setting) ->
+    connection.subscribe(FileHighlightingSettingListener.SETTING_CHANGE, (root, _) ->
       ApplicationManager.getApplication().runWriteAction(() -> {
         PsiFile psiFile = root.getContainingFile();
         if (psiFile != null) {
           // force clearing all PSI caches, including those in WholeFileInspectionFactory
-          PsiManager.getInstance(myProject).dropPsiCaches();
+          psiManager.dropPsiCaches();
           for (Editor editor : myActiveEditors) {
             if (Objects.equals(editor.getVirtualFile(), psiFile.getVirtualFile())) {
               ErrorStripeUpdateManager.getInstance(myProject).launchRepaintErrorStripePanel(editor, psiFile);
@@ -584,16 +593,18 @@ public final class DaemonListeners implements Disposable {
     name.addChangeListener(() -> stopDaemonAndRestartAllFiles(message), this);
   }
 
-  private boolean worthBothering(@Nullable Document document, @Nullable Project guessedProject) {
+  /**
+   * @param projectGuesser a computation that lazily retrieves the project. Can launch a read action
+   */
+  private boolean worthBothering(@Nullable Document document, @NotNull Supplier<? extends @Nullable Project> projectGuesser) {
     if (document == null) {
       return true;
     }
-    if (guessedProject != null && guessedProject != myProject) {
-      return false;
-    }
+
     if (myProject.isDisposed()) {
       return false;
     }
+
     // Used to be these lines:
 
     /*
@@ -606,6 +617,17 @@ public final class DaemonListeners implements Disposable {
     // see EA-659452 T: DirectoryIndexImpl.getInfoForFile
     // and please don't do anything PSIthic here
     VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
+    if (isMarkedCodeFragment(document)) {
+      // if the document is from the debugger evaluate window, even if it contains a light file, it needs to be highlighted
+      return true;
+    }
+    if (document.getUserData(DaemonCodeAnalyzer.INTERACTIVE_NON_PHYSICAL_DOCUMENT) == myProject) {
+      // an editing surface built on a light file - an EditorTextField's own document - which its owner declared interactive.
+      // The daemon highlights such a document, so it must invalidate it too; the clauses below have nothing left to decide,
+      // because the marker already named the project and asserted that the document is edited on the write thread.
+      return true;
+    }
+
     if (virtualFile == null || virtualFile instanceof LightVirtualFile) {
       return false;
     }
@@ -613,50 +635,81 @@ public final class DaemonListeners implements Disposable {
     if (document instanceof DocumentImpl impl && !impl.isWriteThreadOnly()) {
       return false;
     }
-    boolean isExcluded = isMarkedExcluded(document);
-    return !isExcluded;
-  }
-
-  private boolean isMarkedExcluded(@NotNull Document document) {
-    Long isMarkedExcludedRootStamp = document.getUserData(EXCLUDED_ROOT_STAMP);
-    long modCount = ProjectRootManager.getInstance(myProject).getModificationCount();
-    if (isMarkedExcludedRootStamp == null || Math.abs(isMarkedExcludedRootStamp) != modCount) {
-      myRecomputeExcludedFlag.addRequest(() -> {
-        recomputeExcluded(document);
-      }, 0);
+    Project guessedProject = projectGuesser.get();
+    if (guessedProject != null && guessedProject != myProject) {
       return false;
     }
-    return isMarkedExcludedRootStamp > 0;
+
+    return !isMarkedExcluded(document);
   }
 
-  private void recomputeExcluded(@NotNull Document document) {
-    ReadAction.run(() -> {
-      if (myProject.isDisposed() || myRecomputeExcludedFlag.isDisposed()) {
+  @ApiStatus.Internal
+  @VisibleForTesting
+  boolean isMarkedExcluded(@NotNull Document document) {
+    ExpensiveFlags flags = getExpensiveFlags(document);
+    return flags != null && flags.isExcluded();
+  }
+
+  @ApiStatus.Internal
+  @VisibleForTesting
+  boolean isMarkedCodeFragment(@NotNull Document document) {
+    ExpensiveFlags flags = getExpensiveFlags(document);
+    return flags != null && flags.isCodeFragment();
+  }
+
+  private ExpensiveFlags getExpensiveFlags(@NotNull Document document) {
+    ExpensiveFlags flags = document.getUserData(EXPENSIVE_FLAGS);
+    if (flags == null || !flags.isUpToDate(myProject)) {
+      if (myRecomputeFlagsInBGT.isEmpty()) {
+        myRecomputeFlagsInBGT.addRequest(() -> {
+          recomputeExpensiveFlags(document);
+        }, 0);
+      }
+      return null;
+    }
+    return flags;
+  }
+
+  private void recomputeExpensiveFlags(@NotNull Document document) {
+    ReadAction.runBlocking(() -> {
+      if (myProject.isDisposed() || myRecomputeFlagsInBGT.isDisposed()) {
         return;
       }
-      Long isMarkedExcludedRootStamp = document.getUserData(EXCLUDED_ROOT_STAMP);
-      long modCount = ProjectRootManager.getInstance(myProject).getModificationCount();
-      if (isMarkedExcludedRootStamp == null || Math.abs(isMarkedExcludedRootStamp) != modCount) {
+      ExpensiveFlags flags = document.getUserData(EXPENSIVE_FLAGS);
+      if (flags == null || !flags.isUpToDate(myProject)) {
         VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
         boolean isExcluded = virtualFile != null &&
                              (ProjectFileIndex.getInstance(myProject).isExcluded(virtualFile) ||
                               ProjectCoreUtil.isProjectOrWorkspaceFile(virtualFile, virtualFile.getFileType()));
-        document.putUserData(EXCLUDED_ROOT_STAMP, isExcluded ? modCount : -modCount);
+        // cached to avoid getting PSI for alien project Document
+        boolean isCodeFragment = PsiDocumentManager.getInstance(myProject).getCachedPsiFile(document) instanceof PsiCodeFragment;
+        document.putUserData(EXPENSIVE_FLAGS, new ExpensiveFlags(isExcluded, isCodeFragment, myProject));
       }
     });
   }
 
+  private record ExpensiveFlags(boolean isExcluded, boolean isCodeFragment, long rootsTimeStamp) {
+    private ExpensiveFlags(boolean isExcluded, boolean isCodeFragment, @NotNull Project project) {
+      this(isExcluded, isCodeFragment, ProjectRootManager.getInstance(project).getModificationCount());
+    }
+
+    boolean isUpToDate(@NotNull Project project) {
+      long modCount = ProjectRootManager.getInstance(project).getModificationCount();
+      return modCount == rootsTimeStamp();
+    }
+  }
+
   /**
    * stores
-   *  {@code modCount} (from {@link com.intellij.openapi.roots.ProjectRootManager#getModificationCount}) if the file is excluded,
-   *  {@code -modCount} (from {@link com.intellij.openapi.roots.ProjectRootManager#getModificationCount}}) if it's not excluded,
+   *  {@code modCount} (from {@link ProjectRootManager#getModificationCount}) if the file is excluded,
+   *  {@code -modCount} (from {@link ProjectRootManager#getModificationCount}}) if it's not excluded,
    *  null if unknown
    */
-  private static final Key<Long> EXCLUDED_ROOT_STAMP = Key.create("EXCLUDED");
+  private static final Key<ExpensiveFlags> EXPENSIVE_FLAGS = Key.create("EXPENSIVE_FLAGS");
 
   @Override
   public void dispose() {
-    stopDaemonAndRestartAllFiles("Project closed");
+    myDaemonCodeAnalyzer.stopProcess(false,"Project closed");
   }
 
   /**
@@ -668,11 +721,11 @@ public final class DaemonListeners implements Disposable {
    * - files in the middle of cut-n-paste operation.
    */
   @RequiresEdt
-  public static boolean canChangeFileSilently(@NotNull PsiFileSystemItem file,
+  public static boolean canChangeFileSilently(@NotNull PsiFileSystemItem psiFile,
                                               boolean isInContent,
                                               @NotNull ThreeState extensionsAllowToChangeFileSilently) {
     ThreadingAssertions.assertEventDispatchThread();
-    Project project = file.getProject();
+    Project project = psiFile.getProject();
     DaemonCodeAnalyzerEx daemonCodeAnalyzer = DaemonCodeAnalyzerEx.getInstanceEx(project);
     if (daemonCodeAnalyzer == null) {
       return true;
@@ -681,7 +734,7 @@ public final class DaemonListeners implements Disposable {
     if (daemonCodeAnalyzer.cutOperationJustHappened()) {
       return false;
     }
-    return HighlightingSessionImpl.canChangeFileSilently(file, isInContent, extensionsAllowToChangeFileSilently);
+    return HighlightingSessionImpl.canChangeFileSilently(psiFile, isInContent, extensionsAllowToChangeFileSilently);
   }
 
   private static String CUT_ACTION_NAME;
@@ -690,16 +743,12 @@ public final class DaemonListeners implements Disposable {
     @Override
     public void commandStarted(@NotNull CommandEvent event) {
       Document affectedDocument = extractDocumentFromCommand(event);
-      if (!worthBothering(affectedDocument, event.getProject())) {
+      if (!worthBothering(affectedDocument, event::getProject)) {
         return;
       }
 
       String commandName = event.getCommandName();
       cutOperationJustHappened = commandName != null && commandName.equals(getCutActionName());
-      if (!myDaemonCodeAnalyzer.isRunning()) {
-        return;
-      }
-      stopDaemon(false, commandName==null ? "Command started" : "Command started: '"+commandName+"'");
     }
 
     private static Document extractDocumentFromCommand(@NotNull CommandEvent event) {
@@ -719,7 +768,7 @@ public final class DaemonListeners implements Disposable {
     @Override
     public void commandFinished(@NotNull CommandEvent event) {
       Document affectedDocument = extractDocumentFromCommand(event);
-      if (!worthBothering(affectedDocument, event.getProject())) {
+      if (!worthBothering(affectedDocument, event::getProject)) {
         return;
       }
 
@@ -728,7 +777,9 @@ public final class DaemonListeners implements Disposable {
           // prevent Esc key to leave the document in the not-highlighted state
           // todo IJPL-339 investigate this place
           if (!myDaemonCodeAnalyzer.getFileStatusMap().allDirtyScopesAreNullFor(affectedDocument)) {
-            stopDaemon(true, "Command finish");
+            String name = event.getCommandName() == null ? ""
+                       : ": '" + event.getCommandName() + "'" + (event.getCommandGroupId() == null ? "" : "(" + event.getCommandGroupId() + ")");
+            stopDaemon(true, "Command finish" + name);
           }
         }
       }
@@ -748,7 +799,7 @@ public final class DaemonListeners implements Disposable {
     return cutActionName;
   }
 
-  private final class MyTodoListener implements PropertyChangeListener {
+  private final class MyTodoListener implements TodoConfigurationPropertyChangeListener {
     @Override
     public void propertyChange(@NotNull PropertyChangeEvent evt) {
       if (TodoConfiguration.PROP_TODO_PATTERNS.equals(evt.getPropertyName())) {
@@ -797,7 +848,7 @@ public final class DaemonListeners implements Disposable {
     public void beforeEditorTyping(char c, @NotNull DataContext dataContext) {
       Editor editor = CommonDataKeys.EDITOR.getData(dataContext);
       //no need to stop daemon if something happened in the console
-      if (editor != null && !worthBothering(editor.getDocument(), editor.getProject())) {
+      if (editor != null && !worthBothering(editor.getDocument(), editor::getProject)) {
         return;
       }
       stopDaemon(false, "Editor typing"); // daemon will restart later after the document modification/PSI commit
@@ -870,7 +921,7 @@ public final class DaemonListeners implements Disposable {
 
     HighlightInfo info = HighlightInfo.fromRangeHighlighter(highlighter);
     if (info != null) {
-      IntentionAction quickFixFromPlugin = info.findRegisteredQuickFix((descriptor, range) -> {
+      IntentionAction quickFixFromPlugin = info.findRegisteredQuickFix((descriptor, _) -> {
           IntentionAction intentionAction = IntentionActionDelegate.unwrap(descriptor.getAction());
           if (intentionAction.getClass().getClassLoader() == pluginClassLoader) {
             return intentionAction;
@@ -895,15 +946,27 @@ public final class DaemonListeners implements Disposable {
   void waitForUpdateFileStatusQueue() {
     myPsiChangeHandler.waitForUpdateFileStatusQueue();
   }
+
+  void runAfterUpdateFileStatusQueue(@NotNull Runnable runnable) {
+    if (myPsiChangeHandler != null) {
+      myPsiChangeHandler.runAfterUpdateFileStatusQueue(runnable);
+    }
+  }
   @RequiresBackgroundThread
   @RequiresReadLock
   void flushUpdateFileStatusQueue() {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
+    ThreadingAssertions.assertBackgroundThread();
+    ThreadingAssertions.assertReadAccess();
     myPsiChangeHandler.flushUpdateFileStatusQueue();
   }
   @TestOnly
-  void waitUpdateExcludeFlag(long timeout, @NotNull TimeUnit unit) throws TimeoutException {
+  @RequiresEdt
+  void waitUpdateExpensiveFlags(@NotNull Document document, long timeout, @NotNull TimeUnit unit) throws TimeoutException {
     assert ApplicationManager.getApplication().isUnitTestMode();
-    myRecomputeExcludedFlag.waitForAllExecuted(timeout, unit);
+    ThreadingAssertions.assertEventDispatchThread();
+    while (getExpensiveFlags(document) == null) {
+      myRecomputeFlagsInBGT.waitForAllExecuted(timeout, unit);
+      UIUtil.dispatchAllInvocationEvents();
+    }
   }
 }

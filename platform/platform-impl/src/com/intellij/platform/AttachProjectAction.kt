@@ -18,9 +18,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.projectImport.ProjectAttachProcessor
 import com.intellij.util.SystemProperties
@@ -35,6 +35,7 @@ import java.nio.file.Path
  * OPEN_PROJECT_SAME_WINDOW, so there is no dialog shown on open directory action, which makes attaching a new project impossible.
  * This action provides a way to do that in this case.
  */
+@ApiStatus.Internal
 open class AttachProjectAction : AnAction(), DumbAware {
   override fun update(e: AnActionEvent) {
     e.presentation.isEnabledAndVisible = ProjectAttachProcessor.canAttachToProject() &&
@@ -58,13 +59,14 @@ open class AttachProjectAction : AnAction(), DumbAware {
     chooseAndAttachToProject(project, ::validateDirectory)
   }
 
+  @ApiStatus.Internal
   companion object {
     @ApiStatus.Internal
     fun chooseAndAttachToProject(project: Project, validateDirectory: (Project, VirtualFile) -> Boolean) {
       val descriptor = OpenProjectFileChooserDescriptor(true)
       var preselectedDirectory = project.getUserData(TO_SELECT_KEY)?.let {
         project.putUserData(TO_SELECT_KEY, null) // reset the value
-        LocalFileSystem.getInstance().findFileByNioFile(it)
+        VirtualFileManager.getInstance().findFileByNioPath(it)
       }
 
       if (preselectedDirectory == null) {
@@ -88,7 +90,7 @@ open class AttachProjectAction : AnAction(), DumbAware {
     @JvmStatic
     val TO_SELECT_KEY: Key<Path> = Key.create("attach_to_select_key")
 
-    @RequiresEdt
+    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
     fun attachProject(virtualFile: VirtualFile, project: Project) {
       var baseDir: VirtualFile? = virtualFile
       if (!virtualFile.isDirectory) {

@@ -32,16 +32,17 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.command.CommandProcessor;
 import com.intellij.openapi.command.WriteCommandAction;
+import com.intellij.openapi.diagnostic.ControlFlowException;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.keymap.KeymapUtil;
-import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.util.ProgressIndicatorBase;
 import com.intellij.openapi.progress.util.ProgressWrapper;
 import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.DumbUtil;
 import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
@@ -86,6 +87,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -203,8 +205,8 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
 
     myAdvertiserChanges.offer(() -> this.lookup.getAdvertiser().clearAdvertisements());
 
-    myArranger = GroupedCompletionContributor.isGroupEnabledInApp() ? new GroupCompletionLookupArrangerImpl(this)
-                                                                    : new CompletionLookupArrangerImpl(this);
+    myArranger = GroupedCompletionContributor.isGroupEnabled(myEditor) ? new GroupCompletionLookupArrangerImpl(this)
+                                                                       : new CompletionLookupArrangerImpl(this);
     this.lookup.setArranger(myArranger);
 
     this.lookup.addLookupListener(myLookupListener);
@@ -287,7 +289,7 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
 
     DumbModeAccessType.RELIABLE_DATA_ONLY.ignoreDumbMode(() -> {
       for (CompletionContributor contributor :
-        CompletionContributor.forLanguageHonorDumbness(initContext.getPositionLanguage(), initContext.getProject())) {
+        CompletionContributor.forLanguageHonorDumbness(initContext.getPositionLanguage(), initContext.getProject(), initContext.getEditor())) {
         ProgressManager.checkCanceled();
         contributor.duringCompletion(initContext);
       }
@@ -300,7 +302,9 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
 
   private void addDefaultAdvertisements(@NotNull CompletionParameters parameters) {
     if (DumbService.isDumb(getProject())) {
-      addAdvertisement(IdeBundle.message("dumb.mode.analyzing.project"), AnimatedIcon.Default.INSTANCE);
+      addAdvertisement(DumbUtil.dumbModeMessage(IdeBundle.message("dumb.mode.analyzing.project"),
+                                                IdeBundle.message("dumb.mode.light.analyzing.project")),
+                       AnimatedIcon.Default.INSTANCE);
       return;
     }
 
@@ -631,7 +635,6 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
         LOG.error("lookup changed: " + lookup + "; " + this);
       }
     }
-    lookup.removeLookupListener(myLookupListener);
     finishCompletionProcess(true);
     CompletionServiceImpl.assertPhase(CompletionPhase.NoCompletion.getClass());
 
@@ -645,23 +648,28 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
 
     ThreadingAssertions.assertEventDispatchThread();
     Disposer.dispose(queue);
+    // the listener's lifetime is the completion process lifetime: once the process is over, hiding the lookup
+    // must not finish it a second time, no matter who moved the phase away from this indicator (IJPL-192597)
+    lookup.removeLookupListener(myLookupListener);
     //noinspection removal
     LookupManager.getInstance(getProject()).removePropertyChangeListener(myLookupManagerListener);
 
-    CompletionServiceImpl.assertPhase(CompletionPhase.BgCalculation.class,
-                                      CompletionPhase.ItemsCalculated.class,
-                                      CompletionPhase.Synchronous.class,
-                                      CompletionPhase.CommittingDocuments.class);
-
     CompletionProgressIndicator currentCompletion = CompletionServiceImpl.getCurrentCompletionProgressIndicator();
-    LOG.assertTrue(currentCompletion == this, currentCompletion + "!=" + this);
-
-    CompletionPhase oldPhase = CompletionServiceImpl.getCompletionPhase();
-    if (oldPhase instanceof CompletionPhase.CommittingDocuments p) {
-      LOG.assertTrue(oldPhase.indicator != null, oldPhase);
-      p.replaced = true;
+    if (currentCompletion == this) {
+      CompletionPhase oldPhase = CompletionServiceImpl.getCompletionPhase();
+      if (oldPhase instanceof CompletionPhase.CommittingDocuments p) {
+        LOG.assertTrue(oldPhase.indicator != null, oldPhase);
+        p.replaced = true;
+      }
+      CompletionServiceImpl.setCompletionPhase(CompletionPhase.NoCompletion);
     }
-    CompletionServiceImpl.setCompletionPhase(CompletionPhase.NoCompletion);
+    else {
+      // Nobody is supposed to move the phase away from a live indicator: either this completion was left running while
+      // the phase was reset (e.g. `handleEmptyLookup`, or an explicit `setCompletionPhase` from the outside), or the
+      // phase already belongs to a newer indicator. Report it, but don't reset a phase we don't own - doing so used to
+      // tear down somebody else's completion. Release our own resources only (IJPL-192597).
+      LOG.error(currentCompletion + "!=" + this + "; phase=" + CompletionServiceImpl.getCompletionPhase());
+    }
     if (disposeOffsetMap) {
       disposeIndicator();
     }
@@ -701,7 +709,12 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
   }
 
   /**
-   * Waits for the lookup to be shown (usually it happens when the first item comes) and then checks if processing all candidates is finished.
+   * Waits for the lookup to be shown (usually it happens when the first item comes) and then checks if all candidates have been computed already.
+   * <p>
+   * The result might be:
+   * 1. Lookup is shown, and all candidates are computed => returns true
+   * 2. Lookup is not shown, and none candidates are collected => returns false
+   * 3. Lookup is not shown, some candidates are collected, but not all the contributors have finished processing => returns false
    */
   boolean blockingWaitForFinish(int timeoutMs) {
     if (handler.isTestingMode() && !TestModeFlags.is(CompletionAutoPopupHandler.ourTestingAutopopup)) {
@@ -1016,12 +1029,23 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
     try {
       calculateItems(initContext, consumer, parameters);
     }
-    catch (@SuppressWarnings("IncorrectCancellationExceptionHandling") ProcessCanceledException ignore) {
-      cancel(); // some contributor may just throw PCE; if indicator is not canceled everything will hang
-    }
     catch (Throwable t) {
       cancel();
-      LOG.error(t);
+
+      //noinspection InstanceofCatchParameter
+      if (t instanceof CancellationException) {
+        // some contributor may just throw CE;
+        // don't log them, it's kinda fine
+        return;
+      }
+      if (t instanceof ControlFlowException) {
+        // ControlFlowExceptions (except for CancellationException) are not allowed here.
+        // Thus logging it. Wrapping to IllegalStateException as logger does not allow reporting raw CFE.
+        LOG.error(new IllegalStateException("Illegal ControlFlowException during completion contributor run", t));
+      }
+      else {
+        LOG.error(t);
+      }
     }
   }
 
@@ -1049,6 +1073,21 @@ public final class CompletionProgressIndicator extends ProgressIndicatorBase imp
   public void addAdvertisement(@NotNull String text, @Nullable Icon icon) {
     myAdvertiserChanges.offer(() -> lookup.addAdvertisement(text, icon));
 
+    queue.queue(myUpdate);
+  }
+
+  @Override
+  public void replaceAllAdvertisements(@NotNull String text, @Nullable Icon icon) {
+    myAdvertiserChanges.offer(() -> {
+      lookup.getAdvertiser().clearAdvertisements();
+      lookup.addAdvertisement(text, icon);
+    });
+    queue.queue(myUpdate);
+  }
+
+  @Override
+  public void clearAllAdvertisements() {
+    myAdvertiserChanges.offer(() -> lookup.getAdvertiser().clearAdvertisements());
     queue.queue(myUpdate);
   }
 

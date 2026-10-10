@@ -69,9 +69,7 @@ public class NewElementAction extends DumbAwareAction implements PopupAction {
   }
 
   private static boolean isProjectView(@NotNull AnActionEvent e) {
-    var toolWindow = e.getData(PlatformDataKeys.TOOL_WINDOW);
-    if (toolWindow == null) return false;
-    return ToolWindowId.PROJECT_VIEW.equals(toolWindow.getId());
+    return ToolWindowId.PROJECT_VIEW.equals(e.getData(PlatformDataKeys.TOOL_WINDOW_ID));
   }
 
   protected @Nullable JBPopupFactory.ActionSelectionAid getActionSelectionAid() {
@@ -148,7 +146,7 @@ public class NewElementAction extends DumbAwareAction implements PopupAction {
   /**
    * @deprecated Override {@link #getGroup(DataContext, AnActionEvent)} instead.
    */
-  @Deprecated
+  @Deprecated(forRemoval = true)
   protected ActionGroup getGroup(DataContext dataContext) {
     return null;
   }

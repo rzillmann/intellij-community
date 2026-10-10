@@ -2,11 +2,12 @@
 package org.jetbrains.kotlin.idea.base.fir.analysisApiPlatform.sessions
 
 import com.intellij.psi.PsiManager
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinProjectStructureProvider
 import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirInternals
 import org.jetbrains.kotlin.analysis.low.level.api.fir.LLResolutionFacadeService
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
-import org.jetbrains.kotlin.idea.base.plugin.KotlinPluginMode
+import org.jetbrains.kotlin.idea.base.psi.appendTypeArgument
 import org.jetbrains.kotlin.idea.base.test.ensureFilesResolved
 import org.jetbrains.kotlin.idea.test.AbstractMultiModuleTest
 import org.jetbrains.kotlin.idea.util.application.executeWriteCommand
@@ -14,7 +15,6 @@ import org.jetbrains.kotlin.psi.KtBlockCodeFragment
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtPsiFactory
-import org.jetbrains.kotlin.psi.psiUtil.addTypeArgument
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
 import java.io.File
 
@@ -23,12 +23,9 @@ import java.io.File
  * [DanglingFileModuleInvalidationTest] tests fake dangling file session invalidation because the Analysis API test infrastructure doesn't
  * support fake files yet.
  */
+@OptIn(KaImplementationDetail::class)
 class DanglingFileModuleInvalidationTest : AbstractMultiModuleTest() {
-
     override fun getTestDataDirectory(): File = error("Should not be called")
-
-    override val pluginMode: KotlinPluginMode
-        get() = KotlinPluginMode.K2
 
     fun testCodeFragmentChangeInsideFakeFile() {
         val srcModule = createModuleInTmpDir("src") {
@@ -57,7 +54,7 @@ class DanglingFileModuleInvalidationTest : AbstractMultiModuleTest() {
         ensureFilesResolved(codeFragment, fakeFile)
 
         val (sessionBefore, sessionAfter) = performModification(codeFragment) {
-            fakeBarCall.addTypeArgument(ktPsiFactory.createTypeArgument("Any"))
+            fakeBarCall.appendTypeArgument(ktPsiFactory.createTypeArgument("Any"))
         }
 
         assert(!sessionBefore.isValid)
@@ -92,7 +89,7 @@ class DanglingFileModuleInvalidationTest : AbstractMultiModuleTest() {
 
         val (sessionBefore, sessionAfter) = performModification(codeFragment) {
             val fakeBarCall = fakeFile.findDescendantOfType<KtCallExpression> { it.text == "bar()" }!!
-            fakeBarCall.addTypeArgument(ktPsiFactory.createTypeArgument("Any"))
+            fakeBarCall.appendTypeArgument(ktPsiFactory.createTypeArgument("Any"))
         }
 
         assertEquals(sessionBefore, sessionAfter)

@@ -1,11 +1,10 @@
 // "Create object 'Foo'" "true"
-// K2_ERROR: Cannot infer type for type parameter 'T'. Specify it explicitly.
-// K2_ERROR: Unresolved reference 'Foo'.
-// K2_ERROR: Unresolved reference. None of the following candidates is applicable because of a receiver type mismatch:<br>val <T> KClass<T>.java: Class<T>
- class Test{
+// K2_ERROR: CANNOT_INFER_PARAMETER_TYPE
+// K2_ERROR: UNRESOLVED_REFERENCE
+// K2_ERROR: UNRESOLVED_REFERENCE_WRONG_RECEIVER
+class Test{
     fun doSth(){
         <caret>Foo::class.java
     }
 }
-// FUS_QUICKFIX_NAME: org.jetbrains.kotlin.idea.quickfix.createFromUsage.createClass.CreateClassFromUsageFix
-// FUS_K2_QUICKFIX_NAME: org.jetbrains.kotlin.idea.k2.codeinsight.quickFixes.createFromUsage.CreateKotlinClassAction
+// FUS_QUICKFIX_NAME: org.jetbrains.kotlin.idea.k2.codeinsight.quickFixes.createFromUsage.CreateKotlinClassAction

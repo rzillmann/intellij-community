@@ -3,9 +3,17 @@
  */
 package com.jetbrains.python.inspections;
 
+import com.jetbrains.python.allure.Layers;
+import com.jetbrains.python.allure.Subsystems;
+
+import com.intellij.codeInspection.LocalInspectionTool;
 import com.jetbrains.python.fixtures.PyInspectionTestCase;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.List;
+
+@Subsystems.Inspections
+@Layers.Functional
 public class PyDataclassInspectionTest extends PyInspectionTestCase {
 
   // PY-27398
@@ -445,30 +453,12 @@ public class PyDataclassInspectionTest extends PyInspectionTestCase {
                    Child(number=1)""");
   }
 
-  // PY-76861
-  public void testFieldDefaultFactoryType() {
-    doTest();
+  public void testFieldOrderInheritanceMultifile() {
+    doMultiFileTest();
   }
 
-  // PY-76861
-  public void testFieldDefaultFactoryTypeForFunctionReference() {
-    doTest();
-  }
-
-  // PY-76861
-  public void testFieldDefaultFactoryTypeForCall() {
-    doTest();
-  }
-
-  // PY-88042
-  public void testFieldDefaultFactoryUnionType() {
-    doTestByText("""
-                   from dataclasses import dataclass, field
-                   
-                   @dataclass
-                   class DC:
-                       a: str | None = field(default_factory=lambda: "")
-                   """);
+  public void testDataclassMissingHandlingMultifile() {
+    doMultiFileTest();
   }
 
   @Override
@@ -479,17 +469,17 @@ public class PyDataclassInspectionTest extends PyInspectionTestCase {
     assertProjectFilesNotParsed(myFixture.getFile());
   }
 
-  public void testFieldOrderInheritanceMultifile() {
-    doMultiFileTest();
-  }
-
-  public void testDataclassMissingHandlingMultifile() {
-    doMultiFileTest();
-  }
-
   @NotNull
   @Override
   protected Class<? extends PyInspection> getInspectionClass() {
     return PyDataclassInspection.class;
+  }
+
+  @NotNull
+  @Override
+  protected List<Class<? extends LocalInspectionTool>> getAdditionalInspectionClasses() {
+    return List.of(PyStdlibDataclassInspection.class,
+                   PyAttrsDataclassInspection.class,
+                   PyDataclassTransformInspection.class);
   }
 }

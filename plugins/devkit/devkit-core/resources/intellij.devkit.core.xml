@@ -1,16 +1,90 @@
 <idea-plugin visibility="public">
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="com.intellij.properties"/>
     <module name="intellij.java.backend"/>
-    <module name="intellij.spellchecker"/>
+    <module name="intellij.java.aetherDependencyResolver"/>
+    <module name="intellij.java.debugger.impl"/>
+    <module name="intellij.java.execution.impl"/>
+    <module name="intellij.java.psi"/>
+    <module name="intellij.java.syntax"/>
+    <module name="intellij.java.ui"/>
+    <module name="intellij.java.xml.dom.impl"/>
     <module name="intellij.json.backend"/>
+    <module name="intellij.jvm.analysis.impl"/>
+    <module name="intellij.libraries.caffeine"/>
+    <module name="intellij.libraries.fastutil"/>
+    <module name="intellij.libraries.guava"/>
+    <module name="intellij.libraries.jackson3"/>
+    <module name="intellij.libraries.jackson3.databind"/>
+    <module name="intellij.libraries.jetbrains.annotations"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.libraries.kotlinx.serialization.protobuf"/>
+    <module name="intellij.libraries.netty.buffer"/>
+    <module name="intellij.libraries.netty.codec.http"/>
+    <module name="intellij.libraries.protobuf"/>
+    <module name="intellij.libraries.snakeyaml"/>
+    <module name="intellij.libraries.stream"/>
+    <module name="intellij.libraries.xerces"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.backend.workspace"/>
+    <module name="intellij.platform.buildData"/>
+    <module name="intellij.platform.builtInServer"/>
+    <module name="intellij.platform.concurrency"/>
+    <module name="intellij.platform.consoleView"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.debugger.impl"/>
+    <module name="intellij.platform.editor.ex"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.eel.provider"/>
+    <module name="intellij.platform.execution"/>
+    <module name="intellij.platform.execution.impl"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.core.impl"/>
+    <module name="intellij.platform.ide.hprof"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.internal"/>
+    <module name="intellij.platform.ide.observable"/>
+    <module name="intellij.platform.ide.progress"/>
+    <module name="intellij.platform.ide.util.netty"/>
+    <module name="intellij.platform.ijent.community.buildConstants"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.jps.build"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.lang.core"/>
+    <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.markdown.utils"/>
+    <module name="intellij.platform.projectFrame"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.refactoring"/>
+    <module name="intellij.platform.serviceContainer"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.structureView"/>
+    <module name="intellij.platform.testRunner"/>
+    <module name="intellij.platform.usageView"/>
+    <module name="intellij.platform.usageView.impl"/>
+    <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.progress"/>
+    <module name="intellij.platform.util.text.matching"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.workspace.jps"/>
+    <module name="intellij.platform.workspace.storage"/>
     <module name="intellij.properties.backend"/>
     <module name="intellij.properties.backend.psi"/>
-    <module name="intellij.libraries.xerces"/>
-    <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
-    <module name="intellij.java.aetherDependencyResolver"/>
-    <!-- endregion -->
+    <module name="intellij.spellchecker"/>
+    <module name="intellij.xml.analysis"/>
+    <module name="intellij.xml.dom.impl"/>
+    <module name="intellij.xml.impl"/>
+    <module name="intellij.xml.parser"/>
+    <module name="intellij.xml.psi"/>
+    <module name="intellij.xml.structureView.impl"/>
   </dependencies>
+  <!-- endregion -->
 
   <resource-bundle>messages.DevKitBundle</resource-bundle>
 
@@ -24,7 +98,6 @@
     <codeInsight.lineMarkerProvider language="UAST"
                                     implementationClass="org.jetbrains.idea.devkit.testAssistant.TestDataLineMarkerProvider"/>
     <fileEditorProvider implementation="org.jetbrains.idea.devkit.testAssistant.TestDataGroupEditorProvider"/>
-    <editorNotificationProvider implementation="org.jetbrains.idea.devkit.module.icons.GeneratedPluginIconNotificationProvider"/>
     <gotoRelatedProvider implementation="org.jetbrains.idea.devkit.testAssistant.TestDataAsRelatedFileProvider"/>
     <gotoRelatedProvider implementation="org.jetbrains.idea.devkit.testAssistant.TestCaseAsRelatedFileProvider"/>
     <gotoRelatedProvider implementation="org.jetbrains.idea.devkit.navigation.DescriptionInspectionGotoRelatedProvider"/>
@@ -37,6 +110,7 @@
 
     <junitPatcher implementation="org.jetbrains.idea.devkit.run.JUnitDevKitPatcher"/>
     <runConfigurationExtension implementation="org.jetbrains.idea.devkit.run.DevKitApplicationPatcher"/>
+    <runConfigurationExtension implementation="org.jetbrains.idea.devkit.run.IdeStarterRunConfigurationExtension"/>
     <compiler.buildTargetScopeProvider implementation="org.jetbrains.idea.devkit.build.PluginModuleBuildScopeProvider"/>
 
     <registryKey key="devkit.generate.intellij.module.repository" defaultValue="true"
@@ -72,8 +146,10 @@
     <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.IdeaPluginRegistrationIndex"/>
     <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.PluginIdModuleIndex"/>
     <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.PluginIdDependenciesIndex"/>
+    <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.PluginXIncludeIndex"/>
     <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.ExtensionPointIndex"/>
     <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.ExtensionPointClassIndex"/>
+    <fileBasedIndex implementation="org.jetbrains.idea.devkit.dom.index.ExtensionImplementationIndex"/>
 
     <editorTabTitleProvider implementation="org.jetbrains.idea.devkit.dom.ide.PluginDescriptorEditorTabTitleProvider"/>
     <useScopeEnlarger implementation="org.jetbrains.idea.devkit.dom.ide.PluginDescriptorUseScopeEnlarger"/>
@@ -133,6 +209,35 @@
 
     <registryKey defaultValue="false" description="Enables experimental new remote dev module in intellij repository"
                  key="devkit.new.remdev.module.action"/>
+    <registryKey key="devkit.split.mode.analysis.transitive.dependencies" defaultValue="true"
+                 description="Enables transitive descriptor dependency analysis for DevKit split-mode inspections."/>
+    <registryKey key="devkit.split.mode.analysis.containing.plugins" defaultValue="false"
+                 description="Enables containing plugin descriptor analysis for DevKit split-mode inspections."/>
+    <registryKey key="devkit.split.mode.inspections.skip.predefined" defaultValue="true"
+                 description="Skips DevKit Split Mode inspections in modules and XML descriptors with predefined module kinds."/>
+    <registryKey key="devkit.split.mode.inspections.enable.in.implicit.module.kind" defaultValue="false"
+                 description="Keeps XML split-mode inspections enabled in plugin.xml files that are indirectly frontend-only, backend-only, or mixed."/>
+    <registryKey key="devkit.split.mode.report.implicit.module.kind" defaultValue="true"
+                 description="Enables reporting errors about modules that effectively work only on frontend or backend, but do not explicitly state that fact via platform dependency"/>
+    <registryKey key="devkit.split.mode.custom.icons" defaultValue="false"
+                 description="Enables deferred accurate split-mode icon resolution for DevKit descriptor and directory icons."/>
+    <registryKey key="devkit.split.mode.inlay.plugin.descriptor.kind" defaultValue="true"
+                 description="Shows inline split-mode compatibility hints for DevKit plugin descriptors."/>
+    <registryKey key="devkit.split.mode.run.jps.to.bazel.in.quick.fix" defaultValue="false"
+                 description="Automatically run JPS to Bazel conversion after applying a fix that touches runtime/compile dependencies"/>
+
+    <registryKey key="devkit.split.mode.analysis.api.restrictions.source" defaultValue="[bundled|project|project-or-bundled*]"
+                 description="Source of ApiRestrictions.json5 for DevKit split-mode inspections."
+                 restartRequired="true"/>
+    <registryKey key="devkit.split.mode.analysis.predefined.module.kinds.source" defaultValue="[bundled|project|project-or-bundled*]"
+                 description="Source of PredefinedModuleKinds.json5 for DevKit split-mode inspections."
+                 restartRequired="true"/>
+    <registryKey key="devkit.split.mode.qodana.analysis.scope.source" defaultValue="[bundled|project|project-or-bundled*]"
+                 description="Source of SplitModeQodanaAnalysisScope.json for DevKit split-mode inspections."
+                 restartRequired="true"/>
+
+    <registryKey key="devkit.split.mode.qodana.analysis.scope.limiter.enabled" defaultValue="false"
+                 description="Limits DevKit split-mode inspections to modules listed in the Qodana analysis scope file."/>
     <registryKey key="devkit.obsolete.new.file.actions.enabled" defaultValue="false"
                  description="Enables old-fashioned File-New actions for plugin modules"/>
 
@@ -155,6 +260,30 @@
                      enabledByDefault="true" level="WEAK WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.PluginXmlPluginLogoInspection"
                      key="inspection.plugin.xml.plugin.logo.display.name"/>
+    <localInspection language="XML" shortName="SplitModeXmlApiUsage" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.remotedev.SplitModeXmlApiUsageInspection"
+                     key="inspection.split.mode.xml.api.usage.display.name"/>
+    <localInspection language="XML" shortName="SplitModeMixedDependencies" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.remotedev.SplitModeMixedDependenciesInspection"
+                     key="inspection.split.mode.mixed.dependencies.display.name"/>
+    <localInspection language="XML" shortName="SplitModeImplicitModuleKind" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WEAK WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.remotedev.SplitModeImplicitModuleKindInspection"
+                     key="inspection.split.mode.implicit.module.kind.display.name"/>
+    <localInspection language="XML" shortName="BackendActionInFrontendGroup" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="false" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.remotedev.BackendActionInFrontendGroupInspection"
+                     key="inspection.remote.dev.backend.action.in.frontend.group.name"/>
     <localInspection language="XML" applyToDialects="false"
                      projectType="INTELLIJ_PLUGIN"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
@@ -167,6 +296,32 @@
                      enabledByDefault="true" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.PluginXmlExtensionRegistrationInspection"
                      key="inspection.plugin.xml.extension.registration.display.name"/>
+    <localInspection language="XML" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.PluginXmlReferencesModuleReachabilityInspection"
+                     key="inspection.plugin.xml.references.module.reachability.display.name"/>
+    <localInspection language="XML" shortName="JetBrainsInternalExtensionsUsage" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.JetBrainsInternalExtensionsUsageInspection"
+                     key="inspection.jetbrains.internal.extensions.usage.display.name"/>
+    <localInspection language="XML" shortName="UnstableExtensionsUsage" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WEAK WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.UnstableExtensionsUsageInspection"
+                     key="inspection.jetbrains.unstable.extensions.usage.display.name"/>
+    <localInspection language="UAST" shortName="JetBrainsInternalApiUsage"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.JetBrainsInternalApiUsageInspection"
+                     key="inspections.jetbrains.internal.api.usage.display.name"/>
+    <codeInsight.unstableApiUsageFilter
+      implementation="org.jetbrains.idea.devkit.inspections.JetBrainsInternalApiUsageFilter"/>
 
     <localInspection language="JVM" shortName="ComponentNotRegistered"
                      projectType="INTELLIJ_PLUGIN"
@@ -225,6 +380,13 @@
                      enabledByDefault="true" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.internal.UndesirableClassUsageInspection"
                      key="inspection.undesirable.class.usage.display.name"/>
+
+    <localInspection language="UAST" shortName="SplitModeApiUsage"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.remotedev.SplitModeApiUsageInspection"
+                     key="inspection.split.mode.api.usage.display.name"/>
     <localInspection language="UAST" shortName="FileEqualsUsage"
                      projectType="INTELLIJ_PLUGIN"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.code"
@@ -261,6 +423,18 @@
                      enabledByDefault="true" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.UseHtmlChunkToolTipInspection"
                      key="inspection.use.html.chunk.tooltip.display.name"/>
+    <localInspection language="UAST" shortName="UseVirtualFileToVirtualFileUrlConversion"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.UseVirtualFileToVirtualFileUrlConversionInspection"
+                     key="inspection.use.virtual.file.to.virtual.file.url.conversion.display.name"/>
+    <localInspection language="UAST" shortName="UseVirtualFileUrlToVirtualFileConversion"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.UseVirtualFileUrlToVirtualFileConversionInspection"
+                     key="inspection.use.virtual.file.url.to.virtual.file.conversion.display.name"/>
     <localInspection language="UAST" shortName="UseDPIAwareInsets"
                      projectType="INTELLIJ_PLUGIN"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.code"
@@ -384,6 +558,11 @@
                      enabledByDefault="false" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.ExtensionClassShouldBeFinalAndNonPublicInspection"
                      key="inspection.extension.class.should.be.final.and.non.public.display.name"/>
+    <localInspection language="JVM" shortName="LightProjectDescriptorEqualsHashCode"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.LightProjectDescriptorEqualsHashCodeInspection"
+                     key="inspection.light.project.descriptor.equals.hashcode.display.name"/>
     <localInspection language="XML" applyToDialects="false" shortName="LightServiceMigrationXML"
                      projectType="INTELLIJ_PLUGIN"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
@@ -473,6 +652,12 @@
                      enabledByDefault="true" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.ApplicationServiceAsStaticFinalFieldOrPropertyInspection"/>
 
+    <localInspection language="UAST" shortName="PersistentStatePropertyNotSerialized" groupPathKey="inspections.group.path"
+                     projectType="INTELLIJ_PLUGIN"
+                     key="inspection.persistent.state.property.not.serialized.display.name" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.PersistentStatePropertyNotSerializedInspection"/>
+
     <localInspection language="UAST" enabledByDefault="false" level="ERROR"
                      projectType="INTELLIJ_PLUGIN"
                      key="inspection.threading.concurrency.display.name"
@@ -511,6 +696,12 @@
                      enabledByDefault="true" level="ERROR"
                      implementationClass="org.jetbrains.idea.devkit.inspections.ListenerImplementationMustNotBeDisposableInspection"/>
 
+    <localInspection language="UAST" shortName="DebugOnlyTestExtension"
+                     groupPathKey="inspections.group.path"
+                     key="inspections.debug.only.test.extension.display.name" groupKey="inspections.group.code"
+                     enabledByDefault="true" level="ERROR"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.DebugOnlyTestExtensionInspection"/>
+
     <localInspection language="UAST"
                      key="inspection.potential.deadlock.during.service.init.display.name"
                      shortName="PotentialDeadlockInServiceInitialization"
@@ -536,6 +727,7 @@
                      key="inspection.can.be.dumb.aware.name"/>
 
     <localInspection isInternal="true"
+                     shortName="MissingFrontendOrBackendRuntimeDependency"
                      language="XML" applyToDialects="false"
                      projectType="INTELLIJ_PLUGIN"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
@@ -572,6 +764,19 @@
                      implementationClass="org.jetbrains.idea.devkit.inspections.ContentModuleWithoutDedicatedJpsModuleInspection"
                      key="inspection.content.module.without.dedicated.jps.module.name"/>
 
+    <localInspection language="" projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.ToolWindowStripeTitleInspection"
+                     key="inspection.tool.window.stripe.title.display.name"/>
+
+    <localInspection language="XML" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.AllContentModulesOptionalLoadingRuleInspection"
+                     key="inspection.all.content.modules.default.loading.rule.name"/>
+
     <localInspection language="XML" applyToDialects="false"
                      projectType="INTELLIJ_PLUGIN"
                      isInternal="true"
@@ -579,6 +784,13 @@
                      enabledByDefault="false" level="WARNING"
                      implementationClass="org.jetbrains.idea.devkit.inspections.OptionalDependencyViaDependsTagInspection"
                      key="inspection.optional.dependency.declared.by.depends.tag.name"/>
+
+    <localInspection language="XML" applyToDialects="false"
+                     projectType="INTELLIJ_PLUGIN"
+                     groupPathKey="inspections.group.path" groupKey="inspections.group.descriptor"
+                     enabledByDefault="true" level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.EmptyPluginXmlTagInspection"
+                     key="inspection.empty.plugin.xml.tag.name"/>
 
     <localInspection language="XML" applyToDialects="false"
                      projectType="INTELLIJ_PLUGIN"
@@ -594,7 +806,34 @@
                      implementationClass="org.jetbrains.idea.devkit.inspections.eel.UseOptimizedEelFunctions"
                      groupPathKey="inspections.group.path"
                      groupKey="inspections.group.code"
-                     key="inspection.use.optimized.eel.functions.display.name"/>"
+                     key="inspection.use.optimized.eel.functions.display.name"/>
+
+    <localInspection language="UAST"
+                     projectType="INTELLIJ_PLUGIN"
+                     enabledByDefault="true"
+                     level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.eel.TargetProcessBuilderInspection"
+                     groupPathKey="inspections.group.path"
+                     groupKey="inspections.group.code"
+                     key="inspection.target.process.builder.display.name"/>
+
+    <localInspection language="UAST"
+                     projectType="INTELLIJ_PLUGIN"
+                     enabledByDefault="true"
+                     level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.eel.TargetGeneralCommandLineInspection"
+                     groupPathKey="inspections.group.path"
+                     groupKey="inspections.group.code"
+                     key="inspection.target.general.command.line.display.name"/>
+
+    <localInspection language="UAST"
+                     projectType="INTELLIJ_PLUGIN"
+                     enabledByDefault="true"
+                     level="WARNING"
+                     implementationClass="org.jetbrains.idea.devkit.inspections.eel.TargetSystemInfoInspection"
+                     groupPathKey="inspections.group.path"
+                     groupKey="inspections.group.code"
+                     key="inspection.target.system.info.display.name"/>
 
     <localInspection language="UAST" projectType="INTELLIJ_PLUGIN" enabledByDefault="true" level="WARNING" shortName="EventLogDescription"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.code" key="inspections.event.log.description.display.name"
@@ -616,6 +855,9 @@
     <referenceInjector implementation="org.jetbrains.idea.devkit.references.ActionOrGroupIdReferenceInjector"/>
     <referencesSearch implementation="org.jetbrains.idea.devkit.references.ActionWithoutIdReferencesQueryExecutor"/>
 
+    <platform.backend.documentation.psiTargetProvider order="before JavaPsiDocumentationTargetProvider"
+                                                      implementation="org.jetbrains.idea.devkit.references.IconFieldDocumentationTargetProvider"/>
+
     <psi.referenceContributor language="UAST"
                               implementation="org.jetbrains.idea.devkit.references.NotificationGroupIdReferenceContributor"/>
     <psi.referenceContributor language="UAST"
@@ -629,7 +871,6 @@
     <stacktrace.fold substring="at com.intellij.codeWithMe.ClientId.withClientId"/>
     <stacktrace.fold substring="at com.intellij.ide.IdeEventQueue"/>
     <stacktrace.fold substring="at com.intellij.openapi.application.ReadAction."/>
-    <stacktrace.fold substring="at com.intellij.openapi.application.RunResult.run("/>
     <stacktrace.fold substring="at com.intellij.openapi.application.TransactionGuardImpl"/>
     <stacktrace.fold substring="at com.intellij.openapi.application.WriteAction."/>
     <stacktrace.fold substring="at com.intellij.openapi.application.impl.AnyThreadWriteThreadingSupport"/>
@@ -694,6 +935,15 @@
                                     implementationClass="org.jetbrains.idea.devkit.references.DevKitRelatedPropertiesProvider"/>
     <codeInsight.lineMarkerProvider language="XML"
                                     implementationClass="org.jetbrains.idea.devkit.navigation.DescriptorsIncludingContentModuleLineMarkerProvider"/>
+    <codeInsight.declarativeInlayProvider
+      providerId="devkit.plugin.descriptor.split.mode.kind"
+      bundle="messages.DevKitBundle"
+      nameKey="inlay.split.mode.module.kind.name"
+      descriptionKey="inlay.split.mode.module.kind.description"
+      group="OTHER_GROUP"
+      implementationClass="org.jetbrains.idea.devkit.navigation.DescriptorSplitModeInlayHintsProvider"
+      isEnabledByDefault="true"
+      language="XML"/>
     <psi.referenceContributor
       language="Properties"
       implementation="org.jetbrains.idea.devkit.references.MessageBundleReferenceContributor"/>
@@ -709,7 +959,8 @@
                      shortName="PluginKeysAreProhibitedInPlatformRegistry"
                      implementationClass="org.jetbrains.idea.devkit.inspections.RegistryPropertiesInspection"/>
 
-    <moduleService serviceImplementation="org.jetbrains.idea.devkit.build.PluginBuildConfiguration"/>
+    <workspaceModel.customImlComponentNameContributor
+      implementation="org.jetbrains.idea.devkit.build.PluginBuildConfigurationImlComponentNameContributor"/>
     <backgroundPostStartupActivity
       implementation="org.jetbrains.idea.devkit.inspections.missingApi.update.IntelliJSdkExternalAnnotationsUpdateStartupActivity"/>
     <java.externalAnnotation.locationProvider
@@ -732,7 +983,6 @@
     <console.folding order="first" implementation="org.jetbrains.idea.devkit.run.FailedTestDebugLogConsoleFolding"/>
 
     <applicationService serviceImplementation="org.jetbrains.idea.devkit.actions.updateFromSources.UpdateFromSourcesSettings"/>
-
     <projectService serviceImplementation="org.jetbrains.idea.devkit.run.JUnitDevKitUnitTestingSettings"
                     configurationSchemaKey="unitTesting"/>
 
@@ -741,6 +991,7 @@
     <notificationGroup id="DevKit Errors" displayType="BALLOON" hideFromSettings="true"/>
     <notificationGroup id="Update from Sources" displayType="BALLOON" hideFromSettings="true"/>
     <notificationGroup id="testdata" displayType="BALLOON" bundle="messages.DevKitBundle" key="notification.group.testdata"/>
+    <notificationGroup id="editor-rendering-benchmark" displayType="NONE" hideFromSettings="true"/>
 
     <!-- Threading Model Helper -->
     <buildProcess.parametersProvider implementation="org.jetbrains.idea.devkit.threadingModelHelper.TMHBuildProcessParametersProvider"/>
@@ -762,12 +1013,12 @@
     <registryKey key="devkit.inlay.threading" defaultValue="false"
                  description="Experimental inlays for Threading Annotations"/>
 
-    <generatedSourcesFilter implementation="org.jetbrains.idea.devkit.contentReport.ContentReportGeneratedSourcesFilter"/>
-
     <!-- INTERNAL -->
     <consoleFilterProvider implementation="org.jetbrains.idea.devkit.run.ModulePathFilterProvider"/>
     <registryKey key="devkit.module.hyperlink.show.chooser" defaultValue="false"
                  description="Show file chooser when clicking module names in console (iml + descriptor xml)"/>
+    <registryKey key="devkit.ide.starter.run.modes.enabled" defaultValue="true"
+                 description="Show 'Use Installer' / 'Split Mode' toggles in gutter popup and apply env variables for IDE Starter tests"/>
 
     <properties.extendedUseScopeProvider implementation="org.jetbrains.idea.devkit.references.BundleExtendedUseScopeProvider"/>
     <properties.spellcheckerMnemonicsTokenizer implementation="org.jetbrains.idea.devkit.spellchecker.DevKitMnemonicsTokenizer"/>
@@ -775,6 +1026,12 @@
     <useScopeEnlarger implementation="org.jetbrains.idea.devkit.references.DomTargetUseScopeEnlarger"/>
 
     <postStartupActivity implementation="org.jetbrains.idea.devkit.templates.UpdateFileTemplatesSchemeToProjectActivity"/>
+    <projectSettings service="org.jetbrains.idea.devkit.inspections.missingApi.resolve.LibrariesWithIntellijClassesSetting"/>
+    <applicationSettings service="org.jetbrains.idea.devkit.actions.updateFromSources.UpdateFromSourcesSettings"/>
+
+    <runConfigurationExtension implementation="org.jetbrains.idea.devkit.dcevm.DevkitDcevmCommandLinePatcher"/>
+    <executor implementation="org.jetbrains.idea.devkit.dcevm.DevkitDcevmExecutor"/>
+    <programRunner implementation="org.jetbrains.idea.devkit.dcevm.DevkitDcevmRunner"/>
   </extensions>
 
   <extensions defaultExtensionNs="DevKit.lang">
@@ -841,6 +1098,12 @@
                     beanClass="com.intellij.lang.LanguageExtensionPoint"
                     dynamic="true">
       <with attribute="implementationClass" implements="org.jetbrains.idea.devkit.inspections.CancellationCheckProvider"/>
+    </extensionPoint>
+    <extensionPoint qualifiedName="DevKit.lang.optimizedEelFunctionCallNameProvider"
+                    beanClass="com.intellij.lang.LanguageExtensionPoint"
+                    dynamic="true">
+      <with attribute="implementationClass"
+            implements="org.jetbrains.idea.devkit.inspections.eel.OptimizedEelFunctionCallNameProvider"/>
     </extensionPoint>
     <extensionPoint qualifiedName="DevKit.lang.cancellationCheckInLoopsFixProvider"
                     beanClass="com.intellij.lang.LanguageExtensionPoint"
@@ -953,10 +1216,6 @@
       <add-to-group group-id="NewGroup" relative-to-action="CreateResourceBundle" anchor="before"/>
     </group>
 
-    <action id="NewRemoteDevModule" class="org.jetbrains.idea.devkit.actions.NewRemoteDevModuleAction" icon="AllIcons.Nodes.Module">
-      <add-to-group group-id="NewGroup" anchor="after" relative-to-action="NewDir"/>
-    </action>
-
     <action class="org.jetbrains.idea.devkit.actions.GenerateComponentExternalizationAction" id="GenerateExternalization">
       <add-to-group anchor="last" group-id="GenerateGroup"/>
     </action>
@@ -966,16 +1225,178 @@
       <action class="org.jetbrains.idea.devkit.actions.ShuffleNamesAction" id="ShuffleNamesAction"/>
       <action internal="true" class="org.jetbrains.idea.devkit.actions.ShowSerializedXmlAction" id="ShowSerializedXml"/>
       <action internal="true" class="org.jetbrains.idea.devkit.actions.ShowHelpPageByIdAction" id="ShowHelpPageById"/>
+      <action id="DevKit.AnalyzePersistentSyntaxTreeOverhead" internal="true"
+              class="org.jetbrains.idea.devkit.hprof.AnalyzePersistentSyntaxTreeOverheadAction"/>
       <action id="AnalyzeUnloadablePlugins" internal="true" class="org.jetbrains.idea.devkit.internal.AnalyzeUnloadablePluginsAction"/>
+      <action id="PluginPermissionServiceDemo" internal="true"
+              class="org.jetbrains.idea.devkit.plugins.PluginPermissionServiceDemoAction"/>
       <add-to-group group-id="Internal" anchor="last"/>
     </group>
+
+    <action id="ExceptionShowCaseAction" internal="true" class="org.jetbrains.idea.devkit.internal.ExceptionShowCaseAction">
+      <add-to-group group-id="Internal.Errors"/>
+    </action>
+    <action id="EditorRenderingBenchmarkAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.EditorRenderingBenchmarkAction">
+      <add-to-group group-id="Internal.Editor"/>
+    </action>
+    <action id="EditorAddCustomWrap" internal="true" class="org.jetbrains.idea.devkit.internal.AddCustomWrapAction">
+      <add-to-group group-id="Internal.Editor"/>
+    </action>
+    <action id="EditorRemoveCustomWrapsAtCaret" internal="true"
+            class="org.jetbrains.idea.devkit.internal.RemoveCustomWrapsAtCaretAction">
+      <add-to-group group-id="Internal.Editor"/>
+    </action>
+    <action id="ShowEditorHighlighterTokens" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ShowEditorHighlighterTokensAction">
+      <add-to-group group-id="Internal.Editor"/>
+    </action>
+
+    <action id="DumpFocusableComponentHierarchyAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.focus.DumpFocusableComponentHierarchyAction"/>
+
+    <action id="ShowNotificationIconsDialogAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.ShowNotificationIconsDialogAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="NotificationTestAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.NotificationTestAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="TestMessageBoxAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TestMessageBoxAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="ShowCountdownDialog" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ShowCountdownDialogAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="PlayTestSoundAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.PlayTestSoundAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="ColorBlindnessTest" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ColorBlindnessInternalAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="UIDefaults" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ShowUIDefaultsAction">
+      <abbreviation value="laf"/>
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="AddTestProcessAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.AddTestProcessAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="AddRandomNamesTestProcessAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.AddRandomNamesTestProcessAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="AddManyTestProcesses" internal="true" class="org.jetbrains.idea.devkit.internal.ui.AddManyTestProcesses">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="ShowCompressibleToolbarAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.ShowCompressibleToolbarAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="TestGestureAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TestGestureAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="ShowProgressTestDialogAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.ShowProgressTestDialogAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="ShowSouthPanelTestDialogAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.ShowSouthPanelTestDialogAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+    <action id="TestTextFieldAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TestTextFieldAction">
+      <add-to-group group-id="Internal.UI"/>
+    </action>
+
+    <action id="LabelSizeDemoAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.LabelSizeDemoAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+    <action id="JEditorPaneDemoAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.JEditorPaneDemoAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+    <action id="JBTabsDemo" internal="true" class="org.jetbrains.idea.devkit.internal.ui.JBTabsDemoAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+    <action id="TestTooltipsAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TestTooltipsAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+    <action id="ToolbarDemo" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ToolbarDemoAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+    <action id="TreeViewModelDemo" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TreeViewModelDemoAction">
+      <add-to-group group-id="Internal.UI.Demos"/>
+    </action>
+
+    <group id="Internal.UI.Animation" internal="true" popup="true">
+      <action id="AnimationPanelTestAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.AnimationPanelTestAction"/>
+      <action id="AnimatorTestAction" class="org.jetbrains.idea.devkit.internal.ui.AnimatorTestAction"/>
+      <action id="EditorSkeletonFadeInSheet" internal="true"
+              class="org.jetbrains.idea.devkit.internal.ui.EditorSkeletonFadeInSheetAction"/>
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </group>
+
+    <group id="Internal.UI.Focus" internal="true" popup="true">
+      <action id="FocusDebugger" internal="true" class="org.jetbrains.idea.devkit.internal.focus.FocusDebuggerAction"/>
+      <action id="FocusTracer" internal="true" class="org.jetbrains.idea.devkit.internal.focus.FocusTracesAction"/>
+      <action id="LogFocusRequests" class="org.jetbrains.idea.devkit.internal.ui.LogFocusRequestsAction"/>
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </group>
+
+    <group id="Internal.UI.Icons" internal="true" popup="true">
+      <action id="RoundedIconTestAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.RoundedIconTestAction"/>
+      <action id="ProgressIconShowcaseAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ProgressIconShowcaseAction"/>
+      <action id="IconScaleTestAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.ShowIconScaleTestAction"/>
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </group>
+
+    <group id="Internal.UI.KotlinUiDsl" internal="true" popup="true">
+      <action id="GridLayoutTestAction" internal="true"
+              class="org.jetbrains.idea.devkit.internal.ui.gridLayoutTestAction.GridLayoutTestAction"/>
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </group>
+
+    <action id="ComponentPanelTestAction" internal="true"
+            class="org.jetbrains.idea.devkit.internal.ui.componentPanelTestAction.ComponentPanelTestAction">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="WrapLayoutTestAction" internal="true" class="org.jetbrains.idea.devkit.internal.ui.WrapLayoutTestAction">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="GrayFilterConfig" internal="true" class="org.jetbrains.idea.devkit.internal.ui.GrayFilterConfig">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="TextGrayFilterConfig" internal="true" class="org.jetbrains.idea.devkit.internal.ui.TextGrayFilterConfig">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="MacMessagesTest" internal="true" class="org.jetbrains.idea.devkit.internal.validation.TestMacMessagesAction">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="UnixInfoTest" internal="true" class="org.jetbrains.idea.devkit.internal.ui.UnixInfoTestAction">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="TreeExpandAll" internal="true" class="org.jetbrains.idea.devkit.internal.tree.ExpandAll">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
+    <action id="RulerGuide" internal="true" class="org.jetbrains.idea.devkit.internal.rulerguide.RulerGuideAction">
+      <add-to-group group-id="Internal.UI.Ex"/>
+    </action>
 
     <action id="TestData.Navigate" class="org.jetbrains.idea.devkit.testAssistant.NavigateToTestDataAction" use-shortcut-of="GotoRelated">
       <add-to-group anchor="last" group-id="TestTreePopupMenu"/>
     </action>
-    <action id="UpdateIdeFromSources" class="org.jetbrains.idea.devkit.actions.updateFromSources.UpdateIdeFromSourcesAction">
+    <action id="UpdateIdeFromSources" class="org.jetbrains.idea.devkit.actions.updateFromSources.UpdateIdeFromSourcesAction"
+            icon="com.intellij.devkit.core.icons.DevkitCoreIcons.UpdateIdeFromSources">
       <add-to-group group-id="BuildMenu" anchor="last"/>
     </action>
     <action id="UpdateIdeFromSourcesSettings" class="org.jetbrains.idea.devkit.actions.updateFromSources.UpdateIdeFromSourcesSettingsAction"/>
+
+    <group id="IdeStarterRunModeActions">
+      <separator/>
+      <action id="ToggleInstaller"
+              class="org.jetbrains.idea.devkit.run.ToggleInstallerAction"/>
+      <action id="ToggleSplitMode"
+              class="org.jetbrains.idea.devkit.run.ToggleSplitModeAction"/>
+      <separator/>
+      <add-to-group group-id="RunLineMarkerExtraActions" relative-to-action="CreateRunConfiguration" anchor="before"/>
+    </group>
   </actions>
 </idea-plugin>

@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections
 
 import com.intellij.codeInspection.LocalInspectionToolSession
@@ -5,12 +6,11 @@ import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
 import com.intellij.openapi.util.Ref
 import com.intellij.psi.PsiElementVisitor
-import com.intellij.util.containers.isEmpty
 import com.jetbrains.python.PyPsiBundle
 import com.jetbrains.python.codeInsight.stdlib.PyStdlibTypeProvider
 import com.jetbrains.python.codeInsight.stdlib.PyStdlibTypeProvider.EnumAttributeKind
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
-import com.jetbrains.python.documentation.PythonDocumentationProvider
+import com.jetbrains.python.inspections.PyInspectionMessages.CodifiedParam
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyTupleExpression
 import com.jetbrains.python.psi.impl.PyClassImpl
@@ -33,12 +33,10 @@ class PyEnumInspection : PyInspection() {
           val superClassType = myTypeEvalContext.getType(superClassExpression)
           if (superClassType is PyClassType) {
             val superClass = superClassType.pyClass
-            if (PyStdlibTypeProvider.isCustomEnum(superClass, myTypeEvalContext)) {
-              if (!PyStdlibTypeProvider.getEnumMembers(superClass, myTypeEvalContext).isEmpty()) {
-                registerProblem(superClassExpression,
-                                PyPsiBundle.message("INSP.enum.enum.class.is.final.and.cannot.be.subclassed", superClass.name),
-                                ProblemHighlightType.GENERIC_ERROR)
-              }
+            if (PyStdlibTypeProvider.isFinalEnum(superClass, myTypeEvalContext)) {
+              registerProblem(superClassExpression,
+                              PyPsiBundle.problemMessage("INSP.enum.enum.class.is.final.and.cannot.be.subclassed", CodifiedParam.ofReference(superClass)),
+                              ProblemHighlightType.GENERIC_ERROR)
             }
           }
         }
@@ -48,7 +46,6 @@ class PyEnumInspection : PyInspection() {
         if (!PyStdlibTypeProvider.isCustomEnum(pyClass, myTypeEvalContext)) return
 
         val declaredType = getDeclaredEnumMemberType(pyClass, myTypeEvalContext)
-        val declaredTypeName = PythonDocumentationProvider.getVerboseTypeName(declaredType, myTypeEvalContext)
 
         for (attribute in pyClass.classAttributes) {
           val info = PyStdlibTypeProvider.getEnumAttributeInfo(pyClass, attribute, myTypeEvalContext)
@@ -60,8 +57,9 @@ class PyEnumInspection : PyInspection() {
               // TODO: > Type checkers may validate consistency between assigned tuple values and the constructor signature
             }
             else if (!PyTypeChecker.match(declaredType, info.assignedValueType, myTypeEvalContext)) {
-              val valueTypeName = PythonDocumentationProvider.getTypeName(info.assignedValueType, myTypeEvalContext)
-              registerProblem(value, PyPsiBundle.message("INSP.enum.type.is.not.assignable.to.declared.type", valueTypeName, declaredTypeName))
+              registerProblem(value, PyPsiBundle.problemMessage("INSP.enum.type.is.not.assignable.to.declared.type",
+                                                                CodifiedParam.ofType(info.assignedValueType, attribute, myTypeEvalContext),
+                                                                CodifiedParam.ofType(declaredType, attribute, myTypeEvalContext, verbose = true)))
             }
           }
 

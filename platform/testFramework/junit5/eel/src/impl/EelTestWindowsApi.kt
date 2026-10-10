@@ -4,14 +4,16 @@ package com.intellij.platform.testFramework.junit5.eel.impl
 import com.intellij.platform.eel.EelArchiveApi
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelExecWindowsApi
+import com.intellij.platform.eel.EelHttpApi
 import com.intellij.platform.eel.EelPlatform
 import com.intellij.platform.eel.EelResult
 import com.intellij.platform.eel.EelTunnelsWindowsApi
 import com.intellij.platform.eel.EelUserWindowsInfo
 import com.intellij.platform.eel.EelWindowsApi
 import com.intellij.platform.eel.fs.EelFileSystemApi
-import com.intellij.platform.eel.impl.fs.WindowsNioBasedEelFileSystemApi
+import com.intellij.platform.eel.impl.local.WindowsNioBasedEelFileSystemApi
 import com.intellij.platform.eel.impl.local.EelLocalExecWindowsApi
+import com.intellij.platform.eel.impl.local.LocalEelArchiveApiImpl
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.utils.toEelArch
@@ -27,8 +29,8 @@ internal class EelTestWindowsApi(override val descriptor: EelTestDescriptor, fil
 
   override val fs: WindowsNioBasedEelFileSystemApi = EelTestFileSystemWindowsApi(descriptor, fileSystem)
 
-  override val archive: EelArchiveApi
-    get() = TODO()
+  override val archive: EelArchiveApi = LocalEelArchiveApiImpl
+  override val http: EelHttpApi get() = TODO()
   override val tunnels: EelTunnelsWindowsApi
     get() = TODO()
   override val exec: EelExecWindowsApi = EelLocalExecWindowsApi()

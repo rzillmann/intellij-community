@@ -1,13 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+@file:OptIn(EntityStorageInstrumentationApi::class)
+
 package com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.impl
 
-import com.intellij.platform.workspace.storage.*
+import com.intellij.platform.workspace.storage.ConnectionId
+import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.GeneratedCodeApiVersion
+import com.intellij.platform.workspace.storage.GeneratedCodeImplVersion
+import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.WorkspaceEntityBuilder
+import com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi
 import com.intellij.platform.workspace.storage.impl.ModifiableWorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityData
 import com.intellij.platform.workspace.storage.impl.containers.MutableWorkspaceList
 import com.intellij.platform.workspace.storage.impl.containers.toMutableWorkspaceList
-import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi
 import com.intellij.platform.workspace.storage.metadata.model.EntityMetadata
 import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.ChangedComputablePropsOrderEntity
@@ -17,17 +24,8 @@ import com.intellij.platform.workspace.storage.testEntities.entities.cacheVersio
 @GeneratedCodeApiVersion(3)
 @GeneratedCodeImplVersion(7)
 @OptIn(WorkspaceEntityInternalApi::class)
-internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: ChangedComputablePropsOrderEntityData) : ChangedComputablePropsOrderEntity, WorkspaceEntityBase(
-  dataSource) {
-
-  private companion object {
-
-
-    private val connections = listOf<ConnectionId>(
-    )
-
-  }
-
+internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: ChangedComputablePropsOrderEntityData) :
+  ChangedComputablePropsOrderEntity, WorkspaceEntityBase(dataSource) {
   override val symbolicId: ChangedComputablePropsOrderEntityId = super.symbolicId
 
   override val someKey: Int
@@ -40,13 +38,11 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
       readField("names")
       return dataSource.names
     }
-
   override val value: Int
     get() {
       readField("value")
       return dataSource.value
     }
-
   override val entitySource: EntitySource
     get() {
       readField("entitySource")
@@ -54,38 +50,15 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
     }
 
   override fun connectionIdList(): List<ConnectionId> {
-    return connections
+    return emptyList()
   }
 
-
-  internal class Builder(result: ChangedComputablePropsOrderEntityData?) : ModifiableWorkspaceEntityBase<ChangedComputablePropsOrderEntity, ChangedComputablePropsOrderEntityData>(
-    result), ChangedComputablePropsOrderEntityBuilder {
+  internal class Builder(result: ChangedComputablePropsOrderEntityData?) :
+    ModifiableWorkspaceEntityBase<ChangedComputablePropsOrderEntity, ChangedComputablePropsOrderEntityData>(result),
+    ChangedComputablePropsOrderEntityBuilder {
     internal constructor() : this(ChangedComputablePropsOrderEntityData())
 
-    override fun applyToBuilder(builder: MutableEntityStorage) {
-      if (this.diff != null) {
-        if (existsInBuilder(builder)) {
-          this.diff = builder
-          return
-        }
-        else {
-          error("Entity ChangedComputablePropsOrderEntity is already created in a different builder")
-        }
-      }
-
-      this.diff = builder
-      addToBuilder()
-      this.id = getEntityData().createEntityId()
-      // After adding entity data to the builder, we need to unbind it and move the control over entity data to builder
-      // Builder may switch to snapshot at any moment and lock entity data to modification
-      this.currentEntityData = null
-
-      // Process linked entities that are connected without a builder
-      processLinkedEntities(builder)
-      checkInitialization() // TODO uncomment and check failed tests
-    }
-
-    private fun checkInitialization() {
+    override fun checkInitialization() {
       val _diff = diff
       if (!getEntityData().isEntitySourceInitialized()) {
         error("Field WorkspaceEntity#entitySource should be initialized")
@@ -96,7 +69,7 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
     }
 
     override fun connectionIdList(): List<ConnectionId> {
-      return connections
+      return emptyList()
     }
 
     override fun afterModification() {
@@ -116,16 +89,13 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
       updateChildToParentReferences(parents)
     }
 
-
     override var entitySource: EntitySource
       get() = getEntityData().entitySource
       set(value) {
         checkModificationAllowed()
         getEntityData(true).entitySource = value
         changedProperty.add("entitySource")
-
       }
-
     override var someKey: Int
       get() = getEntityData().someKey
       set(value) {
@@ -133,9 +103,7 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
         getEntityData(true).someKey = value
         changedProperty.add("someKey")
       }
-
     private val namesUpdater: (value: List<String>) -> Unit = { value ->
-
       changedProperty.add("names")
     }
     override var names: MutableList<String>
@@ -155,7 +123,6 @@ internal class ChangedComputablePropsOrderEntityImpl(private val dataSource: Cha
         getEntityData(true).names = value
         namesUpdater.invoke(value)
       }
-
     override var value: Int
       get() = getEntityData().value
       set(value) {
@@ -173,32 +140,13 @@ internal class ChangedComputablePropsOrderEntityData : WorkspaceEntityData<Chang
   var someKey: Int = 0
   lateinit var names: MutableList<String>
   var value: Int = 0
-
-
   internal fun isNamesInitialized(): Boolean = ::names.isInitialized
-
-
-  override fun wrapAsModifiable(diff: MutableEntityStorage): WorkspaceEntityBuilder<ChangedComputablePropsOrderEntity> {
-    val modifiable = ChangedComputablePropsOrderEntityImpl.Builder(null)
-    modifiable.diff = diff
-    modifiable.id = createEntityId()
-    return modifiable
-  }
-
-  @OptIn(EntityStorageInstrumentationApi::class)
-  override fun createEntity(snapshot: EntityStorageInstrumentation): ChangedComputablePropsOrderEntity {
-    val entityId = createEntityId()
-    return snapshot.initializeEntity(entityId) {
-      val entity = ChangedComputablePropsOrderEntityImpl(this)
-      entity.snapshot = snapshot
-      entity.id = entityId
-      entity
-    }
-  }
+  override fun newInstance(): ChangedComputablePropsOrderEntity = ChangedComputablePropsOrderEntityImpl(this)
+  override fun newBuilderInstance(): ModifiableWorkspaceEntityBase<ChangedComputablePropsOrderEntity, *> =
+    ChangedComputablePropsOrderEntityImpl.Builder(null)
 
   override fun getMetadata(): EntityMetadata {
-    return MetadataStorageImpl.getMetadataByTypeFqn(
-      "com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.ChangedComputablePropsOrderEntity") as EntityMetadata
+    return MetadataStorageImpl.getMetadataByTypeFqn("com.intellij.platform.workspace.storage.testEntities.entities.cacheVersion.ChangedComputablePropsOrderEntity") as EntityMetadata
   }
 
   override fun clone(): ChangedComputablePropsOrderEntityData {
@@ -213,8 +161,7 @@ internal class ChangedComputablePropsOrderEntityData : WorkspaceEntityData<Chang
   }
 
   override fun createDetachedEntity(parents: List<WorkspaceEntityBuilder<*>>): WorkspaceEntityBuilder<*> {
-    return ChangedComputablePropsOrderEntity(someKey, names, value, entitySource) {
-    }
+    return ChangedComputablePropsOrderEntity(someKey, names, value, entitySource)
   }
 
   override fun getRequiredParents(): List<Class<out WorkspaceEntity>> {
@@ -225,9 +172,7 @@ internal class ChangedComputablePropsOrderEntityData : WorkspaceEntityData<Chang
   override fun equals(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as ChangedComputablePropsOrderEntityData
-
     if (this.entitySource != other.entitySource) return false
     if (this.someKey != other.someKey) return false
     if (this.names != other.names) return false
@@ -238,9 +183,7 @@ internal class ChangedComputablePropsOrderEntityData : WorkspaceEntityData<Chang
   override fun equalsIgnoringEntitySource(other: Any?): Boolean {
     if (other == null) return false
     if (this.javaClass != other.javaClass) return false
-
     other as ChangedComputablePropsOrderEntityData
-
     if (this.someKey != other.someKey) return false
     if (this.names != other.names) return false
     if (this.value != other.value) return false

@@ -12,10 +12,13 @@ import com.intellij.openapi.externalSystem.util.ExternalSystemApiUtil
 import com.intellij.openapi.util.Key
 import com.intellij.serialization.PropertyMapping
 import com.intellij.util.containers.MultiMap
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
 import org.jetbrains.kotlin.config.ExternalSystemRunTask
 import org.jetbrains.kotlin.idea.gradleTooling.KotlinPlatformContainerImpl
+import org.jetbrains.kotlin.idea.projectModel.BrowserTestRunnerType
 import org.jetbrains.kotlin.idea.projectModel.KonanArtifactModel
+import org.jetbrains.kotlin.idea.projectModel.KotlinBrowserDebugProtocolVersion
 import org.jetbrains.kotlin.idea.projectModel.KotlinComponent
 import org.jetbrains.kotlin.idea.projectModel.KotlinPlatformContainer
 import org.jetbrains.kotlin.idea.util.CopyableDataNodeUserDataProperty
@@ -26,6 +29,12 @@ import java.lang.ref.WeakReference
 import com.intellij.openapi.externalSystem.model.Key as ExternalKey
 
 @Deprecated(
+    "This UserData property is deprecated and will be removed soon",
+    ReplaceWith("kotlinSourceSetData?.sourceSetInfo"),
+    DeprecationLevel.ERROR
+)
+@get:ApiStatus.ScheduledForRemoval
+@get:Deprecated(
     "This UserData property is deprecated and will be removed soon",
     ReplaceWith("kotlinSourceSetData?.sourceSetInfo"),
     DeprecationLevel.ERROR
@@ -93,11 +102,21 @@ class KotlinTargetData @PropertyMapping("externalName") constructor(externalName
     var moduleIds: Set<String> = emptySet()
     var archiveFile: File? = null
     var konanArtifacts: Collection<KonanArtifactModel>? = null
+    var browserTestRunners: Collection<KotlinBrowserTestRunnerData> = emptyList()
 
     companion object {
         val KEY = ExternalKey.create(KotlinTargetData::class.java, ProjectKeys.MODULE.processingWeight + 1)
     }
 }
+
+data class KotlinBrowserTestRunnerData(
+    val name: String,
+    val type: BrowserTestRunnerType,
+    val gradleProjectPath: String,
+    val externalProjectPath: String,
+    val testTaskName: String,
+    val debugProtocolVersion: KotlinBrowserDebugProtocolVersion,
+) : Serializable
 
 class KotlinOutputPathsData @PropertyMapping("paths") constructor(val paths: MultiMap<ExternalSystemSourceType, String>) :
     AbstractExternalEntityData(GradleConstants.SYSTEM_ID) {

@@ -4,7 +4,8 @@ package com.intellij.psi.impl.source.codeStyle;
 import com.intellij.application.options.CodeStyle;
 import com.intellij.codeInsight.ImportFilter;
 import com.intellij.ide.highlighter.JavaFileType;
-import com.intellij.jsp.JspSpiUtil;
+import com.intellij.java.impl.template.JavaTemplateFormattingSupport;
+import com.intellij.java.impl.template.JavaTemplateImportSupport;
 import com.intellij.lang.ASTNode;
 import com.intellij.lang.java.JavaLanguage;
 import com.intellij.openapi.diagnostic.Logger;
@@ -19,8 +20,8 @@ import com.intellij.psi.JavaRecursiveElementVisitor;
 import com.intellij.psi.JavaRecursiveElementWalkingVisitor;
 import com.intellij.psi.JavaResolveResult;
 import com.intellij.psi.JavaTokenType;
-import com.intellij.psi.JspPsiUtil;
 import com.intellij.psi.PsiClass;
+import com.intellij.psi.PsiComment;
 import com.intellij.psi.PsiCompiledElement;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiElementFactory;
@@ -48,21 +49,18 @@ import com.intellij.psi.PsiPackage;
 import com.intellij.psi.PsiPackageAccessibilityStatement;
 import com.intellij.psi.PsiReference;
 import com.intellij.psi.PsiResolveHelper;
-import com.intellij.psi.codeStyle.CodeStyleSettings;
 import com.intellij.psi.codeStyle.JavaCodeStyleSettings;
 import com.intellij.psi.codeStyle.PackageEntry;
 import com.intellij.psi.codeStyle.PackageEntryTable;
 import com.intellij.psi.formatter.java.ImportHelperBase;
 import com.intellij.psi.impl.IncompleteModelUtil;
 import com.intellij.psi.impl.PsiFileFactoryImpl;
+import com.intellij.psi.impl.source.PsiImportListImpl;
 import com.intellij.psi.impl.source.PsiJavaCodeReferenceElementImpl;
 import com.intellij.psi.impl.source.SourceTreeToPsiMap;
-import com.intellij.psi.impl.source.jsp.jspJava.JspxImportStatement;
 import com.intellij.psi.impl.source.resolve.ResolveClassUtil;
 import com.intellij.psi.impl.source.resolve.reference.impl.providers.JavaClassReference;
 import com.intellij.psi.impl.source.tree.ElementType;
-import com.intellij.psi.impl.source.tree.JavaJspElementType;
-import com.intellij.psi.jsp.JspFile;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.LocalSearchScope;
 import com.intellij.psi.search.searches.ReferencesSearch;
@@ -113,26 +111,17 @@ public final class ImportHelper extends ImportHelperBase {
     super(settings);
   }
 
-  /**
-   * @deprecated Use {@link #ImportHelper(JavaCodeStyleSettings)} instead. The instance of JavaCodeStyleSettings
-   * can be obtained using {@link JavaCodeStyleSettings#getInstance(PsiFile)} method.
-   */
-  @Deprecated(forRemoval = true)
-  public ImportHelper(@NotNull CodeStyleSettings settings) {
-    super(settings.getCustomSettings(JavaCodeStyleSettings.class));
-  }
-
   @Nullable("null means no need to replace the import list because they are the same")
-  PsiImportList prepareOptimizeImportsResult(@NotNull PsiJavaFile file) {
-    return prepareOptimizeImportsResult(file, Predicates.alwaysTrue());
+  PsiImportList prepareOptimizeImportsResult(@NotNull PsiJavaFile psiJavaFile) {
+    return prepareOptimizeImportsResult(psiJavaFile, Predicates.alwaysTrue());
   }
 
   /**
    * @param filter pretend some references do not exist, so the corresponding imports may be deleted
    * @return the import list to replace with, or null when there's no need to replace the import list because they are the same
    */
-  public @Nullable PsiImportList prepareOptimizeImportsResult(@NotNull PsiJavaFile file, @NotNull Predicate<? super Import> filter) {
-    PsiImportList oldList = file.getImportList();
+  public @Nullable PsiImportList prepareOptimizeImportsResult(@NotNull PsiJavaFile psiJavaFile, @NotNull Predicate<? super Import> filter) {
+    PsiImportList oldList = psiJavaFile.getImportList();
     if (oldList == null) return null;
 
     // Java parser works in a way that comments may be included to the import list, e.g.:
@@ -143,7 +132,7 @@ public final class ImportHelper extends ImportHelperBase {
     List<PsiElement> nonImports = new NotNullList<>();
     // Note: this array may contain "<packageOrClassName>.*" for unresolved imports!
     List<Import> imports =
-      collectNamesToImport(file, nonImports)
+      collectNamesToImport(psiJavaFile, nonImports)
         .stream()
         .filter(filter)
         .sorted(Comparator.comparing(o -> o.name()))
@@ -152,9 +141,9 @@ public final class ImportHelper extends ImportHelperBase {
     SortedImportItems items = sortItemsWithModulesAccordingToSettings(imports, mySettings);
     List<Import> resultList = items.imports();
     Map<String, Boolean> classesOrPackagesToImportOnDemand = new HashMap<>();
-    List<PsiImportModuleStatement> previousModuleStatements = collectModuleImports(file, mySettings);
-    Map<String, PsiImportModuleStatement> moduleStatementMap = collectNamesImportedByModules(file, previousModuleStatements, resultList);
-    collectOnDemandImports(resultList, mySettings, classesOrPackagesToImportOnDemand, moduleStatementMap);
+    List<PsiImportModuleStatement> previousModuleStatements = collectModuleImports(psiJavaFile, mySettings);
+    Map<String, PsiImportModuleStatement> moduleStatementMap = collectNamesImportedByModules(psiJavaFile, previousModuleStatements, resultList);
+    collectOnDemandImports(psiJavaFile, resultList, mySettings, classesOrPackagesToImportOnDemand, moduleStatementMap);
 
     MultiMap<String, String> conflictingMemberNames = new MultiMap<>();
     for (Import anImport : resultList) {
@@ -172,14 +161,14 @@ public final class ImportHelper extends ImportHelperBase {
       }
     }
 
-    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(file);
-    Set<String> classesToUseSingle = findSingleImports(file, resultList, classesOrPackagesToImportOnDemand.keySet(),
+    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(psiJavaFile);
+    Set<String> classesToUseSingle = findSingleImports(psiJavaFile, resultList, classesOrPackagesToImportOnDemand.keySet(),
                                                        moduleStatementMap.keySet(), checker);
 
     Collection<PsiImportModuleStatement> moduleImports =
       mySettings.isDeleteUnusedModuleImports() ? moduleStatementMap.values() : previousModuleStatements;
 
-    Set<String> toReimport = calculateOnDemandImportConflicts(file, classesOrPackagesToImportOnDemand, moduleImports,
+    Set<String> toReimport = calculateOnDemandImportConflicts(psiJavaFile, classesOrPackagesToImportOnDemand, moduleImports,
                                                               moduleStatementMap.keySet());
     classesToUseSingle.addAll(toReimport);
 
@@ -200,16 +189,26 @@ public final class ImportHelper extends ImportHelperBase {
         text.append("\n").append(nonImport.getText());
       }
       String ext = JavaFileType.INSTANCE.getDefaultExtension();
-      PsiFileFactory factory = PsiFileFactory.getInstance(file.getProject());
+      PsiFileFactory factory = PsiFileFactory.getInstance(psiJavaFile.getProject());
       PsiJavaFile dummyFile = (PsiJavaFile)factory.createFileFromText("_Dummy_." + ext, JavaLanguage.INSTANCE, text, false, false);
-      PsiUtil.FILE_LANGUAGE_LEVEL_KEY.set(dummyFile, file.getLanguageLevel());
+      PsiUtil.FILE_LANGUAGE_LEVEL_KEY.set(dummyFile, psiJavaFile.getLanguageLevel());
       PsiFileFactoryImpl.markGenerated(dummyFile);
-      CodeStyle.reformatWithFileContext(dummyFile, file);
+      CodeStyle.reformatWithFileContext(dummyFile, psiJavaFile);
 
       PsiImportList newImportList = dummyFile.getImportList();
       keepCommentsAndAttachStatistics(oldList, newImportList);
       assert newImportList != null : dummyFile.getText();
-      if (oldList.isReplaceEquivalent(newImportList)) return null;
+      // when the layout fully determines the blank lines, the old list must match the new one literally,
+      // otherwise extra blank lines would survive; comments should be preserved, so use reformatting.
+      // The text comparison makes sense only for a real Java import list: other implementations (e.g. JSP)
+      // are computed from foreign PSI and have no text of their own, so only isReplaceEquivalent() fits them
+      boolean layoutWins = oldList instanceof PsiImportListImpl &&
+                           !mySettings.KEEP_BLANK_LINES_BETWEEN_IMPORTS &&
+                           PsiTreeUtil.getChildOfType(oldList, PsiComment.class) == null;
+      if (oldList.isReplaceEquivalent(newImportList) &&
+          (!layoutWins || oldList.textMatches(newImportList))) {
+        return null;
+      }
       return newImportList;
     }
     catch (IncorrectOperationException e) {
@@ -288,16 +287,16 @@ public final class ImportHelper extends ImportHelperBase {
   /**
    * Collects the names of classes that are imported by modules specified implicitly in the given Java file and in the import list.
    *
-   * @param file       the Java file for which imported class names are being collected.
+   * @param psiJavaFile       the Java file for which imported class names are being collected.
    * @param statements a list of import module statements that specify the modules from which classes are imported.
    * @param list       a list of import objects representing the imports from which class names need to be collected.
    * @return a map of class names and used module imports.
    */
-  private static @NotNull Map<String, PsiImportModuleStatement> collectNamesImportedByModules(@NotNull PsiJavaFile file,
-                                                                                              @NotNull List<PsiImportModuleStatement> statements,
+  private static @NotNull Map<String, PsiImportModuleStatement> collectNamesImportedByModules(@NotNull PsiJavaFile psiJavaFile,
+                                                                                              @NotNull List<? extends PsiImportModuleStatement> statements,
                                                                                               @NotNull List<Import> list) {
     List<PsiImportModuleStatement> moduleImports =
-      new ArrayList<>(ContainerUtil.filterIsInstance(ImportsUtil.getAllImplicitImports(file), PsiImportModuleStatement.class));
+      new ArrayList<>(ContainerUtil.filterIsInstance(ImportsUtil.getAllImplicitImports(psiJavaFile), PsiImportModuleStatement.class));
     moduleImports.addAll(statements);
 
     Map<String, PsiImportModuleStatement> usedClasses = new HashMap<>();
@@ -325,18 +324,19 @@ public final class ImportHelper extends ImportHelperBase {
    * Collects the module import statements from the specified Java file, considering the code style settings, to insert in the new import list
    * If there are two modules, one of which (parent) includes another, only this parent will be taken
    *
-   * @param file     the Java file from which module import statements are collected.
+   * @param psiJavaFile     the Java file from which module import statements are collected.
    * @param settings the code style settings that determine whether module imports should be preserved.
    * @return a list of module import statements present in the Java file.
    */
-  private static @NotNull List<PsiImportModuleStatement> collectModuleImports(@NotNull PsiJavaFile file, JavaCodeStyleSettings settings) {
+  private static @NotNull List<PsiImportModuleStatement> collectModuleImports(@NotNull PsiJavaFile psiJavaFile, JavaCodeStyleSettings settings) {
     if (!settings.isPreserveModuleImports()) return Collections.emptyList();
-    PsiImportList importList = file.getImportList();
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList == null) return Collections.emptyList();
-    return ImportUtils.optimizeModuleImports(file);
+    return ImportUtils.optimizeModuleImports(psiJavaFile);
   }
 
-  public static void collectOnDemandImports(@NotNull List<Import> resultList,
+  public static void collectOnDemandImports(@NotNull PsiFile psiFile,
+                                            @NotNull List<Import> resultList,
                                             @NotNull JavaCodeStyleSettings javaCodeStyleSettings,
                                             @NotNull Map<String, Boolean> outClassesOrPackagesToImportOnDemand,
                                             @NotNull Map<String, PsiImportModuleStatement> moduleStatementMap) {
@@ -350,8 +350,11 @@ public final class ImportHelper extends ImportHelperBase {
       map.put(packageOrClassName, map.getOrDefault(packageOrClassName, 0) + 1);
     }
 
+    Set<String> shortNames = collectSingleTypeImportShortNames(resultList);
+
     classToCountMap.forEach((className, count) -> {
-      if (isToUseImportOnDemand(className, count, true, javaCodeStyleSettings)) {
+      if (isToUseImportOnDemand(className, count, true, javaCodeStyleSettings) &&
+          !hasStaticMemberConflictingWithSingleTypeImport(psiFile, className, shortNames, resultList)) {
         outClassesOrPackagesToImportOnDemand.put(className, true);
       }
     });
@@ -362,11 +365,60 @@ public final class ImportHelper extends ImportHelperBase {
     });
   }
 
+  private static @NotNull Set<String> collectSingleTypeImportShortNames(@NotNull List<Import> resultList) {
+    Set<String> result = new HashSet<>();
+    for (Import anImport : resultList) {
+      if (anImport.isStatic()) continue;
+      String name = anImport.name();
+      // Skip unresolved on-demand placeholders like "x.*"
+      if (name.endsWith(".*")) continue;
+      String shortName = StringUtil.getShortName(name);
+      if (!shortName.isEmpty()) result.add(shortName);
+    }
+    return result;
+  }
+
+  /**
+   * Checks whether a static-on-demand import of {@code classFqn} would bring into scope
+   * a static member (field, nested type, or method) whose simple name coincides with a type
+   * already imported by a single-type-import in the file.
+   * It is conservative because implicit imports are not considered, but sometimes it is better not to include
+   * such imports (conflicting with implicit imports) because they may shadow a static member of the same name.
+   */
+  private static boolean hasStaticMemberConflictingWithSingleTypeImport(@NotNull PsiFile psiFile,
+                                                                        @NotNull String classFqn,
+                                                                        @NotNull Set<String> singleTypeImportShortNames,
+                                                                        @NotNull List<Import> resultList) {
+    if (singleTypeImportShortNames.isEmpty()) return false;
+
+    Set<String> alreadyStaticallyImported = new HashSet<>();
+    for (Import anImport : resultList) {
+      if (!anImport.isStatic()) continue;
+      if (!classFqn.equals(StringUtil.getPackageName(anImport.name()))) continue;
+      alreadyStaticallyImported.add(StringUtil.getShortName(anImport.name()));
+    }
+
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(psiFile.getProject());
+    PsiClass psiClass = facade.findClass(classFqn, psiFile.getResolveScope());
+    if (psiClass == null) return false;
+    PsiResolveHelper resolveHelper = facade.getResolveHelper();
+
+    for (String name : singleTypeImportShortNames) {
+
+      if (alreadyStaticallyImported.contains(name)) continue; // already used - on-demand changes nothing
+
+      PsiField field = psiClass.findFieldByName(name, true);
+      if (field != null &&
+          field.hasModifierProperty(PsiModifier.STATIC) &&
+          resolveHelper.isAccessible(field, psiFile, null)) return true;
+    }
+    return false;
+  }
+
   private record SortedImportItems(@NotNull List<Import> imports, int moduleIndex) {
   }
 
-  public static @NotNull List<Import> sortItemsAccordingToSettings(@NotNull List<Import> imports,
-                                                                   @NotNull JavaCodeStyleSettings settings) {
+  public static @NotNull List<Import> sortItemsAccordingToSettings(@NotNull List<Import> imports, @NotNull JavaCodeStyleSettings settings) {
     return sortItemsWithModulesAccordingToSettings(imports, settings).imports;
   }
 
@@ -401,14 +453,14 @@ public final class ImportHelper extends ImportHelperBase {
     return new SortedImportItems(resultList, moduleIndex);
   }
 
-  private static @NotNull Set<String> findSingleImports(@NotNull PsiJavaFile file,
+  private static @NotNull Set<String> findSingleImports(@NotNull PsiJavaFile psiJavaFile,
                                                         @NotNull Collection<Import> imports,
                                                         @NotNull Set<String> onDemandImports,
                                                         @NotNull Set<String> namesImportedByModuleStatements,
                                                         @NotNull ImportUtils.ImplicitImportChecker checker) {
-    GlobalSearchScope resolveScope = file.getResolveScope();
-    String thisPackageName = file.getPackageName();
-    JavaPsiFacade facade = JavaPsiFacade.getInstance(file.getProject());
+    GlobalSearchScope resolveScope = psiJavaFile.getResolveScope();
+    String thisPackageName = psiJavaFile.getPackageName();
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(psiJavaFile.getProject());
 
     List<String> onDemandImportsList = new ArrayList<>(onDemandImports);
     List<PsiClass> onDemandElements = ContainerUtil.map(onDemandImportsList, onDemandName -> facade.findClass(onDemandName, resolveScope));
@@ -442,17 +494,17 @@ public final class ImportHelper extends ImportHelperBase {
           PsiClass aClass = onDemandElements.get(i);
           if (aClass != null) {
             PsiField field = aClass.findFieldByName(shortName, true);
-            if (field != null && checkMemberAccessibility(field, resolveHelper, file, aClass, prefix)) {
+            if (field != null && checkMemberAccessibility(field, resolveHelper, psiJavaFile, aClass, prefix)) {
               namesToUseSingle.add(name);
             }
             else {
               PsiClass inner = aClass.findInnerClassByName(shortName, true);
-              if (inner != null && checkMemberAccessibility(inner, resolveHelper, file, aClass, prefix)) {
+              if (inner != null && checkMemberAccessibility(inner, resolveHelper, psiJavaFile, aClass, prefix)) {
                 namesToUseSingle.add(name);
               }
               else {
                 PsiMethod[] methods = aClass.findMethodsByName(shortName, true);
-                if (ContainerUtil.exists(methods, psiMethod -> checkMemberAccessibility(psiMethod, resolveHelper, file, aClass, prefix))) {
+                if (ContainerUtil.exists(methods, psiMethod -> checkMemberAccessibility(psiMethod, resolveHelper, psiJavaFile, aClass, prefix))) {
                   namesToUseSingle.add(name);
                 }
               }
@@ -489,12 +541,12 @@ public final class ImportHelper extends ImportHelperBase {
     return false;
   }
 
-  private static Set<String> calculateOnDemandImportConflicts(@NotNull PsiJavaFile file,
+  private static Set<String> calculateOnDemandImportConflicts(@NotNull PsiJavaFile psiJavaFile,
                                                               @NotNull Map<String, Boolean> onDemandImports,
-                                                              @NotNull Collection<PsiImportModuleStatement> usedModuleStatements,
+                                                              @NotNull Collection<? extends PsiImportModuleStatement> usedModuleStatements,
                                                               @NotNull Set<String> namesImportedByModuleStatements) {
-    if (file instanceof PsiCompiledElement) return Collections.emptySet();
-    List<PsiImportStatementBase> implicitImports = ImportsUtil.getAllImplicitImports(file);
+    if (psiJavaFile instanceof PsiCompiledElement) return Collections.emptySet();
+    List<PsiImportStatementBase> implicitImports = ImportsUtil.getAllImplicitImports(psiJavaFile);
     List<PsiImportModuleStatement> moduleImports =
       new ArrayList<>(ContainerUtil.filterIsInstance(implicitImports, PsiImportModuleStatement.class));
     moduleImports.addAll(usedModuleStatements);
@@ -513,9 +565,9 @@ public final class ImportHelper extends ImportHelperBase {
     if (moduleImports.isEmpty() && onDemands.size() < 2) return Collections.emptySet();
 
     // if we have classes x.A, x.B and there is an "import x.*" then classNames = {"x" -> ("A", "B")}
-    GlobalSearchScope resolveScope = file.getResolveScope();
+    GlobalSearchScope resolveScope = psiJavaFile.getResolveScope();
     Map<String, Set<String>> classNames = new HashMap<>();
-    JavaPsiFacade facade = JavaPsiFacade.getInstance(file.getProject());
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(psiJavaFile.getProject());
     for (int i = onDemands.size() - 1; i >= 0; i--) {
       String onDemand = onDemands.get(i);
       PsiPackage aPackage = facade.findPackage(onDemand);
@@ -556,9 +608,9 @@ public final class ImportHelper extends ImportHelperBase {
     if (moduleImports.isEmpty() && conflicts.isEmpty()) return Collections.emptySet();
 
     Set<String> result = new HashSet<>();
-    String filePackageName = file.getPackageName();
-    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(file);
-    for (PsiClass aClass : file.getClasses()) {
+    String filePackageName = psiJavaFile.getPackageName();
+    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(psiJavaFile);
+    for (PsiClass aClass : psiJavaFile.getClasses()) {
       // do not visit imports
       aClass.accept(new JavaRecursiveElementVisitor() {
         @Override
@@ -575,12 +627,12 @@ public final class ImportHelper extends ImportHelperBase {
           boolean hasConflict = conflicts.contains(psiClass.getName());
           if (!hasConflict) {
             //if it is already imported by on demands, there is no conflict with modules
-            if (!(PsiUtil.isAvailable(JavaFeature.PACKAGE_IMPORTS_SHADOW_MODULE_IMPORTS, file) &&
+            if (!(PsiUtil.isAvailable(JavaFeature.PACKAGE_IMPORTS_SHADOW_MODULE_IMPORTS, psiJavaFile) &&
                   classNames.getOrDefault(referencePackageName, Collections.emptySet()).contains(referenceShortName)) ||
                 //with PACKAGE_IMPORTS_SHADOW_MODULE_IMPORTS conflicts are possible only between modules, other types of imports should be more important
                 namesImportedByModuleStatements.contains(qualifiedName)) {
               hasConflict = !moduleImports.isEmpty() &&
-                            ImportUtils.hasOnDemandImportConflictWithImports(file, moduleImports, qualifiedName, false, true);
+                            ImportUtils.hasOnDemandImportConflictWithImports(psiJavaFile, moduleImports, qualifiedName, false, true);
             }
           }
           if (!hasConflict) return;
@@ -590,7 +642,7 @@ public final class ImportHelper extends ImportHelperBase {
             return;
           }
           //in the same package or in the same class
-          if (PsiTreeUtil.isAncestor(file, psiClass, true) ||
+          if (PsiTreeUtil.isAncestor(psiJavaFile, psiClass, true) ||
               filePackageName.equals(referencePackageName)) {
             return;
           }
@@ -606,7 +658,7 @@ public final class ImportHelper extends ImportHelperBase {
                                                      @NotNull Set<String> namesToUseSingle,
                                                      @NotNull ImportUtils.ImplicitImportChecker implicitImportContext,
                                                      @NotNull Map<String, PsiImportModuleStatement> moduleStatementMap,
-                                                     @NotNull List<PsiImportModuleStatement> previousModuleStatements,
+                                                     @NotNull List<? extends PsiImportModuleStatement> previousModuleStatements,
                                                      boolean onDemandImportsFirst,
                                                      int moduleIndex) {
     Set<String> importedPackagesOrClasses = new HashSet<>();
@@ -682,38 +734,38 @@ public final class ImportHelper extends ImportHelperBase {
    *
    * @return false when the FQN has to be used in code (e.g. when conflicting imports already exist)
    */
-  public boolean addImport(@NotNull PsiJavaFile file, @NotNull PsiClass refClass) {
-    return addImport(file, refClass, false);
+  public boolean addImport(@NotNull PsiJavaFile psiJavaFile, @NotNull PsiClass refClass) {
+    return addImport(psiJavaFile, refClass, false);
   }
 
-  private boolean addImport(@NotNull PsiJavaFile file, @NotNull PsiClass refClass, boolean forceReimport) {
-    JavaPsiFacade facade = JavaPsiFacade.getInstance(file.getProject());
+  private boolean addImport(@NotNull PsiJavaFile psiJavaFile, @NotNull PsiClass refClass, boolean forceReimport) {
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(psiJavaFile.getProject());
     PsiElementFactory factory = facade.getElementFactory();
     PsiResolveHelper helper = facade.getResolveHelper();
 
     String className = refClass.getQualifiedName();
     if (className == null) return true;
 
-    if (!ImportFilter.shouldImport(file, className)) {
+    if (!ImportFilter.shouldImport(psiJavaFile, className)) {
       return false;
     }
     String packageName = StringUtil.getPackageName(className);
     String shortName = PsiNameHelper.getShortClassName(className);
 
-    PsiImportStatement unusedSingleImport = findUnusedSingleImport(file, shortName, className);
+    PsiImportStatement unusedSingleImport = findUnusedSingleImport(psiJavaFile, shortName, className);
     if (unusedSingleImport != null) {
       unusedSingleImport.delete();
     }
 
     if (!forceReimport) {
-      PsiClass conflictSingleRef = findSingleImportByShortName(file, shortName);
+      PsiClass conflictSingleRef = findSingleImportByShortName(psiJavaFile, shortName);
       if (conflictSingleRef != null) {
         return className.equals(conflictSingleRef.getQualifiedName());
       }
     }
 
-    PsiClass curRefClass = helper.resolveReferencedClass(shortName, file);
-    if (file.getManager().areElementsEquivalent(refClass, curRefClass)) {
+    PsiClass curRefClass = helper.resolveReferencedClass(shortName, psiJavaFile);
+    if (psiJavaFile.getManager().areElementsEquivalent(refClass, curRefClass)) {
       return true;
     }
 
@@ -721,13 +773,13 @@ public final class ImportHelper extends ImportHelperBase {
 
     //right now supports import on demand only for packages
     //it doesn't support add imports on module
-    if (hasImportOnDemand(file, packageName)) {
+    if (hasImportOnDemand(psiJavaFile, packageName)) {
       useOnDemand = false;
     }
 
     List<PsiClass> classesToReimport = new ArrayList<>();
 
-    List<PsiJavaCodeReferenceElement> importRefs = getImportsFromPackage(file, packageName);
+    List<PsiJavaCodeReferenceElement> importRefs = getImportsFromPackage(psiJavaFile, packageName);
     if (useOnDemand) {
       if (mySettings.USE_SINGLE_CLASS_IMPORTS &&
           importRefs.size() + 1 < mySettings.CLASS_COUNT_TO_USE_IMPORT_ON_DEMAND &&
@@ -740,14 +792,14 @@ public final class ImportHelper extends ImportHelperBase {
       }
       // check conflicts
       if (useOnDemand) {
-        calcNonStaticClassesToReimport(file, facade, helper, packageName, classesToReimport);
+        calcNonStaticClassesToReimport(psiJavaFile, facade, helper, packageName, classesToReimport);
       }
     }
 
     if (useOnDemand &&
         refClass.getContainingClass() != null &&
         mySettings.isInsertInnerClassImportsFor(PsiNameHelper.getShortClassName(className)) &&
-        containsInCurrentPackage(file, curRefClass)) {
+        containsInCurrentPackage(psiJavaFile, curRefClass)) {
       return false;
     }
 
@@ -761,8 +813,8 @@ public final class ImportHelper extends ImportHelperBase {
     }
 
     try {
-      PsiImportList importList = file.getImportList();
-      assert importList != null : file;
+      PsiImportList importList = psiJavaFile.getImportList();
+      assert importList != null : psiJavaFile;
       PsiImportStatement statement =
         useOnDemand ? factory.createImportStatementOnDemand(packageName) : factory.createImportStatement(refClass);
       importList.add(statement);
@@ -785,7 +837,7 @@ public final class ImportHelper extends ImportHelperBase {
 
       for (PsiClass aClass : classesToReimport) {
         if (aClass != null) {
-          addImport(file, aClass, true);
+          addImport(psiJavaFile, aClass, true);
         }
       }
     }
@@ -795,8 +847,8 @@ public final class ImportHelper extends ImportHelperBase {
     return true;
   }
 
-  private static PsiImportStatement findUnusedSingleImport(@NotNull PsiJavaFile file, @NotNull String shortName, @NotNull String fqName) {
-    PsiImportList importList = file.getImportList();
+  private static PsiImportStatement findUnusedSingleImport(@NotNull PsiJavaFile psiJavaFile, @NotNull String shortName, @NotNull String fqName) {
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList != null) {
       for (PsiImportStatement statement : importList.getImportStatements()) {
         PsiJavaCodeReferenceElement ref = statement.getImportReference();
@@ -804,7 +856,7 @@ public final class ImportHelper extends ImportHelperBase {
             !fqName.equals(statement.getQualifiedName())) {
           PsiElement target = statement.resolve();
           if (target instanceof PsiClass) {
-            Collection<PsiReference> all = ReferencesSearch.search(target, new LocalSearchScope(file)).findAll();
+            Collection<PsiReference> all = ReferencesSearch.search(target, new LocalSearchScope(psiJavaFile)).findAll();
             if (all.size() == 1 && PsiTreeUtil.isAncestor(statement, all.iterator().next().getElement(), true)) {
               return statement;
             }
@@ -815,15 +867,15 @@ public final class ImportHelper extends ImportHelperBase {
     return null;
   }
 
-  private static boolean containsInCurrentPackage(@NotNull PsiJavaFile file, PsiClass curRefClass) {
+  private static boolean containsInCurrentPackage(@NotNull PsiJavaFile psiJavaFile, PsiClass curRefClass) {
     if (curRefClass != null) {
       String curRefClassQualifiedName = curRefClass.getQualifiedName();
-      return curRefClassQualifiedName != null && !isImplicitlyImported(curRefClass, file);
+      return curRefClassQualifiedName != null && !isImplicitlyImported(curRefClass, psiJavaFile);
     }
     return false;
   }
 
-  private static void calcNonStaticClassesToReimport(@NotNull PsiJavaFile file,
+  private static void calcNonStaticClassesToReimport(@NotNull PsiJavaFile psiJavaFile,
                                                      @NotNull JavaPsiFacade facade,
                                                      @NotNull PsiResolveHelper helper,
                                                      @NotNull String packageName,
@@ -834,8 +886,8 @@ public final class ImportHelper extends ImportHelperBase {
     }
 
     List<PsiImportStatementBase> onDemandImports =
-      StreamEx.of(file.getImportList() != null ? file.getImportList().getAllImportStatements() : PsiImportStatementBase.EMPTY_ARRAY)
-        .append(ImportsUtil.getAllImplicitImports(file))
+      StreamEx.of(psiJavaFile.getImportList() != null ? psiJavaFile.getImportList().getAllImportStatements() : PsiImportStatementBase.EMPTY_ARRAY)
+        .append(ImportsUtil.getAllImplicitImports(psiJavaFile))
         .filter(statement -> statement.isOnDemand() && !(statement instanceof PsiImportStaticStatement))
         .toList();
 
@@ -852,8 +904,8 @@ public final class ImportHelper extends ImportHelperBase {
       }
     }
 
-    GlobalSearchScope resolveScope = file.getResolveScope();
-    Collection<Import> imports = collectNamesToImport(file, new ArrayList<>());
+    GlobalSearchScope resolveScope = psiJavaFile.getResolveScope();
+    Collection<Import> imports = collectNamesToImport(psiJavaFile, new ArrayList<>());
     MultiMap<String, String> namesToImport = MultiMap.createLinked();
     for (Import anImport : imports) {
       if (anImport.isStatic()) continue;
@@ -865,7 +917,7 @@ public final class ImportHelper extends ImportHelperBase {
       String conflictClassName2 = packageName + "." + name;
       PsiClass conflictClass2 = facade.findClass(conflictClassName2, resolveScope);
       if (conflictClass2 == null ||
-          !helper.isAccessible(conflictClass2, file, null)) {
+          !helper.isAccessible(conflictClass2, psiJavaFile, null)) {
         continue;
       }
 
@@ -883,15 +935,15 @@ public final class ImportHelper extends ImportHelperBase {
         }
         if (hasConflict) {
           PsiClass conflictClass = facade.findClass(packageNameToReimport + "." + name, resolveScope);
-          if (conflictClass == null || !helper.isAccessible(conflictClass, file, null)) continue;
+          if (conflictClass == null || !helper.isAccessible(conflictClass, psiJavaFile, null)) continue;
           outClassesToReimport.add(conflictClass);
         }
       }
     }
   }
 
-  private static @NotNull List<PsiJavaCodeReferenceElement> getImportsFromPackage(@NotNull PsiJavaFile file, @NotNull String packageName) {
-    PsiImportList importList = file.getImportList();
+  private static @NotNull List<PsiJavaCodeReferenceElement> getImportsFromPackage(@NotNull PsiJavaFile psiJavaFile, @NotNull String packageName) {
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList == null) return List.of();
     PsiImportStatement[] statements = importList.getImportStatements();
     List<PsiJavaCodeReferenceElement> array = new ArrayList<>();
@@ -908,10 +960,10 @@ public final class ImportHelper extends ImportHelperBase {
     return array;
   }
 
-  private static PsiClass findSingleImportByShortName(@NotNull PsiJavaFile file, @NotNull String shortClassName) {
-    PsiClass cls = findInImportList(file, shortClassName);
+  private static PsiClass findSingleImportByShortName(@NotNull PsiJavaFile psiJavaFile, @NotNull String shortClassName) {
+    PsiClass cls = findInImportList(psiJavaFile, shortClassName);
     if (cls != null) return cls;
-    for (PsiClass aClass : file.getClasses()) {
+    for (PsiClass aClass : psiJavaFile.getClasses()) {
       if (aClass instanceof PsiImplicitClass) continue;
       String className = aClass.getQualifiedName();
       if (className != null && PsiNameHelper.getShortClassName(className).equals(shortClassName)) {
@@ -920,14 +972,14 @@ public final class ImportHelper extends ImportHelperBase {
     }
 
     // there maybe a class imported implicitly from the current package
-    String packageName = file.getPackageName();
+    String packageName = psiJavaFile.getPackageName();
     if (!StringUtil.isEmptyOrSpaces(packageName)) {
       String fqn = packageName + "." + shortClassName;
-      PsiClass aClass = JavaPsiFacade.getInstance(file.getProject()).findClass(fqn, file.getResolveScope());
+      PsiClass aClass = JavaPsiFacade.getInstance(psiJavaFile.getProject()).findClass(fqn, psiJavaFile.getResolveScope());
       if (aClass != null) {
         boolean[] foundRef = {false};
         // check if that short name referenced in the file
-        file.accept(new JavaRecursiveElementWalkingVisitor() {
+        psiJavaFile.accept(new JavaRecursiveElementWalkingVisitor() {
           @Override
           public void visitElement(@NotNull PsiElement element) {
             if (foundRef[0]) return;
@@ -937,7 +989,7 @@ public final class ImportHelper extends ImportHelperBase {
           @Override
           public void visitReferenceElement(@NotNull PsiJavaCodeReferenceElement reference) {
             if (shortClassName.equals(reference.getReferenceName()) &&
-                file.getManager().areElementsEquivalent(reference.resolve(), aClass)) {
+                psiJavaFile.getManager().areElementsEquivalent(reference.resolve(), aClass)) {
               foundRef[0] = true;
             }
             super.visitReferenceElement(reference);
@@ -949,8 +1001,8 @@ public final class ImportHelper extends ImportHelperBase {
     return null;
   }
 
-  private static @Nullable PsiClass findInImportList(@NotNull PsiJavaFile file, @NotNull String shortClassName) {
-    PsiImportList importList = file.getImportList();
+  private static @Nullable PsiClass findInImportList(@NotNull PsiJavaFile psiJavaFile, @NotNull String shortClassName) {
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList == null) return null;
     PsiImportStatement[] statements = importList.getImportStatements();
     for (PsiImportStatement statement : statements) {
@@ -965,9 +1017,9 @@ public final class ImportHelper extends ImportHelperBase {
     return null;
   }
 
-  private static boolean hasImportOnDemand(@NotNull PsiJavaFile file, @NotNull String packageName) {
-    return StreamEx.of(ImportsUtil.getAllImplicitImports(file))
-      .append(file.getImportList() != null ? file.getImportList().getAllImportStatements() : PsiImportStatementBase.EMPTY_ARRAY)
+  private static boolean hasImportOnDemand(@NotNull PsiJavaFile psiJavaFile, @NotNull String packageName) {
+    return StreamEx.of(ImportsUtil.getAllImplicitImports(psiJavaFile))
+      .append(psiJavaFile.getImportList() != null ? psiJavaFile.getImportList().getAllImportStatements() : PsiImportStatementBase.EMPTY_ARRAY)
       .filter(statement -> statement.isOnDemand())
       .anyMatch(statement -> {
         if (statement instanceof PsiImportStatement importStatement) {
@@ -983,12 +1035,12 @@ public final class ImportHelper extends ImportHelperBase {
   /**
    * Checks if the class with the given fully qualified name is already imported in the specified Java file.
    *
-   * @param file               the Java file to check for the import.
+   * @param psiJavaFile               the Java file to check for the import.
    * @param fullyQualifiedName the fully qualified name of the class to check.
    * @return true if the class is already imported, false otherwise.
    */
-  public static boolean isAlreadyImported(@NotNull PsiJavaFile file, @NotNull String fullyQualifiedName) {
-    return ImportUtils.isAlreadyImported(file, fullyQualifiedName);
+  public static boolean isAlreadyImported(@NotNull PsiJavaFile psiJavaFile, @NotNull String fullyQualifiedName) {
+    return ImportUtils.isAlreadyImported(psiJavaFile, fullyQualifiedName);
   }
 
   public ASTNode getDefaultAnchor(@NotNull PsiImportList list, @NotNull PsiImportStatementBase statement) {
@@ -1062,10 +1114,10 @@ public final class ImportHelper extends ImportHelperBase {
     return table.contains(packageOrClassName);
   }
 
-  public static boolean hasConflictingOnStaticDemandImport(@NotNull PsiJavaFile file,
+  public static boolean hasConflictingOnStaticDemandImport(@NotNull PsiJavaFile psiJavaFile,
                                                            @NotNull PsiClass psiClass,
                                                            @NotNull String referenceName) {
-    Collection<Import> resultList = collectNamesToImport(file, new ArrayList<>());
+    Collection<Import> resultList = collectNamesToImport(psiJavaFile, new ArrayList<>());
     String qualifiedName = psiClass.getQualifiedName();
     for (Import anImport : resultList) {
       if (anImport.isStatic() &&
@@ -1074,7 +1126,7 @@ public final class ImportHelper extends ImportHelperBase {
         return true;
       }
     }
-    JavaPsiFacade facade = JavaPsiFacade.getInstance(file.getProject());
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(psiJavaFile.getProject());
     PsiResolveHelper resolveHelper = facade.getResolveHelper();
     for (Import anImport : resultList) {
       if (anImport.isStatic()) {
@@ -1085,8 +1137,8 @@ public final class ImportHelper extends ImportHelperBase {
         PsiField field = psiClass.findFieldByName(shortName, true);
         if (field != null &&
             field.hasModifierProperty(PsiModifier.STATIC) &&
-            checkMemberAccessibility(field, resolveHelper, file, psiClass, prefix)) {
-          if (isOnDemandStaticImported(file, anImport)) {
+            checkMemberAccessibility(field, resolveHelper, psiJavaFile, psiClass, prefix)) {
+          if (isOnDemandStaticImported(psiJavaFile, anImport)) {
             return true;
           }
         }
@@ -1094,8 +1146,8 @@ public final class ImportHelper extends ImportHelperBase {
         PsiClass inner = psiClass.findInnerClassByName(shortName, true);
         if (inner != null &&
             inner.hasModifierProperty(PsiModifier.STATIC) &&
-            checkMemberAccessibility(inner, resolveHelper, file, psiClass, prefix)) {
-          if (isOnDemandStaticImported(file, anImport)) {
+            checkMemberAccessibility(inner, resolveHelper, psiJavaFile, psiClass, prefix)) {
+          if (isOnDemandStaticImported(psiJavaFile, anImport)) {
             return true;
           }
         }
@@ -1103,18 +1155,18 @@ public final class ImportHelper extends ImportHelperBase {
         PsiMethod[] methods = psiClass.findMethodsByName(shortName, true);
         if (ContainerUtil.exists(methods, psiMethod ->
           psiMethod.hasModifierProperty(PsiModifier.STATIC) &&
-          checkMemberAccessibility(psiMethod, resolveHelper, file, psiClass, prefix))) {
-          if (isOnDemandStaticImported(file, anImport)) {
+          checkMemberAccessibility(psiMethod, resolveHelper, psiJavaFile, psiClass, prefix))) {
+          if (isOnDemandStaticImported(psiJavaFile, anImport)) {
             return true;
           }
         }
       }
     }
 
-    PsiImportList importList = file.getImportList();
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList == null) return false;
     Set<String> onDemandImportedClasses =
-      StreamEx.of(ImportsUtil.getAllImplicitImports(file)).select(PsiImportStaticStatement.class)
+      StreamEx.of(ImportsUtil.getAllImplicitImports(psiJavaFile)).select(PsiImportStaticStatement.class)
         .append(importList.getImportStaticStatements())
         .filter(statement -> statement.isOnDemand())
         .map(statement -> statement.resolveTargetClass())
@@ -1122,15 +1174,15 @@ public final class ImportHelper extends ImportHelperBase {
         .map(aClass -> aClass.getQualifiedName())
         .collect(Collectors.toSet());
     String newImport = StringUtil.getQualifiedName(qualifiedName, referenceName);
-    Set<String> singleImports = findSingleImports(file, Collections.singletonList(new Import(newImport, true)), onDemandImportedClasses,
-                                                  Collections.emptySet(), ImportUtils.createImplicitImportChecker(file));
+    Set<String> singleImports = findSingleImports(psiJavaFile, Collections.singletonList(new Import(newImport, true)), onDemandImportedClasses,
+                                                  Collections.emptySet(), ImportUtils.createImplicitImportChecker(psiJavaFile));
 
     return singleImports.contains(newImport);
   }
 
-  private static boolean isOnDemandStaticImported(@NotNull PsiJavaFile file, @NotNull Import anImport) {
+  private static boolean isOnDemandStaticImported(@NotNull PsiJavaFile psiJavaFile, @NotNull Import anImport) {
     if (!anImport.isStatic()) return false;
-    PsiImportList importList = file.getImportList();
+    PsiImportList importList = psiJavaFile.getImportList();
     if (importList == null) return false;
     for (PsiImportStaticStatement statement : importList.getImportStaticStatements()) {
       if (!statement.isOnDemand()) return false;
@@ -1144,33 +1196,33 @@ public final class ImportHelper extends ImportHelperBase {
   }
 
   // returns list of (name, isImportStatic) pairs
-  private static @NotNull Collection<Import> collectNamesToImport(@NotNull PsiJavaFile file, @NotNull List<? super PsiElement> comments) {
+  private static @NotNull Collection<Import> collectNamesToImport(@NotNull PsiJavaFile psiJavaFile, @NotNull List<? super PsiElement> comments) {
     Set<Import> imports = new HashSet<>();
 
-    JspFile jspFile = JspPsiUtil.getJspFile(file);
-    collectNamesToImport(imports, comments, file, jspFile);
-    if (jspFile != null) {
-      PsiFile[] files = ArrayUtil.mergeArrays(JspSpiUtil.getIncludingFiles(jspFile), JspSpiUtil.getIncludedFiles(jspFile));
-      for (PsiFile includingFile : files) {
-        PsiFile javaRoot = includingFile.getViewProvider().getPsi(JavaLanguage.INSTANCE);
-        if (javaRoot instanceof PsiJavaFile psiJavaFile && file != javaRoot) {
-          collectNamesToImport(imports, comments, psiJavaFile, jspFile);
+    List<JavaTemplateImportSupport.Context> contexts = JavaTemplateImportSupport.getContexts(psiJavaFile);
+    if (contexts.isEmpty()) {
+      collectNamesToImport(imports, comments, psiJavaFile, null);
+    }
+    else {
+      for (JavaTemplateImportSupport.Context context : contexts) {
+        for (PsiJavaFile javaRoot : context.getFiles()) {
+          collectNamesToImport(imports, comments, javaRoot, context);
         }
       }
     }
 
-    addUnresolvedImportNames(imports, file);
+    addUnresolvedImportNames(imports, psiJavaFile);
 
     return imports;
   }
 
   private static void collectNamesToImport(@NotNull Set<? super Import> imports,
                                            @NotNull List<? super PsiElement> comments,
-                                           @NotNull PsiJavaFile file,
-                                           @Nullable PsiFile context) {
-    String packageName = file.getPackageName();
+                                           @NotNull PsiJavaFile psiJavaFile,
+                                           @Nullable JavaTemplateImportSupport.Context context) {
+    String packageName = psiJavaFile.getPackageName();
 
-    List<PsiFile> roots = file.getViewProvider().getAllFiles();
+    List<PsiFile> roots = psiJavaFile.getViewProvider().getAllFiles();
     for (PsiElement root : roots) {
       addNamesToImport(imports, comments, root, packageName, context);
     }
@@ -1180,7 +1232,7 @@ public final class ImportHelper extends ImportHelperBase {
                                        @NotNull List<? super PsiElement> comments,
                                        @NotNull PsiElement scope,
                                        @NotNull String thisPackageName,
-                                       @Nullable PsiFile context) {
+                                       @Nullable JavaTemplateImportSupport.Context context) {
     if (scope instanceof PsiImportList) return;
     ImportUtils.ImplicitImportChecker checker =
       scope.getContainingFile() instanceof PsiJavaFile javaFile ? ImportUtils.createImplicitImportChecker(javaFile) : null;
@@ -1197,7 +1249,7 @@ public final class ImportHelper extends ImportHelperBase {
           }
           IElementType elementType = node.getElementType();
           if (!ElementType.IMPORT_STATEMENT_BASE_BIT_SET.contains(elementType) &&
-              !JavaJspElementType.WHITE_SPACE_BIT_SET.contains(elementType)) {
+              !JavaTemplateFormattingSupport.isWhitespace(elementType)) {
             comments.add(element);
           }
         }
@@ -1233,15 +1285,11 @@ public final class ImportHelper extends ImportHelperBase {
             continue;
           }
         }
-        if (context != null &&
-            refElement != null &&
-            ((currentFileResolveScope != null && !currentFileResolveScope.isValid()) ||
-             currentFileResolveScope instanceof JspxImportStatement jspxImportStatement &&
-             context != jspxImportStatement.getDeclarationFile())) {
+        if (context != null && !context.allowsImport(currentFileResolveScope, refElement)) {
           continue;
         }
 
-        if (refElement == null && referenceElement != null) {
+        if (refElement == null && referenceElement != null && IncompleteModelUtil.canBeClassReference(referenceElement)) {
           refElement = ResolveClassUtil.resolveClass(referenceElement, referenceElement.getContainingFile()); // might be incomplete code
         }
         if (refElement == null) continue;
@@ -1270,11 +1318,11 @@ public final class ImportHelper extends ImportHelperBase {
     }
   }
 
-  private static void addUnresolvedImportNames(@NotNull Set<? super Import> namesToImport, @NotNull PsiJavaFile file) {
-    PsiImportList importList = file.getImportList();
+  private static void addUnresolvedImportNames(@NotNull Set<? super Import> namesToImport, @NotNull PsiJavaFile psiJavaFile) {
+    PsiImportList importList = psiJavaFile.getImportList();
     PsiImportStatementBase[] imports = importList == null ? PsiImportStatementBase.EMPTY_ARRAY : importList.getAllImportStatements();
     Map<String, Import> unresolvedNames = new HashMap<>();
-    @NotNull Set<Import> unresolvedOnDemand = new HashSet<>();
+    Set<Import> unresolvedOnDemand = new HashSet<>();
     for (PsiImportStatementBase anImport : imports) {
       PsiJavaCodeReferenceElement ref = anImport.getImportReference();
       if (ref == null) continue;
@@ -1296,7 +1344,7 @@ public final class ImportHelper extends ImportHelperBase {
     }
 
     // do not optimize unresolved imports for things like JSP (IDEA-41814)
-    if (file.getViewProvider().getLanguages().size() > 1 && file.getViewProvider().getBaseLanguage() != JavaLanguage.INSTANCE) {
+    if (psiJavaFile.getViewProvider().getLanguages().size() > 1 && psiJavaFile.getViewProvider().getBaseLanguage() != JavaLanguage.INSTANCE) {
       namesToImport.addAll(unresolvedOnDemand);
       namesToImport.addAll(unresolvedNames.values());
       return;
@@ -1304,7 +1352,7 @@ public final class ImportHelper extends ImportHelperBase {
 
     boolean[] hasResolveProblem = {false};
     // do not visit imports
-    for (PsiClass aClass : file.getClasses()) {
+    for (PsiClass aClass : psiJavaFile.getClasses()) {
       if (!(aClass instanceof PsiCompiledElement)) {
         aClass.accept(new JavaRecursiveElementWalkingVisitor() {
           @Override
@@ -1333,11 +1381,11 @@ public final class ImportHelper extends ImportHelperBase {
     // otherwise, optimize out all red on demand imports for green file
   }
 
-  static boolean isImplicitlyImported(@Nullable PsiClass psiClass, @NotNull PsiJavaFile file) {
+  static boolean isImplicitlyImported(@Nullable PsiClass psiClass, @NotNull PsiJavaFile psiJavaFile) {
     if (psiClass == null) return false;
     String qualifiedName = psiClass.getQualifiedName();
     if (qualifiedName == null) return false;
-    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(file);
+    ImportUtils.ImplicitImportChecker checker = ImportUtils.createImplicitImportChecker(psiJavaFile);
     return checker.isImplicitlyImported(qualifiedName, psiClass.hasModifierProperty(PsiModifier.STATIC));
   }
 

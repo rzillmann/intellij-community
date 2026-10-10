@@ -16,6 +16,7 @@ import com.intellij.platform.diagnostic.telemetry.Indexes
 import com.intellij.platform.diagnostic.telemetry.Storage
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager
 import com.intellij.platform.diagnostic.telemetry.impl.helpers.ReentrantReadWriteLockUsageMonitor
+import com.intellij.platform.util.io.storages.circular.WriteAheadLogOverCircularBuffer
 import com.intellij.serviceContainer.AlreadyDisposedException
 import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -25,14 +26,15 @@ import com.intellij.util.indexing.contentQueue.dev.IndexWriter
 import com.intellij.util.indexing.impl.MapIndexStorageCacheProvider
 import com.intellij.util.io.DirectByteBufferAllocator
 import com.intellij.util.io.FileChannelInterruptsRetryer
-import com.intellij.util.io.PageCacheUtils
 import com.intellij.util.io.StorageLockContext
 import com.intellij.util.io.delete
 import com.intellij.util.io.stats.FilePageCacheStatistics
 import com.intellij.util.io.stats.PersistentEnumeratorStatistics
 import com.intellij.util.io.stats.PersistentHashMapStatistics
 import com.intellij.util.io.stats.StorageStatsRegistrar
+import com.intellij.util.io.writeaheadlog.FileChannelWithWAL
 import io.opentelemetry.api.metrics.Meter
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -115,7 +117,7 @@ object StorageDiagnosticData {
       val file = getDumpFile(sessionLocalDateTime, onShutdown)
       IndexDiagnosticDumperUtils.writeValue(file, stats)
     }
-    catch (e: AlreadyDisposedException) {
+    catch (@Suppress("IncorrectCancellationExceptionHandling") e: AlreadyDisposedException) {
       //e.g. IDEA-313757
       thisLogger().info("Can't collect storage statistics: ${e.message} -- probably, already a shutdown?")
     }
@@ -177,8 +179,8 @@ object StorageDiagnosticData {
   ): StatsPerStorage {
     val macroManager = PathMacroManager.getInstance(ApplicationManager.getApplication())
     return StatsPerStorage(
-      mapStats.mapKeys { macroManager.collapsePath(it.key.pathString) }.toSortedMap(),
-      enumeratorStats.mapKeys { macroManager.collapsePath(it.key.pathString) }.toSortedMap()
+      mapStats.mapKeys { macroManager.collapsePathNonNull(it.key.pathString) }.toSortedMap(),
+      enumeratorStats.mapKeys { macroManager.collapsePathNonNull(it.key.pathString) }.toSortedMap()
     )
   }
 
@@ -290,10 +292,7 @@ object StorageDiagnosticData {
     }
 
     setupFilePageCacheReporting(storageOtelMeter)
-
-    if (PageCacheUtils.LOCK_FREE_PAGE_CACHE_ENABLED) {
-      setupFilePageCacheLockFreeReporting(storageOtelMeter)
-    }
+    setupWriteAheadLogReporting(storageOtelMeter)
 
     storageOtelMeter.counterBuilder("FileChannelInterruptsRetryer.totalRetriedAttempts").buildWithCallback {
       it.record(FileChannelInterruptsRetryer.totalRetriedAttempts())
@@ -322,6 +321,7 @@ object StorageDiagnosticData {
     var writesQueuedMin: Long = Long.MAX_VALUE
     var writesQueuedSum: Long = 0
     var writesQueuedMeasurements: Int = 0
+    @OptIn(DelicateCoroutinesApi::class)
     GlobalScope.launch {
       while (true) {
         val writesQueued = defaultParallelWriter.writesQueued().toLong()
@@ -364,96 +364,39 @@ object StorageDiagnosticData {
     }
   }
 
-  private fun setupFilePageCacheLockFreeReporting(otelMeter: Meter) {
-    val totalNativeBytesAllocated = otelMeter.counterBuilder("FilePageCacheLockFree.totalNativeBytesAllocated").buildObserver()
-    val totalNativeBytesReclaimed = otelMeter.counterBuilder("FilePageCacheLockFree.totalNativeBytesReclaimed").buildObserver()
-    val totalHeapBytesAllocated = otelMeter.counterBuilder("FilePageCacheLockFree.totalHeapBytesAllocated").buildObserver()
-    val totalHeapBytesReclaimed = otelMeter.counterBuilder("FilePageCacheLockFree.totalHeapBytesReclaimed").buildObserver()
+  private fun setupWriteAheadLogReporting(otelMeter: Meter) {
+    val bytesQueued = otelMeter.counterBuilder("FilePageCache.WAL.bytesQueued")
+      .setUnit("bytes")
+      .buildObserver()
+    val flushesForcedByOverflow = otelMeter.counterBuilder("FilePageCache.WAL.flushesForcedByOverflow").buildObserver()
+    val totalEntriesFlushed = otelMeter.counterBuilder("FilePageCache.WAL.entriesFlushed").buildObserver()
+    val bytesCopiedByApplyUnfinished = otelMeter.counterBuilder("FilePageCache.WAL.bytesCopiedByApplyUnfinished")
+      .setUnit("bytes")
+      .buildObserver()
 
-    val totalNativeBytesInUse = otelMeter.gaugeBuilder("FilePageCacheLockFree.nativeBytesInUse").ofLongs().buildObserver()
-    val totalHeapBytesInUse = otelMeter.gaugeBuilder("FilePageCacheLockFree.heapBytesInUse").ofLongs().buildObserver()
-
-    val totalPagesAllocated = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesAllocated").buildObserver()
-    val totalPagesReclaimed = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesReclaimed").buildObserver()
-    val totalPagesHandedOver = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesHandedOver").buildObserver()
-    val totalPageAllocationsWaited = otelMeter.counterBuilder("FilePageCacheLockFree.totalPageAllocationsWaited").buildObserver()
-
-    val totalBytesRead = otelMeter.counterBuilder("FilePageCacheLockFree.totalBytesRead").buildObserver()
-    val totalBytesWritten = otelMeter.counterBuilder("FilePageCacheLockFree.totalBytesWritten").buildObserver()
-
-    val totalPagesWritten = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesWritten").buildObserver()
-    val totalPagesRequested = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesRequested").buildObserver()
-
-    val totalBytesRequested = otelMeter.counterBuilder("FilePageCacheLockFree.totalBytesRequested").buildObserver()
-
-    val totalPagesRequestsMs = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesRequestsMs").buildObserver()
-    val totalPagesReadMs = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesReadMs").buildObserver()
-    val totalPagesWriteMs = otelMeter.counterBuilder("FilePageCacheLockFree.totalPagesWriteMs").buildObserver()
-
-    val housekeeperTurnsDone = otelMeter.counterBuilder("FilePageCacheLockFree.housekeeperTurnsDone").buildObserver()
-    val housekeeperTimeSpentMs = otelMeter.counterBuilder("FilePageCacheLockFree.housekeeperTimeSpentMs").buildObserver()
-    val housekeeperTurnsSkipped = otelMeter.counterBuilder("FilePageCacheLockFree.housekeeperTurnsSkipped").buildObserver()
-
-    val totalClosedStoragesReclaimed = otelMeter.counterBuilder("FilePageCacheLockFree.totalClosedStoragesReclaimed").buildObserver()
+    val entriesFlushedOnRead = otelMeter.counterBuilder("FilePageCache.WAL.entriesFlushedOnRead").buildObserver()
+    val entriesFlushedOnForce = otelMeter.counterBuilder("FilePageCache.WAL.entriesFlushedOnForce").buildObserver()
+    val entriesFlushedOnTruncate = otelMeter.counterBuilder("FilePageCache.WAL.entriesFlushedOnTruncate").buildObserver()
+    val entriesFlushedOnClose = otelMeter.counterBuilder("FilePageCache.WAL.entriesFlushedOnClose").buildObserver()
 
     otelMeter.batchCallback(
       {
-        try {
-          StorageLockContext.getNewCacheStatistics()?.let {
-            totalNativeBytesAllocated.record(it.totalNativeBytesAllocated())
-            totalNativeBytesReclaimed.record(it.totalNativeBytesReclaimed())
+        val statistics = WriteAheadLogOverCircularBuffer.getAggregatedStatistics()
+        bytesQueued.record(statistics.bytesQueued)
+        flushesForcedByOverflow.record(statistics.flushesForcedByOverflow)
+        totalEntriesFlushed.record(statistics.entriesFlushed)
+        bytesCopiedByApplyUnfinished.record(statistics.bytesCopiedByApplyUnfinished)
 
-            totalHeapBytesAllocated.record(it.totalHeapBytesAllocated())
-            totalHeapBytesReclaimed.record(it.totalHeapBytesReclaimed())
+        val flushStatistics = FileChannelWithWAL.getFlushStatistics()
+        entriesFlushedOnRead.record(flushStatistics.entriesFlushedOnRead)
+        entriesFlushedOnForce.record(flushStatistics.entriesFlushedOnForce)
+        entriesFlushedOnTruncate.record(flushStatistics.entriesFlushedOnTruncate)
+        entriesFlushedOnClose.record(flushStatistics.entriesFlushedOnClose)
 
-            totalHeapBytesInUse.record(it.heapBytesCurrentlyUsed())
-            totalNativeBytesInUse.record(it.nativeBytesCurrentlyUsed())
-
-            totalPagesAllocated.record(it.totalPagesAllocated().toLong())
-            totalPagesReclaimed.record(it.totalPagesReclaimed().toLong())
-            totalPagesHandedOver.record(it.totalPagesHandedOver().toLong())
-            totalPageAllocationsWaited.record(it.totalPageAllocationsWaited().toLong())
-
-            totalBytesRead.record(it.totalBytesRead())
-            totalBytesWritten.record(it.totalBytesWritten())
-
-            totalPagesWritten.record(it.totalPagesWritten())
-            totalPagesRequested.record(it.totalPagesRequested())
-
-            totalBytesRequested.record(it.totalBytesRequested())
-
-            totalPagesRequestsMs.record(it.totalPagesRequests(MILLISECONDS))
-            totalPagesReadMs.record(it.totalPagesRead(MILLISECONDS))
-            totalPagesWriteMs.record(it.totalPagesWrite(MILLISECONDS))
-
-            totalClosedStoragesReclaimed.record(it.totalClosedStoragesReclaimed().toLong())
-
-            housekeeperTurnsSkipped.record(it.housekeeperTurnsSkipped())
-            housekeeperTurnsDone.record(it.housekeeperTurnsDone())
-            housekeeperTimeSpentMs.record(it.housekeeperTimeSpent(MILLISECONDS))
-          }
-        }
-        catch (_: AlreadyDisposedException) {
-
-        }
       },
-      totalNativeBytesAllocated, totalNativeBytesReclaimed,
-      totalHeapBytesAllocated, totalHeapBytesReclaimed,
-
-      totalHeapBytesInUse, totalNativeBytesInUse,
-
-      totalPagesAllocated, totalPagesReclaimed, totalPagesHandedOver, totalPageAllocationsWaited,
-
-      totalBytesRead, totalBytesWritten, totalPagesWritten,
-
-      totalPagesRequested, totalBytesRequested,
-      totalPagesRequestsMs, totalPagesReadMs, totalPagesWriteMs,
-
-      totalClosedStoragesReclaimed,
-
-      housekeeperTurnsDone, housekeeperTurnsSkipped, housekeeperTimeSpentMs
+      bytesQueued, flushesForcedByOverflow, totalEntriesFlushed, bytesCopiedByApplyUnfinished,
+      entriesFlushedOnRead, entriesFlushedOnTruncate, entriesFlushedOnForce, entriesFlushedOnClose
     )
-
   }
 
   private fun setupFilePageCacheReporting(otelMeter: Meter) {
@@ -468,6 +411,10 @@ object StorageDiagnosticData {
       .setUnit("us").buildObserver()
     val totalPageDisposalsUs = otelMeter.counterBuilder("FilePageCache.totalPageDisposalsUs")
       .setUnit("us").buildObserver()
+
+    val totalPageStoresUs = otelMeter.counterBuilder("FilePageCache.totalPageStoresUs")
+      .setUnit("us").buildObserver()
+    val totalBytesStoredUs = otelMeter.counterBuilder("FilePageCache.totalBytesStored").buildObserver()
 
     val disposedBuffers = otelMeter.counterBuilder("FilePageCache.disposedBuffers").buildObserver()
 
@@ -501,7 +448,7 @@ object StorageDiagnosticData {
       {
         try {
           val pageCacheStats = StorageLockContext.getStatistics()
-          uncachedFileAccess.record(pageCacheStats.uncachedFileAccess.toLong())
+          uncachedFileAccess.record(pageCacheStats.cachedChannelsStatistics.bypassedCache.toLong())
           maxRegisteredFiles.record(pageCacheStats.maxRegisteredFiles.toLong())
 
           maxCacheSizeInBytes.record(pageCacheStats.maxCacheSizeInBytes)
@@ -517,6 +464,9 @@ object StorageDiagnosticData {
           totalPageLoadsUs.record(pageCacheStats.totalPageLoadUs)
           totalPageDisposalsUs.record(pageCacheStats.totalPageDisposalUs)
 
+          totalPageStoresUs.record(pageCacheStats.totalPageStoreUs)
+          totalBytesStoredUs.record(pageCacheStats.totalBytesStored)
+
           disposedBuffers.record(pageCacheStats.disposedBuffers.toLong())
 
           val bufferAllocatorStats = DirectByteBufferAllocator.ALLOCATOR.statistics
@@ -528,13 +478,14 @@ object StorageDiagnosticData {
           directBufferAllocatorTotalSizeCached.record(bufferAllocatorStats.totalSizeOfBuffersCachedInBytes)
           directBufferAllocatorTotalSizeAllocated.record(bufferAllocatorStats.totalSizeOfBuffersAllocatedInBytes)
         }
-        catch (_: AlreadyDisposedException) {
+        catch (@Suppress("IncorrectCancellationExceptionHandling") _: AlreadyDisposedException) {
 
         }
       },
       uncachedFileAccess, maxRegisteredFiles, maxCacheSizeInBytes,
       pageHits, pageFastCacheHit, pageLoadsAboveSizeThreshold, pageLoads,
       totalPageLoadsUs, totalPageDisposalsUs,
+      totalPageStoresUs, totalBytesStoredUs,
       disposedBuffers, capacityInBytes,
 
       directBufferAllocatorHits, directBufferAllocatorMisses,

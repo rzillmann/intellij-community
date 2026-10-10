@@ -20,8 +20,8 @@ import com.intellij.codeInspection.ex.InspectionElementsMerger;
 import com.intellij.codeInspection.ex.InspectionProfileWrapper;
 import com.intellij.codeInspection.ex.InspectionToolWrapper;
 import com.intellij.codeInspection.ex.LocalInspectionToolWrapper;
+import com.intellij.codeInspection.ex.ToolLanguageUtil;
 import com.intellij.concurrency.JobLauncher;
-import com.intellij.concurrency.SensitiveProgressWrapper;
 import com.intellij.diagnostic.PluginException;
 import com.intellij.injected.editor.DocumentWindow;
 import com.intellij.injected.editor.VirtualFileWindow;
@@ -29,7 +29,6 @@ import com.intellij.internal.statistic.utils.StatisticsUploadAssistant;
 import com.intellij.lang.Language;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.lang.injection.InjectedLanguageManager;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ex.ApplicationEx;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.diagnostic.Logger;
@@ -54,6 +53,9 @@ import com.intellij.util.AstLoadingFilter;
 import com.intellij.util.CommonProcessors;
 import com.intellij.util.InjectionUtils;
 import com.intellij.util.Processor;
+import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.HashSetQueue;
@@ -66,6 +68,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -73,6 +76,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
 
 final class InspectionRunner {
   private static final Logger LOG = Logger.getInstance(InspectionRunner.class);
@@ -82,10 +87,11 @@ final class InspectionRunner {
   private final boolean myInspectInjected;
   private final boolean myIsOnTheFly;
   private final boolean myDumbMode;
-  private final ProgressIndicator myProgress;
+  private final @NotNull ProgressIndicator myProgress;
   private final boolean myIgnoreSuppressed;
   private final InspectionProfileWrapper myInspectionProfileWrapper;
   private final Map<String, Set<PsiElement>> mySuppressedElements;
+  private final boolean myRunWholeFileTools;
   private final List<PsiFile> myInjectedFragments = Collections.synchronizedList(new ArrayList<>());
 
   InspectionRunner(@NotNull PsiFile psiFile,
@@ -98,6 +104,24 @@ final class InspectionRunner {
                    boolean ignoreSuppressed,
                    @NotNull InspectionProfileWrapper inspectionProfileWrapper,
                    @NotNull Map<String, Set<PsiElement>> suppressedElements) {
+    this(psiFile, restrictRange, priorityRange, inspectInjected, isOnTheFly, dumbMode, progress, ignoreSuppressed,
+         inspectionProfileWrapper, suppressedElements, true);
+  }
+
+  /**
+   * Creates a runner that skips whole-file tools when {@code runWholeFileTools} is {@code false}.
+   */
+  private InspectionRunner(@NotNull PsiFile psiFile,
+                           @NotNull TextRange restrictRange,
+                           @NotNull TextRange priorityRange,
+                           boolean inspectInjected,
+                           boolean isOnTheFly,
+                           boolean dumbMode,
+                           @NotNull ProgressIndicator progress,
+                           boolean ignoreSuppressed,
+                           @NotNull InspectionProfileWrapper inspectionProfileWrapper,
+                           @NotNull Map<String, Set<PsiElement>> suppressedElements,
+                           boolean runWholeFileTools) {
     myPsiFile = psiFile;
     myRestrictRange = restrictRange;
     myPriorityRange = priorityRange;
@@ -108,6 +132,7 @@ final class InspectionRunner {
     myIgnoreSuppressed = ignoreSuppressed;
     myInspectionProfileWrapper = inspectionProfileWrapper;
     mySuppressedElements = suppressedElements;
+    myRunWholeFileTools = runWholeFileTools;
   }
 
   record InspectionContext(@NotNull LocalInspectionToolWrapper tool,
@@ -124,14 +149,30 @@ final class InspectionRunner {
     }
   }
 
+  /**
+   * Runs the applicable inspections for this runner's file and its injected fragments.
+   * The method filters wrappers by the PSI languages before it initializes global inspection tools.
+   * It does not run whole-file tools on injected fragments.
+   *
+   * @param toolWrappers candidate inspection wrappers
+   * @param minimumSeverity the minimum severity for the inspection session
+   * @param addRedundantSuppressions whether to report redundant suppressions
+   * @param applyIncrementallyCallback a callback for newly reported problems
+   * @param contextFinishedCallback a callback for each completed inspection context
+   * @param enabledToolsPredicate an additional filter for materialized local wrappers, or {@code null}
+   * @return the completed inspection contexts for the file and its injected fragments
+   */
+  @RequiresBackgroundThread
+  @RequiresReadLock
   @Unmodifiable
   @NotNull
-  List<InspectionContext> inspect(@NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
+  List<InspectionContext> inspect(@NotNull List<? extends InspectionToolWrapper<?, ?>> toolWrappers,
                                   @Nullable HighlightSeverity minimumSeverity,
                                   boolean addRedundantSuppressions,
                                   @NotNull ApplyIncrementallyCallback applyIncrementallyCallback,
                                   @NotNull Consumer<? super InspectionContext> contextFinishedCallback,
                                   @Nullable Condition<? super LocalInspectionToolWrapper> enabledToolsPredicate) {
+    InspectionEngine.assertUnderProgressIndicator();
     if (!shouldInspect(myPsiFile)) {
       return Collections.emptyList();
     }
@@ -143,8 +184,20 @@ final class InspectionRunner {
     List<InspectionContext> injectedContexts = Collections.synchronizedList(new ArrayList<>());
     Project project = myPsiFile.getProject();
 
-    boolean hasWholeFileTools = ContainerUtil.exists(toolWrappers, tool->tool.runForWholeFile());
     Set<String> dialectIdsInRestricted = InspectionEngine.calcElementDialectIds(restrictedInside, restrictedOutside);
+    List<InspectionToolWrapper<?, ?>> potentiallyApplicable =
+      filterGlobalToolsPotentiallyApplicableByLanguage(toolWrappers, dialectIdsInRestricted);
+    List<LocalInspectionToolWrapper> materializedToolWrappers = ContainerUtil.mapNotNull(potentiallyApplicable, toolWrapper -> {
+      if (toolWrapper instanceof LocalInspectionToolWrapper local) {
+        return local;
+      }
+      return ((GlobalInspectionToolWrapper)toolWrapper).getSharedLocalInspectionToolWrapper();
+    });
+    List<LocalInspectionToolWrapper> localToolWrappers = myRunWholeFileTools
+                                                         ? materializedToolWrappers
+                                                         : ContainerUtil.filter(materializedToolWrappers, tool -> !tool.runForWholeFile());
+
+    boolean hasWholeFileTools = ContainerUtil.exists(localToolWrappers, tool -> tool.runForWholeFile());
     Set<String> dialectIdsInWhole;
     List<PsiElement> wholeInside;
     List<PsiElement> wholeOutside;
@@ -163,7 +216,7 @@ final class InspectionRunner {
     }
 
     List<LocalInspectionToolWrapper> applicableByLanguage =
-      InspectionEngine.filterToolsApplicableByLanguage(toolWrappers, dialectIdsInRestricted, dialectIdsInWhole);
+      InspectionEngine.filterToolsApplicableByLanguage(localToolWrappers, dialectIdsInRestricted, dialectIdsInWhole);
 
     List<InspectionContext> init = new ArrayList<>(applicableByLanguage.size());
     List<InspectionContext> redundantContexts = new ArrayList<>();
@@ -218,32 +271,64 @@ final class InspectionRunner {
       // the InspectionContext with (visible=true) is run and then InspectionContext with (visible=false).
       // Thus, we avoid running the same inspection tool visitor in a reentrant manner (on visible elements parallel to invisible elements),
       // because some of them are not ready for that.
-      if (!JobLauncher.getInstance().processConcurrentlyAsync(new SensitiveProgressWrapper(myProgress), init, contextProcessor, () -> {
+      if (!JobLauncher.getInstance().processConcurrentlyAsync(init, contextProcessor, () -> {
         // have to do all this even for empty elements, to perform correct cleanup/inspectionFinished
         reportIdsOfInspectionsReportedAnyProblemToFUS(init);
 
         if (myInspectInjected && InjectionUtils.shouldInspectInjectedFiles(myPsiFile)) {
           // we don't run whole-file tools on injected fragments
-          List<LocalInspectionToolWrapper> localTools = ContainerUtil.filter(toolWrappers, t -> !t.runForWholeFile());
           getInjectedWithHosts(
             ContainerUtil.concat(restrictedInside, restrictedOutside), session,
-            localTools, injectedContexts, applyIncrementallyCallback,
+            toolWrappers, injectedContexts, applyIncrementallyCallback,
             contextFinishedCallback, enabledToolsPredicate);
         }
       })) {
         throw new ProcessCanceledException();
       }
 
-      boolean isWholeFileInspectionsPass = !init.isEmpty() && init.get(0).tool.runForWholeFile();
+      boolean isWholeFileInspectionsPass = !init.isEmpty() && init.getFirst().tool.runForWholeFile();
       if (myIsOnTheFly && !isWholeFileInspectionsPass) {
         // do not save stats for the batch process, there could be too many files
         InspectionProfilerDataHolder.saveStats(myPsiFile, init, highlightInfoUpdater);
       }
       if (myIsOnTheFly && addRedundantSuppressions) {
-        addRedundantSuppressions(init, toolWrappers, redundantContexts, applyIncrementallyCallback, contextFinishedCallback, enabledToolsPredicate);
+        addRedundantSuppressions(init, localToolWrappers, redundantContexts, applyIncrementallyCallback, contextFinishedCallback,
+                                 enabledToolsPredicate);
       }
     });
     return ContainerUtil.concat(init, redundantContexts, injectedContexts);
+  }
+
+  /**
+   * Keeps all local wrappers and the global wrappers that can apply to one of the specified dialects.
+   * A global wrapper with no language restriction remains a candidate.
+   * This method reads wrapper metadata only. It does not initialize an inspection tool.
+   *
+   * @param tools candidate inspection wrappers
+   * @param elementDialectIds the language and dialect IDs in the inspected PSI
+   * @return the local wrappers and potentially applicable global wrappers
+   */
+  static @NotNull @Unmodifiable List<InspectionToolWrapper<?, ?>> filterGlobalToolsPotentiallyApplicableByLanguage(
+    @NotNull Collection<? extends InspectionToolWrapper<?, ?>> tools,
+    @NotNull @Unmodifiable Set<String> elementDialectIds) {
+    Map<String, Boolean> resultsWithDialects = new HashMap<>();
+    Map<String, Boolean> resultsNoDialects = new HashMap<>();
+    return ContainerUtil.filter(tools, tool -> {
+      if (tool instanceof LocalInspectionToolWrapper) {
+        return true;
+      }
+
+      String toolLanguageId = tool.getLanguage();
+      if (toolLanguageId == null || toolLanguageId.isBlank() || "any".equals(toolLanguageId)) {
+        return true;
+      }
+
+      boolean applyToDialects = tool.applyToDialects();
+      Map<String, Boolean> results = applyToDialects ? resultsWithDialects : resultsNoDialects;
+      return results.computeIfAbsent(
+        toolLanguageId,
+        _ -> ToolLanguageUtil.isToolLanguageOneOf(elementDialectIds, toolLanguageId, applyToDialects));
+    });
   }
 
   private static void contextCompleted(@NotNull InspectionContext context,
@@ -274,8 +359,9 @@ final class InspectionRunner {
     InspectionUsageFUSStorage.getInstance(myPsiFile.getProject()).reportInspectionsWhichReportedProblems(inspectionIdsReportedProblems);
   }
 
-  private static @NotNull TextRange finalPriorityRange(@NotNull TextRange priorityRange, @NotNull List<? extends Divider.DividedElements> allDivided) {
-    long finalPriorityRange = allDivided.isEmpty() ? TextRangeScalarUtil.toScalarRange(priorityRange) : allDivided.get(0).priorityRange();
+  private static @NotNull TextRange finalPriorityRange(@NotNull TextRange priorityRange,
+                                                       @NotNull List<? extends Divider.DividedElements> allDivided) {
+    long finalPriorityRange = allDivided.isEmpty() ? TextRangeScalarUtil.toScalarRange(priorityRange) : allDivided.getFirst().priorityRange();
     for (int i = 1; i < allDivided.size(); i++) {
       Divider.DividedElements dividedElements = allDivided.get(i);
       finalPriorityRange = TextRangeScalarUtil.union(finalPriorityRange, dividedElements.priorityRange());
@@ -318,19 +404,21 @@ final class InspectionRunner {
 
   private void registerSuppressedElements(@NotNull PsiElement element, @NotNull LocalInspectionToolWrapper tool) {
     String id = tool.getID();
-    mySuppressedElements.computeIfAbsent(id, __ -> new HashSet<>()).add(element);
+    mySuppressedElements.computeIfAbsent(id, _ -> new HashSet<>()).add(element);
     String alternativeID = tool.getAlternativeID();
     if (alternativeID != null && !alternativeID.equals(id)) {
-      mySuppressedElements.computeIfAbsent(alternativeID, __ -> new HashSet<>()).add(element);
+      mySuppressedElements.computeIfAbsent(alternativeID, _ -> new HashSet<>()).add(element);
     }
     InspectionElementsMerger elementsMerger = InspectionElementsMerger.getMerger(tool.getShortName());
     if (elementsMerger != null) {
       for (String suppressId : elementsMerger.getSuppressIds()) {
-        mySuppressedElements.computeIfAbsent(suppressId, __ -> new HashSet<>()).add(element);
+        mySuppressedElements.computeIfAbsent(suppressId, _ -> new HashSet<>()).add(element);
       }
     }
   }
 
+  @RequiresReadLock
+  @RequiresBackgroundThread
   private void addRedundantSuppressions(@NotNull List<? extends InspectionContext> init,
                                         @NotNull List<? extends LocalInspectionToolWrapper> toolWrappers,
                                         @NotNull List<? super InspectionContext> result,
@@ -447,13 +535,15 @@ final class InspectionRunner {
                                psiElement -> context.holder.visitElement(psiElement, context.visitor));
     }
     catch (Throwable t) {
-      if (Logger.shouldRethrow(t)) throw t;
+      rethrowControlFlowException(t);
       LOG.error(t);
     }
   }
 
-  private void injectedFound(@NotNull PsiFile injectedPsi, @NotNull PsiElement host, @NotNull LocalInspectionToolSession session,
-                             @NotNull List<? extends LocalInspectionToolWrapper> wrappers,
+  private void injectedFound(@NotNull PsiFile injectedPsi,
+                             @NotNull PsiElement host,
+                             @NotNull LocalInspectionToolSession session,
+                             @NotNull List<? extends InspectionToolWrapper<?, ?>> wrappers,
                              @NotNull List<? super InspectionContext> outInjectedContexts,
                              @NotNull ApplyIncrementallyCallback addDescriptorIncrementallyCallback,
                              @NotNull Consumer<? super InspectionContext> contextFinishedCallback,
@@ -483,7 +573,7 @@ final class InspectionRunner {
     }
     InspectionRunner injectedRunner = new InspectionRunner(injectedPsi, injectedPsi.getTextRange(), injectedPriorityRange,
                                                            false, myIsOnTheFly, myDumbMode, myProgress, myIgnoreSuppressed,
-                                                           myInspectionProfileWrapper, mySuppressedElements);
+                                                           myInspectionProfileWrapper, mySuppressedElements, false);
     ApplyIncrementallyCallback applyInjectionsIncrementallyCallback = (descriptors, holder, visitingPsiElement, shortName) ->
       applyInjectedDescriptor(descriptors, holder, visitingPsiElement, shortName, host, addDescriptorIncrementallyCallback);
     List<? extends InspectionContext> injectedContexts = injectedRunner.inspect(
@@ -514,7 +604,7 @@ final class InspectionRunner {
         if (isSuppressedForHost || descriptorPsiElement != null && wrapper.getTool().isSuppressedFor(descriptorPsiElement)) {
           registerSuppressedElements(host, wrapper);
           // remove descriptor at index i from applying
-          descriptors = ContainerUtil.concat(descriptors.subList(0, i), descriptors.subList(i+1, descriptors.size()));
+          descriptors = ContainerUtil.remove(descriptors, i);
           if (LOG.isTraceEnabled()) {
             LOG.trace("startInspectingInjectedPsi:applyInjectedDescriptor: suppressed " + descriptor + " for tool " + wrapper);
           }
@@ -528,14 +618,14 @@ final class InspectionRunner {
 
   private void getInjectedWithHosts(@NotNull List<? extends PsiElement> elements,
                                     @NotNull LocalInspectionToolSession session,
-                                    @NotNull List<? extends LocalInspectionToolWrapper> wrappers,
+                                    @NotNull List<? extends InspectionToolWrapper<?, ?>> wrappers,
                                     @NotNull List<? super InspectionContext> outInjectedContexts,
                                     @NotNull ApplyIncrementallyCallback addDescriptorIncrementallyCallback,
                                     @NotNull Consumer<? super InspectionContext> contextFinishedCallback,
                                     @Nullable Condition<? super LocalInspectionToolWrapper> enabledToolsPredicate) {
     Map<PsiFile, PsiElement> injectedToHost = Collections.synchronizedMap(createInjectedFileMap());
     Project project = myPsiFile.getProject();
-    JobLauncher.getInstance().invokeConcurrentlyUnderProgress(elements, myProgress, element -> {
+    JobLauncher.getInstance().invokeConcurrentlyUnderContextProgress(elements, element -> {
       InjectedLanguageManager.getInstance(project).enumerateEx(element, myPsiFile, false, (injectedPsi, places) -> {
          if (injectedToHost.put(injectedPsi, element) == null) {
            if (LOG.isTraceEnabled()) {
@@ -664,9 +754,11 @@ final class InspectionRunner {
     }
   }
 
+  @RequiresBackgroundThread
+  @RequiresReadLock
   private static boolean shouldInspect(@NotNull PsiFile psiFile) {
-    ApplicationManager.getApplication().assertIsNonDispatchThread();
-    ApplicationManager.getApplication().assertReadAccessAllowed();
+    ThreadingAssertions.assertBackgroundThread();
+    ThreadingAssertions.assertReadAccess();
     HighlightingLevelManager highlightingLevelManager = HighlightingLevelManager.getInstance(psiFile.getProject());
     // for ESSENTIAL mode, it depends on the current phase: when we run regular LocalInspectionPass then don't, when we run Save All handler then run everything
     return highlightingLevelManager != null

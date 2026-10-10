@@ -59,7 +59,6 @@ import org.jetbrains.idea.maven.execution.target.MavenCommandLineSetup;
 import org.jetbrains.idea.maven.execution.target.MavenRuntimeTargetConfiguration;
 import org.jetbrains.idea.maven.execution.target.MavenRuntimeTypeConstants;
 import org.jetbrains.idea.maven.externalSystemIntegration.output.MavenParsingContext;
-import org.jetbrains.idea.maven.server.MavenDistributionsCache;
 import org.jetbrains.idea.maven.utils.MavenLog;
 import org.jetbrains.idea.maven.utils.MavenUtil;
 
@@ -69,8 +68,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
-
-import static org.jetbrains.idea.maven.server.MavenDistributionKt.isMaven4;
 
 public class MavenTargetShCommandLineState extends CommandLineState implements TargetEnvironmentAwareRunProfileState {
 
@@ -113,10 +110,10 @@ public class MavenTargetShCommandLineState extends CommandLineState implements T
     }
     MavenBuildEventProcessor eventProcessor =
       new MavenBuildEventProcessor(myConfiguration, buildView, descriptor, taskId, targetFileMapper, ctx ->
-        new StartBuildEventImpl(descriptor, ""), useMaven4());
+        new StartBuildEventImpl(descriptor, ""));
 
     processHandler.addProcessListener(new BuildToolConsoleProcessAdapter(eventProcessor));
-    buildView.attachToProcess(new MavenHandlerFilterSpyWrapper(processHandler, useMaven4(), false));
+    buildView.attachToProcess(new MavenHandlerFilterSpyWrapper(processHandler, false));
 
     AnAction[] actions = new AnAction[]{BuildTreeFilters.createFilteringActionsGroup(new WeakFilterableSupplier<>(buildView))};
     DefaultExecutionResult res = new DefaultExecutionResult(buildView, processHandler, actions);
@@ -127,12 +124,6 @@ public class MavenTargetShCommandLineState extends CommandLineState implements T
     return res;
   }
 
-  private boolean useMaven4() {
-    var mavenCache = MavenDistributionsCache.getInstance(myConfiguration.getProject());
-    var mavenDistribution = mavenCache.getMavenDistribution(myConfiguration.getRunnerParameters().getWorkingDirPath());
-    return isMaven4(mavenDistribution);
-  }
-
   private @NotNull Function<MavenParsingContext, StartBuildEvent> getStartBuildEventSupplier(@NotNull ProgramRunner runner,
                                                                                              ProcessHandler processHandler,
                                                                                              StartBuildEventImpl startBuildEvent,
@@ -140,8 +131,7 @@ public class MavenTargetShCommandLineState extends CommandLineState implements T
     return ctx ->
       withResumeAction ? startBuildEvent
         .withRestartActions(new MavenRebuildAction(myEnvironment),
-                            new MavenResumeAction(processHandler, runner, myEnvironment,
-                                                  ctx))
+                            new MavenResumeAction(processHandler, runner, myEnvironment, ctx, myConfiguration))
                        : startBuildEvent.withRestartActions(new MavenRebuildAction(myEnvironment));
   }
 

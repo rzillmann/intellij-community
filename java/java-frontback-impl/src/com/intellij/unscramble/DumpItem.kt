@@ -128,8 +128,8 @@ class CompoundDumpItem<T : DumpItem>(
 
   companion object {
     @JvmStatic
-    fun mergeThreadDumpItems(originalItems: List<MergeableDumpItem>): List<DumpItem> {
-      val groups = originalItems.groupBy { it.mergeableToken }
+    fun mergeThreadDumpItems(originalItems: List<DumpItem>): List<DumpItem> {
+      val groups = originalItems.groupBy { if (it is MergeableDumpItem) it.mergeableToken else MergeableToken.Unique(it) }
       // Map every original treeId to the treeId of the representative of the merge group
       val idToCompoundId = hashMapOf<Long, Long?>()
       for ((token, items) in groups) {
@@ -148,11 +148,11 @@ class CompoundDumpItem<T : DumpItem>(
 }
 
 @ApiStatus.Internal
-fun toDumpItems(threadStates: List<ThreadState>): List<MergeableDumpItem> =
+fun toDumpItems(threadStates: List<ThreadState>): List<DumpItem> =
   toDumpItems(threadStates, emptyList())
 
 @ApiStatus.Internal
-fun toDumpItems(threadStates: List<ThreadState>, threadContainerDescriptors: List<JavaThreadContainerDesc>): List<MergeableDumpItem> {
+fun toDumpItems(threadStates: List<ThreadState>, threadContainerDescriptors: List<JavaThreadContainerDesc>): List<DumpItem> {
   val threadDumpItems = threadStates.map { ThreadDumpItemFactory.createDumpItem(it) }
 
   val statesToItems = threadStates.zip(threadDumpItems).toMap()
@@ -181,7 +181,17 @@ fun toDumpItems(threadStates: List<ThreadState>, threadContainerDescriptors: Lis
 @ApiStatus.Internal
 data class JavaThreadContainerDesc(val name: String, val containerId: Long, val parentId: Long?)
 
-internal class JavaThreadDumpItem(private val threadState: ThreadState) : MergeableDumpItem {
+internal fun createJavaThreadDumpItem(threadState: ThreadState): DumpItem {
+  val item = JavaThreadDumpItem(threadState)
+  val count = threadState.similarThreadsCount
+  return if (count > 1) {
+    CompoundDumpItem(item, count)
+  } else {
+    item
+  }
+}
+
+private class JavaThreadDumpItem(private val threadState: ThreadState) : MergeableDumpItem {
   override val name: String = threadState.name
 
   override val isContainer: Boolean
@@ -219,7 +229,9 @@ internal class JavaThreadDumpItem(private val threadState: ThreadState) : Mergea
 
   private val isServiceThread: Boolean =
     name.startsWith("Coroutines Debugger Cleaner") ||
-    name.startsWith("IntelliJ Suspend Helper")
+    // obsolete
+    name.startsWith("IntelliJ Suspend Helper") ||
+    name.startsWith("IntelliJ Debugger Helper Thread")
 
   override val interestLevel: Int = when {
     threadState.isEmptyStackTrace -> -10
@@ -296,7 +308,9 @@ internal class JavaThreadDumpItem(private val threadState: ThreadState) : Mergea
 
   private inner class JavaMergeableToken : MergeableToken {
     private val comparableStackTrace: String =
-      stackTrace.substringAfter("\n").replace("<0x\\d+>\\s".toRegex(), "<merged>")
+      stackTrace.substringAfter("\n")
+        .replace(platformThreadVirtualThreadLineRegex, "")
+        .replace("<0x\\d+>\\s".toRegex(), "<merged>")
 
     override val item: JavaThreadDumpItem get() = this@JavaThreadDumpItem
 
@@ -313,7 +327,7 @@ internal class JavaThreadDumpItem(private val threadState: ThreadState) : Mergea
       if (threadState.awaitingThreads != otherThreadState.awaitingThreads) return false
       if (threadState.deadlockedThreads != otherThreadState.deadlockedThreads) return false
       if (this.comparableStackTrace != other.comparableStackTrace) return false
-      if (this.item.parentTreeId != other.item.parentTreeId) return false
+      if (parentTreeId != other.item.parentTreeId) return false
       return true
     }
 
@@ -351,11 +365,11 @@ private class JavaThreadContainerItem(private val containerName: String, overrid
     get() = SimpleTextAttributes.REGULAR_ATTRIBUTES
 
   override val stackTrace: @NlsSafe String
-    get() = ""
+    get() = name
   override val interestLevel: Int
     get() = Int.MAX_VALUE // todo dependent on the number of children, for now kept on top
   override val icon: Icon
-    get() = IconsCache.getIconWithVirtualOverlay(AllIcons.Debugger.ThreadGroup)
+    get() = AllIcons.Debugger.ThreadGroup
   override val iconToolTip: @Nls String
     get() = JavaFrontbackBundle.message("dump.item.java.thread.icon.tooltip.container")
   override val isDeadLocked: Boolean
@@ -388,6 +402,8 @@ private class JavaThreadContainerItem(private val containerName: String, overrid
     }
   }
 }
+
+private val platformThreadVirtualThreadLineRegex = Regex("""(?m)^[ \t]*(?:Carrying|Mounted) virtual thread #\d+[ \t]*(?:\r?\n|$)""")
 
 class InfoDumpItem(private val title: @Nls String, private val details: @NlsSafe String) : MergeableDumpItem {
   override val name: @NlsSafe String

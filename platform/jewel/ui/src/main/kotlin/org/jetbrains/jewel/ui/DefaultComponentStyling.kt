@@ -8,6 +8,12 @@ import androidx.compose.runtime.Stable
 import org.jetbrains.jewel.foundation.GenerateDataFunctions
 import org.jetbrains.jewel.ui.component.ContextMenuRepresentation
 import org.jetbrains.jewel.ui.component.TextContextMenu
+import org.jetbrains.jewel.ui.component.gotit.GotItTooltipStyle
+import org.jetbrains.jewel.ui.component.gotit.LocalGotItButtonStyle
+import org.jetbrains.jewel.ui.component.gotit.LocalGotItTooltipStyle
+import org.jetbrains.jewel.ui.component.gotit.fallbackGotItTooltipButtonStyle
+import org.jetbrains.jewel.ui.component.gotit.fallbackGotItTooltipStyle
+import org.jetbrains.jewel.ui.component.styling.BadgeStyles
 import org.jetbrains.jewel.ui.component.styling.ButtonStyle
 import org.jetbrains.jewel.ui.component.styling.CheckboxStyle
 import org.jetbrains.jewel.ui.component.styling.ChipStyle
@@ -22,6 +28,7 @@ import org.jetbrains.jewel.ui.component.styling.IconButtonStyle
 import org.jetbrains.jewel.ui.component.styling.InlineBannerStyles
 import org.jetbrains.jewel.ui.component.styling.LazyTreeStyle
 import org.jetbrains.jewel.ui.component.styling.LinkStyle
+import org.jetbrains.jewel.ui.component.styling.LocalBadgeStyle
 import org.jetbrains.jewel.ui.component.styling.LocalCheckboxStyle
 import org.jetbrains.jewel.ui.component.styling.LocalChipStyle
 import org.jetbrains.jewel.ui.component.styling.LocalCircularProgressStyle
@@ -49,6 +56,7 @@ import org.jetbrains.jewel.ui.component.styling.LocalPopupContainerStyle
 import org.jetbrains.jewel.ui.component.styling.LocalRadioButtonStyle
 import org.jetbrains.jewel.ui.component.styling.LocalScrollbarStyle
 import org.jetbrains.jewel.ui.component.styling.LocalSearchMatchStyle
+import org.jetbrains.jewel.ui.component.styling.LocalSearchTextFieldStyle
 import org.jetbrains.jewel.ui.component.styling.LocalSegmentedControlButtonStyle
 import org.jetbrains.jewel.ui.component.styling.LocalSegmentedControlStyle
 import org.jetbrains.jewel.ui.component.styling.LocalSelectableLazyColumnStyle
@@ -66,6 +74,7 @@ import org.jetbrains.jewel.ui.component.styling.PopupContainerStyle
 import org.jetbrains.jewel.ui.component.styling.RadioButtonStyle
 import org.jetbrains.jewel.ui.component.styling.ScrollbarStyle
 import org.jetbrains.jewel.ui.component.styling.SearchMatchStyle
+import org.jetbrains.jewel.ui.component.styling.SearchTextFieldStyle
 import org.jetbrains.jewel.ui.component.styling.SegmentedControlButtonStyle
 import org.jetbrains.jewel.ui.component.styling.SegmentedControlStyle
 import org.jetbrains.jewel.ui.component.styling.SelectableLazyColumnStyle
@@ -77,54 +86,366 @@ import org.jetbrains.jewel.ui.component.styling.TabStyle
 import org.jetbrains.jewel.ui.component.styling.TextAreaStyle
 import org.jetbrains.jewel.ui.component.styling.TextFieldStyle
 import org.jetbrains.jewel.ui.component.styling.TooltipStyle
+import org.jetbrains.jewel.ui.component.styling.fallbackBadgeStyle
 import org.jetbrains.jewel.ui.component.styling.fallbackDefaultSlimButtonStyle
 import org.jetbrains.jewel.ui.component.styling.fallbackOutlinedSlimButtonStyle
 import org.jetbrains.jewel.ui.component.styling.fallbackPopupAdStyle
 import org.jetbrains.jewel.ui.component.styling.fallbackSearchMatchStyle
+import org.jetbrains.jewel.ui.component.styling.fallbackSearchTextField
 import org.jetbrains.jewel.ui.component.styling.fallbackSpeedSearchStyle
 
+/** Default implementation of [ComponentStyling] that aggregates style objects for all built-in Jewel components. */
 @Stable
 @GenerateDataFunctions
+@Suppress("LargeClass")
 public class DefaultComponentStyling(
+    /** The style for checkboxes. */
     public val checkboxStyle: CheckboxStyle,
+    /** The style for chips. */
     public val chipStyle: ChipStyle,
+    /** The style for circular progress indicators. */
     public val circularProgressStyle: CircularProgressStyle,
+    /** The styles for default (block-level) banners. */
     public val defaultBannerStyle: DefaultBannerStyles,
+    /** The style for combo boxes. */
     public val comboBoxStyle: ComboBoxStyle,
+    /** The style for default (filled) buttons. */
     public val defaultButtonStyle: ButtonStyle,
+    /** The style for default dropdowns. */
     public val defaultDropdownStyle: DropdownStyle,
+    /** The style for default split buttons. */
     public val defaultSplitButtonStyle: SplitButtonStyle,
+    /** The style for default tabs. */
     public val defaultTabStyle: TabStyle,
+    /** The style for dividers. */
     public val dividerStyle: DividerStyle,
+    /** The style for editor tabs. */
     public val editorTabStyle: TabStyle,
+    /** The style for group headers. */
     public val groupHeaderStyle: GroupHeaderStyle,
+    /** The style for horizontal progress bars. */
     public val horizontalProgressBarStyle: HorizontalProgressBarStyle,
+    /** The style for icon buttons. */
     public val iconButtonStyle: IconButtonStyle,
+    /** The style for transparent icon buttons. */
     public val transparentIconButtonStyle: IconButtonStyle,
+    /** The styles for inline banners. */
     public val inlineBannerStyle: InlineBannerStyles,
+    /** The style for lazy tree components. */
     public val lazyTreeStyle: LazyTreeStyle,
+    /** The style for links. */
     public val linkStyle: LinkStyle,
+    /** The style for menus. */
     public val menuStyle: MenuStyle,
+    /** The style for outlined buttons. */
     public val outlinedButtonStyle: ButtonStyle,
+    /** The style for popup containers. */
     public val popupContainerStyle: PopupContainerStyle,
+    /** The style for outlined split buttons. */
     public val outlinedSplitButtonStyle: SplitButtonStyle,
+    /** The style for radio buttons. */
     public val radioButtonStyle: RadioButtonStyle,
+    /** The style for scrollbars. */
     public val scrollbarStyle: ScrollbarStyle,
+    /** The style for segmented control buttons. */
     public val segmentedControlButtonStyle: SegmentedControlButtonStyle,
+    /** The style for segmented controls. */
     public val segmentedControlStyle: SegmentedControlStyle,
+    /** The style for selectable lazy columns. */
     public val selectableLazyColumnStyle: SelectableLazyColumnStyle,
+    /** The style for simple list items. */
     public val simpleListItemStyle: SimpleListItemStyle,
+    /** The style for sliders. */
     public val sliderStyle: SliderStyle,
+    /** The style for text areas. */
     public val textAreaStyle: TextAreaStyle,
+    /** The style for text fields. */
     public val textFieldStyle: TextFieldStyle,
+    /** The style for tooltips. */
     public val tooltipStyle: TooltipStyle,
+    /** The style for undecorated dropdowns. */
     public val undecoratedDropdownStyle: DropdownStyle,
+    /** The style for speed search overlays. */
     public val speedSearchStyle: SpeedSearchStyle,
+    /** The style for search match highlights. */
     public val searchMatchStyle: SearchMatchStyle,
+    /** The style for popup ads. */
     public val popupAdStyle: PopupAdStyle,
+    /** The style for default slim buttons. */
     public val defaultSlimButtonStyle: ButtonStyle,
+    /** The style for outlined slim buttons. */
     public val outlinedSlimButtonStyle: ButtonStyle,
+    /** The styles for badges. */
+    public val badgeStyle: BadgeStyles,
+    /** The style for Got It tooltips. */
+    public val gotItTooltipStyle: GotItTooltipStyle,
+    /** The style for the buttons shown inside Got It tooltips. */
+    public val gotItButtonStyle: ButtonStyle,
+    /** The style for search text fields. */
+    public val searchTextFieldStyle: SearchTextFieldStyle,
 ) : ComponentStyling {
+    @Deprecated(message = "Please use the variant with `searchTextFieldStyle`.", level = DeprecationLevel.HIDDEN)
+    public constructor(
+        checkboxStyle: CheckboxStyle,
+        chipStyle: ChipStyle,
+        circularProgressStyle: CircularProgressStyle,
+        defaultBannerStyle: DefaultBannerStyles,
+        comboBoxStyle: ComboBoxStyle,
+        defaultButtonStyle: ButtonStyle,
+        defaultDropdownStyle: DropdownStyle,
+        defaultSplitButtonStyle: SplitButtonStyle,
+        defaultTabStyle: TabStyle,
+        dividerStyle: DividerStyle,
+        editorTabStyle: TabStyle,
+        groupHeaderStyle: GroupHeaderStyle,
+        horizontalProgressBarStyle: HorizontalProgressBarStyle,
+        iconButtonStyle: IconButtonStyle,
+        transparentIconButtonStyle: IconButtonStyle,
+        inlineBannerStyle: InlineBannerStyles,
+        lazyTreeStyle: LazyTreeStyle,
+        linkStyle: LinkStyle,
+        menuStyle: MenuStyle,
+        outlinedButtonStyle: ButtonStyle,
+        popupContainerStyle: PopupContainerStyle,
+        outlinedSplitButtonStyle: SplitButtonStyle,
+        radioButtonStyle: RadioButtonStyle,
+        scrollbarStyle: ScrollbarStyle,
+        segmentedControlButtonStyle: SegmentedControlButtonStyle,
+        segmentedControlStyle: SegmentedControlStyle,
+        selectableLazyColumnStyle: SelectableLazyColumnStyle,
+        simpleListItemStyle: SimpleListItemStyle,
+        sliderStyle: SliderStyle,
+        textAreaStyle: TextAreaStyle,
+        textFieldStyle: TextFieldStyle,
+        tooltipStyle: TooltipStyle,
+        undecoratedDropdownStyle: DropdownStyle,
+        speedSearchStyle: SpeedSearchStyle,
+        searchMatchStyle: SearchMatchStyle,
+        popupAdStyle: PopupAdStyle,
+        defaultSlimButtonStyle: ButtonStyle,
+        outlinedSlimButtonStyle: ButtonStyle,
+        badgeStyle: BadgeStyles,
+        gotItTooltipStyle: GotItTooltipStyle,
+        gotItButtonStyle: ButtonStyle,
+    ) : this(
+        checkboxStyle,
+        chipStyle,
+        circularProgressStyle,
+        defaultBannerStyle,
+        comboBoxStyle,
+        defaultButtonStyle,
+        defaultDropdownStyle,
+        defaultSplitButtonStyle,
+        defaultTabStyle,
+        dividerStyle,
+        editorTabStyle,
+        groupHeaderStyle,
+        horizontalProgressBarStyle,
+        iconButtonStyle,
+        transparentIconButtonStyle,
+        inlineBannerStyle,
+        lazyTreeStyle,
+        linkStyle,
+        menuStyle,
+        outlinedButtonStyle,
+        popupContainerStyle,
+        outlinedSplitButtonStyle,
+        radioButtonStyle,
+        scrollbarStyle,
+        segmentedControlButtonStyle,
+        segmentedControlStyle,
+        selectableLazyColumnStyle,
+        simpleListItemStyle,
+        sliderStyle,
+        textAreaStyle,
+        textFieldStyle,
+        tooltipStyle,
+        undecoratedDropdownStyle,
+        speedSearchStyle,
+        searchMatchStyle,
+        popupAdStyle,
+        defaultSlimButtonStyle,
+        outlinedSlimButtonStyle,
+        badgeStyle,
+        gotItTooltipStyle,
+        gotItButtonStyle,
+        fallbackSearchTextField(),
+    )
+
+    @Deprecated(
+        message = "Use the constructor with `gotItTooltipStyle` and `gotItButtonStyle`.",
+        level = DeprecationLevel.HIDDEN,
+    )
+    public constructor(
+        checkboxStyle: CheckboxStyle,
+        chipStyle: ChipStyle,
+        circularProgressStyle: CircularProgressStyle,
+        defaultBannerStyle: DefaultBannerStyles,
+        comboBoxStyle: ComboBoxStyle,
+        defaultButtonStyle: ButtonStyle,
+        defaultDropdownStyle: DropdownStyle,
+        defaultSplitButtonStyle: SplitButtonStyle,
+        defaultTabStyle: TabStyle,
+        dividerStyle: DividerStyle,
+        editorTabStyle: TabStyle,
+        groupHeaderStyle: GroupHeaderStyle,
+        horizontalProgressBarStyle: HorizontalProgressBarStyle,
+        iconButtonStyle: IconButtonStyle,
+        transparentIconButtonStyle: IconButtonStyle,
+        inlineBannerStyle: InlineBannerStyles,
+        lazyTreeStyle: LazyTreeStyle,
+        linkStyle: LinkStyle,
+        menuStyle: MenuStyle,
+        outlinedButtonStyle: ButtonStyle,
+        popupContainerStyle: PopupContainerStyle,
+        outlinedSplitButtonStyle: SplitButtonStyle,
+        radioButtonStyle: RadioButtonStyle,
+        scrollbarStyle: ScrollbarStyle,
+        segmentedControlButtonStyle: SegmentedControlButtonStyle,
+        segmentedControlStyle: SegmentedControlStyle,
+        selectableLazyColumnStyle: SelectableLazyColumnStyle,
+        simpleListItemStyle: SimpleListItemStyle,
+        sliderStyle: SliderStyle,
+        textAreaStyle: TextAreaStyle,
+        textFieldStyle: TextFieldStyle,
+        tooltipStyle: TooltipStyle,
+        undecoratedDropdownStyle: DropdownStyle,
+        speedSearchStyle: SpeedSearchStyle,
+        searchMatchStyle: SearchMatchStyle,
+        popupAdStyle: PopupAdStyle,
+        defaultSlimButtonStyle: ButtonStyle,
+        outlinedSlimButtonStyle: ButtonStyle,
+        badgeStyle: BadgeStyles,
+    ) : this(
+        checkboxStyle,
+        chipStyle,
+        circularProgressStyle,
+        defaultBannerStyle,
+        comboBoxStyle,
+        defaultButtonStyle,
+        defaultDropdownStyle,
+        defaultSplitButtonStyle,
+        defaultTabStyle,
+        dividerStyle,
+        editorTabStyle,
+        groupHeaderStyle,
+        horizontalProgressBarStyle,
+        iconButtonStyle,
+        transparentIconButtonStyle,
+        inlineBannerStyle,
+        lazyTreeStyle,
+        linkStyle,
+        menuStyle,
+        outlinedButtonStyle,
+        popupContainerStyle,
+        outlinedSplitButtonStyle,
+        radioButtonStyle,
+        scrollbarStyle,
+        segmentedControlButtonStyle,
+        segmentedControlStyle,
+        selectableLazyColumnStyle,
+        simpleListItemStyle,
+        sliderStyle,
+        textAreaStyle,
+        textFieldStyle,
+        tooltipStyle,
+        undecoratedDropdownStyle,
+        speedSearchStyle,
+        searchMatchStyle,
+        popupAdStyle,
+        defaultSlimButtonStyle,
+        outlinedSlimButtonStyle,
+        badgeStyle,
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
+    )
+
+    @Deprecated("Use the variant with badgeStyle.", level = DeprecationLevel.HIDDEN)
+    public constructor(
+        checkboxStyle: CheckboxStyle,
+        chipStyle: ChipStyle,
+        circularProgressStyle: CircularProgressStyle,
+        defaultBannerStyle: DefaultBannerStyles,
+        comboBoxStyle: ComboBoxStyle,
+        defaultButtonStyle: ButtonStyle,
+        defaultDropdownStyle: DropdownStyle,
+        defaultSplitButtonStyle: SplitButtonStyle,
+        defaultTabStyle: TabStyle,
+        dividerStyle: DividerStyle,
+        editorTabStyle: TabStyle,
+        groupHeaderStyle: GroupHeaderStyle,
+        horizontalProgressBarStyle: HorizontalProgressBarStyle,
+        iconButtonStyle: IconButtonStyle,
+        transparentIconButtonStyle: IconButtonStyle,
+        inlineBannerStyle: InlineBannerStyles,
+        lazyTreeStyle: LazyTreeStyle,
+        linkStyle: LinkStyle,
+        menuStyle: MenuStyle,
+        outlinedButtonStyle: ButtonStyle,
+        popupContainerStyle: PopupContainerStyle,
+        outlinedSplitButtonStyle: SplitButtonStyle,
+        radioButtonStyle: RadioButtonStyle,
+        scrollbarStyle: ScrollbarStyle,
+        segmentedControlButtonStyle: SegmentedControlButtonStyle,
+        segmentedControlStyle: SegmentedControlStyle,
+        selectableLazyColumnStyle: SelectableLazyColumnStyle,
+        simpleListItemStyle: SimpleListItemStyle,
+        sliderStyle: SliderStyle,
+        textAreaStyle: TextAreaStyle,
+        textFieldStyle: TextFieldStyle,
+        tooltipStyle: TooltipStyle,
+        undecoratedDropdownStyle: DropdownStyle,
+        speedSearchStyle: SpeedSearchStyle,
+        searchMatchStyle: SearchMatchStyle,
+        popupAdStyle: PopupAdStyle,
+        defaultSlimButtonStyle: ButtonStyle,
+        outlinedSlimButtonStyle: ButtonStyle,
+    ) : this(
+        checkboxStyle,
+        chipStyle,
+        circularProgressStyle,
+        defaultBannerStyle,
+        comboBoxStyle,
+        defaultButtonStyle,
+        defaultDropdownStyle,
+        defaultSplitButtonStyle,
+        defaultTabStyle,
+        dividerStyle,
+        editorTabStyle,
+        groupHeaderStyle,
+        horizontalProgressBarStyle,
+        iconButtonStyle,
+        transparentIconButtonStyle,
+        inlineBannerStyle,
+        lazyTreeStyle,
+        linkStyle,
+        menuStyle,
+        outlinedButtonStyle,
+        popupContainerStyle,
+        outlinedSplitButtonStyle,
+        radioButtonStyle,
+        scrollbarStyle,
+        segmentedControlButtonStyle,
+        segmentedControlStyle,
+        selectableLazyColumnStyle,
+        simpleListItemStyle,
+        sliderStyle,
+        textAreaStyle,
+        textFieldStyle,
+        tooltipStyle,
+        undecoratedDropdownStyle,
+        speedSearchStyle,
+        searchMatchStyle,
+        popupAdStyle,
+        defaultSlimButtonStyle,
+        outlinedSlimButtonStyle,
+        fallbackBadgeStyle(),
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
+    )
+
     @Deprecated(
         message = "Use the variant with defaultSlimButtonStyle and outlinedSlimButtonStyle.",
         level = DeprecationLevel.HIDDEN,
@@ -205,9 +526,13 @@ public class DefaultComponentStyling(
         popupAdStyle,
         fallbackDefaultSlimButtonStyle(defaultButtonStyle.colors),
         fallbackOutlinedSlimButtonStyle(outlinedButtonStyle.colors),
+        fallbackBadgeStyle(),
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
     )
 
-    @Deprecated("Use the variant with popupAdStyle.", level = DeprecationLevel.HIDDEN)
+    @Deprecated("Use the variant with popupAdStyle and gotItTooltipStyle.", level = DeprecationLevel.HIDDEN)
     public constructor(
         checkboxStyle: CheckboxStyle,
         chipStyle: ChipStyle,
@@ -283,6 +608,10 @@ public class DefaultComponentStyling(
         fallbackPopupAdStyle(),
         fallbackDefaultSlimButtonStyle(defaultButtonStyle.colors),
         fallbackOutlinedSlimButtonStyle(outlinedButtonStyle.colors),
+        fallbackBadgeStyle(),
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
     )
 
     @Deprecated("Use the variant with speedSearchStyle.", level = DeprecationLevel.HIDDEN)
@@ -359,6 +688,10 @@ public class DefaultComponentStyling(
         fallbackPopupAdStyle(),
         fallbackDefaultSlimButtonStyle(defaultButtonStyle.colors),
         fallbackOutlinedSlimButtonStyle(outlinedButtonStyle.colors),
+        fallbackBadgeStyle(),
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
     )
 
     @Deprecated("Use the variant with transparentIconButtonStyle.", level = DeprecationLevel.HIDDEN)
@@ -434,6 +767,10 @@ public class DefaultComponentStyling(
         fallbackPopupAdStyle(),
         fallbackDefaultSlimButtonStyle(defaultButtonStyle.colors),
         fallbackOutlinedSlimButtonStyle(outlinedButtonStyle.colors),
+        fallbackBadgeStyle(),
+        fallbackGotItTooltipStyle(),
+        fallbackGotItTooltipButtonStyle(),
+        fallbackSearchTextField(),
     )
 
     @Composable
@@ -479,6 +816,10 @@ public class DefaultComponentStyling(
             LocalPopupAdStyle provides popupAdStyle,
             LocalDefaultSlimButtonStyle provides defaultSlimButtonStyle,
             LocalOutlinedSlimButtonStyle provides outlinedSlimButtonStyle,
+            LocalBadgeStyle provides badgeStyle,
+            LocalGotItTooltipStyle provides gotItTooltipStyle,
+            LocalGotItButtonStyle provides gotItButtonStyle,
+            LocalSearchTextFieldStyle provides searchTextFieldStyle,
         )
 
     override fun equals(other: Any?): Boolean {
@@ -525,6 +866,10 @@ public class DefaultComponentStyling(
         if (popupAdStyle != other.popupAdStyle) return false
         if (defaultSlimButtonStyle != other.defaultSlimButtonStyle) return false
         if (outlinedSlimButtonStyle != other.outlinedSlimButtonStyle) return false
+        if (badgeStyle != other.badgeStyle) return false
+        if (gotItTooltipStyle != other.gotItTooltipStyle) return false
+        if (gotItButtonStyle != other.gotItButtonStyle) return false
+        if (searchTextFieldStyle != other.searchTextFieldStyle) return false
 
         return true
     }
@@ -568,6 +913,10 @@ public class DefaultComponentStyling(
         result = 31 * result + popupAdStyle.hashCode()
         result = 31 * result + defaultSlimButtonStyle.hashCode()
         result = 31 * result + outlinedSlimButtonStyle.hashCode()
+        result = 31 * result + badgeStyle.hashCode()
+        result = 31 * result + gotItTooltipStyle.hashCode()
+        result = 31 * result + gotItButtonStyle.hashCode()
+        result = 31 * result + searchTextFieldStyle.hashCode()
         return result
     }
 
@@ -607,9 +956,13 @@ public class DefaultComponentStyling(
             "tooltipStyle=$tooltipStyle, " +
             "undecoratedDropdownStyle=$undecoratedDropdownStyle, " +
             "speedSearchStyle=$speedSearchStyle, " +
-            "searchMatchStyle=$searchMatchStyle," +
+            "searchMatchStyle=$searchMatchStyle, " +
             "popupAdStyle=$popupAdStyle, " +
             "defaultSlimButtonStyle=$defaultSlimButtonStyle, " +
-            "outlinedSlimButtonStyle=$outlinedSlimButtonStyle" +
+            "outlinedSlimButtonStyle=$outlinedSlimButtonStyle, " +
+            "badgeStyle=$badgeStyle, " +
+            "gotItTooltipStyle=$gotItTooltipStyle, " +
+            "gotItButtonStyle=$gotItButtonStyle, " +
+            "searchTextFieldStyle=$searchTextFieldStyle" +
             ")"
 }

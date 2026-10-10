@@ -43,13 +43,14 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
-import com.intellij.openapi.application.WriteIntentReadAction
+import com.intellij.openapi.application.UI
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.impl.InternalUICustomization
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.command.UndoConfirmationPolicy
 import com.intellij.openapi.components.service
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
@@ -94,6 +95,7 @@ import com.intellij.openapi.fileEditor.impl.EditorWindowHolder
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.openapi.ui.popup.Balloon
+import com.intellij.openapi.util.CheckedDisposable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Pair
@@ -103,7 +105,7 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
-import com.intellij.platform.util.coroutines.flow.throttle
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.ui.DirtyUI
 import com.intellij.ui.HintHint
 import com.intellij.ui.JBColor
@@ -111,13 +113,15 @@ import com.intellij.ui.LightweightHint
 import com.intellij.ui.MouseMovementTracker
 import com.intellij.ui.PopupHandler
 import com.intellij.ui.awt.RelativePoint
+import com.intellij.ui.awt.RelativeRectangle
 import com.intellij.ui.components.JBScrollBar
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.panels.NonOpaquePanel
+import com.intellij.ui.paint.use
+import com.intellij.ui.paint.useCopy
 import com.intellij.ui.scale.JBUIScale.scale
 import com.intellij.util.Alarm
 import com.intellij.util.Processor
-import com.intellij.util.cancelOnDispose
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -130,13 +134,9 @@ import com.intellij.util.ui.JBValue.UIInteger
 import com.intellij.util.ui.MouseEventAdapter
 import com.intellij.util.ui.StartupUiUtil
 import com.intellij.util.ui.UIUtil
-import com.intellij.util.ui.update.MergingUpdateQueue
-import com.intellij.util.ui.update.Update
+import com.intellij.util.ui.update.DebouncedUpdates
+import com.intellij.util.ui.update.UpdateQueue
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
@@ -184,6 +184,7 @@ import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.time.Duration.Companion.milliseconds
 
 @ApiStatus.Internal
 class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl) :
@@ -194,48 +195,49 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   // null renderer means we should not show a traffic light icon
   private var errorStripeRenderer: ErrorStripeRenderer? = null
-  private val resourcesDisposable = Disposer.newCheckedDisposable()
-  private val statusUpdates = MergingUpdateQueue(javaClass.getName(), 50, true, MergingUpdateQueue.ANY_COMPONENT, resourcesDisposable)
+  private val resourcesDisposable: CheckedDisposable = Disposer.newCheckedDisposable()
+  private val trafficLightVisibilityUpdateQueue: UpdateQueue<Unit>?
+  private val toolbarForcingUpdateQueue: UpdateQueue<Unit>?
 
   // query daemon status in BGT (because it's rather expensive and PSI-related) and then update the icon in EDT later
-  private val trafficLightIconUpdateRequests = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  private val trafficLightIconUpdateQueue: UpdateQueue<Unit>?
 
   private val errorStripeMarkersModel: ErrorStripeMarkersModel
 
-  private var dimensionsAreValid = false
-  private var myEditorScrollbarTop = -1
-  private var myEditorTargetHeight = -1
-  private var myEditorSourceHeight = -1
+  private var dimensionsAreValid: Boolean = false
+  private var myEditorScrollbarTop: Int = -1
+  private var myEditorTargetHeight: Int = -1
+  private var myEditorSourceHeight: Int = -1
   private var myDirtyYPositions: ProperTextRange? = null
   private var tooltipRendererProvider: ErrorStripTooltipRendererProvider = BasicTooltipRendererProvider()
 
-  private var minMarkHeight = 0 // height for horizontal, width for vertical stripes
-  private val editorFragmentRenderer = EditorFragmentRenderer(editor)
-  private val mouseMovementTracker = MouseMovementTracker()
-  private var myRowAdjuster = 0
-  private var myWheelAccumulator = 0
-  private var myLastVisualLine = 0
+  private var minMarkHeight: Int = 0 // height for horizontal, width for vertical stripes
+  private val editorFragmentRenderer: EditorFragmentRenderer = EditorFragmentRenderer(editor)
+  private val mouseMovementTracker: MouseMovementTracker = MouseMovementTracker()
+  private var myRowAdjuster: Int = 0
+  private var myWheelAccumulator: Int = 0
+  private var myLastVisualLine: Int = 0
   private var myCurrentHint: Reference<LightweightHint?>? = null
-  private var myCurrentHintAnchorY = 0
-  private var myKeepHint = false
+  private var myCurrentHintAnchorY: Int = 0
+  private var myKeepHint: Boolean = false
 
   val statusToolbar: ActionToolbarImpl
-  private var showToolbar = EditorSettingsExternalizable.getInstance().isShowInspectionWidget
-  private var trafficLightVisible = true
+  private var showToolbar: Boolean = EditorSettingsExternalizable.getInstance().isShowInspectionWidget
+  private var trafficLightVisible: Boolean = mayRenderTrafficLight
   private val toolbarComponentListener: ComponentListener
-  private var cachedToolbarBounds = Rectangle()
-  private val smallIconLabel = JLabel()
+  private var cachedToolbarBounds: Rectangle = Rectangle()
+  private val smallIconLabel: JLabel = JLabel()
 
   @Volatile
-  private var analyzerStatus = EMPTY
-  private var hasAnalyzed = false
-  private var isAnalyzing = false
-  private var showNavigation = false
-  private var reportErrorStripeInconsistency = true
+  private var analyzerStatus: AnalyzerStatus = EMPTY
+  private var hasAnalyzed: Boolean = false
+  private var isAnalyzing: Boolean = false
+  private var showNavigation: Boolean = false
+  private var reportErrorStripeInconsistency: Boolean = true
   private val trafficLightPopup: TrafficLightPopup
-  private val statusTimer = Alarm(resourcesDisposable)
+  private val statusTimer: Alarm = Alarm(resourcesDisposable)
   private val extraActions: DefaultActionGroup
-  private val extensionActions = HashMap<InspectionWidgetActionProvider, AnAction>()
+  private val extensionActions: HashMap<InspectionWidgetActionProvider, AnAction> = HashMap<InspectionWidgetActionProvider, AnAction>()
 
   init {
     setMinMarkHeight(DaemonCodeAnalyzerSettings.getInstance().errorStripeMarkMinHeight)
@@ -273,6 +275,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     }
 
     val toolbar = statusToolbar.getComponent()
+    toolbar.isVisible = trafficLightVisible
     toolbar.setLayout(StatusComponentLayout())
     toolbar.addComponentListener(toolbarComponentListener)
     toolbar.setBorder(JBUI.Borders.empty(2))
@@ -303,7 +306,16 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     smallIconLabel.setBackground(JBColor.lazy { editor.colorsScheme.getDefaultBackground() })
     smallIconLabel.isVisible = false
 
-    val statusPanel = NonOpaquePanel()
+
+    // Placeholder to prevent the top of scroll bar from jumping while an analysis is running
+    val statusPanel = object : NonOpaquePanel() {
+      override fun getPreferredSize(): Dimension =
+        super.getPreferredSize().apply {
+          if (trafficLightVisible) {
+            height = height.coerceAtLeast(statusIconSize)
+          }
+        }
+    }
     statusPanel.isVisible = !editor.isOneLineMode
     statusPanel.setLayout(BoxLayout(statusPanel, BoxLayout.X_AXIS))
     statusPanel.add(toolbar)
@@ -335,25 +347,43 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     errorStripeMarkersModel = ErrorStripeMarkersModel(editor)
 
     val project = editor.project
-    @Suppress("IfThenToSafeAccess")
-    if (project != null) {
-      project.service<CoreUiCoroutineScopeHolder>().coroutineScope.launch {
-        trafficLightIconUpdateRequests
-          .throttle(50)
-          .collectLatest {
-            val errorStripeRenderer = errorStripeRenderer ?: return@collectLatest
-            val newStatus = readAction { errorStripeRenderer.getStatus() }
-            if (!newStatus.equalsTo(analyzerStatus)) {
-              withContext(Dispatchers.EDT) {
-                changeStatus(newStatus)
-              }
+    val projectScope = project?.service<CoreUiCoroutineScopeHolder>()?.coroutineScope
+    
+    trafficLightIconUpdateQueue = projectScope?.let { scope ->
+      DebouncedUpdates.forScope<Unit>(scope, "traffic-light-icon-update", 50.milliseconds)
+        .runLatest {
+          val errorStripeRenderer = errorStripeRenderer ?: return@runLatest
+          val newStatus = readAction { errorStripeRenderer.getStatus() }
+          if (!newStatus.equalsTo(analyzerStatus)) {
+            withContext(Dispatchers.EDT) {
+              changeStatus(newStatus)
             }
           }
-      }.cancelOnDispose(resourcesDisposable)
+        }
+        .cancelOnDispose(resourcesDisposable)
+    }
+    
+    trafficLightVisibilityUpdateQueue = projectScope?.let { scope ->
+      DebouncedUpdates.forScope<Unit>(scope, "traffic-light-visibility-update", 50.milliseconds)
+        .withContext(Dispatchers.UI + ModalityState.any().asContextElement())
+        .runLatest { doUpdateTrafficLightVisibility() }
+        .cancelOnDispose(resourcesDisposable)
+    }
+    
+    toolbarForcingUpdateQueue = projectScope?.let { scope ->
+      DebouncedUpdates.forScope<Unit>(scope, "toolbar-forcing-update", 50.milliseconds)
+        .withContext(Dispatchers.UI + ModalityState.any().asContextElement())
+        .runLatest {
+          @Suppress("DEPRECATION")
+          statusToolbar.updateActionsImmediately()
+        }
+        .cancelOnDispose(resourcesDisposable)
     }
   }
 
   companion object {
+    private val mayRenderTrafficLight: Boolean get() = !IdeProductMode.isLight
+
     @JvmStatic
     fun fitLineToEditor(editor: EditorImpl, visualLine: Int): Int {
       val lineCount = editor.visibleLineCount
@@ -367,16 +397,16 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
     @JvmField
     val DISABLE_CODE_LENS: Key<Boolean> = Key<Boolean>("DISABLE_CODE_LENS")
-    private const val LEFT_RIGHT_INDENT = 5
-    private const val INTER_GROUP_OFFSET = 6
-    private const val QUICK_ANALYSIS_TIMEOUT_MS = 3000
-    private val LOG = logger<EditorMarkupModelImpl>()
+    private const val LEFT_RIGHT_INDENT: Int = 5
+    private const val INTER_GROUP_OFFSET: Int = 6
+    private const val QUICK_ANALYSIS_TIMEOUT_MS: Int = 3000
+    private val LOG: Logger = logger<EditorMarkupModelImpl>()
 
-    private val ERROR_STRIPE_TOOLTIP_GROUP = TooltipGroup("ERROR_STRIPE_TOOLTIP_GROUP", 0)
+    private val ERROR_STRIPE_TOOLTIP_GROUP: TooltipGroup = TooltipGroup("ERROR_STRIPE_TOOLTIP_GROUP", 0)
 
     private val SCROLLBAR_WIDTH: JBValue = UIInteger("Editor.scrollBarWidth", 14)
 
-    internal val ICON_TEXT_COLOR = ColorKey.createColorKey("ActionButton.iconTextForeground", UIUtil.getContextHelpForeground())
+    internal val ICON_TEXT_COLOR: ColorKey = ColorKey.createColorKey("ActionButton.iconTextForeground", UIUtil.getContextHelpForeground())
 
     private val thinGap: Int
       get() = scale(2)
@@ -390,10 +420,10 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     internal val statusIconSize: Int
       get() = scale(18)
 
-    private val WHOLE_DOCUMENT = ProperTextRange(0, 0)
+    private val WHOLE_DOCUMENT: ProperTextRange = ProperTextRange(0, 0)
 
-    private val EXPANDED_STATUS = Key<List<StatusItem>>("EXPANDED_STATUS")
-    private val TRANSLUCENT_STATE = Key<Boolean>("TRANSLUCENT_STATE")
+    private val EXPANDED_STATUS: Key<List<StatusItem>> = Key<List<StatusItem>>("EXPANDED_STATUS")
+    private val TRANSLUCENT_STATE: Key<Boolean> = Key<Boolean>("TRANSLUCENT_STATE")
   }
 
   override fun toString(): String = "EditorMarkupModel for $editor"
@@ -412,17 +442,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   }
 
   private fun updateTrafficLightVisibility() {
-    statusUpdates.queue(object : Update("visibility") {
-      override suspend fun execute() {
-        writeIntentReadAction {
-          doUpdateTrafficLightVisibility()
-        }
-      }
-
-      override fun run() {
-        WriteIntentReadAction.run { doUpdateTrafficLightVisibility() }
-      }
-    })
+    trafficLightVisibilityUpdateQueue?.queue(Unit)
   }
 
   private fun doUpdateTrafficLightVisibility() {
@@ -560,8 +580,9 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
       return
     }
 
-    if (value != trafficLightVisible) {
-      trafficLightVisible = value
+    val shouldShowTrafficLight = value && mayRenderTrafficLight
+    if (shouldShowTrafficLight != trafficLightVisible) {
+      trafficLightVisible = shouldShowTrafficLight
       updateTrafficLightVisibility()
     }
     repaint()
@@ -569,12 +590,33 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   fun repaintTrafficLightIcon() {
     if (errorStripeRenderer != null) {
-      trafficLightIconUpdateRequests.tryEmit(Unit)
+      trafficLightIconUpdateQueue?.queue(Unit)
     }
   }
 
   fun getCurrentStatus(): AnalyzerStatus {
     return analyzerStatus
+  }
+
+  @ApiStatus.Internal
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  fun scheduleShowTrafficLightPopup(anchor: RelativeRectangle) {
+    ThreadingAssertions.assertEventDispatchThread()
+    trafficLightPopup.scheduleShow(anchor, analyzerStatus)
+  }
+
+  @ApiStatus.Internal
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  fun scheduleHideTrafficLightPopup() {
+    ThreadingAssertions.assertEventDispatchThread()
+    trafficLightPopup.scheduleHide()
+  }
+
+  @ApiStatus.Internal
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  fun hideTrafficLightPopup() {
+    ThreadingAssertions.assertEventDispatchThread()
+    trafficLightPopup.hidePopup()
   }
 
   fun changeStatus(newStatus: AnalyzerStatus) {
@@ -614,12 +656,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   // Used in Rider please do not drop it
   fun forcingUpdateStatusToolbar() {
-    statusUpdates.queue(object : Update("forcingUpdate") {
-      override fun run() {
-        @Suppress("DEPRECATION")
-        statusToolbar.updateActionsImmediately()
-      }
-    })
+    toolbarForcingUpdateQueue?.queue(Unit)
   }
 
   private val currentHint: LightweightHint?
@@ -877,7 +914,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   // startOffset == -1 || endOffset == -1 means whole document
   @JvmOverloads
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun repaint(startOffset: Int = -1, endOffset: Int = -1) {
     val range = offsetsToYPositions(startOffset, endOffset)
     markDirtied(range)
@@ -898,7 +935,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   private inner class MyErrorPanel : ButtonlessScrollBarUI(), MouseMotionListener, MouseListener, MouseWheelListener, UISettingsListener {
     private var handler: PopupHandler? = null
     private var cachedTrack: BufferedImage? = null
-    private var cachedHeight = -1
+    private var cachedHeight: Int = -1
 
     fun dropCache() {
       cachedTrack = null
@@ -1016,18 +1053,20 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
         cachedHeight = componentBounds.height
         myDirtyYPositions = docRange
         dimensionsAreValid = false
-        paintTrackBasement(cachedTrack!!.graphics, Rectangle(0, 0, componentBounds.width, componentBounds.height))
+        cachedTrack!!.createGraphics().use {
+          paintTrackBasement(it, Rectangle(0, 0, componentBounds.width, componentBounds.height))
+        }
       }
       if (myDirtyYPositions === WHOLE_DOCUMENT) {
         myDirtyYPositions = docRange
       }
       if (myDirtyYPositions != null) {
-        val imageGraphics = cachedTrack!!.createGraphics()
-
-        myDirtyYPositions = myDirtyYPositions!!.intersection(docRange)
-        if (myDirtyYPositions == null) myDirtyYPositions = docRange
-        repaint(imageGraphics, componentBounds.width, myDirtyYPositions!!)
-        myDirtyYPositions = null
+        cachedTrack!!.createGraphics().use { imageGraphics ->
+          myDirtyYPositions = myDirtyYPositions!!.intersection(docRange)
+          if (myDirtyYPositions == null) myDirtyYPositions = docRange
+          repaint(imageGraphics, componentBounds.width, myDirtyYPositions!!)
+          myDirtyYPositions = null
+        }
       }
 
       StartupUiUtil.drawImage(g, cachedTrack!!)
@@ -1547,13 +1586,13 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     place: String,
     colorsScheme: EditorColorsScheme,
   ) : JPanel() {
-    private var mousePressed = false
-    private var mouseHover = false
+    private var mousePressed: Boolean = false
+    private var mouseHover: Boolean = false
     private val buttonLook: ActionButtonLook
     private val mouseListener: MouseListener
     private val colorsScheme: EditorColorsScheme
     private var items: List<StatusItem?>? = null
-    private var translucent = false
+    private var translucent: Boolean = false
 
     init {
       setLayout(GridBagLayout())
@@ -1679,14 +1718,10 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     fun createStyledLabel(text: @Nls String?, icon: Icon?, alignment: Int): JLabel {
       val label: JLabel = object : JLabel(text, icon, alignment) {
         override fun paintComponent(graphics: Graphics) {
-          val g2 = graphics.create() as Graphics2D
-          try {
+          graphics.useCopy { g2 ->
             val alpha = if (translucent) 0.5f else 1.0f
             g2.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, alpha)
             super.paintComponent(g2)
-          }
-          finally {
-            g2.dispose()
           }
         }
 
@@ -1729,7 +1764,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   @ApiStatus.Internal
   class StatusComponentLayout : LayoutManager {
-    private val actionButtons = ArrayList<Pair<Component?, String?>>()
+    private val actionButtons: ArrayList<Pair<Component?, String?>> = ArrayList()
 
     override fun addLayoutComponent(s: String?, component: Component?) {
       actionButtons.add(Pair(component, s))
@@ -1890,5 +1925,4 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     @JvmField val thin: Boolean,
     @JvmField val layer: Int,
   )
-
 }

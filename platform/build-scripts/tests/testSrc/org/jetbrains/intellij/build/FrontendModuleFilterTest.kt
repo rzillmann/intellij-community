@@ -13,22 +13,22 @@ import org.junit.Test
 
 class FrontendModuleFilterTest {
   @Test
-  fun cachesValueForConcurrentAwaiters() {
-    val filters = runBlocking(Dispatchers.Default) {
+  fun cachesValueForConcurrentAwaiters(): Unit = BuildLifetime().use { lifetime ->
+    runBlocking(Dispatchers.Default) {
       val productProperties = IdeaCommunityProperties(COMMUNITY_ROOT.communityRoot).apply {
         embeddedFrontendRootModule = "intellij.idea.frontend.split"
       }
-      val context = createBuildContext(projectHome = ULTIMATE_HOME, productProperties = productProperties, setupTracer = false)
-      List(4) {
+      val context = createBuildContext(projectHome = ULTIMATE_HOME, productProperties = productProperties, setupTracer = false, lifetime = lifetime)
+      val filters = List(4) {
         async {
           context.getFrontendModuleFilter()
         }
       }.awaitAll()
-    }
 
-    val first = filters.first()
-    filters.forEach {
-      assertThat(it).isSameAs(first)
+      val first = filters.first()
+      for (filter in filters) {
+        assertThat(filter).isSameAs(first)
+      }
     }
   }
 }

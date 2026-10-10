@@ -1,10 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:OptIn(IntellijInternalApi::class)
-
 package com.intellij.platform.searchEverywhere.frontend.vm
 
 import com.intellij.ide.actions.searcheverywhere.SearchEverywhereContributor
-import com.intellij.ide.actions.searcheverywhere.SearchEverywhereToggleAction
 import com.intellij.ide.actions.searcheverywhere.statistics.SearchEverywhereUsageTriggerCollector
 import com.intellij.ide.rpc.ThrottledItems
 import com.intellij.ide.rpc.ThrottledOneItem
@@ -12,16 +9,12 @@ import com.intellij.ide.rpc.throttledWithAccumulation
 import com.intellij.internal.statistic.eventLog.events.EventFields
 import com.intellij.internal.statistic.eventLog.events.EventPair
 import com.intellij.lang.Language
-import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.UI
 import com.intellij.openapi.options.advanced.AdvancedSettings
-import com.intellij.openapi.progress.currentThreadCoroutineScope
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.IntellijInternalApi
 import com.intellij.platform.searchEverywhere.SeFilterState
 import com.intellij.platform.searchEverywhere.SeItemData
 import com.intellij.platform.searchEverywhere.SeItemDataKeys
@@ -33,6 +26,8 @@ import com.intellij.platform.searchEverywhere.SeResultAddedEvent
 import com.intellij.platform.searchEverywhere.SeResultEndEvent
 import com.intellij.platform.searchEverywhere.SeResultEvent
 import com.intellij.platform.searchEverywhere.SeResultReplacedEvent
+import com.intellij.platform.searchEverywhere.SeResultSkippedEvent
+import com.intellij.platform.searchEverywhere.SeSearchRestartListener
 import com.intellij.platform.searchEverywhere.SeSession
 import com.intellij.platform.searchEverywhere.frontend.AutoToggleAction
 import com.intellij.platform.searchEverywhere.frontend.SeEmptyResultInfo
@@ -44,12 +39,14 @@ import com.intellij.platform.searchEverywhere.frontend.SeSelectionResultText
 import com.intellij.platform.searchEverywhere.frontend.SeTab
 import com.intellij.platform.searchEverywhere.frontend.SeTabInfo
 import com.intellij.platform.searchEverywhere.frontend.ml.SeMlService
+import com.intellij.platform.searchEverywhere.frontend.tabs.SeAdaptedTab
 import com.intellij.platform.searchEverywhere.frontend.ui.SePopupHeaderPane
 import com.intellij.platform.searchEverywhere.isCommand
 import com.intellij.platform.searchEverywhere.presentations.SeAdaptedItemEmptyPresentation
 import com.intellij.platform.searchEverywhere.presentations.SeAdaptedItemPresentation
 import com.intellij.platform.searchEverywhere.presentations.SeItemPresentation
 import com.intellij.platform.searchEverywhere.providers.SeAdaptedItem
+import com.intellij.platform.searchEverywhere.providers.SeEverywhereFilterImpl
 import com.intellij.platform.searchEverywhere.providers.SeLog
 import com.intellij.platform.searchEverywhere.utils.SuspendLazyProperty
 import com.intellij.platform.searchEverywhere.utils.initAsync
@@ -57,17 +54,17 @@ import com.intellij.platform.searchEverywhere.withPresentation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -76,7 +73,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
@@ -105,15 +102,18 @@ sealed interface SeTabVm {
   suspend fun isCommandsSupported(): Boolean
   suspend fun getPreviewInfo(itemData: SeItemData): SePreviewInfo?
   suspend fun itemSelected(itemWithIndex: Pair<Int, SeItemData>, isIndexOriginal: Boolean, modifiers: Int, searchText: String): SeSelectionResult
-  suspend fun openInFindWindow(session: SeSession, initEvent: AnActionEvent): Boolean
+  suspend fun openInFindWindow(session: SeSession): Boolean
   suspend fun canBeShownInFindResults(): Boolean
-  suspend fun getSearchEverywhereToggleAction(): SearchEverywhereToggleAction?
+  suspend fun getAutoToggleAction(): AutoToggleAction?
   suspend fun getUpdatedPresentation(item: SeItemData): SeItemPresentation?
   suspend fun performExtendedAction(item: SeItemData): Boolean
   suspend fun getEmptyResultInfo(context: DataContext): SeEmptyResultInfo?
 }
 
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalAtomicApi::class)
+/** A burst of [SeSearchRestartListener] events re-runs the query once, after the last event. */
+private const val SEARCH_RESTART_DEBOUNCE_MS = 300L
+
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalAtomicApi::class, FlowPreview::class)
 @ApiStatus.Internal
 class SeTabVmImpl(
   private val project: Project?,
@@ -168,11 +168,21 @@ class SeTabVmImpl(
       }
     }
 
+  private val searchRestartEpochFlow =
+    if (project == null) flowOf(0)
+    else {
+      MutableStateFlow(0).also { epochFlow ->
+        project.messageBus.connect(coroutineScope).subscribe(SeSearchRestartListener.TOPIC, SeSearchRestartListener {
+          epochFlow.update { it + 1 }
+        })
+      }.debounce { epoch -> if (epoch == 0) 0L else SEARCH_RESTART_DEBOUNCE_MS } // the initial value must not delay the first search
+    }
+
   override var lastNotFoundString: String? = null
 
   init {
     coroutineScope.launch {
-      isActiveFlow.combine(dumbModeStateFlow) { isActive, _ ->
+      combine(isActiveFlow, dumbModeStateFlow, searchRestartEpochFlow) { isActive, _, _ ->
         isActive
       }.collectLatest { isActive ->
         if (!isActive) {
@@ -186,7 +196,7 @@ class SeTabVmImpl(
               val newPatternContainsPrevious = lastNotFoundString!!.length > 1 && it.contains(lastNotFoundString!!)
               if (!newPatternContainsPrevious) {
                 SeLog.log(SeLog.PATTERN) { "SeTabVm<$tabId>: resetting auto toggle due to pattern family change" }
-                (getSearchEverywhereToggleAction() as? AutoToggleAction)?.autoToggle(false)
+                getAutoToggleAction()?.autoToggle(false)
               }
             }
           }
@@ -199,6 +209,8 @@ class SeTabVmImpl(
         }.mapLatest { (searchPattern, filterData) ->
           val params = SeParams(searchPattern, filterData)
           val searchId = UUID.randomUUID().toString()
+          val disabledProviderIds = SeEverywhereFilterImpl.from(filterData).disabledProviderIds
+          val shouldApplyMlWeight = searchPattern.isNotEmpty()
 
           SeMlService.getInstanceIfEnabled()?.onStateStarted(this@SeTabVmImpl.tabId, params)
 
@@ -206,16 +218,27 @@ class SeTabVmImpl(
             val resultsFlowWithAdaptedPresentations = resultsFlow.mapNotNull {
               checkAndAddMissingPresentationIfPossible(it)
                 ?.let { withPresentation ->
-                  calculateMlWeight(withPresentation)
+                  processWithMl(withPresentation, shouldApplyMlWeight)
                 }
             }
 
-            val essential = tab.essentialProviderIds()
+            val essential = tab.essentialProviderIds().filter { it !in disabledProviderIds }.toSet()
             if (essential.isEmpty()) {
-              if (shouldThrottle.load()) resultsFlowWithAdaptedPresentations.throttledWithAccumulation(shouldPassItem = { item -> item !is SeResultEndEvent })
-              else resultsFlowWithAdaptedPresentations.map { event -> ThrottledOneItem(event) }
+              if (shouldThrottle.load()) {
+                SeLog.log(SeLog.THROTTLING) { "Will throttle with accumulation (pattern = $searchPattern, searchId = $searchId)" }
+                resultsFlowWithAdaptedPresentations.throttledWithAccumulation(shouldPassItem = {
+                  item -> item !is SeResultEndEvent && item !is SeResultSkippedEvent
+                })
+              }
+              else {
+                SeLog.log(SeLog.THROTTLING) { "Will not throttle (pattern = $searchPattern, searchId = $searchId)" }
+                resultsFlowWithAdaptedPresentations.map { event -> ThrottledOneItem(event) }
+              }
             }
-            else resultsFlowWithAdaptedPresentations.throttleUntilEssentialsArrive(essential)
+            else {
+              SeLog.log(SeLog.THROTTLING) { "Will throttle until essentials arrive (searchId = $searchId)" }
+              resultsFlowWithAdaptedPresentations.throttleUntilEssentialsArrive(essential)
+            }
           }.map { item ->
             if (!shouldLoadMoreFlow.value) _resultsHitBackPressureFlow.emit(searchId to true)
             shouldLoadMoreFlow.first { it }
@@ -223,7 +246,8 @@ class SeTabVmImpl(
             item
           }
 
-          shouldThrottle.store(true)
+          // Turn on throttling for non-essential contributors only if the previous search pattern wasn't empty
+          shouldThrottle.store(searchPattern.isNotEmpty())
           SeSearchContext(searchId, tabId, searchPattern, resultsFlow)
         }.collect {
           if (!isActiveFlow.value) return@collect
@@ -292,7 +316,7 @@ class SeTabVmImpl(
         })
 
         when (resultEvent) {
-          is SeResultEndEvent -> resultEvent
+          is SeResultEndEvent, is SeResultSkippedEvent -> resultEvent
           is SeResultAddedEvent -> SeResultAddedEvent(newItemData)
           is SeResultReplacedEvent -> SeResultReplacedEvent(resultEvent.uuidsToReplace, newItemData)
         }
@@ -303,12 +327,17 @@ class SeTabVmImpl(
     }
   }
 
-  private fun calculateMlWeight(resultEvent: SeResultEvent): SeResultEvent {
+  private fun processWithMl(resultEvent: SeResultEvent, shouldApplyWeight: Boolean): SeResultEvent {
     if (resultEvent !is SeResultAddedEvent && resultEvent !is SeResultReplacedEvent) return resultEvent
     val mlService = SeMlService.getInstanceIfEnabled() ?: return resultEvent
 
     val itemData = resultEvent.itemDataOrNull() ?: return resultEvent
-    val newItemData = mlService.applyMlWeight(itemData)
+    val newItemData =
+      if (shouldApplyWeight) mlService.applyMlWeight(itemData)
+      else {
+        mlService.process(itemData)
+        itemData
+      }
 
     return when (resultEvent) {
       is SeResultAddedEvent -> SeResultAddedEvent(newItemData)
@@ -324,17 +353,15 @@ class SeTabVmImpl(
     return tab.canBeShownInFindResults()
   }
 
-  override suspend fun openInFindWindow(session: SeSession, initEvent: AnActionEvent): Boolean {
+  override suspend fun openInFindWindow(session: SeSession): Boolean {
     val params = SeParams(searchPattern.value,
                           filterEditor.getValue()?.resultFlow?.value ?: SeFilterState.Empty)
-    return tab.openInFindToolWindow(session, params, initEvent)
+    return tab.openInFindToolWindow(session, params)
   }
 
-  override suspend fun getSearchEverywhereToggleAction(): SearchEverywhereToggleAction? {
-    return tab.getFilterEditor()?.getHeaderActions()?.firstOrNull {
-      it is SearchEverywhereToggleAction
-    } as? SearchEverywhereToggleAction
-  }
+  override suspend fun getAutoToggleAction(): AutoToggleAction? =
+    tab.getFilterEditor()?.getHeaderActions()?.filterIsInstance<AutoToggleAction>()?.firstOrNull()
+    ?: (tab as? SeAdaptedTab)?.autoToggleAction
 
   override suspend fun getUpdatedPresentation(item: SeItemData): SeItemPresentation? {
     if (item.presentation is SeAdaptedItemPresentation) return null
@@ -371,7 +398,7 @@ private fun Flow<SeResultEvent>.throttleUntilEssentialsArrive(essentialProviderI
 
   return throttledWithAccumulation(
     resultThrottlingMs = essentialWaitingTimeout,
-    shouldPassItem = { it !is SeResultEndEvent },
+    shouldPassItem = { it !is SeResultEndEvent && it !is SeResultSkippedEvent },
     fastPassThrottlingMs = FAST_PASS_THROTTLE,
     shouldFastPassItem = { it.itemDataOrNull()?.shouldIgnoreThrottling() == true }
   ) { event: SeResultEvent, _: Int ->
@@ -385,7 +412,10 @@ private fun Flow<SeResultEvent>.throttleUntilEssentialsArrive(essentialProviderI
       }
       else -> {
         essentialProvidersCounts[providerId]?.let {
-          SeLog.log(SeLog.THROTTLING) { "Arrived: $providerId ($it)" }
+          SeLog.log(SeLog.THROTTLING) {
+            val skippedText = if (event is SeResultSkippedEvent) "(skipped)" else ""
+            "Arrived$skippedText: $providerId ($it)"
+          }
           essentialProvidersCounts[providerId] = it + 1
         }
       }
@@ -401,13 +431,14 @@ private fun Flow<SeResultEvent>.throttleUntilEssentialsArrive(essentialProviderI
 private fun SeResultEvent.providerId() = when (this) {
   is SeResultAddedEvent -> itemData.providerId
   is SeResultReplacedEvent -> newItemData.providerId
+  is SeResultSkippedEvent -> providerId
   is SeResultEndEvent -> providerId
 }
 
 private fun SeResultEvent.itemDataOrNull(): SeItemData? = when (this) {
   is SeResultAddedEvent -> itemData
   is SeResultReplacedEvent -> newItemData
-  is SeResultEndEvent -> null
+  is SeResultEndEvent, is SeResultSkippedEvent -> null
 }
 
 private fun SeItemData.shouldIgnoreThrottling(): Boolean =
@@ -444,9 +475,9 @@ class SeDummyTabVm private constructor(
   override suspend fun isCommandsSupported(): Boolean = false
   override suspend fun getPreviewInfo(itemData: SeItemData): SePreviewInfo? = null
   override suspend fun itemSelected(itemWithIndex: Pair<Int, SeItemData>, isIndexOriginal: Boolean, modifiers: Int, searchText: String): SeSelectionResult = SeSelectionResultKeep()
-  override suspend fun openInFindWindow(session: SeSession, initEvent: AnActionEvent): Boolean = false
+  override suspend fun openInFindWindow(session: SeSession): Boolean = false
   override suspend fun canBeShownInFindResults(): Boolean = false
-  override suspend fun getSearchEverywhereToggleAction(): SearchEverywhereToggleAction? = null
+  override suspend fun getAutoToggleAction(): AutoToggleAction? = null
   override suspend fun getUpdatedPresentation(item: SeItemData): SeItemPresentation? = null
   override suspend fun performExtendedAction(item: SeItemData): Boolean = false
   override suspend fun getEmptyResultInfo(context: DataContext): SeEmptyResultInfo? = null

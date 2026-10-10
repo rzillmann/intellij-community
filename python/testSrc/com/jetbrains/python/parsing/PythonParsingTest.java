@@ -1,6 +1,9 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.parsing;
 
+import com.intellij.idea.TestFor;
+import com.jetbrains.python.allure.Subsystems;
+import com.jetbrains.python.allure.Layers;
 import com.intellij.lang.LanguageASTFactory;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.psi.PsiFile;
@@ -24,10 +27,13 @@ import com.jetbrains.python.psi.impl.PythonASTFactory;
 import com.jetbrains.python.psi.impl.PythonLanguageLevelPusher;
 import org.jetbrains.annotations.NotNull;
 
+import java.io.IOException;
 import java.util.Collection;
 
 
 @TestDataPath("$CONTENT_ROOT/../testData/psi/")
+@Subsystems.Parsing
+@Layers.Functional
 public class PythonParsingTest extends ParsingTestCase {
   private LanguageLevel myLanguageLevel = LanguageLevel.getDefault();
 
@@ -1434,6 +1440,64 @@ public class PythonParsingTest extends ParsingTestCase {
   // PY-79967
   public void testFStringInsideTemplateString() {
     doTest(LanguageLevel.PYTHON314);
+  }
+
+  // PY-88664, PEP 810
+  public void testLazyImport() {
+    doTest(LanguageLevel.PYTHON315);
+  }
+
+  // PY-88664, PEP 810: `lazy` outside import context stays an identifier
+  public void testLazyImportNotAKeyword() {
+    doTest(LanguageLevel.PYTHON315);
+  }
+
+  // PY-88664, PEP 810: `lazy import …` is still parsed as a lazy import on Python < 3.15
+  // so that users get a single, accurate compatibility error rather than the misleading
+  // `Unresolved reference 'lazy'` suggestion to install the `lazy` package.
+  public void testLazyImportOnOlderPython() {
+    doTest(LanguageLevel.PYTHON314);
+  }
+
+  // PEP 798: unpacking (* and **) in comprehensions and generator expressions
+  public void testUnpackingInComprehensions() {
+    doTest(LanguageLevel.PYTHON315);
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentIsTheOnlyLineOfBlock() throws IOException {
+    // The test data files lose the last line break. This input needs it.
+    doCodeTest("if a:\n    # comment\n");
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentIsTheOnlyLineOfBlockAtEndOfFile() {
+    doTest();
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testOverIndentedCommentBeforeBlockBody() {
+    doTest();
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentSeparatedByBlankLineFromBlock() {
+    doTest();
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentOnlyBlockFollowedByDedentedStatement() {
+    doTest();
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentOnlyFunctionFollowedByFunction() {
+    doTest();
+  }
+
+  @TestFor(issues = "PY-78251")
+  public void testCommentOnlyMethodFollowedByTopLevelStatement() {
+    doTest();
   }
 
   public void doTest() {

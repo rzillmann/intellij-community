@@ -3,95 +3,162 @@ package com.intellij.openapi.editor.impl
 
 import com.intellij.diagnostic.Dumpable
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.CustomWrap
 import com.intellij.openapi.editor.CustomWrapModel
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.ex.DocumentEx
 import com.intellij.openapi.editor.ex.PrioritizedDocumentListener
+import com.intellij.openapi.editor.ex.RangeMarkerEx
+import com.intellij.openapi.editor.ex.RangeMarkers
 import com.intellij.openapi.editor.impl.customwrap.CustomWrapImpl
-import com.intellij.openapi.util.Disposer
-import com.intellij.util.containers.ContainerUtil
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore
+import com.intellij.util.DocumentUtil
+import com.intellij.util.EventDispatcher
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
+import org.jetbrains.annotations.TestOnly
 
-internal class CustomWrapModelImpl(private val editor: EditorImpl) : CustomWrapModel, PrioritizedDocumentListener, Dumpable {
-  private val tree: CustomWrapTree = CustomWrapTree(editor.elfDocument)
-  private val listeners = ContainerUtil.createLockFreeCopyOnWriteList<CustomWrapModel.Listener>()
+@ApiStatus.Internal
+class CustomWrapModelImpl internal constructor(private val editor: EditorImpl) : CustomWrapModel, CustomWrapModel.Mutator,
+                                                                                  PrioritizedDocumentListener, Dumpable, Disposable {
+  private val document: DocumentEx = editor.elfDocument
+  private val tree: CustomWrapTree? = if (RangeMarkers.Holder.USE_PMARKER_IMPLEMENTATION) null else CustomWrapTree(document)
+
+  @Volatile
+  private var snapshotStorage: SnapshotCustomWrapStorage? = null
+  private val eventDispatcher: EventDispatcher<CustomWrapModel.Listener?> = EventDispatcher.create(CustomWrapModel.Listener::class.java)
+  private var isInsideBatchMutation: Boolean = false
 
   fun addListener(listener: CustomWrapModel.Listener) {
-    listeners.add(listener)
+    eventDispatcher.addListener(listener)
   }
 
   override fun addListener(listener: CustomWrapModel.Listener, disposable: Disposable) {
-    listeners.add(listener)
-    Disposer.register(disposable) {
-      listeners.remove(listener)
-    }
+    eventDispatcher.addListener(listener, disposable)
   }
 
   fun removeListener(listener: CustomWrapModel.Listener) {
-    listeners.remove(listener)
+    eventDispatcher.removeListener(listener)
   }
 
-  private fun notifyAdded(wrap: CustomWrapImpl) {
-    for (listener in listeners) {
-      listener.customWrapAdded(wrap)
-    }
+  private fun notifyAdded(wrap: CustomWrap) {
+    eventDispatcher.multicaster.customWrapAdded(wrap)
   }
 
-  private fun notifyRemoved(wrap: CustomWrapImpl) {
-    for (listener in listeners) {
-      listener.customWrapRemoved(wrap)
-    }
+  internal fun notifyRemoved(wrap: CustomWrap) {
+    eventDispatcher.multicaster.customWrapRemoved(wrap)
   }
 
-  internal fun notifyMerged() {
-    editor.softWrapModel.customWrapsMerged()
+  private fun notifyBatchStart() {
+    eventDispatcher.multicaster.customWrapBatchMutationStarted()
+  }
+
+  private fun notifyBatchFinish() {
+    eventDispatcher.multicaster.customWrapBatchMutationFinished()
   }
 
   override fun addWrap(offset: Int, indentInColumns: Int, priority: Int): CustomWrap? {
-    val wrap = CustomWrapImpl(offset, editor.document, this, indentInColumns, priority)
-    tree.addInterval(wrap, offset, offset, false, false, false, 0)
+    require(isInsideBatchMutation) { "#addWrap must be called inside #runBatchMutation" }
+    val document = document
+    if (offset < 0 || offset > document.textLength) return null
+    if (!isValidCustomWrapOffset(offset, document)) {
+      return null
+    }
+    val legacyTree = tree
+    val wrap = if (legacyTree == null) {
+      getOrCreateSnapshotStorage().create(offset, indentInColumns, priority)
+    }
+    else {
+      CustomWrapImpl(offset, document, this, indentInColumns, priority).also {
+        legacyTree.addInterval(it, offset, offset, greedyToLeft = false, greedyToRight = false, stickingToRight = false, layer = 0)
+      }
+    }
     notifyAdded(wrap)
     return wrap
   }
 
   override fun getWraps(): List<CustomWrap> {
-    val result = ArrayList<CustomWrapImpl>()
-    tree.processAll {
-      result.add(it)
-      true
+    val result = ArrayList<CustomWrap>()
+    val legacyTree = tree
+    if (legacyTree != null) {
+      legacyTree.processAll {
+        result.add(it)
+        true
+      }
+    }
+    else {
+      snapshotStorage?.collectAll()?.let(result::addAll)
     }
     result.sortWith(CUSTOM_WRAP_COMPARATOR)
     return result
   }
 
-  override fun getWrapsInRange(startOffset: Int, endOffset: Int): List<CustomWrapImpl> {
-    val result = ArrayList<CustomWrapImpl>()
-    tree.processOverlappingWith(startOffset, endOffset) {
-      result.add(it)
-      true
+  override fun getWrapsInRange(startOffset: Int, endOffset: Int): List<CustomWrap> {
+    val result = ArrayList<CustomWrap>()
+    val legacyTree = tree
+    if (legacyTree != null) {
+      legacyTree.processOverlappingWith(startOffset, endOffset) {
+        result.add(it)
+        true
+      }
+    }
+    else {
+      snapshotStorage?.collectInRange(startOffset, endOffset)?.let(result::addAll)
     }
     result.sortWith(CUSTOM_WRAP_COMPARATOR)
     return result
   }
 
-  override fun getWrapsAtOffset(offset: Int): List<CustomWrapImpl> {
+  override fun getWrapsAtOffset(offset: Int): List<CustomWrap> {
     return getWrapsInRange(offset, offset)
   }
 
-  override fun removeWrap(wrap: CustomWrap) {
-    if (tree.removeInterval(wrap as CustomWrapImpl)) {
-      notifyRemoved(wrap)
+  override fun removeWrap(wrap: CustomWrap): Boolean {
+    require(isInsideBatchMutation) { "#removeWrap must be called inside #runBatchMutation" }
+    if (wrap is SnapshotCustomWrap) {
+      return snapshotStorage?.remove(wrap) == true
     }
+    return tree?.removeInterval(wrap as CustomWrapImpl) == true
   }
 
-  override fun hasWraps(): Boolean = tree.size() > 0
+  override fun hasWraps(): Boolean {
+    val legacyTree = tree
+    return if (legacyTree != null) legacyTree.size() > 0 else snapshotStorage?.hasWraps() == true
+  }
 
-  private var wrapsAtCaret: List<CustomWrapImpl> = emptyList()
+  override fun <T> runBatchMutation(mutation: CustomWrapModel.Mutator.() -> T): T {
+    if (isInsideBatchMutation) {
+      return mutation(this)
+    }
+
+    val result = try {
+      isInsideBatchMutation = true
+      notifyBatchStart()
+      mutation(this)
+    }
+    finally {
+      isInsideBatchMutation = false
+      notifyBatchFinish()
+
+      if (!document.isInBulkUpdate) {
+        editor.updateCaretCursor()
+        editor.recalculateSizeAndRepaint()
+        (editor.gutterComponentEx as EditorGutterComponentImpl).updateSize()
+        editor.gutterComponentEx.repaint()
+        editor.invokeDelayedErrorStripeRepaint()
+      }
+    }
+    return result
+  }
+
+  private var wrapsAtCaret: List<CustomWrap> = emptyList()
 
   override fun beforeDocumentChange(event: DocumentEvent) {
-    if (editor.document.isInBulkUpdate) return
-    // todo check it did not change during bulk op
+    if (document.isInBulkUpdate) return
+    LOG.assertTrue(!isInsideBatchMutation, "Document must not be modified inside batch mutation")
     val offset = event.offset
     if (event.getOldLength() == 0 && offset == editor.caretModel.offset) {
       // text is being inserted at caret offset
@@ -101,13 +168,13 @@ internal class CustomWrapModelImpl(private val editor: EditorImpl) : CustomWrapM
         val caretVisualLine = editor.caretModel.visualPosition.line
         val softWrapVisualLine = editor.offsetToVisualLine(offset, true)
         val shouldStickToRight = caretVisualLine == softWrapVisualLine
-        wraps.forEach { it.isStickingToRight = shouldStickToRight }
+        wraps.forEach { (it as RangeMarkerEx).setStickingToRight(shouldStickToRight) }
       }
     }
   }
 
   override fun documentChanged(event: DocumentEvent) {
-    wrapsAtCaret.forEach { it.isStickingToRight = false }
+    wrapsAtCaret.forEach { (it as RangeMarkerEx).setStickingToRight(false) }
     wrapsAtCaret = emptyList()
   }
 
@@ -119,20 +186,60 @@ internal class CustomWrapModelImpl(private val editor: EditorImpl) : CustomWrapM
     return "${getWraps()}"
   }
 
-  private class CustomWrapTree(document: Document) : HardReferencingRangeMarkerTree<CustomWrapImpl>(document) {
-    class Node(
-      rangeMarkerTree: RangeMarkerTree<CustomWrapImpl>,
-      key: CustomWrapImpl,
-      start: Int,
-      end: Int,
-      stickingToRight: Boolean,
-    ) : RMNode<CustomWrapImpl>(rangeMarkerTree, key, start, end, false, false, stickingToRight) {
-      override fun addIntervalsFrom(otherNode: IntervalNode<CustomWrapImpl>) {
-        super.addIntervalsFrom(otherNode)
-        intervals.firstOrNull()?.get()?.model?.notifyMerged()
-      }
+  @TestOnly
+  fun validateState() {
+    val customWraps = getWraps()
+    for (wrap in customWraps) {
+      LOG.assertTrue(isValidCustomWrapOffset(wrap.offset, document))
     }
+    if (document.isInBulkUpdate) {
+      return
+    }
+    val notCollapsedUniqueWraps: List<CustomWrap> = customWraps
+      // only not collapsed
+      .filter {
+        val foldRegion = editor.foldingModel.getCollapsedRegionAtOffset(it.offset)
+        foldRegion == null || it.offset == foldRegion.startOffset
+      }
+      // only one wrap per offset
+      .fold(mutableListOf()) { acc, wrap ->
+        val prev = acc.lastOrNull()
+        if (prev == null || prev.offset < wrap.offset) {
+          acc.add(wrap)
+        }
+        acc
+      }
+    val softWraps = editor.softWrapModel.getRegisteredSoftWrapsEx()
+    val customSoftWraps = softWraps.filter { it.isCustomSoftWrap }
+    LOG.assertTrue(notCollapsedUniqueWraps.size == customSoftWraps.size)
+  }
 
+  override fun dispose() {
+    val legacyTree = tree
+    if (legacyTree != null) {
+      legacyTree.dispose(document)
+    }
+    else {
+      snapshotStorage?.dispose()
+    }
+  }
+
+  @Synchronized
+  private fun getOrCreateSnapshotStorage(): SnapshotCustomWrapStorage {
+    var storage = snapshotStorage
+    if (storage == null) {
+      storage = SnapshotCustomWrapStorage(this, document as DocumentImpl)
+      snapshotStorage = storage
+    }
+    return storage
+  }
+
+  @TestOnly
+  fun rootStore(): SnapshotMarkerRootStore {
+    return getOrCreateSnapshotStorage().rootStore
+  }
+
+  private inner class CustomWrapTree(document: Document) : HardReferencingRangeMarkerTree<CustomWrapImpl>(document) {
     public override fun size(): Int {
       return super.size()
     }
@@ -149,22 +256,22 @@ internal class CustomWrapModelImpl(private val editor: EditorImpl) : CustomWrapM
       return super.addInterval(interval, start, end, greedyToLeft, greedyToRight, stickingToRight, layer)
     }
 
-    override fun createNewNode(
-      key: CustomWrapImpl,
-      start: Int,
-      end: Int,
-      greedyToLeft: Boolean,
-      greedyToRight: Boolean,
-      stickingToRight: Boolean,
-      layer: Int,
-    ): RMNode<CustomWrapImpl> {
-      return Node(this, key, start, end, stickingToRight)
+    override fun fireAfterRemoved(marker: CustomWrapImpl) {
+      notifyRemoved(marker)
     }
 
-    override fun fireBeforeRemoved(marker: CustomWrapImpl) {
-      marker.model.notifyRemoved(marker)
+    public override fun dispose(document: Document) {
+      super.dispose(document)
     }
   }
 }
 
-private val CUSTOM_WRAP_COMPARATOR = compareBy<CustomWrapImpl> { it.offset }.thenBy { it.priority }
+private val LOG: Logger = logger<CustomWrapModelImpl>()
+
+private val CUSTOM_WRAP_COMPARATOR: Comparator<CustomWrap> = compareBy<CustomWrap> { it.offset }.thenBy { it.priority }
+
+@ApiStatus.Internal
+fun isValidCustomWrapOffset(offset: Int, document: Document): Boolean =
+  !DocumentUtil.isInsideCharacterPair(document, offset)
+  && !DocumentUtil.isAtLineStart(offset, document)
+  && !DocumentUtil.isAtLineEnd(offset, document)

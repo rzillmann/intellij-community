@@ -9,7 +9,6 @@
  * - Builds [ContentBlock] list for each module set
  * - Creates module-to-set chain mapping for tracing module origins
  * - Collects module aliases from module sets
- * - Tracks `includeDependencies` flags
  * - Validates for duplicate modules and invalid overrides
  *
  * **Key function**: [buildContentBlocksAndChainMapping] - the main entry point that processes
@@ -34,7 +33,6 @@ internal data class ContentBuildData(
   @JvmField val contentBlocks: List<ContentBlock>,
   @JvmField val moduleToSetChainMapping: Map<ContentModuleName, List<String>>,
   @JvmField val aliasToSource: Map<String, String>,
-  @JvmField val moduleToIncludeDependencies: Map<ContentModuleName, Boolean>,
 )
 
 /**
@@ -52,18 +50,11 @@ internal fun buildContentBlocksAndChainMapping(
   val contentBlocks = mutableListOf<ContentBlock>()
   val moduleToChain = LinkedHashMap<ContentModuleName, List<String>>()
   val moduleToSets = LinkedHashMap<String, MutableList<String>>()  // String keys for validateNoDuplicateModules
-  val moduleToIncludeDeps = LinkedHashMap<ContentModuleName, Boolean>()
   val aliasToSource = if (collectModuleSetAliases) LinkedHashMap<String, String>() else null
   val processedSets = HashSet<String>()
   val contentBlockByName = HashMap<String, ContentBlock>()
 
   fun traverse(moduleSet: ModuleSet, chain: List<String>, overrides: Map<ContentModuleName, ModuleLoadingRuleValue>) {
-    // Pluginized module sets are materialized as standalone bundled plugins and should not be inlined
-    // into product content blocks.
-    if (moduleSet.pluginSpec != null) {
-      return
-    }
-
     val setName = "$MODULE_SET_PREFIX${moduleSet.name}"
     
     // Check if already processed
@@ -79,13 +70,14 @@ internal fun buildContentBlocksAndChainMapping(
             // Reuse the filtered module list from existing block (already filtered by first pass)
             val updatedModules = mutableListOf<ContentModule>()
             for (existingModule in existingBlock.modules) {
-              val effectiveLoading = overrides.get(existingModule.name) ?: existingModule.loading
+              val existingModuleName = existingModule.contentName()
+              val effectiveLoading = overrides.get(existingModuleName) ?: existingModule.loading
               updatedModules.add(
                 ContentModule(
-                  existingModule.name,
-                  effectiveLoading,
-                  existingModule.includeDependencies,
-                  existingModule.allowedMissingPluginIds,
+                  moduleId = existingModule.moduleId,
+                  loading = effectiveLoading,
+                  requiredIfAvailable = existingModule.requiredIfAvailable,
+                  allowedMissingPluginIds = existingModule.allowedMissingPluginIds,
                 )
               )
             }
@@ -118,22 +110,19 @@ internal fun buildContentBlocksAndChainMapping(
     // Build content block and track chains/duplicates in single pass
     val modulesWithLoading = mutableListOf<ContentModule>()
     for (module in moduleSet.modules) {
+      val moduleName = module.contentName()
       // Track for duplicate detection (String keys for validateNoDuplicateModules)
-      moduleToSets.computeIfAbsent(module.name.value) { mutableListOf() }.add(moduleSet.name)
+      moduleToSets.computeIfAbsent(moduleName.value) { mutableListOf() }.add(moduleSet.name)
       // Track chain
-      moduleToChain.put(module.name, currentChain)
-      // Track includeDependencies flag
-      if (module.includeDependencies) {
-        moduleToIncludeDeps.put(module.name, true)
-      }
+      moduleToChain.put(moduleName, currentChain)
       // Build loading info - apply overrides from module set
-      val effectiveLoading = overrides.get(module.name) ?: module.loading
+      val effectiveLoading = overrides.get(moduleName) ?: module.loading
       modulesWithLoading.add(
         ContentModule(
-          module.name,
-          effectiveLoading,
-          module.includeDependencies,
-          module.allowedMissingPluginIds,
+          moduleId = module.moduleId,
+          loading = effectiveLoading,
+          requiredIfAvailable = module.requiredIfAvailable,
+          allowedMissingPluginIds = module.allowedMissingPluginIds,
         )
       )
     }
@@ -163,20 +152,17 @@ internal fun buildContentBlocksAndChainMapping(
   // Add additional modules if any
   val additionalModulesWithLoading = mutableListOf<ContentModule>()
   for (module in spec.additionalModules) {
+    val moduleName = module.contentName()
     additionalModulesWithLoading.add(
       ContentModule(
-        module.name,
-        module.loading,
-        module.includeDependencies,
-        module.allowedMissingPluginIds,
+        moduleId = module.moduleId,
+        loading = module.loading,
+        requiredIfAvailable = module.requiredIfAvailable,
+        allowedMissingPluginIds = module.allowedMissingPluginIds,
       )
     )
-    // Track includeDependencies flag
-    if (module.includeDependencies) {
-      moduleToIncludeDeps.put(module.name, true)
-    }
     // Track for duplicate detection - mark as from "additionalModules" block (String keys for validateNoDuplicateModules)
-    moduleToSets.computeIfAbsent(module.name.value) { mutableListOf() }.add(ADDITIONAL_MODULES_BLOCK)
+    moduleToSets.computeIfAbsent(moduleName.value) { mutableListOf() }.add(ADDITIONAL_MODULES_BLOCK)
   }
 
   if (additionalModulesWithLoading.isNotEmpty()) {
@@ -190,7 +176,6 @@ internal fun buildContentBlocksAndChainMapping(
     contentBlocks = contentBlocks,
     moduleToSetChainMapping = moduleToChain,
     aliasToSource = aliasToSource ?: emptyMap(),
-    moduleToIncludeDependencies = moduleToIncludeDeps,
   )
 }
 

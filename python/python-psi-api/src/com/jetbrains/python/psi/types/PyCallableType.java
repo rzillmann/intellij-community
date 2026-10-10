@@ -1,10 +1,10 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types;
 
 import com.intellij.openapi.util.text.StringUtil;
 import com.jetbrains.python.PyNames;
-import com.jetbrains.python.psi.PyCallSiteExpression;
 import com.jetbrains.python.psi.PyCallable;
+import com.jetbrains.python.psi.PyElement;
 import com.jetbrains.python.psi.PyFunction;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -24,6 +24,11 @@ public interface PyCallableType extends PyType {
     return true;
   }
 
+  @ApiStatus.Experimental
+  default @Nullable List<PyTypeParameterType> getTypeParameters(TypeEvalContext context) {
+    return null;
+  }
+
   /**
    * Returns the return type of a function independent of a call site.
    *
@@ -34,9 +39,17 @@ public interface PyCallableType extends PyType {
 
   /**
    * Returns the type which is the result of calling an instance of this type.
+   *
+   * @param callSite the PSI element that represents the call, e.g. a call expression or an operator expression, or
+   *                 {@code null} for calls such as an invocation of a property getter or an application of a decorator
+   *                 to a function.
+   * @param arguments the arguments the call type is evaluated with.
    */
+  @ApiStatus.Internal
   @Nullable
-  PyType getCallType(@NotNull TypeEvalContext context, @NotNull PyCallSiteExpression callSite);
+  PyType getCallType(@NotNull TypeEvalContext context,
+                     @Nullable PyElement callSite,
+                     @NotNull List<PyCallableArgument> arguments);
 
   /**
    * Returns the list of parameter types.
@@ -45,6 +58,17 @@ public interface PyCallableType extends PyType {
    */
   default @Nullable List<PyCallableParameter> getParameters(@NotNull TypeEvalContext context) {
     return null;
+  }
+
+  /**
+   * Returns the list of parameter types with keyword containers carrying {@code Unpack[TypedDict]}
+   * expanded into individual keyword parameters derived from the TypedDict fields.
+   *
+   * @see PyCallableParameterListType#getUnpackedParameters
+   */
+  @ApiStatus.Experimental
+  default @Nullable List<PyCallableParameter> getUnpackedParameters(@NotNull TypeEvalContext context) {
+    return getParameters(context);
   }
 
   /**
@@ -59,6 +83,7 @@ public interface PyCallableType extends PyType {
    */
   @ApiStatus.Experimental
   default @Nullable PyCallableParameterVariadicType getParametersType(@NotNull TypeEvalContext context) {
+    // TODO: introduce a form for gradual variadic type to replace null here
     return null;
   }
 
@@ -102,15 +127,6 @@ public interface PyCallableType extends PyType {
 
   default @Nullable PyFunction.Modifier getModifier() {
     return null;
-  }
-
-  /**
-   * @return number of implicitly passed positional parameters; 0 means no parameters are passed implicitly.
-   * Note that a <tt>*args</tt> is never marked as passed implicitly.
-   * E.g. for a function like <tt>foo(a, b, *args)</tt> always holds <tt>getImplicitOffset() < 2</tt>.
-   */
-  default int getImplicitOffset() {
-    return 0;
   }
 
   @Override

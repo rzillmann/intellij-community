@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.eel
 
 import com.intellij.platform.eel.EelPlatform.Arch
@@ -12,12 +12,12 @@ import org.jetbrains.annotations.ApiStatus
  *
  * It contains only the type of the operating system: Windows or Posix.
  *
- * The reason of the difference between [EelOsFamily] and [EelPlatform]
+ * The reason for the difference between [EelOsFamily] and [EelPlatform]
  * is that [EelPlatform] in general can be generated only after an actual connection
  * to a remote machine. In contrast, [EelOsFamily] is known before any I/O.
  * Although the remote machine can suddenly become a Windows-machine
  * after being a Posix-machine for a while,
- * too much other functionality would break down in such an occasion.
+ * too much other functionality would break down on such an occasion.
  */
 @ApiStatus.Experimental
 enum class EelOsFamily {
@@ -69,8 +69,8 @@ val EelOsFamily.directorySeparators: CharArray
   }
 
 /**
- * A heavier version of [EelOsFamily] that contains enough information for choosing
- * right binary files, shared libraries and other machine-dependent things.
+ * A heavier version of [EelOsFamily] that contains enough information for choosing the right binary files,
+ * shared libraries, and other machine-dependent things.
  */
 @ApiStatus.Experimental
 sealed interface EelPlatform {
@@ -79,6 +79,7 @@ sealed interface EelPlatform {
   val osFamily: EelOsFamily
 
   @ApiStatus.Experimental
+  @Suppress("ClassName")
   sealed interface Arch {
     data object X86_64 : Arch
     data object ARM_64 : Arch
@@ -100,8 +101,12 @@ sealed interface EelPlatform {
   class Darwin(override val arch: Arch) : Posix()
 
   @ApiStatus.Experimental
+  class OHOS(override val arch: Arch) : Posix() //todo[kb] double-check. OHOS provides partial POSIX compatibility
+
+  @ApiStatus.Experimental
   class Windows(override val arch: Arch) : EelPlatform {
     override val osFamily: EelOsFamily = EelOsFamily.Windows
+    override fun toString(): String = "${javaClass.simpleName} $arch"
   }
 
   @ApiStatus.Experimental
@@ -116,11 +121,13 @@ sealed interface EelPlatform {
         "linux" -> Linux(resolvedArch)
         "windows" -> Windows(resolvedArch)
         "freebsd" -> FreeBSD(resolvedArch)
+        "harmonyos" -> OHOS(resolvedArch)
         else -> null
       }
     }
 
-    private fun resolveArch(arch: String): Arch? = when (arch.lowercase()) {
+    @ApiStatus.Internal
+    fun resolveArch(arch: String): Arch? = when (arch.lowercase()) {
       "amd64", "x86_64", "x86-64" -> Arch.X86_64
       "arm64", "aarch64" -> Arch.ARM_64
       "arm32", "arm" -> Arch.ARM_32
@@ -138,6 +145,7 @@ val EelPlatform.osName: String
     is Darwin -> "darwin"
     is EelPlatform.Windows -> "windows"
     is FreeBSD -> "freebsd"
+    is EelPlatform.OHOS -> "harmonyos"
   }
 
 /** Canonical arch name compatible with [EelPlatform.getFor], e.g. `"x86_64"`, `"arm64"`. */
@@ -155,9 +163,14 @@ val Arch.canonicalName: String
     Arch.Unknown -> "unknown"
   }
 
+/**
+ * The path-separator character, used to separate filenames in a sequence of files given as a *path list* (e.g., the `PATH` environment variable).
+ * On POSIX systems, this character is `':'`; on Windows systems it is `';'`.
+ */
 @get:ApiStatus.Experimental
 val EelOsFamily.pathSeparator: String
   get() = when (this) {
     EelOsFamily.Posix -> ":"
     EelOsFamily.Windows -> ";"
   }
+

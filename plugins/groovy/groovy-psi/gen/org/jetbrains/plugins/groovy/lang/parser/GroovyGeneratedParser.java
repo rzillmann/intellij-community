@@ -212,6 +212,21 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
+  // for_header mb_nl loop_body
+  static boolean after_for(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "after_for")) return false;
+    if (!nextTokenIs(b, T_LPAREN)) return false;
+    boolean r, p;
+    Marker m = enter_section_(b, l, _NONE_);
+    r = for_header(b, l + 1);
+    p = r; // pin = 1
+    r = r && report_error_(b, mb_nl(b, l + 1));
+    r = p && loop_body(b, l + 1) && r;
+    exit_section_(b, l, m, r, p, null);
+    return r || p;
+  }
+
+  /* ********************************************************** */
   // if_header mb_nl branch [mb_separators else_branch]
   static boolean after_if_keyword(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "after_if_keyword")) return false;
@@ -261,7 +276,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // while_header mb_nl while_body
+  // while_header mb_nl loop_body
   static boolean after_while(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "after_while")) return false;
     if (!nextTokenIs(b, T_LPAREN)) return false;
@@ -270,7 +285,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     r = while_header(b, l + 1);
     p = r; // pin = 1
     r = r && report_error_(b, mb_nl(b, l + 1));
-    r = p && while_body(b, l + 1) && r;
+    r = p && loop_body(b, l + 1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
   }
@@ -434,9 +449,13 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // IDENTIFIER
+  // weak_keyword | IDENTIFIER
   static boolean annotation_definition_header(PsiBuilder b, int l) {
-    return consumeToken(b, IDENTIFIER);
+    if (!recursion_guard_(b, l, "annotation_definition_header")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
+    return r;
   }
 
   /* ********************************************************** */
@@ -1656,7 +1675,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'break' IDENTIFIER?
+  // 'break' [weak_keyword | IDENTIFIER]
   public static boolean break_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "break_statement")) return false;
     if (!nextTokenIs(b, KW_BREAK)) return false;
@@ -1668,11 +1687,20 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     return r;
   }
 
-  // IDENTIFIER?
+  // [weak_keyword | IDENTIFIER]
   private static boolean break_statement_1(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "break_statement_1")) return false;
-    consumeToken(b, IDENTIFIER);
+    break_statement_1_0(b, l + 1);
     return true;
+  }
+
+  // weak_keyword | IDENTIFIER
+  private static boolean break_statement_1_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "break_statement_1_0")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
+    return r;
   }
 
   /* ********************************************************** */
@@ -2026,7 +2054,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // '(' non_empty_annotation_list? (IDENTIFIER | primitive_type)
+  // '(' non_empty_annotation_list? (weak_keyword | IDENTIFIER | primitive_type)
   static boolean cast_expression_start(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "cast_expression_start")) return false;
     if (!nextTokenIsFast(b, T_LPAREN)) return false;
@@ -2046,12 +2074,13 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     return true;
   }
 
-  // IDENTIFIER | primitive_type
+  // weak_keyword | IDENTIFIER | primitive_type
   private static boolean cast_expression_start_2(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "cast_expression_start_2")) return false;
     boolean r;
     Marker m = enter_section_(b);
-    r = consumeTokenFast(b, IDENTIFIER);
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeTokenFast(b, IDENTIFIER);
     if (!r) r = parsePrimitiveType(b, l + 1);
     exit_section_(b, m, null, r);
     return r;
@@ -2707,15 +2736,13 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'def' | 'as' | 'in' | 'trait' | 'var'
+  // 'def' | 'in'
   static boolean code_reference_identifiers_soft(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "code_reference_identifiers_soft")) return false;
+    if (!nextTokenIsFast(b, KW_DEF, KW_IN)) return false;
     boolean r;
     r = consumeTokenFast(b, KW_DEF);
-    if (!r) r = consumeTokenFast(b, KW_AS);
     if (!r) r = consumeTokenFast(b, KW_IN);
-    if (!r) r = consumeTokenFast(b, KW_TRAIT);
-    if (!r) r = consumeTokenFast(b, KW_VAR);
     return r;
   }
 
@@ -2969,7 +2996,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'continue' IDENTIFIER?
+  // 'continue' [weak_keyword | IDENTIFIER]
   public static boolean continue_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "continue_statement")) return false;
     if (!nextTokenIs(b, KW_CONTINUE)) return false;
@@ -2981,11 +3008,20 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     return r;
   }
 
-  // IDENTIFIER?
+  // [weak_keyword | IDENTIFIER]
   private static boolean continue_statement_1(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "continue_statement_1")) return false;
-    consumeToken(b, IDENTIFIER);
+    continue_statement_1_0(b, l + 1);
     return true;
+  }
+
+  // weak_keyword | IDENTIFIER
+  private static boolean continue_statement_1_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "continue_statement_1_0")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
+    return r;
   }
 
   /* ********************************************************** */
@@ -3184,27 +3220,47 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'do' mb_nl branch mb_nl 'while' '(' <<insideParentheses expression>> (mb_nl ')')
+  // [non_empty_annotation_list mb_nl] 'do' mb_nl branch mb_nl 'while' '(' <<insideParentheses expression>> (mb_nl ')')
   public static boolean do_while_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "do_while_statement")) return false;
-    if (!nextTokenIs(b, KW_DO)) return false;
+    if (!nextTokenIsFast(b, T_AT) &&
+        !nextTokenIs(b, "<do while statement>", KW_DO)) return false;
     boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_, DO_WHILE_STATEMENT, null);
-    r = consumeToken(b, KW_DO);
-    p = r; // pin = 1
+    Marker m = enter_section_(b, l, _NONE_, DO_WHILE_STATEMENT, "<do while statement>");
+    r = do_while_statement_0(b, l + 1);
+    r = r && consumeToken(b, KW_DO);
+    p = r; // pin = 2
     r = r && report_error_(b, mb_nl(b, l + 1));
     r = p && report_error_(b, branch(b, l + 1)) && r;
     r = p && report_error_(b, mb_nl(b, l + 1)) && r;
     r = p && report_error_(b, consumeTokens(b, -1, KW_WHILE, T_LPAREN)) && r;
     r = p && report_error_(b, insideParentheses(b, l + 1, expression_parser_)) && r;
-    r = p && do_while_statement_7(b, l + 1) && r;
+    r = p && do_while_statement_8(b, l + 1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
   }
 
+  // [non_empty_annotation_list mb_nl]
+  private static boolean do_while_statement_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "do_while_statement_0")) return false;
+    do_while_statement_0_0(b, l + 1);
+    return true;
+  }
+
+  // non_empty_annotation_list mb_nl
+  private static boolean do_while_statement_0_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "do_while_statement_0_0")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = non_empty_annotation_list(b, l + 1);
+    r = r && mb_nl(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
+  }
+
   // mb_nl ')'
-  private static boolean do_while_statement_7(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "do_while_statement_7")) return false;
+  private static boolean do_while_statement_8(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "do_while_statement_8")) return false;
     boolean r;
     Marker m = enter_section_(b);
     r = mb_nl(b, l + 1);
@@ -3478,19 +3534,28 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // annotation_modifier_list mb_nl IDENTIFIER call_argument_list? enum_constant_initializer?
+  // annotation_modifier_list mb_nl (weak_keyword | IDENTIFIER) call_argument_list? enum_constant_initializer?
   public static boolean enum_constant(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "enum_constant")) return false;
     boolean r, p;
     Marker m = enter_section_(b, l, _NONE_, ENUM_CONSTANT, "<enum constant>");
     r = annotation_modifier_list(b, l + 1);
     r = r && mb_nl(b, l + 1);
-    r = r && consumeToken(b, IDENTIFIER);
+    r = r && enum_constant_2(b, l + 1);
     p = r; // pin = 3
     r = r && report_error_(b, enum_constant_3(b, l + 1));
     r = p && enum_constant_4(b, l + 1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
+  }
+
+  // weak_keyword | IDENTIFIER
+  private static boolean enum_constant_2(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "enum_constant_2")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
+    return r;
   }
 
   // call_argument_list?
@@ -3998,7 +4063,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     if (!recursion_guard_(b, l, "field")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _NONE_, FIELD, "<field>");
-    r = var(b, l + 1);
+    r = var_$(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
@@ -4076,53 +4141,24 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // &<<extendedStatement>> | followed_by_semi | statement
-  static boolean for_body(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_body")) return false;
-    boolean r;
-    Marker m = enter_section_(b, l, _NONE_, null, "<loop body>");
-    r = for_body_0(b, l + 1);
-    if (!r) r = followed_by_semi(b, l + 1);
-    if (!r) r = statement(b, l + 1);
-    exit_section_(b, l, m, r, false, null);
-    return r;
-  }
-
-  // &<<extendedStatement>>
-  private static boolean for_body_0(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_body_0")) return false;
-    boolean r;
-    Marker m = enter_section_(b, l, _AND_);
-    r = extendedStatement(b, l + 1);
-    exit_section_(b, l, m, r, false, null);
-    return r;
-  }
-
-  /* ********************************************************** */
-  // for_in_clause | traditional_for_clause
+  // for_in_clause | for_in_clause2 | traditional_for_clause
   static boolean for_clause(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_clause")) return false;
     boolean r;
     r = for_in_clause(b, l + 1);
+    if (!r) r = for_in_clause2(b, l + 1);
     if (!r) r = traditional_for_clause(b, l + 1);
     return r;
   }
 
   /* ********************************************************** */
-  // for_variable_declaration | expression | clear_variants_and_fail
+  // for_variable_declaration | expression
   static boolean for_clause_initialization(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_clause_initialization")) return false;
     boolean r;
     r = for_variable_declaration(b, l + 1);
     if (!r) r = expression(b, l + 1, -1);
-    if (!r) r = clear_variants_and_fail(b, l + 1);
     return r;
-  }
-
-  /* ********************************************************** */
-  // expression_list
-  static boolean for_clause_update(PsiBuilder b, int l) {
-    return expression_list(b, l + 1);
   }
 
   /* ********************************************************** */
@@ -4143,66 +4179,70 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // (two_for_in_parameters | single_for_in_parameter) (':' | 'in') mb_nl expression
+  // single_for_in_parameter (':' | 'in') mb_nl expression
   public static boolean for_in_clause(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_in_clause")) return false;
     boolean r, p;
     Marker m = enter_section_(b, l, _NONE_, FOR_IN_CLAUSE, "<for in clause>");
-    r = for_in_clause_0(b, l + 1);
-    p = r; // pin = 1
-    r = r && report_error_(b, for_in_clause_1(b, l + 1));
-    r = p && report_error_(b, mb_nl(b, l + 1)) && r;
+    r = single_for_in_parameter(b, l + 1);
+    r = r && for_in_clause_1(b, l + 1);
+    p = r; // pin = 2
+    r = r && report_error_(b, mb_nl(b, l + 1));
     r = p && expression(b, l + 1, -1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
-  }
-
-  // two_for_in_parameters | single_for_in_parameter
-  private static boolean for_in_clause_0(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_in_clause_0")) return false;
-    boolean r;
-    r = two_for_in_parameters(b, l + 1);
-    if (!r) r = single_for_in_parameter(b, l + 1);
-    return r;
   }
 
   // ':' | 'in'
   private static boolean for_in_clause_1(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_in_clause_1")) return false;
     boolean r;
-    r = consumeTokenFast(b, T_COLON);
-    if (!r) r = consumeTokenFast(b, KW_IN);
+    r = consumeToken(b, T_COLON);
+    if (!r) r = consumeToken(b, KW_IN);
     return r;
   }
 
   /* ********************************************************** */
-  // (modifier_list mb_nl mb_type_element) (weak_keyword | IDENTIFIER) mb_nl !('=' | ';') | clear_variants_and_fail
+  // two_for_in_parameters (':' | 'in') mb_nl expression
+  public static boolean for_in_clause2(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_in_clause2")) return false;
+    boolean r, p;
+    Marker m = enter_section_(b, l, _NONE_, FOR_IN_CLAUSE, "<for in clause 2>");
+    r = two_for_in_parameters(b, l + 1);
+    p = r; // pin = 1
+    r = r && report_error_(b, for_in_clause2_1(b, l + 1));
+    r = p && report_error_(b, mb_nl(b, l + 1)) && r;
+    r = p && expression(b, l + 1, -1) && r;
+    exit_section_(b, l, m, r, p, null);
+    return r || p;
+  }
+
+  // ':' | 'in'
+  private static boolean for_in_clause2_1(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_in_clause2_1")) return false;
+    boolean r;
+    r = consumeToken(b, T_COLON);
+    if (!r) r = consumeToken(b, KW_IN);
+    return r;
+  }
+
+  /* ********************************************************** */
+  // (modifier_list mb_nl mb_type_element) (weak_keyword | IDENTIFIER) mb_nl !('=' | ';')
   public static boolean for_in_parameter(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_in_parameter")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _NONE_, PARAMETER, "<for in parameter>");
     r = for_in_parameter_0(b, l + 1);
-    if (!r) r = clear_variants_and_fail(b, l + 1);
+    r = r && for_in_parameter_1(b, l + 1);
+    r = r && mb_nl(b, l + 1);
+    r = r && for_in_parameter_3(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
 
-  // (modifier_list mb_nl mb_type_element) (weak_keyword | IDENTIFIER) mb_nl !('=' | ';')
+  // modifier_list mb_nl mb_type_element
   private static boolean for_in_parameter_0(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_in_parameter_0")) return false;
-    boolean r;
-    Marker m = enter_section_(b);
-    r = for_in_parameter_0_0(b, l + 1);
-    r = r && for_in_parameter_0_1(b, l + 1);
-    r = r && mb_nl(b, l + 1);
-    r = r && for_in_parameter_0_3(b, l + 1);
-    exit_section_(b, m, null, r);
-    return r;
-  }
-
-  // modifier_list mb_nl mb_type_element
-  private static boolean for_in_parameter_0_0(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_in_parameter_0_0")) return false;
     boolean r;
     Marker m = enter_section_(b);
     r = modifier_list(b, l + 1);
@@ -4213,8 +4253,8 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   // weak_keyword | IDENTIFIER
-  private static boolean for_in_parameter_0_1(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_in_parameter_0_1")) return false;
+  private static boolean for_in_parameter_1(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_in_parameter_1")) return false;
     boolean r;
     r = weak_keyword(b, l + 1);
     if (!r) r = consumeToken(b, IDENTIFIER);
@@ -4222,18 +4262,18 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   // !('=' | ';')
-  private static boolean for_in_parameter_0_3(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_in_parameter_0_3")) return false;
+  private static boolean for_in_parameter_3(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_in_parameter_3")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _NOT_);
-    r = !for_in_parameter_0_3_0(b, l + 1);
+    r = !for_in_parameter_3_0(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
 
   // '=' | ';'
-  private static boolean for_in_parameter_0_3_0(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_in_parameter_0_3_0")) return false;
+  private static boolean for_in_parameter_3_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_in_parameter_3_0")) return false;
     boolean r;
     r = consumeToken(b, T_ASSIGN);
     if (!r) r = consumeToken(b, T_SEMI);
@@ -4241,30 +4281,37 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'for' (for_header mb_nl for_body)
+  // [non_empty_annotation_list mb_nl] 'for' after_for
   public static boolean for_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "for_statement")) return false;
-    if (!nextTokenIs(b, KW_FOR)) return false;
+    if (!nextTokenIsFast(b, T_AT) &&
+        !nextTokenIs(b, "<for statement>", KW_FOR)) return false;
     boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_, FOR_STATEMENT, null);
-    r = consumeToken(b, KW_FOR);
-    p = r; // pin = 1
-    r = r && for_statement_1(b, l + 1);
+    Marker m = enter_section_(b, l, _NONE_, FOR_STATEMENT, "<for statement>");
+    r = for_statement_0(b, l + 1);
+    r = r && consumeToken(b, KW_FOR);
+    p = r; // pin = 2
+    r = r && after_for(b, l + 1);
     exit_section_(b, l, m, r, p, null);
     return r || p;
   }
 
-  // for_header mb_nl for_body
-  private static boolean for_statement_1(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "for_statement_1")) return false;
-    boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_);
-    r = for_header(b, l + 1);
-    p = r; // pin = 1
-    r = r && report_error_(b, mb_nl(b, l + 1));
-    r = p && for_body(b, l + 1) && r;
-    exit_section_(b, l, m, r, p, null);
-    return r || p;
+  // [non_empty_annotation_list mb_nl]
+  private static boolean for_statement_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_statement_0")) return false;
+    for_statement_0_0(b, l + 1);
+    return true;
+  }
+
+  // non_empty_annotation_list mb_nl
+  private static boolean for_statement_0_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "for_statement_0_0")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = non_empty_annotation_list(b, l + 1);
+    r = r && mb_nl(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
   }
 
   /* ********************************************************** */
@@ -4467,78 +4514,13 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // modifier_list mb_nl ('import') 'static'? qualified_name import_star? import_alias?
+  // <<parseImport modifier_list>>
   public static boolean import_$(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "import_$")) return false;
-    boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_, IMPORT, "<import $>");
-    r = modifier_list(b, l + 1);
-    r = r && mb_nl(b, l + 1);
-    r = r && import_2(b, l + 1);
-    p = r; // pin = 3
-    r = r && report_error_(b, import_3(b, l + 1));
-    r = p && report_error_(b, qualified_name(b, l + 1)) && r;
-    r = p && report_error_(b, import_5(b, l + 1)) && r;
-    r = p && import_6(b, l + 1) && r;
-    exit_section_(b, l, m, r, p, null);
-    return r || p;
-  }
-
-  // ('import')
-  private static boolean import_2(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_2")) return false;
     boolean r;
-    Marker m = enter_section_(b);
-    r = consumeTokenFast(b, KW_IMPORT);
-    exit_section_(b, m, null, r);
-    return r;
-  }
-
-  // 'static'?
-  private static boolean import_3(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_3")) return false;
-    consumeTokenFast(b, KW_STATIC);
-    return true;
-  }
-
-  // import_star?
-  private static boolean import_5(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_5")) return false;
-    import_star(b, l + 1);
-    return true;
-  }
-
-  // import_alias?
-  private static boolean import_6(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_6")) return false;
-    import_alias(b, l + 1);
-    return true;
-  }
-
-  /* ********************************************************** */
-  // 'as' mb_nl IDENTIFIER
-  public static boolean import_alias(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_alias")) return false;
-    if (!nextTokenIs(b, KW_AS)) return false;
-    boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_, IMPORT_ALIAS, null);
-    r = consumeToken(b, KW_AS);
-    p = r; // pin = 1
-    r = r && report_error_(b, mb_nl(b, l + 1));
-    r = p && consumeToken(b, IDENTIFIER) && r;
-    exit_section_(b, l, m, r, p, null);
-    return r || p;
-  }
-
-  /* ********************************************************** */
-  // '.' '*'
-  static boolean import_star(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "import_star")) return false;
-    if (!nextTokenIs(b, T_DOT)) return false;
-    boolean r;
-    Marker m = enter_section_(b);
-    r = consumeTokens(b, 0, T_DOT, T_STAR);
-    exit_section_(b, m, null, r);
+    Marker m = enter_section_(b, l, _NONE_, IMPORT, "<import>");
+    r = parseImport(b, l + 1, GroovyGeneratedParser::modifier_list);
+    exit_section_(b, l, m, r, false, null);
     return r;
   }
 
@@ -4681,15 +4663,23 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // IDENTIFIER after_label
+  // (weak_keyword | IDENTIFIER) after_label
   public static boolean labeled_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "labeled_statement")) return false;
-    if (!nextTokenIs(b, IDENTIFIER)) return false;
     boolean r;
-    Marker m = enter_section_(b);
-    r = consumeToken(b, IDENTIFIER);
+    Marker m = enter_section_(b, l, _NONE_, LABELED_STATEMENT, "<labeled statement>");
+    r = labeled_statement_0(b, l + 1);
     r = r && after_label(b, l + 1);
-    exit_section_(b, m, LABELED_STATEMENT, r);
+    exit_section_(b, l, m, r, false, null);
+    return r;
+  }
+
+  // weak_keyword | IDENTIFIER
+  private static boolean labeled_statement_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "labeled_statement_0")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
     return r;
   }
 
@@ -4843,6 +4833,16 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
+  // followed_by_semi | branch
+  static boolean loop_body(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "loop_body")) return false;
+    boolean r;
+    r = followed_by_semi(b, l + 1);
+    if (!r) r = branch(b, l + 1);
+    return r;
+  }
+
+  /* ********************************************************** */
   // code_reference &((weak_keyword | IDENTIFIER) '=')
   public static boolean lowercase_type_element(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "lowercase_type_element")) return false;
@@ -4908,7 +4908,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // ':' expression
+  // ':' mb_nl expression
   public static boolean map_argument(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "map_argument")) return false;
     if (!nextTokenIsFast(b, T_COLON)) return false;
@@ -4916,7 +4916,8 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     Marker m = enter_section_(b, l, _LEFT_, NAMED_ARGUMENT, null);
     r = consumeTokenFast(b, T_COLON);
     p = r; // pin = 1
-    r = r && expression(b, l + 1, -1);
+    r = r && report_error_(b, mb_nl(b, l + 1));
+    r = p && expression(b, l + 1, -1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
   }
@@ -5217,7 +5218,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   //                    | 'synchronized' !'('
   //                    | 'transient'
   //                    | 'volatile'
-  //                    | 'sealed'
+  //                    | 'sealed' !(mb_nl ('(' | ';' | '='))
   //                    | 'non-sealed'
   //                    | def_modifier
   //                    | var_modifier
@@ -5237,7 +5238,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     if (!r) r = modifier_9(b, l + 1);
     if (!r) r = consumeTokenFast(b, KW_TRANSIENT);
     if (!r) r = consumeTokenFast(b, KW_VOLATILE);
-    if (!r) r = consumeTokenFast(b, KW_SEALED);
+    if (!r) r = modifier_12(b, l + 1);
     if (!r) r = consumeTokenFast(b, KW_NON_SEALED);
     if (!r) r = def_modifier(b, l + 1);
     if (!r) r = var_modifier(b, l + 1);
@@ -5263,6 +5264,48 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     Marker m = enter_section_(b, l, _NOT_);
     r = !consumeTokenFast(b, T_LPAREN);
     exit_section_(b, l, m, r, false, null);
+    return r;
+  }
+
+  // 'sealed' !(mb_nl ('(' | ';' | '='))
+  private static boolean modifier_12(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "modifier_12")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = consumeTokenFast(b, KW_SEALED);
+    r = r && modifier_12_1(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
+  }
+
+  // !(mb_nl ('(' | ';' | '='))
+  private static boolean modifier_12_1(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "modifier_12_1")) return false;
+    boolean r;
+    Marker m = enter_section_(b, l, _NOT_);
+    r = !modifier_12_1_0(b, l + 1);
+    exit_section_(b, l, m, r, false, null);
+    return r;
+  }
+
+  // mb_nl ('(' | ';' | '=')
+  private static boolean modifier_12_1_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "modifier_12_1_0")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = mb_nl(b, l + 1);
+    r = r && modifier_12_1_0_1(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
+  }
+
+  // '(' | ';' | '='
+  private static boolean modifier_12_1_0_1(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "modifier_12_1_0_1")) return false;
+    boolean r;
+    r = consumeTokenFast(b, T_LPAREN);
+    if (!r) r = consumeTokenFast(b, T_SEMI);
+    if (!r) r = consumeTokenFast(b, T_ASSIGN);
     return r;
   }
 
@@ -5339,7 +5382,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // ':' (mb_nl expression)
+  // ':' mb_nl expression
   static boolean named_argument_tail(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "named_argument_tail")) return false;
     if (!nextTokenIsFast(b, T_COLON)) return false;
@@ -5347,20 +5390,10 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     Marker m = enter_section_(b, l, _NONE_);
     r = consumeTokenFast(b, T_COLON);
     p = r; // pin = 1
-    r = r && named_argument_tail_1(b, l + 1);
+    r = r && report_error_(b, mb_nl(b, l + 1));
+    r = p && expression(b, l + 1, -1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
-  }
-
-  // mb_nl expression
-  private static boolean named_argument_tail_1(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "named_argument_tail_1")) return false;
-    boolean r;
-    Marker m = enter_section_(b);
-    r = mb_nl(b, l + 1);
-    r = r && expression(b, l + 1, -1);
-    exit_section_(b, m, null, r);
-    return r;
   }
 
   /* ********************************************************** */
@@ -5878,37 +5911,12 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // modifier_list mb_nl ('package') package_name
+  // <<parsePackage modifier_list>>
   public static boolean package_definition(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "package_definition")) return false;
-    boolean r, p;
+    boolean r;
     Marker m = enter_section_(b, l, _NONE_, PACKAGE_DEFINITION, "<package definition>");
-    r = modifier_list(b, l + 1);
-    r = r && mb_nl(b, l + 1);
-    r = r && package_definition_2(b, l + 1);
-    p = r; // pin = 3
-    r = r && package_name(b, l + 1);
-    exit_section_(b, l, m, r, p, null);
-    return r || p;
-  }
-
-  // ('package')
-  private static boolean package_definition_2(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "package_definition_2")) return false;
-    boolean r;
-    Marker m = enter_section_(b);
-    r = consumeTokenFast(b, KW_PACKAGE);
-    exit_section_(b, m, null, r);
-    return r;
-  }
-
-  /* ********************************************************** */
-  // qualified_name
-  static boolean package_name(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "package_name")) return false;
-    boolean r;
-    Marker m = enter_section_(b, l, _NONE_, null, "<package name>");
-    r = qualified_name(b, l + 1);
+    r = parsePackage(b, l + 1, GroovyGeneratedParser::modifier_list);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
@@ -5919,7 +5927,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     if (!recursion_guard_(b, l, "parameter")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _COLLAPSE_, PARAMETER, "<parameter>");
-    r = var(b, l + 1);
+    r = var_$(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
@@ -6503,12 +6511,6 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // <<qualifiedName code_reference>>
-  static boolean qualified_name(PsiBuilder b, int l) {
-    return qualifiedName(b, l + 1, GroovyGeneratedParser::code_reference);
-  }
-
-  /* ********************************************************** */
   // weak_keyword | IDENTIFIER
   //                                                      | string_literal_tokens
   //                                                      | regex_literal
@@ -6974,12 +6976,12 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // modifier_list (weak_keyword | IDENTIFIER)
+  // empty_modifier_list (weak_keyword | IDENTIFIER)
   public static boolean single_parameter_lambda_parameter(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "single_parameter_lambda_parameter")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _NONE_, PARAMETER, "<single parameter lambda parameter>");
-    r = modifier_list(b, l + 1);
+    r = empty_modifier_list(b, l + 1);
     r = r && single_parameter_lambda_parameter_1(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
@@ -7622,60 +7624,67 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // empty for_clause_initialization? mb_nl ';' mb_nl expression? mb_nl ';' mb_nl for_clause_update?
+  // for_clause_initialization? mb_nl ';' mb_nl expression? mb_nl ';' mb_nl expression_list?
   public static boolean traditional_for_clause(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "traditional_for_clause")) return false;
     boolean r, p;
     Marker m = enter_section_(b, l, _NONE_, TRADITIONAL_FOR_CLAUSE, "<traditional for clause>");
-    r = empty(b, l + 1);
+    r = traditional_for_clause_0(b, l + 1);
     p = r; // pin = 1
-    r = r && report_error_(b, traditional_for_clause_1(b, l + 1));
+    r = r && report_error_(b, mb_nl(b, l + 1));
+    r = p && report_error_(b, consumeToken(b, T_SEMI)) && r;
+    r = p && report_error_(b, mb_nl(b, l + 1)) && r;
+    r = p && report_error_(b, traditional_for_clause_4(b, l + 1)) && r;
     r = p && report_error_(b, mb_nl(b, l + 1)) && r;
     r = p && report_error_(b, consumeToken(b, T_SEMI)) && r;
     r = p && report_error_(b, mb_nl(b, l + 1)) && r;
-    r = p && report_error_(b, traditional_for_clause_5(b, l + 1)) && r;
-    r = p && report_error_(b, mb_nl(b, l + 1)) && r;
-    r = p && report_error_(b, consumeToken(b, T_SEMI)) && r;
-    r = p && report_error_(b, mb_nl(b, l + 1)) && r;
-    r = p && traditional_for_clause_9(b, l + 1) && r;
+    r = p && traditional_for_clause_8(b, l + 1) && r;
     exit_section_(b, l, m, r, p, null);
     return r || p;
   }
 
   // for_clause_initialization?
-  private static boolean traditional_for_clause_1(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "traditional_for_clause_1")) return false;
+  private static boolean traditional_for_clause_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "traditional_for_clause_0")) return false;
     for_clause_initialization(b, l + 1);
     return true;
   }
 
   // expression?
-  private static boolean traditional_for_clause_5(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "traditional_for_clause_5")) return false;
+  private static boolean traditional_for_clause_4(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "traditional_for_clause_4")) return false;
     expression(b, l + 1, -1);
     return true;
   }
 
-  // for_clause_update?
-  private static boolean traditional_for_clause_9(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "traditional_for_clause_9")) return false;
-    for_clause_update(b, l + 1);
+  // expression_list?
+  private static boolean traditional_for_clause_8(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "traditional_for_clause_8")) return false;
+    expression_list(b, l + 1);
     return true;
   }
 
   /* ********************************************************** */
-  // IDENTIFIER type_parameter_list? nl_extends nl_implements nl_permits
+  // (weak_keyword | IDENTIFIER) type_parameter_list? nl_extends nl_implements nl_permits
   static boolean trait_definition_header(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "trait_definition_header")) return false;
-    if (!nextTokenIs(b, IDENTIFIER)) return false;
     boolean r;
     Marker m = enter_section_(b);
-    r = consumeToken(b, IDENTIFIER);
+    r = trait_definition_header_0(b, l + 1);
     r = r && trait_definition_header_1(b, l + 1);
     r = r && nl_extends(b, l + 1);
     r = r && nl_implements(b, l + 1);
     r = r && nl_permits(b, l + 1);
     exit_section_(b, m, null, r);
+    return r;
+  }
+
+  // weak_keyword | IDENTIFIER
+  private static boolean trait_definition_header_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "trait_definition_header_0")) return false;
+    boolean r;
+    r = weak_keyword(b, l + 1);
+    if (!r) r = consumeToken(b, IDENTIFIER);
     return r;
   }
 
@@ -8312,8 +8321,8 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
 
   /* ********************************************************** */
   // (weak_keyword | IDENTIFIER) mb_initializer
-  static boolean var(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "var")) return false;
+  static boolean var_$(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "var_$")) return false;
     boolean r;
     Marker m = enter_section_(b);
     r = var_0(b, l + 1);
@@ -8332,19 +8341,28 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'var' &(weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple)
+  // ('var' | 'val' | 'sealed') &(mb_nl (weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple))
   static boolean var_modifier(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "var_modifier")) return false;
-    if (!nextTokenIsFast(b, KW_VAR)) return false;
     boolean r;
     Marker m = enter_section_(b);
-    r = consumeTokenFast(b, KW_VAR);
+    r = var_modifier_0(b, l + 1);
     r = r && var_modifier_1(b, l + 1);
     exit_section_(b, m, null, r);
     return r;
   }
 
-  // &(weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple)
+  // 'var' | 'val' | 'sealed'
+  private static boolean var_modifier_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "var_modifier_0")) return false;
+    boolean r;
+    r = consumeTokenFast(b, KW_VAR);
+    if (!r) r = consumeTokenFast(b, KW_VAL);
+    if (!r) r = consumeTokenFast(b, KW_SEALED);
+    return r;
+  }
+
+  // &(mb_nl (weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple))
   private static boolean var_modifier_1(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "var_modifier_1")) return false;
     boolean r;
@@ -8354,9 +8372,20 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     return r;
   }
 
-  // weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple
+  // mb_nl (weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple)
   private static boolean var_modifier_1_0(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "var_modifier_1_0")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = mb_nl(b, l + 1);
+    r = r && var_modifier_1_0_1(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
+  }
+
+  // weak_keyword | IDENTIFIER | modifier | type_element | tuple_var_declaration_tuple
+  private static boolean var_modifier_1_0_1(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "var_modifier_1_0_1")) return false;
     boolean r;
     r = weak_keyword(b, l + 1);
     if (!r) r = consumeTokenFast(b, IDENTIFIER);
@@ -8372,7 +8401,7 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
     if (!recursion_guard_(b, l, "variable")) return false;
     boolean r;
     Marker m = enter_section_(b, l, _COLLAPSE_, VARIABLE, "<variable>");
-    r = var(b, l + 1);
+    r = var_$(b, l + 1);
     exit_section_(b, l, m, r, false, null);
     return r;
   }
@@ -8444,24 +8473,19 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'var' | 'yield' | 'permits' | 'record'
+  // 'as' | 'module' | 'permits' | 'record' | 'sealed' | 'trait' | 'var' | 'val' | 'yield'
   static boolean weak_keyword_identifiers(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "weak_keyword_identifiers")) return false;
     boolean r;
-    r = consumeTokenFast(b, KW_VAR);
-    if (!r) r = consumeTokenFast(b, KW_YIELD);
+    r = consumeTokenFast(b, KW_AS);
+    if (!r) r = consumeTokenFast(b, KW_MODULE);
     if (!r) r = consumeTokenFast(b, KW_PERMITS);
     if (!r) r = consumeTokenFast(b, KW_RECORD);
-    return r;
-  }
-
-  /* ********************************************************** */
-  // followed_by_semi | branch
-  static boolean while_body(PsiBuilder b, int l) {
-    if (!recursion_guard_(b, l, "while_body")) return false;
-    boolean r;
-    r = followed_by_semi(b, l + 1);
-    if (!r) r = branch(b, l + 1);
+    if (!r) r = consumeTokenFast(b, KW_SEALED);
+    if (!r) r = consumeTokenFast(b, KW_TRAIT);
+    if (!r) r = consumeTokenFast(b, KW_VAR);
+    if (!r) r = consumeTokenFast(b, KW_VAL);
+    if (!r) r = consumeTokenFast(b, KW_YIELD);
     return r;
   }
 
@@ -8483,17 +8507,37 @@ public class GroovyGeneratedParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // 'while' after_while
+  // [non_empty_annotation_list mb_nl] 'while' after_while
   public static boolean while_statement(PsiBuilder b, int l) {
     if (!recursion_guard_(b, l, "while_statement")) return false;
-    if (!nextTokenIs(b, KW_WHILE)) return false;
+    if (!nextTokenIsFast(b, T_AT) &&
+        !nextTokenIs(b, "<while statement>", KW_WHILE)) return false;
     boolean r, p;
-    Marker m = enter_section_(b, l, _NONE_, WHILE_STATEMENT, null);
-    r = consumeToken(b, KW_WHILE);
-    p = r; // pin = 1
+    Marker m = enter_section_(b, l, _NONE_, WHILE_STATEMENT, "<while statement>");
+    r = while_statement_0(b, l + 1);
+    r = r && consumeToken(b, KW_WHILE);
+    p = r; // pin = 2
     r = r && after_while(b, l + 1);
     exit_section_(b, l, m, r, p, null);
     return r || p;
+  }
+
+  // [non_empty_annotation_list mb_nl]
+  private static boolean while_statement_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "while_statement_0")) return false;
+    while_statement_0_0(b, l + 1);
+    return true;
+  }
+
+  // non_empty_annotation_list mb_nl
+  private static boolean while_statement_0_0(PsiBuilder b, int l) {
+    if (!recursion_guard_(b, l, "while_statement_0_0")) return false;
+    boolean r;
+    Marker m = enter_section_(b);
+    r = non_empty_annotation_list(b, l + 1);
+    r = r && mb_nl(b, l + 1);
+    exit_section_(b, m, null, r);
+    return r;
   }
 
   /* ********************************************************** */

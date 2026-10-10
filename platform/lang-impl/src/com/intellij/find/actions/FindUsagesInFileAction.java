@@ -3,6 +3,7 @@ package com.intellij.find.actions;
 
 import com.intellij.CommonBundle;
 import com.intellij.codeInsight.hint.HintManager;
+import com.intellij.codeInsight.multiverse.EditorContextManager;
 import com.intellij.find.FindBundle;
 import com.intellij.lang.Language;
 import com.intellij.lang.findUsages.EmptyFindUsagesProvider;
@@ -18,6 +19,7 @@ import com.intellij.openapi.actionSystem.Presentation;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorGutter;
 import com.intellij.openapi.fileEditor.FileEditor;
+import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.PossiblyDumbAware;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
@@ -107,7 +109,7 @@ public final class FindUsagesInFileAction extends AnAction implements PossiblyDu
     if (editor == null) {
       return false;
     }
-    PsiFile file = PsiDocumentManager.getInstance(project).getPsiFile(editor.getDocument());
+    PsiFile file = EditorContextManager.getPsiFileForEditor(editor, project);
     if (file == null) {
       return false;
     }
@@ -122,7 +124,9 @@ public final class FindUsagesInFileAction extends AnAction implements PossiblyDu
     Presentation presentation = event.getPresentation();
     DataContext dataContext = event.getDataContext();
     boolean enabled = isEnabled(dataContext);
-    presentation.setVisible(enabled || !event.isFromContextMenu());
+    Project project = event.getProject();
+    boolean dumbMode = project != null && DumbService.isDumb(project);
+    presentation.setVisible(enabled || !event.isFromContextMenu() || dumbMode);
     presentation.setEnabled(enabled);
   }
 }

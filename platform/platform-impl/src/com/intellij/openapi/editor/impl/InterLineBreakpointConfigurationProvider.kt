@@ -6,12 +6,14 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.SystemInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
+import java.awt.event.InputEvent
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.Icon
 
@@ -24,20 +26,40 @@ private val INTER_LINE_BREAKPOINT_CONFIGS_KEY: Key<Map<String, InterLineBreakpoi
 /**
  * Configuration for inter-line hit detection and rendering.
  *
- * @param icon icon to show in the inter-line area
+ * @param icon the icon of the breakpoint, at the ordinary gutter size
+ * @param smallIcon the icon of the breakpoint, reduced to fit between the lines
  * @param hoverTooltip tooltip to show on hover
  * @param breakpointProperties properties for the breakpoint (e.g., logging)
  * @param animator optional animator for line shift effects (null for no animation)
+ * @param hitArea size of the hit area for inter-line placement
  * @param availableFor predicate to check if this config applies to the given line (for inter-line placement)
  */
 @ApiStatus.Internal
 class InterLineBreakpointConfiguration(
   val icon: Icon,
+  val smallIcon: Icon,
   val hoverTooltip: @Nls String,
   val breakpointProperties: InterLineBreakpointProperties,
   val animator: InterLineShiftAnimator? = null,
+  val hitArea: InterLineBreakpointHitArea = InterLineBreakpointHitArea.LARGE,
   val availableFor: (line: Int) -> Boolean = { false },
 )
+
+/**
+ * Size of the hit area for inter-line placement.
+ */
+@ApiStatus.Internal
+enum class InterLineBreakpointHitArea {
+  /**
+   * The inter-line area takes about 50% of the gutter.
+   */
+  LARGE,
+
+  /**
+   * The inter-line area takes about 20-25% of the gutter.
+   */
+  MEDIUM,
+}
 
 @ApiStatus.Internal
 data class InterLineBreakpointProperties(
@@ -131,27 +153,75 @@ interface InterLineBreakpointConfigurationProvider {
  *
  * Used by [EditorUtil.yToLogicalLineWithInterLineDetection] to distinguish between
  * clicks/hovers on a line vs between lines (for features like interline breakpoints).
+ *
+ * @param line the logical line number
+ * @param keyModifier a modifier key that is used to toggle the breakpoint on/off. When pressed,
+ *  the IDE only suggests placement/removal of a breakpoint of that type.
  */
 @ApiStatus.Internal
-sealed class BreakpointArea(open val line: Int) {
+sealed class BreakpointArea(open val line: Int, val keyModifier: Int) {
 
   abstract val isBetweenLines: Boolean
 
   @ApiStatus.Internal
-  data class OnLine(override val line: Int) : BreakpointArea(line) {
+  data class OnLine(override val line: Int) : BreakpointArea(line, MODIFIER) {
     override val isBetweenLines: Boolean get() = false
+
+    companion object {
+      internal val MODIFIER: Int = if (SystemInfo.isMac) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK
+    }
   }
 
   @ApiStatus.Internal
   data class InterLine(
     override val line: Int,
     val configuration: InterLineBreakpointConfiguration,
-  ) : BreakpointArea(line) {
+  ) : BreakpointArea(line, MODIFIER) {
     override val isBetweenLines: Boolean get() = true
+
+    companion object {
+      internal const val MODIFIER: Int = InputEvent.SHIFT_DOWN_MASK
+    }
+  }
+
+  @ApiStatus.Internal
+  enum class CursorSuggestion {
+    ON_LINE,
+    ABOVE_LINE,
+    BELOW_LINE,
   }
 
   companion object {
     @JvmField
     val INVALID: BreakpointArea = OnLine(-1)
+
+    @ApiStatus.Internal
+    @JvmStatic
+    fun from(logicalLine: Int,
+             nextLogicalLine: Int,
+             documentLineCount: Int,
+             keyModifiers: Int,
+             cursorSuggestion: CursorSuggestion,
+             configuration: InterLineBreakpointConfiguration): BreakpointArea {
+      // intentional: if both keys are pressed for some reason, suggest the regular breakpoint
+      val onlyInterLine: Boolean = keyModifiers == InterLine.MODIFIER
+      val onlyOnLine: Boolean = (keyModifiers and OnLine.MODIFIER) != 0
+      if (onlyOnLine || !onlyInterLine && cursorSuggestion == CursorSuggestion.ON_LINE) {
+        return OnLine(logicalLine)
+      }
+
+      if ((onlyInterLine || cursorSuggestion == CursorSuggestion.ABOVE_LINE) && logicalLine > 0) {
+        return InterLine(logicalLine, configuration)
+      }
+
+      if (onlyInterLine || cursorSuggestion == CursorSuggestion.BELOW_LINE) {
+        if (nextLogicalLine >= documentLineCount) {
+          return INVALID
+        }
+        return InterLine(nextLogicalLine, configuration)
+      }
+
+      return INVALID
+    }
   }
 }

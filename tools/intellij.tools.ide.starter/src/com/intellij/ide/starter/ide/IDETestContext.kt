@@ -7,6 +7,7 @@ import com.intellij.ide.starter.ci.CIServer
 import com.intellij.ide.starter.di.di
 import com.intellij.ide.starter.frameworks.Framework
 import com.intellij.ide.starter.models.IDEStartResult
+import com.intellij.ide.starter.models.IdeInfoType
 import com.intellij.ide.starter.models.TestCase
 import com.intellij.ide.starter.models.VMOptions
 import com.intellij.ide.starter.models.VMOptions.Companion.ALLOW_SKIPPING_FULL_SCANNING_ON_STARTUP_OPTION
@@ -16,6 +17,7 @@ import com.intellij.ide.starter.process.exec.ExecOutputRedirect
 import com.intellij.ide.starter.profiler.ProfilerType
 import com.intellij.ide.starter.project.NoProject
 import com.intellij.ide.starter.report.publisher.ReportPublisher
+import com.intellij.ide.starter.runner.CurrentTestMethod
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDERunContext
 import com.intellij.ide.starter.runner.openTestCaseProject
@@ -23,17 +25,17 @@ import com.intellij.ide.starter.runner.startIdeWithoutProject
 import com.intellij.ide.starter.telemetry.TestTelemetryService
 import com.intellij.ide.starter.telemetry.computeWithSpan
 import com.intellij.ide.starter.utils.FileSystem.deleteRecursivelyQuietly
-import com.intellij.ide.starter.utils.XmlBuilder
-import com.intellij.ide.starter.utils.replaceSpecialCharactersWithHyphens
 import com.intellij.openapi.diagnostic.LogLevel
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.io.NioFiles
 import com.intellij.openapi.util.io.findOrCreateFile
+import com.intellij.platform.testFramework.teamCity.TeamCityReporter.SyntheticTestKind
 import com.intellij.tools.ide.performanceTesting.commands.CommandChain
 import com.intellij.tools.ide.performanceTesting.commands.MarshallableCommand
 import com.intellij.tools.ide.performanceTesting.commands.SdkObject
 import com.intellij.tools.ide.performanceTesting.commands.setupProjectSdk
-import com.intellij.tools.ide.util.common.logError
 import com.intellij.tools.ide.util.common.logOutput
+import com.intellij.tools.ide.util.common.replaceSpecialCharactersWithHyphens
 import com.intellij.ui.NewUiValue
 import com.intellij.util.io.createParentDirectories
 import com.intellij.util.io.delete
@@ -43,16 +45,13 @@ import org.kodein.di.direct
 import org.kodein.di.factory
 import org.kodein.di.instance
 import org.kodein.di.newInstance
-import org.w3c.dom.Element
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.Paths
+import java.time.LocalDateTime
 import java.util.Base64
-import javax.xml.xpath.XPath
-import javax.xml.xpath.XPathConstants
-import javax.xml.xpath.XPathFactory
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.copyTo
 import kotlin.io.path.copyToRecursively
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
@@ -61,11 +60,8 @@ import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.listDirectoryEntries
-import kotlin.io.path.name
 import kotlin.io.path.notExists
 import kotlin.io.path.readBytes
-import kotlin.io.path.readText
 import kotlin.io.path.walk
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
@@ -86,18 +82,42 @@ open class IDETestContext(
   companion object {
     const val OPENTELEMETRY_FILE: String = "opentelemetry.json"
 
+    /** Keeps the name of `ArtifactRepositoryManager.PRIORITY_REPOSITORY_URL_PROPERTY`. */
+    const val JAR_REPOSITORY_PRIORITY_URL_PROPERTY: String = "idea.jar.repository.priority.url"
+
+    /** The mirror of Maven Central that the IDE artifact downloads must use in a test. */
+    const val CACHE_REDIRECTOR_MAVEN_CENTRAL_URL: String = "https://cache-redirector.jetbrains.com/maven-central"
+
     val SEARCH_EVERYWHERE_REGISTRY_KEYS: List<String> get() = listOf(
       "search.everywhere.new.enabled",
-      "search.everywhere.new.rider.enabled",
-      "search.everywhere.new.idea.enabled",
-      "search.everywhere.new.pycharm.enabled",
-      "search.everywhere.new.clion.enabled",
       "search.everywhere.new.cwm.client.enabled",
       "search.everywhere.new.allow.ab"
     )
+
+    /** The log dirs that each test method execution has launched an IDE into. See [claimLaunchDir]. */
+    private val claimedLaunchDirs: MutableSet<Triple<String, LocalDateTime, Path>> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Reports a synthetic [SyntheticTestKind.TEST_INFRA_EXCEPTION] when the current test method execution has already
+     * launched an IDE into the log dir of [runContext]. The launch goes on.
+     *
+     * The second launch overwrites the artifacts of the first one. A launch outside a test method is not checked,
+     * because a cached context serves the launches of several test classes.
+     */
+    private fun claimLaunchDir(runContext: IDERunContext) {
+      val testMethod = CurrentTestMethod.get() ?: return
+      val logsDir = runContext.originalIdeReportingData.logsDir
+      if (claimedLaunchDirs.add(Triple(testMethod.id, testMethod.startTime, logsDir))) return
+      CIServer.instance.reportTestFailure(
+        testName = "A second IDE launch of '${runContext.contextName}' overwrites the artifacts of an earlier launch in the same test method",
+        message = "Test method '${testMethod.id}' has already launched an IDE named '${runContext.launchName}' into $logsDir. " +
+                  "Give this launch another name, or restart the first launch with BackgroundRun.restart.",
+        details = Throwable("The second launch into $logsDir").stackTraceToString(),
+        kind = SyntheticTestKind.TEST_INFRA_EXCEPTION)
+    }
   }
 
-  open fun copy(ide: InstalledIde? = null, resolvedProjectHome: Path? = null, sdk: SdkObject? = null): IDETestContext {
+  open fun copy(ide: InstalledIde? = null, resolvedProjectHome: Path? = null, sdk: SdkObject? = testCase.sdk): IDETestContext {
     require(sdk == null || testCase.projectInfo != NoProject) { "project must be specified to setup project SDK" }
     return IDETestContext(paths, ide ?: this.ide, testCase.copy(sdk = sdk), testName, resolvedProjectHome ?: this._resolvedProjectHome, profilerType,
                           publishers, isReportPublishingEnabled, preserveSystemDir)
@@ -195,6 +215,11 @@ open class IDETestContext(
       addSystemProperty("feature.usage.event.log.send.on.ide.close", false)
     }
 
+  fun disableFusSnapshotVersionFiltering(): IDETestContext =
+    applyVMOptionsPatch {
+      addSystemProperty("feature.usage.event.snapshot.filtering.disabled", true)
+    }
+
   fun suppressStatisticsReport(): IDETestContext = applyVMOptionsPatch {
     addSystemProperty("idea.suppress.statistics.report", true)
   }
@@ -289,11 +314,32 @@ open class IDETestContext(
       disableGotItTooltips()
     }
 
-  fun wipeSystemDir(): IDETestContext = apply {
+  /**
+   * Clears the system directory unless [preserveSystemDir] is set.
+   *
+   * With [failOnWipeError] the clean-up throws an [IOException] when it cannot delete the directory. Use it in a test that
+   * measures a cold start, because a cache that survives makes the next run start warm and report a wrong number.
+   *
+   * Without it the clean-up reports a synthetic [SyntheticTestKind.TEST_INFRA_EXCEPTION] with the stack trace of the
+   * failure and lets the test go on. The failure stays visible on the CI.
+   */
+  fun wipeSystemDir(failOnWipeError: Boolean = false): IDETestContext = apply {
     if (!preserveSystemDir) {
-      //TODO: it would be better to allocate a new context instead of wiping the folder
       logOutput("Cleaning system dir for $this at $paths")
-      paths.systemDir.deleteRecursivelyQuietly()
+      val systemDir = paths.systemDir
+      // NioFiles retries 10 times per file with a 10 ms pause. Windows needs the pause to release the handles of a
+      // process that the starter killed. It returns without an error when the directory is already absent.
+      runCatching { NioFiles.deleteRecursively(systemDir) }
+        .onFailure { error ->
+          if (failOnWipeError) {
+            throw IOException("Failed to clean the system directory for test '$testName': $systemDir", error)
+          }
+          CIServer.instance.reportTestFailure(
+            testName = "Failed to clean the system directory at $systemDir. A cache that survives makes the next run start warm.",
+            message = "Failed to clean the system directory for test '$testName': $systemDir",
+            details = error.stackTraceToString(),
+            kind = SyntheticTestKind.TEST_INFRA_EXCEPTION)
+        }
     }
     else {
       logOutput("Cleaning system dir for $this at $paths is disabled due to preserveSystemDir")
@@ -359,8 +405,12 @@ open class IDETestContext(
     SEARCH_EVERYWHERE_REGISTRY_KEYS.forEach { addSystemProperty(it, true) }
   }
 
-  fun withKotlinPluginK2(): IDETestContext = applyVMOptionsPatch {
-    addSystemProperty("idea.kotlin.plugin.use.k1", false)
+  fun setFuzzyFilesSearchEverywhereEnabled(isEnabled: Boolean): IDETestContext = applyVMOptionsPatch {
+    addSystemProperty("search.everywhere.fuzzy.files.enabled", isEnabled)
+  }
+
+  fun setLuceneSearchEverywhereEnabled(isEnabled: Boolean): IDETestContext = applyVMOptionsPatch {
+    addSystemProperty("search.everywhere.lucene.index.enabled", isEnabled)
   }
 
   fun enableCloudRegistry(registryHost: String): IDETestContext = applyVMOptionsPatch {
@@ -433,6 +483,7 @@ open class IDETestContext(
     launchName: String = "",
     expectedKill: Boolean = false,
     expectedExitCode: Int = 0,
+    analyzeProcessExit: Boolean = true,
     collectNativeThreads: Boolean = false,
     stdOut: ExecOutputRedirect? = null,
     configure: IDERunContext.() -> Unit = {},
@@ -446,6 +497,7 @@ open class IDETestContext(
         launchName = launchName,
         expectedKill = expectedKill,
         expectedExitCode = expectedExitCode,
+        analyzeProcessExit = analyzeProcessExit,
         collectNativeThreads = collectNativeThreads,
         stdOut = stdOut,
         configure = configure,
@@ -464,6 +516,7 @@ open class IDETestContext(
     launchName: String = "",
     expectedKill: Boolean = false,
     expectedExitCode: Int = 0,
+    analyzeProcessExit: Boolean = true,
     collectNativeThreads: Boolean = false,
     stdOut: ExecOutputRedirect? = null,
     configure: suspend IDERunContext.() -> Unit = {},
@@ -480,11 +533,18 @@ open class IDETestContext(
         launchName = launchName,
         expectedKill = expectedKill,
         expectedExitCode = expectedExitCode,
+        analyzeProcessExit = analyzeProcessExit,
         collectNativeThreads = collectNativeThreads,
         stdOut = stdOut
       )
-      configure(runContext)
-
+      claimLaunchDir(runContext)
+      try {
+        configure(runContext)
+      }
+      catch (throwable: Throwable) {
+        runContext.publishArtifacts()
+        throw throwable
+      }
       try {
         val ideRunResult = runContext.runIdeSuspending()
         if (isReportPublishingEnabled) {
@@ -546,6 +606,19 @@ open class IDETestContext(
     return this
   }
 
+  fun setDefaultNewProjectsDirectory(
+    directory: Path = Files.createTempDirectory(paths.testHome, "new-projects-"),
+  ): IDETestContext {
+    writeConfigFile("options/ide.general.local.xml", """
+      <application>
+        <component name="GeneralLocalSettings">
+          <option name="defaultProjectDirectory" value="${directory.toAbsolutePath()}" />
+        </component>
+      </application>
+    """)
+    return this
+  }
+
   fun disableMinimap(): IDETestContext {
     writeConfigFile("options/Minimap.xml", """
       <application>
@@ -559,10 +632,17 @@ open class IDETestContext(
 
   @Suppress("unused")
   fun setLicense(pathToFileWithLicense: Path): IDETestContext {
-    val supportedProducts = listOf(IdeProductProvider.IU.productCode, IdeProductProvider.RM.productCode, IdeProductProvider.WS.productCode,
-                                   IdeProductProvider.PS.productCode, IdeProductProvider.PS.productCode, IdeProductProvider.PS.productCode,
-                                   IdeProductProvider.GO.productCode, IdeProductProvider.PY.productCode, IdeProductProvider.DB.productCode,
-                                   IdeProductProvider.CL.productCode)
+    val supportedProducts = listOf(
+      IdeInfoType.IDEA_ULTIMATE,
+      IdeInfoType.RUBYMINE,
+      IdeInfoType.WEBSTORM,
+      IdeInfoType.PHPSTORM,
+      IdeInfoType.GOLAND,
+      IdeInfoType.PYCHARM,
+      IdeInfoType.DATAGRIP,
+      IdeInfoType.CLION
+    ).map { it.productCode }
+
     if (this.ide.productCode !in supportedProducts) {
       error("Setting license to the product ${this.ide.productCode} is not supported")
     }
@@ -612,17 +692,17 @@ open class IDETestContext(
     }
 
     val licenseKeyFileName: String = when (this.ide.productCode) {
-      IdeProductProvider.IU.productCode -> "idea.key"
-      IdeProductProvider.RM.productCode -> "rubymine.key"
-      IdeProductProvider.WS.productCode -> "webstorm.key"
-      IdeProductProvider.PS.productCode -> "phpstorm.key"
-      IdeProductProvider.GO.productCode -> "goland.key"
-      IdeProductProvider.PY.productCode -> "pycharm.key"
-      IdeProductProvider.DB.productCode -> "datagrip.key"
-      IdeProductProvider.CL.productCode -> "clion.key"
-      IdeProductProvider.QA.productCode -> "aqua.key"
-      IdeProductProvider.RR.productCode -> "rustrover.key"
-      IdeProductProvider.RD.productCode -> "rider.key"
+      IdeInfoType.IDEA_ULTIMATE.productCode -> "idea.key"
+      IdeInfoType.RUBYMINE.productCode -> "rubymine.key"
+      IdeInfoType.WEBSTORM.productCode -> "webstorm.key"
+      IdeInfoType.PHPSTORM.productCode -> "phpstorm.key"
+      IdeInfoType.GOLAND.productCode -> "goland.key"
+      IdeInfoType.PYCHARM.productCode -> "pycharm.key"
+      IdeInfoType.DATAGRIP.productCode -> "datagrip.key"
+      IdeInfoType.CLION.productCode -> "clion.key"
+      IdeInfoType.AQUA.productCode -> "aqua.key"
+      IdeInfoType.RUSTROVER.productCode -> "rustrover.key"
+      IdeInfoType.RIDER.productCode -> "rider.key"
       else -> return this
     }
     val keyFile = paths.configDir.resolve(licenseKeyFileName)
@@ -672,61 +752,10 @@ open class IDETestContext(
     return this
   }
 
-  fun addProjectToTrustedLocations(projectPath: Path? = null, addParentDir: Boolean = false, configPath: Path = paths.configDir): IDETestContext {
-    if (this.testCase.projectInfo == NoProject && projectPath == null) return this
-
-    val isRDProduct = this.ide.productCode == IdeProductProvider.RD.productCode
-
-    val (path, expression) = when (addParentDir) {
-      true -> Pair(first = projectPath?.parent ?: this.resolvedProjectHome.normalize().parent, second = when (isRDProduct) {
-        true -> error("NOT_IMPLEMENTED please add a correct path")
-        else -> "//component[@name='Trusted.Paths.Settings']/option[@name='TRUSTED_PATHS']/list"
-      })
-      else -> Pair(first = projectPath ?: this.resolvedProjectHome.normalize(), second = when (isRDProduct) {
-        true -> "//component[@name='TrustedSolutionStore']/option[@name='trustedLocations']/set"
-        else -> "//component[@name='Trusted.Paths']/option[@name='TRUSTED_PROJECT_PATHS']/map"
-      })
-    }
-
-    val (trustedXmlPath, fileName) = when (isRDProduct) {
-      true -> configPath.toAbsolutePath().resolve("options/trustedSolutions.xml") to "trustedSolutions.xml"
-      else -> configPath.toAbsolutePath().resolve("options/trusted-paths.xml") to "trusted-paths.xml"
-    }
-
-    if (!trustedXmlPath.exists()) {
-      trustedXmlPath.parent.createDirectories()
-      Files.write(trustedXmlPath, this::class.java.classLoader.getResource(fileName)!!.readText().toByteArray())
-    }
-    else {
-      if (trustedXmlPath.readText().contains("\"$path\"")) {
-        logOutput("Trusted xml file content: ${trustedXmlPath.readText()}")
-        return this
-      }
-    }
-
-    try {
-      val xmlDoc = XmlBuilder.parse(trustedXmlPath)
-      val xp: XPath = XPathFactory.newInstance().newXPath()
-
-      val component = xp.evaluate(expression, xmlDoc, XPathConstants.NODE) as Element
-      val entry = when (addParentDir || isRDProduct) {
-        true -> xmlDoc.createElement("option").apply { setAttribute("value", "${path}") }
-        else -> xmlDoc.createElement("entry").apply {
-          setAttribute("key", "$path")
-          setAttribute("value", "true")
-        }
-      }
-      component.appendChild(entry)
-
-      XmlBuilder.writeDocument(xmlDoc, trustedXmlPath)
-      logOutput("Trusted xml file content: ${trustedXmlPath.readText()}")
-    }
-    catch (e: Exception) {
-      logError(e)
-    }
-    return this
-  }
-
+  @Deprecated("Declare the wanted state instead", ReplaceWith("setProjectTrustState(projectPath, configPath)"))
+  fun addProjectToTrustedLocations(projectPath: Path? = null, addParentDir: Boolean = false, configPath: Path = paths.configDir): IDETestContext =
+    if (addParentDir) addTrustedPath((projectPath ?: resolvedProjectHome.normalize()).parent)
+    else setProjectTrusted(projectPath, configPath)
 
   @Suppress("unused")
   fun copyExistingConfig(configPath: Path): IDETestContext {
@@ -742,8 +771,13 @@ open class IDETestContext(
     return this
   }
 
-  fun withProjectSdk(sdkObject: SdkObject) = copy(sdk = sdkObject)
+  /**
+   * Creates a copy and doesn't modify the current test context!
+   * Be sure to chain your calls.
+   */
+  fun copyWithProjectSdk(sdkObject: SdkObject): IDETestContext = copy(sdk = sdkObject)
 
+  @Deprecated("Use chained copyWithProjectSdk instead")
   fun setupSdk(sdkObjects: SdkObject?, cleanDirs: Boolean = true): IDETestContext = computeWithSpan("setupSdk") {
     if (sdkObjects == null) return this
     try {
@@ -782,21 +816,15 @@ open class IDETestContext(
       addSystemProperty("kotest.assertions.collection.enumerate.size", Int.MAX_VALUE)
     }
 
-  fun collectJBRDiagnosticFiles(javaProcessId: Long) {
-    if (javaProcessId == 0L) return
-    val userHome = System.getProperty("user.home")
-    val pathUserHome = Paths.get(userHome)
-    val javaErrorInIdeaFile = pathUserHome.resolve("java_error_in_idea_$javaProcessId.log")
-    val jbrErrFile = pathUserHome.resolve("jbr_err_pid$javaProcessId.log")
-    if (javaErrorInIdeaFile.exists()) {
-      javaErrorInIdeaFile.copyTo(paths.jbrDiagnostic.resolve(javaErrorInIdeaFile.name).createParentDirectories())
-    }
-    if (jbrErrFile.exists()) {
-      jbrErrFile.copyTo(paths.jbrDiagnostic.resolve(jbrErrFile.name).createParentDirectories())
-    }
-    if (paths.jbrDiagnostic.listDirectoryEntries().isNotEmpty()) {
-      publishArtifact(paths.jbrDiagnostic)
-    }
+  /**
+   * Points the artifact downloads of the IDE at [CACHE_REDIRECTOR_MAVEN_CENTRAL_URL].
+   *
+   * `JarRepositoryManager` runs Eclipse Aether on the repositories of the project. The property
+   * puts the mirror first, and it keeps the repositories of the project as a fallback. A Gradle or
+   * a Maven redirect does not reach this code, because Aether reads no build-system configuration.
+   */
+  fun redirectJarRepositoriesToCacheRedirector(): IDETestContext = applyVMOptionsPatch {
+    addSystemProperty(JAR_REPOSITORY_PRIORITY_URL_PROPERTY, CACHE_REDIRECTOR_MAVEN_CENTRAL_URL)
   }
 
   fun acceptNonTrustedCertificates(): IDETestContext {
@@ -842,7 +870,7 @@ open class IDETestContext(
     return this
   }
 
-  private fun writeConfigFile(relativePath: String, text: String): IDETestContext {
+  internal fun writeConfigFile(relativePath: String, text: String): IDETestContext {
     val configFile = paths.configDir.toAbsolutePath().resolve(relativePath)
     configFile.parent.createDirectories()
     configFile.writeText(text.trimIndent())
@@ -893,15 +921,15 @@ open class IDETestContext(
   }
 
   /**
-   * Configures a localhost proxy to disable internet access for the IDE
+   * Configures a localhost proxy to disable internet access or reroute traffic to an http stub for the IDE
    */
-  fun setLocalhostProxy(): IDETestContext {
+  fun setLocalhostProxy(port: Int = 3128): IDETestContext {
     writeConfigFile("options/proxy.settings.xml", """
       <application>
         <component name="HttpConfigurable">
           <option name="USE_HTTP_PROXY" value="true" />
           <option name="PROXY_HOST" value="localhost" />
-          <option name="PROXY_PORT" value="3128" />
+          <option name="PROXY_PORT" value="$port" />
           <option name="PROXY_EXCEPTIONS" value="" />
         </component>
       </application>

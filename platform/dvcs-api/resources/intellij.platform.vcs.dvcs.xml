@@ -7,8 +7,12 @@
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.vcs"/>
     <module name="intellij.platform.vcs.dvcs.impl.shared"/>
     <module name="intellij.platform.vcs.log"/>
   </dependencies>
   <!-- endregion -->
+  <extensions defaultExtensionNs="com.intellij">
+    <projectSettings service="com.intellij.dvcs.push.PushSettings"/>
+  </extensions>
 </idea-plugin>

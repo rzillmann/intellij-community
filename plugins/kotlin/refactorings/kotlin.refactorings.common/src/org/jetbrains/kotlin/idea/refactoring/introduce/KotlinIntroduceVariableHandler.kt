@@ -7,6 +7,7 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsContexts
+import com.intellij.openapi.util.NlsSafe
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
@@ -17,6 +18,7 @@ import com.intellij.refactoring.util.CommonRefactoringUtil
 import com.intellij.util.SlowOperations
 import com.intellij.util.SmartList
 import org.jetbrains.annotations.VisibleForTesting
+import org.jetbrains.kotlin.idea.base.psi.isAssignmentLHS
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.refactoring.KotlinCommonRefactoringSettings
 import org.jetbrains.kotlin.idea.refactoring.chooseContainer.chooseContainerElementIfNecessary
@@ -24,9 +26,9 @@ import org.jetbrains.kotlin.idea.refactoring.introduce.KotlinIntroduceVariableHe
 import org.jetbrains.kotlin.idea.refactoring.selectElement
 import org.jetbrains.kotlin.idea.util.ElementKind
 import org.jetbrains.kotlin.idea.util.application.isUnitTestMode
-import org.jetbrains.kotlin.idea.base.psi.isAssignmentLHS
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.KtBackingField
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtConstructorCalleeExpression
@@ -44,6 +46,7 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtLoopExpression
 import org.jetbrains.kotlin.psi.KtOperationExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReferenceExpression
@@ -64,6 +67,7 @@ abstract class KotlinIntroduceVariableHandler : RefactoringActionHandler {
         containers: Containers,
         isVar: Boolean,
         occurrencesToReplace: List<KtExpression>? = null,
+        showVarOption: Boolean = true,
         onNonInteractiveFinish: ((KtDeclaration) -> Unit)? = null,
     )
 
@@ -125,7 +129,8 @@ abstract class KotlinIntroduceVariableHandler : RefactoringActionHandler {
         isVar: Boolean,
         occurrencesToReplace: List<KtExpression>? = null,
         targetContainer: KtElement? = null,
-        onNonInteractiveFinish: ((KtDeclaration) -> Unit)? = null
+        showVarOption: Boolean = true,
+        onNonInteractiveFinish: ((KtDeclaration) -> Unit)? = null,
     ) {
         val expression = expressionToExtract?.let { KtPsiUtil.safeDeparenthesize(it) }
             ?: return showErrorHint(project, editor, KotlinBundle.message("cannot.refactor.no.expression"))
@@ -143,7 +148,7 @@ abstract class KotlinIntroduceVariableHandler : RefactoringActionHandler {
         selectTargetContainerAndDoRefactoring(editor, targetContainer, candidateContainers) { containers ->
             doRefactoringWithSelectedTargetContainer(
                 project, editor, expression, containers,
-                isVar, occurrencesToReplace, onNonInteractiveFinish
+                isVar, occurrencesToReplace, showVarOption, onNonInteractiveFinish
             )
         }
     }
@@ -214,10 +219,11 @@ abstract class KotlinIntroduceVariableHandler : RefactoringActionHandler {
         val physicalExpression = expression.substringContextOrThis
         val parent = physicalExpression.parent
 
-        val isApplicable = when {
-            parent is KtQualifiedExpression -> parent.receiverExpression == physicalExpression
-            parent is KtOperationExpression && parent.operationReference == physicalExpression -> false
-            else -> physicalExpression !is KtStatementExpression
+        val isApplicable = when (parent) {
+            is KtProperty -> expression !is KtBackingField
+            is KtQualifiedExpression -> parent.receiverExpression == physicalExpression
+            is KtOperationExpression if parent.operationReference == physicalExpression -> false
+            else -> physicalExpression !is KtStatementExpression || physicalExpression.isFunctionalExpression()
         }
         if (!isApplicable) {
             showErrorHint(project, editor, KotlinBundle.message("cannot.refactor.no.expression"))
@@ -240,7 +246,9 @@ abstract class KotlinIntroduceVariableHandler : RefactoringActionHandler {
     }
 
     protected companion object {
-        val INTRODUCE_VARIABLE: String get() = KotlinBundle.message("introduce.variable")
+        val INTRODUCE_VARIABLE: String
+            @NlsSafe
+            get() = KotlinBundle.message("introduce.variable")
 
         fun showErrorHint(project: Project, editor: Editor?, @NlsContexts.DialogMessage message: String) {
             CommonRefactoringUtil.showErrorHint(project, editor, message, INTRODUCE_VARIABLE, HelpID.INTRODUCE_VARIABLE)

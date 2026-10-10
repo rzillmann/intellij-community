@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.resolve
 
 import com.intellij.psi.PsiErrorElement
@@ -5,8 +6,6 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.QualifiedName
 import com.intellij.psi.util.siblings
-import com.intellij.util.PlatformUtils
-import com.jetbrains.python.PythonFileType
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyEmptyExpression
 import com.jetbrains.python.psi.PyExpressionStatement
@@ -45,18 +44,14 @@ class PyIPythonBuiltinReferenceResolveProvider : PyReferenceResolveProvider {
   }
 
   /**
-  We resolve IPython built-ins in two cases:
-  1) in PyCharm PRO in Jupyter files only
-  2) in DataSpell in Python files and Jupyter files
+  We resolve IPython built-ins in PyCharm PRO in Jupyter files only.
    */
   private fun needToResolve(context: TypeEvalContext): Boolean {
     val psiFile = context.origin ?: return false
-    return isJupyterFile(psiFile) || (PlatformUtils.isDataSpell() && isPythonFile(psiFile))
+    return isJupyterFile(psiFile)
   }
 
   private fun isJupyterFile(element: PsiFile): Boolean = element.virtualFile?.extension == "ipynb"
-
-  private fun isPythonFile(element: PsiFile): Boolean = element.virtualFile?.fileType is PythonFileType
 
   private fun resolveDisplay(element: PyQualifiedExpression): List<RatedResolveResult> {
     val resolveContext = fromFoothold(element)
@@ -129,20 +124,19 @@ class PyIPythonBuiltinReferenceResolveProvider : PyReferenceResolveProvider {
           return true
         }
       }
-      if (sib is PyExpressionStatement
-          && sib.nextSibling is PsiWhiteSpace
-          && sib.children.let {
-          it.size == 2 && it.first() is PyReferenceExpression && it.last() is PsiErrorElement && it.first().text == "automagic"
-        }
-          && sib.nextSibling.nextSibling.let {
-          it is PyExpressionStatement && it.children.singleOrNull() is PyNumericLiteralExpression
-        }
-      ) {
-        if (sib.nextSibling.nextSibling.text == "1") {
-          return true
-        }
-        if (sib.nextSibling.nextSibling.text == "0") {
-          return false
+      if (sib is PyExpressionStatement && sib.nextSibling is PsiWhiteSpace) {
+        val children = sib.children
+        val nextStatement = sib.nextSibling.nextSibling
+        if (children.size == 2 && children.first() is PyReferenceExpression && children.last() is PsiErrorElement
+            && children.first().text == "automagic"
+            && nextStatement is PyExpressionStatement && nextStatement.children.singleOrNull() is PyNumericLiteralExpression
+        ) {
+          if (nextStatement.text == "1") {
+            return true
+          }
+          if (nextStatement.text == "0") {
+            return false
+          }
         }
       }
     }

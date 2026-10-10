@@ -4,10 +4,13 @@ package com.intellij.ui.components
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.ui.JBColor
+import com.intellij.ui.popup.PopupOwner
 import com.intellij.ui.scale.JBUIScale
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.JBValue
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Color
+import java.awt.Point
 import java.awt.event.InputEvent
 import java.awt.event.MouseEvent
 import javax.swing.Icon
@@ -17,7 +20,7 @@ private const val disclosureButtonID = "DisclosureButtonUI"
 
 
 @ApiStatus.Internal
-class DisclosureButton(@NlsContexts.Button text: String? = null) : JButton(text) {
+open class DisclosureButton(@NlsContexts.Button text: String? = null) : JButton(text), PopupOwner {
   companion object {
     fun createSmallButton(@NlsContexts.Button text: String? = null): DisclosureButton {
       return DisclosureButton(text).apply {
@@ -32,10 +35,13 @@ class DisclosureButton(@NlsContexts.Button text: String? = null) : JButton(text)
     }
   }
 
-  var textRightIconGap: Int = JBValue.UIInteger("DisclosureButton.textRightIconGap", 8).get()
+  private var textRightIconGapValue: JBValue = JBValue.UIInteger("DisclosureButton.textRightIconGap", 8)
+
+  var textRightIconGap: Int
+    get() = textRightIconGapValue.get()
     set(value) {
-      if (field != value) {
-        field = value
+      if (textRightIconGap != value) {
+        textRightIconGapValue = JBValue.Float(value.toFloat(), true)
         revalidate()
         repaint()
       }
@@ -77,37 +83,49 @@ class DisclosureButton(@NlsContexts.Button text: String? = null) : JButton(text)
       }
     }
 
-  var arc: Int = JBValue.UIInteger("DisclosureButton.arc", 16).get()
+  private var arcValue: JBValue = JBValue.UIInteger("DisclosureButton.arc", 16)
+
+  var arc: Int
+    get() = arcValue.get()
     set(value) {
-      if (field != value) {
-        field = value
+      if (arc != value) {
+        arcValue = JBValue.Float(value.toFloat(), true)
         revalidate()
         repaint()
       }
     }
 
-  var buttonHeight: Int = JBUIScale.scale(34)
+  private var buttonHeightValue: JBValue = JBValue.Float(34f)
+
+  var buttonHeight: Int
+    get() = buttonHeightValue.get()
     set(value) {
-      if (field != value) {
-        field = value
+      if (buttonHeight != value) {
+        buttonHeightValue = JBValue.Float(value.toFloat(), true)
         revalidate()
         repaint()
       }
     }
 
-  var leftMargin: Int = JBUIScale.scale(14)
+  private var leftMarginValue: JBValue = JBValue.Float(14f)
+
+  var leftMargin: Int
+    get() = leftMarginValue.get()
     set(value) {
-      if (field != value) {
-        field = value
+      if (leftMargin != value) {
+        leftMarginValue = JBValue.Float(value.toFloat(), true)
         revalidate()
         repaint()
       }
     }
 
-  var rightMargin: Int = JBUIScale.scale(12)
+  private var rightMarginValue: JBValue = JBValue.Float(12f)
+
+  var rightMargin: Int
+    get() = rightMarginValue.get()
     set(value) {
-      if (field != value) {
-        field = value
+      if (rightMargin != value) {
+        rightMarginValue = JBValue.Float(value.toFloat(), true)
         revalidate()
         repaint()
       }
@@ -151,6 +169,10 @@ class DisclosureButton(@NlsContexts.Button text: String? = null) : JButton(text)
 
   override fun getUIClassID(): String {
     return disclosureButtonID
+  }
+
+  override fun getBestPopupPosition(): Point {
+    return Point(width + JBUI.scale(4), insets.top)
   }
 
   internal fun invokeAdditionalAction(e: MouseEvent) {
